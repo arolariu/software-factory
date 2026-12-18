@@ -626,6 +626,28 @@ describe('createJobScheduler', () => {
       expect(savedRun?.outcome).toBe('succeeded');
     });
 
+    it.each(['stale head', 'availability recheck'])('yields a scheduled minute superseded during %s', async (race) => {
+      const { branch, scheduler, sync, factoryManaged } = createHarness({ now: () => Date.parse('2026-12-01T09:05Z') });
+      const job = makeJobDoc('edited', { contract: { ...baseContract, cron: '0 9 1 * 1' } });
+      branch.seedJob(job, makeVersionDoc(job));
+      const correctSchedule = () => branch.seedFile('jobs/edited/job.yaml', serializeJobYaml({
+        ...job, contract: { ...job.contract, cron: '0 9 1 * +MON' }, updatedAt: '2026-12-01T09:05:00.000Z',
+      }));
+      if (race === 'stale head') {
+        branch.failNextCommitWithStaleHead = correctSchedule;
+      } else {
+        branch.failNextCommitWithStaleHead = () => branch.seedFile('attachments/other.txt', Buffer.from('other'));
+        vi.mocked(factoryManaged.checkAvailability).mockResolvedValueOnce(undefined).mockImplementationOnce(async () => {
+          correctSchedule();
+          await sync.syncConnection(requester, 'c1', { force: true });
+        });
+      }
+      await scheduler.tick(requester);
+      await scheduler.close();
+      expect(branch.readRun('edited', 'sched-20261201T0900Z')).toBeNull();
+      expect(factoryManaged.execute).not.toHaveBeenCalled();
+    });
+
     it('retries once on benign non-conflicting stale head during claim and finalization', async () => {
       const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
       const branch = new InMemoryArtifactBranch();

@@ -51,6 +51,7 @@ describe('jobs slice cron evaluator', () => {
     '0 */2/3 * * *', '0 1-2-3 * * *', '58-60/5 9 * * *', '0 /2 * * *', '*/0 * * * *',
     '0 9 32/2 * *', '0 9 1 13/1 *', '1-0/5 8 * * *', '0 8 * * 8', '0 9 * * * 2027',
     '0 22-24/4 * * *', '0 9 30-32/3 * *', '0 9 * 11-13/3 *', '0 9 * * 6-8/3', '0 9 * * +6-8/3',
+    '0 9 * * MON-8/6', '0 9 * NOV-13/3 *', '0 9 1 * +MON-8/6',
     '@weekly', '0 0 0 * * *', '0 0 0 * * * 2027', '2026-12-01T09:00:00Z', `${'0,'.repeat(64)}0 * * * *`,
   ])('rejects a malformed or non-minute expression: %s', (expr) => {
     expect(describeCron(expr).valid).toBe(false);
@@ -66,6 +67,7 @@ describe('jobs slice cron evaluator', () => {
     expect(dueSlotsInWindow('0 9 1 * MON', 'UTC', monday, monday)).toEqual([monday]);
     expect(nextScheduledRuns('0 9 * DEC 7', 'UTC', from, 1)).toEqual(['Sun Dec 6 09:00']);
     expect(nextScheduledRuns('0 9 * * 6-7/1', 'UTC', from, 2)).toEqual(['Sat Dec 5 09:00', 'Sun Dec 6 09:00']);
+    expect(nextScheduledRuns('0 9 * * MON-7/2', 'UTC', from, 2)).toEqual(['Wed Dec 2 09:00', 'Fri Dec 4 09:00']);
     expect(nextScheduledRuns('0 9 L * *', 'UTC', from, 1)).toEqual(['Thu Dec 31 09:00']);
     expect(nextScheduledRuns('0 9 5W * *', 'UTC', from, 1)).toEqual(['Fri Dec 4 09:00']);
     expect(nextScheduledRuns('0 9 * * MON#2', 'UTC', from, 1)).toEqual(['Mon Dec 14 09:00']);

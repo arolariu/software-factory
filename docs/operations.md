@@ -13,16 +13,19 @@ catch-up window. Pause affected jobs before the upgrade if necessary.
 
 1. Stop **all** older instances sharing an artifact branch. Upgrade them
    together. Do not restart an old scheduler alongside an upgraded one.
-2. Reload open portals. Check the next times in the job's timezone before
-   resuming paused jobs. No job file, instruction version or claim is
-   rewritten. Paused and deleted jobs stay inactive.
+2. Reload open portals. Check both the next times and the preceding ten
+   minutes in the job's timezone before resuming. The preview only shows
+   future times. Resuming can immediately claim a recent slot that it does
+   not show. No job file, instruction version or claim is rewritten. Paused
+   and deleted jobs stay inactive.
 3. A restricted day of month and weekday now mean **either**:
    `0 9 1 * 1` runs every first and every Monday at 09:00, once on a
    Monday the first. To require both again, save `0 9 1 * +MON`.
    To avoid even one extra run, pause first and edit after the upgrade.
 4. A fixed time in a spring gap moves to the first valid time that day;
    during a repeated hour it runs only the first time. An interval skips
-   missing times and can run in both copies of a repeated hour. Claims use
+   missing times and can run in both copies of a repeated hour. A step
+   such as `*/90` remains an interval even if only one value fits. Claims use
    distinct UTC minutes. The scheduler still takes only the latest eligible
    minute since creation within the catch-up window.
 

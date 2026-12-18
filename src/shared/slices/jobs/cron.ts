@@ -37,15 +37,17 @@ export function validateTimezone(tz: string): boolean {
 // Old versions permit n/step through the field maximum and steps wider than the field.
 // Keep step syntax (including single-result steps) for Croner's interval DST behavior.
 function translateStep(member: string, field: number): string | null {
+  const [min, max] = LEGACY_CRON_BOUNDS[field]!;
+  // Croner may step past an invalid numeric endpoint even in a mixed range such as MON-8/6.
+  const upper = /-(\d+)\//.exec(member);
+  if (upper && Number(upper[1]) > (field === 4 ? 7 : max)) return null;
   const prefix = field === 4 && member.startsWith('+') ? '+' : '';
   const match = /^(\*|(\d+)(?:-(\d+))?)\/(\d+)$/.exec(member.slice(prefix.length));
   if (!match) return member;
-  const [min, max] = LEGACY_CRON_BOUNDS[field]!;
   const start = Number(match[2] ?? min);
   const end = Number(match[3] ?? max);
   const step = Number(match[4]);
-  // Croner may skip an invalid upper bound if the step never lands on it.
-  if (start < min || start > end || end > (field === 4 ? 7 : max) || step < 1) return null;
+  if (start < min || start > end || step < 1) return null;
   if (end > max) return member;
   const range = match[1] === '*' ? '*' : `${start}-${end}`;
   return `${prefix}${range}/${Math.min(step, max - min + 1)}`;
