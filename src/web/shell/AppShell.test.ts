@@ -1327,28 +1327,29 @@ it('keeps a long repository name inside 320 CSS px', async () => {
 it('discovers and retires new decisions while hidden through the same summary timer', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let decisions = 0;
-  const wire = show('/information', undefined, (url) => {
+  const wire = show('/settings', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runs?range=7d') return Response.json({ runs: [], unchecked: [{}], summary: {
+    if (url === '/api/run-pulse') return Response.json({ runs: [], uncheckedCount: 1, summary: {
       runsInFlight: 2, needsYouRuns: decisions, needsYouHasDecision: decisions > 0,
       credits: { measured: null, unmeasuredSessions: 0 },
     } });
     return new Response(null, { status: 401 });
   });
-  await vi.waitFor(() => expect(reads(wire, '/api/runs?range=7d')).toBe(1));
+  await vi.waitFor(() => expect(reads(wire, '/api/run-pulse')).toBe(1));
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   try {
     document.dispatchEvent(new Event('visibilitychange'));
     decisions = 2;
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(reads(wire, '/api/runs?range=7d')).toBe(2);
-    await expect.poll(() => document.title).toBe('(≥2) Information · Software Factory');
+    expect(reads(wire, '/api/run-pulse')).toBe(2);
+    expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+    await expect.poll(() => document.title).toBe('(≥2) Settings · Software Factory');
     expect(document.head.querySelector('link[rel=icon][href^="data:image/svg+xml"]')).not.toBeNull();
     decisions = 0;
     await vi.advanceTimersByTimeAsync(30_000);
-    await expect.poll(() => document.title).toBe('Information · Software Factory');
-    expect(reads(wire, '/api/runs?range=7d')).toBe(3);
+    await expect.poll(() => document.title).toBe('Settings · Software Factory');
+    expect(reads(wire, '/api/run-pulse')).toBe(3);
   } finally { visibility.mockRestore(); hidden.mockRestore(); }
 });
 
@@ -1360,6 +1361,9 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
       items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
     });
     if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
+    if (url === '/api/run-pulse') return Response.json({ uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 3, needsYouRuns: 2, needsYouHasDecision: true, credits: { measured: 46.2, unmeasuredSessions: 1 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [], runs: [],
@@ -1432,6 +1436,9 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await page.viewport(1080, 720);
   show('/overview', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/run-pulse') return Response.json({ uncheckedCount: 1, runs: [], summary: {
+      runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 1 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [{ id: 'ru', connectionId: 'cu', name: 'unchecked', provider: 'github' }], runs: [],
@@ -1454,6 +1461,9 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
 
   show('/overview', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/run-pulse') return Response.json({ uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 3, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [], runs: [],
@@ -1631,22 +1641,12 @@ it('handles workbench scope switches without ?state=, non-Escape on credits tool
   await unmount(app!);
   await page.viewport(1080, 720);
 
-  // Credits tooltip ignores non-Escape keydowns, and missing unchecked array defaults to 0
+  // Credits tooltip ignores non-Escape keydowns.
   show('/settings/skills', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url.startsWith('/api/runs')) {
-      return Response.json({
-        days: 7, repositories: [], runs: [],
-        summary: {
-          runsInFlight: 0, activeSessions: 0, needsYouRuns: 1, needsYouHasDecision: false, oldestWaitAt: null,
-          prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
-          credits: { measured: 10, unmeasuredSessions: 0, premiumRequests: 1 },
-          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
-          dailyCredits: [], dailyRunsInFlight: [], models: [],
-          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
-        },
-      });
-    }
+    if (url === '/api/run-pulse') return Response.json({ uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 10, unmeasuredSessions: 0 },
+    } });
     return new Response(null, { status: 401 });
   });
   const creditsLink = page.getByRole('link', { name: '10 AI credits this week', exact: true });
@@ -1661,7 +1661,7 @@ it('handles workbench scope switches without ?state=, non-Escape on credits tool
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const wire = show('/overview');
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+  expect(reads(wire, '/api/run-pulse')).toBe(0);
 });
 
 it('handles malformed or failing session, summary, skills, MCP, access-check, and post-unmount responses', async () => {
@@ -1679,7 +1679,7 @@ it('handles malformed or failing session, summary, skills, MCP, access-check, an
   let accessCall = 0;
   show('/statistics', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
-    if (url === '/api/runs?range=7d' || url === '/api/settings/skills' || url === '/api/settings/mcp-servers') {
+    if (url === '/api/run-pulse' || url === '/api/settings/skills' || url === '/api/settings/mcp-servers') {
       return Promise.reject(new Error('offline'));
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
@@ -1862,7 +1862,7 @@ it('periodically refreshes the Runners rail badge even with zero connected repos
     });
 
     await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(1));
-    expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+    expect(reads(wire, '/api/run-pulse')).toBe(0);
     expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull();
 
     // Runner transitions offline -> online on next 30s poll even with zero connected repositories

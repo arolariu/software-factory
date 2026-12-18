@@ -1101,7 +1101,7 @@ it('publishes a frontend work item without requiring Before and after fields in 
 });
 
 it('offers the unsaved work item, not the AI prompt, after an interrupted publish without retrying', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   let posts = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });

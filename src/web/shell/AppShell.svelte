@@ -9,7 +9,7 @@
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
-  import { formatCreditsCompact, isRunTerminal } from '../slices/runs/control-room-client.js';
+  import { formatCreditsCompact } from '../slices/runs/control-room-client.js';
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
@@ -54,7 +54,7 @@
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
   }), () => drafts.queues);
   const toasts = createToastQueue();
-  const pulse = createShellPulse(isRunTerminal);
+  const pulse = createShellPulse();
   const route = $derived(routeOf(navigation.url));
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
@@ -95,7 +95,7 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
-    pulse.recordOverview({});
+    pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
@@ -169,7 +169,7 @@
 
   function loadShellSummary() {
     if (connections?.length) void pulse.loadSummary(sessionController.signal);
-    else pulse.recordOverview({});
+    else pulse.recordPulse(null);
     void pulse.loadRunners(sessionController.signal);
   }
 

@@ -134,12 +134,13 @@ const sampleDetail: RunDetail = {
 };
 
 it('steps through active runs separately from decisions and wraps to the oldest decision', async () => {
-  const pulse = createShellPulse((state) => state === 'completed');
-  const item = (id: string, kind: string) => ({
-    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
-    pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
+  const pulse = createShellPulse();
+  const item = (id: string, kind: 'decision' | 'action' | '') => ({
+    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working' as const,
+    pending: kind ? { kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` } : null,
   });
-  pulse.recordOverview({ runs: [item('41', 'decision'), item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  const summary = { runsInFlight: 4, needsYouRuns: 3, needsYouHasDecision: true, credits: { measured: null, unmeasuredSessions: 0 } };
+  pulse.recordPulse({ uncheckedCount: 0, summary, runs: [item('41', 'decision'), item('42', 'action'), item('43', 'decision'), item('44', '')] });
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   try {
     instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
@@ -147,7 +148,7 @@ it('steps through active runs separately from decisions and wraps to the oldest 
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');
-    pulse.recordOverview({ runs: [item('43', 'decision')] });
+    pulse.recordPulse({ uncheckedCount: 0, summary: { ...summary, runsInFlight: 1, needsYouRuns: 1 }, runs: [item('43', 'decision')] });
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
   } finally { pulse.dispose(); }
@@ -626,7 +627,7 @@ it.each(['refresh', 'remount'])('keeps open answers and retries across a plan re
 });
 
 it.each(['expired', 'offline'])('offers only the unsent run text when a revision write is %s', async (condition) => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const drafts = createDrafts();
   let writes = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {

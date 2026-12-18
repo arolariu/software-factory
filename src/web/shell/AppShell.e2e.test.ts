@@ -146,6 +146,12 @@ async function reviewedQueue(page: Page) {
         sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
       }] });
       case '/api/runs': return json(overview);
+      case '/api/run-pulse': return json({
+        uncheckedCount: 0,
+        runs: [{ runId: run.runId, repoId: run.repoId, repoName: run.repoName, workItemKey: run.workItemKey,
+          title: run.title, state: run.state, pending: null }],
+        summary: { runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 0, unmeasuredSessions: 1 } },
+      });
       case '/api/insights': return json({
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
         models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],

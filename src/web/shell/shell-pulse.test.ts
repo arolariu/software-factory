@@ -7,13 +7,14 @@ import { createShellPulse } from './shell-pulse.svelte.js';
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
 it('counts actionable runs once per repository and separates decisions from actions', () => {
-  const pulse = createShellPulse((state) => state === 'completed');
-  const run = { runId: 'a', repoId: 'r1', repoName: 'org/web', title: 'A', workItemKey: '1', state: 'working', pendingItems: [] };
+  const pulse = createShellPulse();
+  const run = { runId: 'a', repoId: 'r1', repoName: 'org/web', title: 'A', workItemKey: '1', state: 'working', pending: null };
   const decision = { id: 'p', kind: 'decision', label: 'Approve plan', since: '2026-12-17' };
-  pulse.recordOverview({ runs: [
-    run, { ...run, runId: 'b', pendingItems: [{ ...decision, kind: 'action' }] },
-    { ...run, runId: 'c', repoId: 'r2', pendingItems: [decision, decision] },
-    { ...run, runId: 'd', state: 'completed' },
+  pulse.recordPulse({ uncheckedCount: 0, summary: {
+    runsInFlight: 3, needsYouRuns: 2, needsYouHasDecision: true, credits: { measured: null, unmeasuredSessions: 0 },
+  }, runs: [
+    run, { ...run, runId: 'b', pending: { ...decision, kind: 'action' } },
+    { ...run, runId: 'c', repoId: 'r2', pending: decision },
   ] });
   expect(pulse.repoCounts.get('r1')).toEqual({ inFlight: 2, needsYou: 1, hasDecision: false });
   expect(pulse.otherScopeNeedsYou('r1')).toEqual({ count: 1, hasDecision: true });
@@ -29,7 +30,7 @@ it('counts actionable runs once per repository and separates decisions from acti
 });
 
 it('distinguishes offline, draining, recovery and a real build revision change', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   let healthy = false;
   let revision: string | null = null;
   vi.stubGlobal('fetch', async (url: string) => url === '/healthz'
@@ -56,7 +57,7 @@ it('distinguishes offline, draining, recovery and a real build revision change',
 });
 
 it('keeps rescue text out of the markup, offers explicit copying and removes it on session loss', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   const target = document.createElement('div');
   document.body.append(target);
@@ -81,7 +82,7 @@ it('keeps rescue text out of the markup, offers explicit copying and removes it 
 });
 
 it('recovers health on visibility and shows only a changed, undismissed build', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const target = document.createElement('div');
   document.body.append(target);
   const reload = vi.fn();
@@ -120,14 +121,14 @@ it('recovers health on visibility and shows only a changed, undismissed build', 
 });
 
 it('discards stale summary and runner reads and orders same-priority decisions oldest first', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const stale = Promise.withResolvers<Response>();
   const session = new AbortController();
   const record = (id: string, since: string) => ({
-    runId: id, state: 'working', repoId: 'repo', pendingItems: [{ id: 'plan', kind: 'decision', label: 'Review', since }],
+    runId: id, state: 'working', repoId: 'repo', pending: { id: 'plan', kind: 'decision', label: 'Review', since },
   });
-  const fetch = vi.fn(async (url: string) => url.startsWith('/api/runs')
-    ? Response.json({ summary: {}, runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] })
+  const fetch = vi.fn(async (url: string) => url === '/api/run-pulse'
+    ? Response.json({ uncheckedCount: 0, summary: {}, runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] })
     : Response.json({ runners: [{ online: true }] }));
   vi.stubGlobal('fetch', fetch);
   try {

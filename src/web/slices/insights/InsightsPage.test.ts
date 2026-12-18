@@ -221,9 +221,11 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
 });
 
 it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
-  const pulse = createShellPulse(() => false);
-  pulse.recordOverview({ runs: [{ runId: 'other', repoId: 'r2', repoName: 'other', title: 'Action', workItemKey: '7',
-    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] }] });
+  const pulse = createShellPulse();
+  pulse.recordPulse({ uncheckedCount: 0, summary: {
+    runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
+  }, runs: [{ runId: 'other', repoId: 'r2', repoName: 'other', title: 'Action', workItemKey: '7',
+    state: 'working', pending: { kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' } }] });
   const setScope = vi.fn();
   vi.stubGlobal('fetch', async () => Response.json(summary));
   try {
