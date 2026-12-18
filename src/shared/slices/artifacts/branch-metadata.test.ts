@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
 import { Compile } from 'typebox/schema';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
@@ -17,6 +17,8 @@ import {
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
 } from './branch-metadata.js';
+
+vi.mock('typebox/schema', { spy: true });
 
 const sha = 'a'.repeat(40);
 const at = '2026-12-10T10:15:00.000Z';
@@ -322,6 +324,19 @@ function sampleRunSnapshot(): RunBranchSnapshot {
 }
 
 describe('branch metadata schemas and parsers', () => {
+  it('reuses compiled validators across schema catalog reads', () => {
+    getBranchMetadataSchemaArtifacts();
+    const compiled = vi.mocked(Compile).mock.calls.length;
+    expect(compiled).toBeGreaterThan(0);
+
+    for (let i = 0; i < 2; i += 1) {
+      for (const { repositoryPath, bytes } of getBranchMetadataSchemaArtifacts()) {
+        compileBranchMetadataSchemaArtifact(repositoryPath, bytes);
+      }
+    }
+    expect(Compile).toHaveBeenCalledTimes(compiled);
+  });
+
   it('materializes deterministic JSON Schema artifacts for both branch metadata records', () => {
     const first = getBranchMetadataSchemaArtifacts();
     const second = getBranchMetadataSchemaArtifacts();
@@ -575,14 +590,5 @@ describe('branch metadata schemas and parsers', () => {
     expect(parseBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)).toHaveProperty('type', 'object');
     expect(compileBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)(JSON.stringify(sampleWorkItemMetadata())))
       .toBe(true);
-  });
-
-  it('materializes repeated schema catalogs without rebuilding the validators', () => {
-    getBranchMetadataSchemaArtifacts();
-    const t0 = performance.now();
-    for (let i = 0; i < 50; i += 1) {
-      getBranchMetadataSchemaArtifacts();
-    }
-    expect(performance.now() - t0).toBeLessThan(200);
   });
 });

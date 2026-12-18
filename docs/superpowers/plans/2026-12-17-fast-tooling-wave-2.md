@@ -139,14 +139,15 @@ git commit -m "perf(build,tests): add Node build-artifacts runner and zero-delay
 - [ ] **Step 1: Add failing regression & isolation tests in `branch-metadata.test.ts` and `sdk.test.ts`**
 
 1. In `src/shared/slices/artifacts/branch-metadata.test.ts`:
-   - Add a test asserting that mutating `first[0]!.bytes[0] ^= 0xff` on the result of `getBranchMetadataSchemaArtifacts()` does not alter `getBranchMetadataSchemaArtifacts()[0]!.bytes` on a subsequent call, that 50 consecutive calls to `getBranchMetadataSchemaArtifacts()` complete in `< 200ms` (currently `> 10,000ms` due to quadratic `CheckSchema`!), and that nested unsupported keywords / invalid Draft 2020-12 types inside `properties` still throw `TypeError` (Review Focus #3).
+   - Spy on `Compile` from `typebox/schema` without replacing its implementation. Warm the catalog with `getBranchMetadataSchemaArtifacts()`, then verify that repeated reads and validator lookups for both canonical documents add no compilation calls.
+   - Check that mutating returned bytes does not affect subsequent reads and that nested unsupported keywords and invalid Draft 2020-12 types inside `properties` still throw `TypeError` (Review Focus #3).
 2. In `src/server/core/telemetry/sdk.test.ts`:
    - Add a test spawning a clean Node child process (`node --import ./scripts/ts-loader.mjs -e ...`) and observing resolution via `node:module`'s `registerHooks` before importing the SDK wrapper. Require zero `@grpc/grpc-js` or `@opentelemetry/sdk-node` resolutions on the disabled path (Review Focus #4).
 
 - [ ] **Step 2: Run `branch-metadata.test.ts` and `sdk.test.ts` to confirm RED failure**
 
 Run: `npx vitest run src/shared/slices/artifacts/branch-metadata.test.ts src/server/core/telemetry/sdk.test.ts`
-Expected: FAIL (50× `getBranchMetadataSchemaArtifacts()` exceeds `200ms` and `@grpc/grpc-js` / `sdk-node` are eagerly loaded).
+Expected: FAIL (the uncached implementation recompiles validators after warm-up and `@grpc/grpc-js` / `sdk-node` are eagerly loaded).
 
 - [ ] **Step 3: Optimize `branch-metadata.ts` and lazy-load heavy packages in `telemetry/sdk.ts`**
 
