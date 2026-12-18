@@ -17,6 +17,7 @@ function affectedSettings({ server, versions }: McpServerDetail, secret: SecretS
   const settings = versions.find((entry) => entry.version === server.latestVersion)?.settings;
   const reference = `\${${secret.name}}`;
   const keys: string[] = [];
+  let hasHiddenReferences = false;
   if (settings && 'args' in settings) {
     settings.args.forEach((arg, i) => { if (arg.includes(reference)) keys.push(`args[${i}]`); });
   }
@@ -24,10 +25,14 @@ function affectedSettings({ server, versions }: McpServerDetail, secret: SecretS
     const section = 'headers' in settings ? 'headers' : 'env';
     const entries = 'headers' in settings ? settings.headers : settings.env;
     for (const [key, value] of Object.entries(entries)) {
-      if (/^[\w.-]+$/.test(key) && value.includes(reference)) keys.push(`${section}.${key}`);
+      if (!value.includes(reference)) continue;
+      if (/^[\w.-]+$/.test(key)) keys.push(`${section}.${key}`);
+      else hasHiddenReferences = true;
     }
   }
-  return keys.length ? `Affected settings: ${keys.join(', ')}.` : 'Setting references unavailable.';
+  if (!keys.length) return 'Setting references unavailable.';
+  const notice = hasHiddenReferences ? ' Additional references are unavailable.' : '';
+  return `Affected settings: ${keys.join(', ')}.${notice}`;
 }
 
 /** Bind consent to observed metadata, not the settings or the contents of the vault. */

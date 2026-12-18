@@ -826,6 +826,25 @@ it('remove and clear confirm only reference metadata', async () => {
   expect(writes).toEqual([`DELETE ${base}/sentry-id/secrets/TOKEN`]);
 });
 
+it('flags additional unavailable references when a secret is shared by displayable and unsafe keys', async () => {
+  const version = remoteVersion(1, `${sentry.target}/mcp`, { Authorization: '${TOKEN}', 'X-Extra!': '${TOKEN}' });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [version], { secrets: [secret('TOKEN', 'set')] })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  await page.getByRole('button', { name: 'Remove TOKEN' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect.element(dialog).toMatchTextContent(/headers\.Authorization/);
+  await expect.element(dialog).not.toMatchTextContent(/X-Extra|\$\{/);
+  await expect.element(dialog).toMatchTextContent(/additional references are unavailable/i);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toHaveLength(0);
+});
+
 it('names only local argument positions and environment keys and distinguishes unavailable references', async () => {
   const local = localVersion(1, 'npx', ['--key=${API_KEY}'], { DOCS_ENV: '${API_KEY}', 'bad\nkey': '${OTHER}' });
   const ask = vi.fn().mockResolvedValue(false);
@@ -846,6 +865,7 @@ it('names only local argument positions and environment keys and distinguishes u
   expect(used).toMatch(/local/i);
   expect(used).toContain('args[0]');
   expect(used).toContain('env.DOCS_ENV');
+  expect(used).not.toMatch(/unavailable/i);
   expect(unknown).toMatch(/references unavailable|references are unavailable/i);
   expect(`${used} ${unknown}`).not.toMatch(/--key|npx|\$\{|bad|not referenced/i);
   expect(writes).toHaveLength(0);

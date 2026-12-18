@@ -42,7 +42,8 @@ shared schema does not by itself make a capability available.
 - **Remove** in MCP servers and **Clear** in Plugins use the same
   [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
   It names the reference, server, remote origin or local transport, and known
-  setting keys, never their values. Both paths recheck the selected server and
+  setting keys, never their values. It warns when some or all matching keys
+  cannot be shown. Both paths recheck the selected server and
   secret metadata after consent and after fetching CSRF. The DELETE takes no
   revision, so it cannot guard against a change the portal has not observed.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
