@@ -21,26 +21,65 @@ export function currentAccessTarget(target: Connection, connections: readonly Co
   return connections.find((repo) => sameBinding(target, repo));
 }
 
-/** Full snapshots can overlap. Keep intervening changes per binding, never at the cost of a confirmed revocation. */
-export function reconcileConnections(
-  atStart: readonly Connection[] | null, current: readonly Connection[] | null, returned: readonly Connection[],
-) {
-  if (!atStart || !current || atStart === current) return returned;
-  const previous = new Map(atStart.map((repo) => [repo.id, repo]));
-  const merged = new Map(returned.map((repo) => [repo.id, repo]));
-  for (const live of current) {
-    const before = previous.get(live.id);
-    previous.delete(live.id);
-    const unchangedBinding = before && sameBinding(before, live);
-    if (unchangedBinding && before.access === live.access && before.state === live.state) continue;
-    const incoming = merged.get(live.id);
-    if (incoming && sameBinding(live, incoming)) {
-      if (incoming.state === 'connected' && incoming.access !== 'denied') merged.set(live.id, live);
-    } else if (!unchangedBinding) merged.set(live.id, live);
+function revoked(repo: Connection) {
+  return repo.state !== 'connected' || repo.access === 'denied';
+}
+
+function byConnection(rows: readonly Connection[]) {
+  const unique = new Map<string, Connection>();
+  for (const repo of rows) {
+    const prior = unique.get(repo.id);
+    // A denial takes precedence over a check, and a check over an unchecked copy.
+    if (!prior || revoked(repo) || canCheckAccess(prior)) unique.set(repo.id, repo);
   }
-  // A late list cannot restore connections removed while it was in flight.
-  for (const id of previous.keys()) merged.delete(id);
-  return [...merged.values()];
+  return unique;
+}
+
+interface Observation {
+  readonly repo: Connection;
+  readonly bindingRevision: symbol;
+  readonly accessRevision: symbol;
+}
+
+/** Only live bindings and the snapshots captured by outstanding reads retain evidence. */
+export interface ConnectionSnapshot {
+  readonly items: readonly Connection[];
+  readonly byId: ReadonlyMap<string, Observation>;
+  readonly accessChanged: boolean;
+}
+
+/** Preserve intervening changes per binding, even when access returns to its starting value. */
+export function reconcileConnections(
+  atStart: ConnectionSnapshot | null, current: ConnectionSnapshot | null, returned: readonly Connection[],
+): ConnectionSnapshot {
+  const merged = byConnection(returned);
+  if (atStart && current && atStart !== current) {
+    for (const [id, live] of current.byId) {
+      const before = atStart.byId.get(id);
+      if (before?.accessRevision === live.accessRevision) continue;
+      const incoming = merged.get(id);
+      if (incoming && sameBinding(live.repo, incoming)) {
+        if (!revoked(incoming)) merged.set(id, live.repo);
+      } else if (before?.bindingRevision !== live.bindingRevision) merged.set(id, live.repo);
+    }
+    // A late list cannot restore connections removed while it was in flight.
+    for (const id of atStart.byId.keys()) if (!current.byId.has(id)) merged.delete(id);
+  }
+
+  const byId = new Map<string, Observation>();
+  let accessChanged = current !== null && merged.size !== current.byId.size;
+  for (const [id, repo] of merged) {
+    const prior = current?.byId.get(id);
+    const retained = prior && sameBinding(prior.repo, repo);
+    const unchanged = retained && prior.repo.access === repo.access && prior.repo.state === repo.state;
+    if (current && !unchanged) accessChanged = true;
+    byId.set(id, {
+      repo,
+      bindingRevision: retained ? prior.bindingRevision : Symbol(),
+      accessRevision: unchanged ? prior.accessRevision : Symbol(),
+    });
+  }
+  return { items: [...merged.values()], byId, accessChanged };
 }
 
 export function canCheckAccess(repo: Connection | undefined) {

@@ -963,7 +963,39 @@ it.each(['background', 'manual'])('keeps a newer batch check when an older %s sn
   await expect.element(batch).not.toBeInTheDocument();
 });
 
-it('applies a confirmed revocation even if another access check has already confirmed the batch', async () => {
+it('keeps a batch reconfirmation when a late poll spans checked, unchecked and checked again', async () => {
+  const poll = Promise.withResolvers<Response>(), started = Promise.withResolvers<void>();
+  const expired = { ...catalog, access: 'unchecked' };
+  let items = [catalog, { ...portal, access: 'unchecked' }];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) { started.resolve(); return poll.promise; }
+      items = [connectionId === portal.id ? expired : catalog, portal];
+      return Response.json({ items });
+    }
+    return connected(items)(url);
+  });
+  await started.promise;
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByText('catalog-api: access needs a check')).toBeVisible();
+  await batch.click();
+  const confirmed = page.getByText(/catalog-api: access checked/);
+  await expect.element(confirmed).toBeVisible();
+
+  const denied = { ...portal, state: 'needs_auth', access: 'denied' };
+  items = [catalog, denied];
+  poll.resolve(Response.json({ items: [expired, denied] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/web-portal' })).toBeVisible();
+  await expect.element(confirmed).toBeVisible();
+  await expect.element(picker().getByRole('button', { name: 'Check access to contoso/catalog-api' })).not.toBeInTheDocument();
+});
+
+async function startOverlappingAccessChecks() {
   const background = Promise.withResolvers<Response>(), batch = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
   const unchecked = { ...catalog, access: 'unchecked' };
@@ -979,6 +1011,23 @@ it('applies a confirmed revocation even if another access check has already conf
   });
   await page.getByRole('button', { name: 'Check remaining repositories' }).click();
   await started.promise;
+  return { background, batch, unchecked };
+}
+
+it('keeps a batch confirmation after an overlapping poll returns duplicate unchecked rows', async () => {
+  const { background, batch, unchecked } = await startOverlappingAccessChecks();
+  background.resolve(Response.json({ items: [unchecked, unchecked, portal] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/web-portal · GitHub' })).toBeVisible();
+  const retry = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  expect(retry.elements()).toHaveLength(1);
+  batch.resolve(Response.json({ items: [catalog] }));
+  await expect.element(page.getByText(/catalog-api: access checked/)).toBeVisible();
+  await expect.element(retry).not.toBeInTheDocument();
+});
+
+it('applies a confirmed revocation even if another access check has already confirmed the batch', async () => {
+  const { background, batch } = await startOverlappingAccessChecks();
   background.resolve(Response.json({ items: [catalog] }));
   await expect.element(page.getByText(/catalog-api: access checked/)).toBeVisible();
   batch.resolve(Response.json({ items: [{ ...catalog, state: 'needs_auth', access: 'denied' }] }));

@@ -31,10 +31,11 @@ shared schema does not by itself make a capability available.
   ones and [checks](../../src/web/shell/routing/access.ts) one at a time. The shell
   keeps progress across queue remounts, not across sessions. It rechecks the
   live binding after fetching CSRF. Only returned access can confirm a check.
-  The shell reconciles overlapping responses per connection: an older unchecked
-  row cannot undo a confirmation, but a denial still takes effect. An unconfirmed
-  repository keeps its individual recovery action. A check never reconnects a
-  repository.
+  The shell collapses duplicate connection rows and tracks binding and access
+  revisions only in the current and in-flight snapshots. A delayed unchecked row
+  cannot undo a later confirmation, even if access expired and was checked again
+  during the request. A denial still takes effect. An unconfirmed repository
+  keeps its individual recovery action. A check never reconnects a repository.
 - The [command palette](../../src/web/shell/feedback/CommandPalette.svelte)
   searches the shell's [commands](../../src/web/shell/routing/commands.ts) in memory.
   Start with `run:` for active runs including Needs You, `repo:` for repository

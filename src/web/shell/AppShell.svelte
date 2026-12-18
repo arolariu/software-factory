@@ -31,7 +31,9 @@
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
-  import { canCheckAccess, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks } from './routing/access.js';
+  import {
+    canCheckAccess, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks, type ConnectionSnapshot,
+  } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
@@ -63,7 +65,8 @@
   let workspaceVersion = $state(0);
   const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
-  let connections = $state.raw<readonly Connection[] | null>(null);
+  let connectionSnapshot = $state.raw<ConnectionSnapshot | null>(null);
+  const connections = $derived(connectionSnapshot?.items ?? null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
   const recorded = $derived.by(() => {
@@ -264,13 +267,13 @@
           creditsLoading = false;
         }
       });
-    const atStart = connections;
+    const atStart = connectionSnapshot;
     tracedFetch('/api/connections', { signal })
       .then(async (response) => {
         if (!response.ok) {
           if (!signal.aborted && response.status === 401) {
             if (connections) retireDrafts();
-            connections = null;
+            connectionSnapshot = null;
             pulse.clearSession();
             stopAccessChecks?.();
             stopAccessChecks = null;
@@ -312,30 +315,25 @@
     refreshSession: loadSession,
   });
 
-  function applyConnections(atStart: readonly Connection[] | null, returned: readonly Connection[], refreshSummary = false) {
-    const previous = connections;
-    const next = reconcileConnections(atStart, previous, returned);
-    retireLostConnections(next);
+  function applyConnections(atStart: ConnectionSnapshot | null, returned: readonly Connection[], refreshSummary = false) {
+    const next = reconcileConnections(atStart, connectionSnapshot, returned);
+    retireLostConnections(next.items);
     for (const item of accessBatch) {
       if (!item.target) continue;
-      item.target = currentAccessTarget(item.target, next);
+      item.target = currentAccessTarget(item.target, next.items);
       if (item.target?.state === 'connected' && item.target.access === 'checked') item.state = 'checked';
       else if (!canCheckAccess(item.target) || item.state === 'checked') item.state = 'unconfirmed';
     }
-    const changed = previous !== null && (next.length !== previous.length || next.some((item) => {
-      const before = currentAccessTarget(item, previous);
-      return before?.access !== item.access || before.state !== item.state;
-    }));
-    connections = next;
-    if (changed) accessVersion += 1;
-    if (changed || refreshSummary) loadShellSummary();
+    connectionSnapshot = next;
+    if (next.accessChanged) accessVersion += 1;
+    if (next.accessChanged || refreshSummary) loadShellSummary();
   }
 
   async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
     const { signal } = sessionController;
     const owner = drafts;
-    const atStart = connections;
-    const target = entry ? entry.target : atStart?.find((repo) => repo.id === connectionId);
+    const atStart = connectionSnapshot;
+    const target = entry ? entry.target : connectionId === null ? undefined : atStart?.byId.get(connectionId)?.repo;
     const currentSession = () => !signal.aborted && drafts === owner && !accessExpired;
     const eligible = () => currentSession() && (!entry || (accessBatch.includes(entry) && entry.state === 'checking')) &&
       (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections)));
@@ -364,12 +362,12 @@
 
   async function checkRemaining(ids: readonly string[]): Promise<void> {
     const { signal } = sessionController;
-    if (signal.aborted || !connections || completed < accessBatch.length) return;
+    const listed = connectionSnapshot?.byId;
+    if (signal.aborted || !listed || completed < accessBatch.length) return;
     if (!stopAccessChecks) { accessExpired = true; return; }
-    const listed = new Map(connections.map((repo) => [repo.id, repo]));
-    const targets = [...new Set(ids)].filter((id) => !checking.has(id) && canCheckAccess(listed.get(id)));
+    const targets = [...new Set(ids)].filter((id) => !checking.has(id) && canCheckAccess(listed.get(id)?.repo));
     if (!targets.length) return;
-    accessBatch = targets.map((id) => ({ target: listed.get(id), state: 'waiting' }));
+    accessBatch = targets.map((id) => ({ target: listed.get(id)?.repo, state: 'waiting' }));
     const batch = accessBatch;
     for (const item of batch) {
       if (signal.aborted || batch !== accessBatch) return;
@@ -401,7 +399,7 @@
       });
       retireDrafts();
       me = null;
-      connections = null;
+      connectionSnapshot = null;
       copilot = null;
       creditLoads.next();
       credits = null;

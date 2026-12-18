@@ -41,11 +41,13 @@ sequenceDiagram
   opt Owner chooses Check remaining repositories
     Portal->>Portal: Snapshot distinct unchecked connections not already being checked
     loop One connection at a time while signed in
+      Portal->>Portal: Capture current binding and access revisions
       Portal->>Portal: Recheck the live binding and eligibility after CSRF
       opt Still eligible
         Portal->>Factory: Check access for this connection
         Factory-->>Portal: Current connections or error
-        Portal->>Portal: Reconcile overlapping snapshots per connection and honor revocations
+        Portal->>Portal: Collapse duplicate rows and honor revocations
+        Portal->>Portal: Compare revisions to preserve intervening changes per binding
         Portal-->>Owner: Show progress, confirmed access and remaining fixes
       end
     end

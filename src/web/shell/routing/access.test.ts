@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { accessCheckInterval, currentAccessTarget, requestAccessCheck, startAccessChecks } from './access.js';
+import { accessCheckInterval, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks } from './access.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -65,6 +65,50 @@ it('rejects a replaced Classic Git repository or target branch under the same co
   expect(currentAccessTarget(local, [{ ...local, repositoryId: 'other' }])).toBeUndefined();
   expect(currentAccessTarget(local, [{ ...local, targetBranch: 'other' }])).toBeUndefined();
   expect(currentAccessTarget(local, [{ ...local, access: 'checked' }])?.access).toBe('checked');
+});
+
+const checked = {
+  id: 'c', repoId: 'r', name: 'tools', provider: 'github', host: 'github.com', accountLabel: 'work',
+  repositoryUrl: 'https://github.com/contoso/tools', state: 'connected', access: 'checked',
+} as const;
+const unchecked = { ...checked, access: 'unchecked' } as const;
+const denied = { ...checked, access: 'denied' } as const;
+
+it('preserves a reconfirmed binding through an ABA overlap without freezing other or later checks', () => {
+  const other = { ...unchecked, id: 'd', repoId: 's', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
+  const confirmed = { ...other, access: 'checked' } as const;
+  const start = reconcileConnections(null, null, [checked, other]);
+  const expired = reconcileConnections(start, start, [unchecked, { ...other }]);
+  const restored = reconcileConnections(expired, expired, [checked, { ...other }]);
+
+  const late = reconcileConnections(start, restored, [unchecked, confirmed]);
+  expect(late.items).toEqual([checked, confirmed]);
+  expect(reconcileConnections(start, restored, [denied, confirmed]).items).toEqual([denied, confirmed]);
+  expect(reconcileConnections(late, late, [unchecked, confirmed]).items).toEqual([unchecked, confirmed]);
+});
+
+it('does not resurrect a removed connection or drop its later reattachment on a stale list', () => {
+  const start = reconcileConnections(null, null, [checked]);
+  const removed = reconcileConnections(start, start, []);
+  expect(reconcileConnections(start, removed, [checked]).items).toEqual([]);
+  const reattached = reconcileConnections(removed, removed, [checked]);
+  expect(reconcileConnections(start, reattached, []).items).toEqual([checked]);
+});
+
+it('accepts a confirmation over duplicate live unchecked rows in an overlapping snapshot', () => {
+  const start = reconcileConnections(null, null, [unchecked]);
+  const live = reconcileConnections(start, start, [unchecked, { ...unchecked }]);
+  expect(reconcileConnections(start, live, [checked]).items).toEqual([checked]);
+});
+
+it('collapses duplicate rows on the initial read without discarding a check', () => {
+  expect(reconcileConnections(null, null, [unchecked, checked, unchecked]).items).toEqual([checked]);
+});
+
+it('collapses duplicate rows without masking a denial behind a check or retry', () => {
+  const start = reconcileConnections(null, null, [unchecked]);
+  const live = reconcileConnections(start, start, [checked]);
+  expect(reconcileConnections(start, live, [checked, denied, checked, unchecked]).items).toEqual([denied]);
 });
 
 it('runs at 0 and every 600,000 ms, skips while a run is pending, and stops after stop()', async () => {
