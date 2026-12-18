@@ -252,7 +252,13 @@ never receive owner customizations.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
-  server validates on save.
+  server validates on save. Use text fields and flat metadata, inline or
+  indented. Remove aliases, anchors, tags and merge keys even from extra fields.
+  If a version **needs repair**, inspect the raw files and save a correction
+  to the latest owner version. For an embedded skill, update its plugin.
+  Alternatively, remove it from the affected role in **Default loadouts**.
+  Existing selections can stay while editing another role but block new BYOC
+  runs. Historical files and running sessions are not changed.
 - For MCP, import `mcpServers`
   (Copilot) or `servers` (VS Code). Review which literal environment and header
   values will become secrets before saving.
