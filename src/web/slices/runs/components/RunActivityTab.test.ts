@@ -1,9 +1,10 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
 import type { RunDetail } from '../control-room-client.js';
 import RunActivityTab from './RunActivityTab.svelte';
+import '../../../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -169,6 +170,75 @@ function makeActivityResponse(
     ...overrides,
   };
 }
+
+function themeColor(token: string) {
+  const { style } = document.createElement('span');
+  style.color = getComputedStyle(document.documentElement).getPropertyValue(token);
+  return style.color;
+}
+
+it('uses the raw status and focus palette without recoloring light controls or Timeline', async () => {
+  const snapshot = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', () => snapshot.promise);
+  instance = mount(RunActivityTab, {
+    target,
+    props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions, viewMode: 'raw', maxEvents: 1 },
+  });
+  const log = page.getByRole('log').element();
+  const muted = themeColor('--log-muted');
+  const tabTo = async (element: Element, ring = '--log-focus') => {
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(element);
+    const style = getComputedStyle(element);
+    expect(style.outlineStyle).toBe('solid');
+    expect(style.outlineWidth).toBe('2px');
+    expect(style.outlineOffset).toBe(element === log ? '-2px' : '2px');
+    expect(style.outlineColor).toBe(themeColor(ring));
+  };
+
+  const loading = page.getByText('Loading run activity…');
+  await expect.element(loading).toBeVisible();
+  expect(getComputedStyle(log).backgroundColor).toBe('rgb(16, 20, 27)');
+  expect(getComputedStyle(loading.element()).color).toBe(muted);
+  snapshot.resolve(Response.json(makeActivityResponse({ levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 } })));
+  const empty = page.getByText('Waiting for run activity…');
+  await expect.element(empty).toBeVisible();
+  expect(getComputedStyle(empty.element()).color).toBe(muted);
+  await page.getByRole('searchbox').click();
+  await tabTo(log);
+
+  const stream = FakeEventSource.instances[0]!;
+  stream.emit('activity', makeEvent({ seq: 1, eventId: 'a', title: 'First check' }));
+  stream.emit('activity', makeEvent({ seq: 2, eventId: 'b', title: 'Next check', payload: { detail: 'row\n'.repeat(16) } }));
+  const trimmed = page.getByText(/Earlier events trimmed/);
+  await expect.element(trimmed).toBeVisible();
+  expect(getComputedStyle(trimmed.element()).color).toBe(muted);
+  await tabTo(page.getByRole('button', { name: 'Load earlier' }).element());
+  const time = log.querySelector('time')!;
+  await tabTo(time);
+  expect(getComputedStyle(time).color).toBe(muted);
+  const expand = page.getByRole('button', { name: 'Show full details' });
+  await tabTo(expand.element());
+  await expand.hover();
+  const toggle = getComputedStyle(expand.element());
+  expect(toggle.borderColor).toBe(toggle.color);
+  expect(toggle.outlineColor).toBe(themeColor('--log-focus'));
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('button', { name: 'Collapse details' })).toBeVisible();
+  const selection = getComputedStyle(log.querySelector('pre')!, '::selection');
+  expect([selection.color, selection.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--selection')]);
+  const copy = page.getByRole('button', { name: 'Copy payload' });
+  await tabTo(copy.element());
+  await copy.hover();
+  const button = getComputedStyle(copy.element());
+  expect([button.color, button.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--quiet')]);
+
+  await page.getByRole('button', { name: 'Timeline' }).click();
+  expect(getComputedStyle(log).backgroundColor).toBe(themeColor('--surface'));
+  expect(getComputedStyle(trimmed.element()).color).toBe(themeColor('--muted'));
+  (page.getByRole('button', { name: 'Export .jsonl' }).element() as HTMLElement).focus();
+  await tabTo(log, '--link');
+});
 
 it('searches loaded titles and keys, copies one payload and exports just matching events', async () => {
   const events = [
@@ -1056,6 +1126,10 @@ it('hides trivial lifecycle label-only payloads, deduplicates live SSE events, s
   es.onerror?.();
   es.onerror?.();
   await expect.element(page.getByText(/Live activity updates stopped/)).toBeVisible();
+  await page.getByRole('button', { name: 'Raw log', exact: true }).click();
+  expect(getComputedStyle(page.getByText(/Live activity updates stopped/).element()).color).toBe(themeColor('--log-muted'));
+  const retry = getComputedStyle(page.getByRole('button', { name: 'Retry' }).element());
+  expect([retry.color, retry.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--surface')]);
 });
 
 it('updates live scoped levelCounts via SSE count events and renders structured-only payload JSON details', async () => {

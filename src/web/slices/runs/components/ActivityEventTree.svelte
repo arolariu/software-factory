@@ -130,6 +130,7 @@
     background: rgba(255, 255, 255, 0.03);
     border-inline-start-color: #30363d;
   }
+  .raw-row :global(:focus-visible) { outline-color: var(--log-focus); }
   .activity-row[data-level='error'] {
     border-inline-start-color: var(--red-mark);
     background: var(--red-fill);
@@ -177,9 +178,7 @@
     font-size: var(--text-label);
     flex: none;
   }
-  .raw-time {
-    color: #8b949e;
-  }
+  .raw-time { color: var(--log-muted); }
   .level-tag,
   .cat-tag,
   .sdk-badge,

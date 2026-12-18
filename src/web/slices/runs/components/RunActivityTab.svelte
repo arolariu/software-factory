@@ -391,7 +391,7 @@
           <div class="load-earlier-bar">
             <button
               type="button"
-              class="detail-toggle load-earlier"
+              class="load-earlier"
               disabled={loadingEarlier}
               onclick={() => { void loadEarlier(); }}
             >
@@ -497,11 +497,15 @@
     gap: var(--space-2);
   }
   .activity-log.raw-mode {
-    background: #10141b;
+    background: var(--log-bg);
     color: #e6edf3;
     font-family: var(--mono);
   }
+  .raw-mode .muted, .raw-mode .trimmed-note { color: var(--log-muted); }
   .activity-log:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  .raw-mode:focus-visible,
+  .raw-mode button:focus-visible,
+  .raw-mode + .jump-latest:focus-visible { outline-color: var(--log-focus); }
   .empty-state { padding: var(--space-4) 0; }
   .empty-state p, .trimmed-note { margin: 0; }
   .trimmed-note {
@@ -510,21 +514,18 @@
     border-block-end: 1px dashed var(--line);
     padding-block-end: var(--space-1);
   }
-  .detail-toggle {
-    justify-self: start;
+  .load-earlier {
     min-height: var(--target);
     padding: 2px 8px;
     font-size: var(--text-label);
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
     background: var(--surface);
     color: var(--link);
   }
-  .raw-mode .detail-toggle {
+  .raw-mode .load-earlier {
     background: #21262d;
-    border-color: #30363d;
     color: #79c0ff;
   }
+  .raw-mode .load-earlier:hover:not(:disabled) { border-color: currentColor; }
   .jump-latest {
     position: absolute;
     inset-block-end: 12px;

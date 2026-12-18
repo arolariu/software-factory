@@ -42,6 +42,11 @@ it('uses the recorded Production Proof values instead of the shipped drift', () 
     .toEqual(['#413a9d', '#f7f8fd', '#242949', '#d4d7e8', '#8387a8']);
 });
 
+it('raw status and keyboard focus remain legible', () => {
+  expect(contrast(token('--log-muted'), token('--log-bg'))).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(token('--log-focus'), token('--log-bg'))).toBeGreaterThanOrEqual(3);
+});
+
 it.each([
   ['--amber-ink', '--amber-fill'], ['--blue-ink', '--blue-fill'], ['--green-ink', '--green-fill'],
   ['--slate-ink', '--slate-fill'], ['--red-ink', '--red-fill'], ['--ink', '--canvas'], ['--muted', '--surface'],
