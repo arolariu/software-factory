@@ -37,6 +37,9 @@ accepted. Check today's behavior in the implementation references above.
 
 ### Open design work
 
+- [Brainstorm with AI](superpowers/specs/2026-12-18-work-item-brainstorming-design.md):
+  private work-item discussion, peer consensus and owner-approved creation
+  ([proposed ADR 0035](adr/0035-work-item-brainstorms-use-a-private-message-board.md)).
 - [Threat model](architecture/threat-model.md), [identity and grants](superpowers/specs/2026-11-29-identity-and-tokens-design.md),
   [connectors and Azure DevOps](superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md),
   [persistent drafting](superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md)

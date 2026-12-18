@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: []
+amended_by: ["0035"]
 ---
 
 # Work items are drafted in offline sessions and published through the connector
@@ -77,6 +77,14 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 ## Diagrams
 
 - [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+
+## Amendments
+
+- 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  for **Brainstorm with AI** only, rules 4, 6, 7 and 8 allow concurrent
+  tool-free peers within one round, individual contributions and votes,
+  versioned consensus and resumable private archives. A board post is not
+  itself a publishable version. The existing one-shot composer is unchanged.
 
 ## References
 
