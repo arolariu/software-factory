@@ -21,6 +21,7 @@
   import { tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { useShell } from '../../shell/context.js';
+  import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -35,6 +36,7 @@
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import { shortcuts } from '../../shell/ui/preferences.svelte.js';
   import { createBufferedData } from './stable-snapshot.svelte.js';
+  import { sameTargets, stopTargets, type StopTarget } from './stop-review.js';
   import { workModeText } from './labels.js';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import { stopRun } from './api.js';
@@ -88,9 +90,17 @@
   let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' ? sort : 'progress'));
   let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
   const selectedIds = new SvelteSet<string>(saved?.selected);
-  let confirmingStop = $state(false);
+  type StopReview = {
+    targets: readonly StopTarget[];
+    sent: SvelteSet<string>;
+    scope: string | null;
+    hasAccess: () => boolean;
+  };
+  const changedNote = 'Stop targets or access changed. Review the selection again.';
+  let review = $state.raw<StopReview>();
   let stopTrigger = $state<HTMLButtonElement>();
   let cancelStop = $state<HTMLButtonElement>();
+  let refreshButton = $state<HTMLButtonElement>();
   let stopping = $state(false);
   let bulkNote = $state('');
   let anchor: string | undefined;
@@ -114,28 +124,43 @@
     'Runs could not be loaded. Try again.',
     { pollMs: RUNS_PAGE_POLL_MS },
   );
-  const buffered = createBufferedData(() => loader.data, () => confirmingStop || stopping);
+  const buffered = createBufferedData(() => loader.data, () => !!review || stopping);
+  const eligible = $derived.by(() => {
+    const data = loader.data;
+    const ids = new Set(data?.runs.map((run) => run.runId));
+    const targets = data ? stopTargets(data, shell.scope, ids) : [];
+    return new Map(targets.map((target) => [target.runId, target]));
+  });
+  const liveTargets = $derived(Array.from(selectedIds, (id) => eligible.get(id)).filter((target) => target !== undefined));
 
-  function pruneSelection(overview: RunsOverview | null) {
-    if (!overview || selectedIds.size === 0) return;
-    const selectable = new Set(
-      overview.runs
-        .filter(
-          (run) =>
-            (shell.scope === null || run.repoId === shell.scope) &&
-            !isRunTerminal(run.state) &&
-            !isMirroredRun(run.ownership, run.state),
-        )
-        .map((run) => run.runId),
-    );
-    for (const id of [...selectedIds]) {
-      if (!selectable.has(id)) selectedIds.delete(id);
-    }
-    if (selectedIds.size === 0) confirmingStop = false;
+  function isCurrent(request: StopReview) {
+    const outstanding = (target: StopTarget) => !request.sent.has(target.runId);
+    return review === request && !loader.signal.aborted && !!loader.data && !loader.errorText &&
+      request.hasAccess() && shell.scope === request.scope &&
+      sameTargets(request.targets.filter(outstanding), liveTargets.filter(outstanding));
+  }
+
+  function clearSelection() {
+    selectedIds.clear();
+    anchor = undefined;
+  }
+
+  function invalidateReview(request: StopReview) {
+    if (!request.hasAccess()) clearSelection();
+    bulkNote = changedNote;
+    if (stopping) review = undefined;
+    else void closeReview();
   }
 
   $effect(() => {
-    pruneSelection(loader.data);
+    if (!loader.data && !loader.signedOut) return;
+    if (review && !isCurrent(review)) invalidateReview(review);
+    for (const id of selectedIds) {
+      if (!eligible.has(id)) {
+        selectedIds.delete(id);
+        if (id === anchor) anchor = undefined;
+      }
+    }
   });
 
   const context = $derived.by(() => {
@@ -211,9 +236,14 @@
     query = '';
   }
 
+  function selectable(run: ControlRoomRun) {
+    const current = eligible.get(run.runId);
+    return !!current && run.state !== 'stopping' && (!buffered.hasBufferedUpdate || sameTargets([run], [current]));
+  }
+
   function toggleSelect(runId: string, visible: readonly ControlRoomRun[], range = false) {
-    if (stopping || confirmingStop) return;
-    const ids = visible.filter((run) => !isMirroredRun(run.ownership, run.state)).map((run) => run.runId);
+    if (stopping || review) return;
+    const ids = visible.filter(selectable).map((run) => run.runId);
     const end = ids.indexOf(runId);
     if (end < 0) return;
     const from = range && anchor ? ids.indexOf(anchor) : -1;
@@ -223,21 +253,44 @@
       else selectedIds.add(id);
     }
     anchor = runId;
-    pruneSelection(loader.data);
   }
 
-  async function setStopConfirmation(show: boolean) {
-    confirmingStop = show;
+  async function reviewStops() {
+    if (stopping || review || !liveTargets.length || liveTargets.length !== selectedIds.size || loader.errorText) return;
+    bulkNote = '';
+    const { drafts, scope, accessVersion } = shell;
+    const connections = new Map(liveTargets.map(({ connectionId, repoId }) => [connectionId, repoId]));
+    const stores = Array.from(connections, ([id, repoId]) => ({ id, repoId, store: drafts.forConnection(id) }));
+    review = {
+      targets: liveTargets, sent: new SvelteSet(), scope,
+      hasAccess: () => shell.drafts === drafts && shell.accessVersion === accessVersion &&
+        stores.every(({ id, repoId, store }) => drafts.forConnection(id) === store &&
+          loader.data?.repositories.some((repo) => repo.connectionId === id && repo.id === repoId)),
+    };
     await tick();
-    (show ? cancelStop : stopTrigger)?.focus();
+    if (!loader.signal.aborted) cancelStop?.focus();
+  }
+
+  async function closeReview() {
+    review = undefined;
+    await tick();
+    if (!loader.signal.aborted && document.activeElement === document.body) {
+      (stopTrigger && !stopTrigger.disabled ? stopTrigger : refreshButton)?.focus();
+    }
+  }
+
+  function keepVisible(visible: ReadonlySet<string>) {
+    for (const id of selectedIds) if (!visible.has(id)) selectedIds.delete(id);
+    anchor = undefined;
+    void closeReview();
   }
 
   function rowKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || stopping || event.repeat || !(event.target instanceof Element)) return;
-    if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog')) return;
+    if (event.defaultPrevented || event.isComposing || stopping || event.repeat || !(event.target instanceof Element)) return;
+    if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog,[contenteditable]')) return;
     if (event.key === 'Escape') {
-      if (confirmingStop) void setStopConfirmation(false);
-      else { selectedIds.clear(); anchor = undefined; }
+      if (review) void closeReview();
+      else clearSelection();
     }
     if (event.code !== 'KeyX' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
       event.altKey !== (shortcuts.mode === 'modifier')) return;
@@ -275,32 +328,56 @@
   }
 
   async function stopSelected() {
-    pruneSelection(loader.data);
-    const targets = [...selectedIds];
-    if (targets.length === 0 || stopping) return;
+    if (!review || stopping) return;
+    const request = review;
+    if (!isCurrent(request)) return invalidateReview(request);
     stopping = true;
     bulkNote = '';
     let stoppedCount = 0;
     let failedCount = 0;
     await trackAction('ui.action.run.bulk_stop', { 'ui.component': 'RunsPage' }, async (ctx) => {
-      for (const runId of targets) {
+      for (const { runId } of request.targets) {
+        if (!isCurrent(request)) break;
         try {
-          await stopRun(runId, loader.signal, ctx);
+          await stopRun(runId, loader.signal, ctx, () => {
+            if (!isCurrent(request)) throw new DOMException('Stop review expired', 'AbortError');
+            // A subsequent poll may now report this run as stopping.
+            request.sent.add(runId);
+          });
+          if (loader.signal.aborted || !request.hasAccess()) break;
           stoppedCount += 1;
           selectedIds.delete(runId);
-        } catch {
+        } catch (error) {
+          if (loader.signal.aborted || !request.hasAccess()) break;
+          const problem = accessProblem(error);
+          if (problem) {
+            if (problem === 'AUTH_REQUIRED') loader.markSignedOut();
+            review = undefined;
+            clearSelection();
+            break;
+          }
+          if (!isCurrent(request)) break;
           failedCount += 1;
         }
       }
     });
+    if (loader.signal.aborted) return;
     stopping = false;
-    confirmingStop = false;
+    if (loader.signedOut) return;
+    if (!request.hasAccess()) return invalidateReview(request);
+    const changed = !isCurrent(request);
+    void closeReview();
+    if (changed && !stoppedCount && !failedCount) {
+      bulkNote = changedNote;
+      return;
+    }
     bulkNote =
       failedCount === 0
         ? `Stopping ${plural(stoppedCount, 'run', 'runs')}.`
         : `Stopping ${stoppedCount} runs; ${failedCount} could not be stopped.`;
+    if (changed) bulkNote += ` ${changedNote}`;
     await loader.load();
-    shell.refreshSummary?.();
+    if (!loader.signal.aborted && !loader.signedOut && request.hasAccess()) shell.refreshSummary?.();
   }
 </script>
 
@@ -310,7 +387,7 @@
     {#snippet actions()}
       {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
       <CopyButton text={viewLink} label="Copy view link" />
-      <button type="button" onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
+      <button type="button" bind:this={refreshButton} onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
       <a class="primary" href="/issues">Start a run</a>
     {/snippet}
   </PageHeader>
@@ -404,23 +481,44 @@
       </div>
     </div>
 
-    {#if selectedIds.size > 0}
+    {#if selectedIds.size > 0 || stopping}
       <div class="sheet bulk-bar" role="region" aria-label="Bulk run actions">
-        {#if confirmingStop}
-          <p class="confirm-copy">
-            {`Stop ${plural(selectedIds.size, 'run', 'runs')}? Software Factory will post no further requests to Copilot and leave existing pull requests open.`}
+        {#if stopping}
+          <span role="status">Stopping…</span>
+        {:else if review}
+          {@const visible = new Set(visibleRuns.map((run) => run.runId))}
+          {@const shown = review.targets.filter((target) => visible.has(target.runId)).length}
+          {@const hidden = review.targets.length - shown}
+          <h2 id={`${uid}-stop-title`}>Review stop targets</h2>
+          <strong id={`${uid}-stop-count`} data-numeric>{`${shown} visible, ${hidden} hidden by filters`}</strong>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling through every reviewed attempt.) -->
+          <ul class="stop-targets" tabindex="0" aria-labelledby={`${uid}-stop-title`} data-numeric>
+            {#each review.targets as target (target.runId)}
+              <li>
+                <strong><bdi>{target.repoName}</bdi> #<bdi>{target.workItemKey}</bdi></strong>
+                <span class="attempt">Attempt <bdi>{target.runId}</bdi></span>
+                <span>{visible.has(target.runId) ? 'Visible' : 'Hidden by filters'}</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="confirm-copy" id={`${uid}-stop-copy`}>
+            Stop {plural(review.targets.length, 'run', 'runs')}? The factory won’t request more work. Pull requests stay open and remote work may continue.
           </p>
           <div class="bulk-actions">
-            <button type="button" bind:this={cancelStop} onclick={() => void setStopConfirmation(false)} disabled={stopping}>Cancel</button>
-            <button type="button" class="danger-solid" onclick={() => void stopSelected()} disabled={stopping}>
-              {stopping ? 'Stopping…' : `Confirm stop (${selectedIds.size})`}
+            <button type="button" bind:this={cancelStop} aria-describedby={`${uid}-stop-count ${uid}-stop-copy`}
+              onclick={() => void closeReview()}>Cancel</button>
+            {#if hidden}
+              <button type="button" onclick={() => keepVisible(visible)}>Keep visible only</button>
+            {/if}
+            <button type="button" class="danger-solid" onclick={() => void stopSelected()}>
+              {`Confirm stop (${review.targets.length})`}
             </button>
           </div>
         {:else}
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
-            <button type="button" class="quiet-action" onclick={() => { selectedIds.clear(); anchor = undefined; }}>Clear</button>
-            <button type="button" class="danger-action" bind:this={stopTrigger} onclick={() => void setStopConfirmation(true)}>Stop runs</button>
+            <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
+            <button type="button" class="danger-action" bind:this={stopTrigger} disabled={!!loader.errorText} onclick={() => void reviewStops()}>Stop runs</button>
           </div>
         {/if}
       </div>
@@ -479,7 +577,7 @@
                   <tr class:selected-row={selectedIds.has(run.runId)}>
                     <td class="sel-col">
                       <input type="checkbox" aria-label={`Select run #${run.workItemKey}`}
-                        disabled={mirroredActive || confirmingStop || stopping}
+                        disabled={!selectable(run) || !!review || stopping}
                         checked={!mirroredActive && selectedIds.has(run.runId)}
                         onclick={(event) => toggleSelect(run.runId, visibleRuns, event.shiftKey)} />
                     </td>
@@ -664,8 +762,17 @@
     background: var(--selection);
     border-color: var(--action);
   }
+  .stop-targets {
+    flex-basis: 100%; min-inline-size: 0; max-block-size: min(14rem, 30vh); overflow: auto;
+    list-style: none; padding: 0; margin: 0; background: var(--surface); overflow-wrap: anywhere;
+  }
+  .stop-targets li {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2);
+    padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--line);
+  }
+  .attempt { margin-inline-end: auto; font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
   .confirm-copy { margin: 0; font-weight: 600; color: var(--ink); }
-  .bulk-actions { display: flex; align-items: center; gap: var(--space-2); }
+  .bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .danger-solid { border-color: var(--red-ink); background: var(--red-ink); color: var(--surface); }
   .danger-solid:hover:not(:disabled) { opacity: 0.92; background: var(--red-ink); }
 

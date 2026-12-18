@@ -5,13 +5,28 @@ Why does stopping work differ from recovering an interrupted write?
 ```mermaid
 sequenceDiagram
   actor Owner
+  participant Portal
   participant Engine
   participant Store
   participant Runtime
   participant GitHub
-  alt Owner stops an eligible run
-    Owner->>Engine: Confirm stop
-    Engine->>Store: Enter stopping
+  alt Owner stops eligible runs
+    opt From the Runs queue
+      Owner->>Portal: Review selected attempts
+      Portal-->>Owner: List visible and filtered attempts
+    end
+    Owner->>Portal: Confirm stop
+    loop Each reviewed attempt
+      opt Bulk stop
+        Portal->>Portal: Check scope, access and remaining targets before and after CSRF
+        break Review no longer matches
+          Portal-->>Owner: Review again before sending more stops
+        end
+      end
+      Portal->>Engine: Request stop for this run
+      Engine->>Store: Enter stopping
+      Engine-->>Portal: Accepted, not settled
+    end
     alt Local turns
       Engine->>Runtime: Abort active turn and clean workspace
     else Cloud tasks

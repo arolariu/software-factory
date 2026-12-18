@@ -17,9 +17,11 @@ async function post<T>(
   body: unknown,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  beforeDispatch?.();
   return readPortal<T>(
     url,
     signal,
@@ -265,13 +267,14 @@ export function runAction(
   return post(`${runPath(runId)}/actions`, input, signal, traceContext);
 }
 
-/** Requests stopping an active run (`POST /api/runs/:id/stop`). */
+/** Requests a stop, allowing a reviewed batch to reject stale consent after the CSRF read. */
 export function stopRun(
   runId: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext);
+  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext, beforeDispatch);
 }
 
 /** Sends an owner answer to an open BYOC runner question (`POST /api/runs/:id/questions/:questionId/answer`). */

@@ -191,6 +191,14 @@ the engine looks for evidence instead of assuming failure and repeating the writ
 Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
+On **Runs**, **Stop runs** lists the repository, issue and attempt for each
+[eligible selection](../../src/web/slices/runs/stop-review.ts), including those
+hidden by filters. **Keep visible only** narrows the selection without sending a stop.
+After confirmation the portal [requests stops one at a time](diagrams/s11-stop-and-recovery.md).
+It rechecks the remaining attempts, ownership, scope and access against the latest
+overview before and after each CSRF read, even when the displayed queue is paused.
+An observed change requires another review; it cannot undo a request already sent.
+
 ### Observe and recover
 
 The Runs stage map shows current positions, not proof of completed checks. The
