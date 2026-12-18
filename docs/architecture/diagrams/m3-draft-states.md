@@ -16,7 +16,7 @@ stateDiagram-v2
   archived --> paused : Resume without model calls
   ready --> publishing : Approve displayed version
   publishing --> paused : Prepared content changed
-  publishing --> ready : Refused or never dispatched
+  publishing --> ready : Refused or proven not written
   publishing --> uncertain : Unconfirmed dispatch or incomplete evidence
   uncertain --> publishing : Recheck evidence only
   publishing --> published : Connector confirms issue
@@ -32,7 +32,9 @@ stateDiagram-v2
   connection generation must still have access. Closing a view is not Pause.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub
   marker evidence or the Classic Git operation receipt; it never sends a
-  second create. The published board is read-only. See [retention](../data-model.md#work-item-brainstorming).
+  second create. A failed receipt for the original binding permits fresh
+  approval. Missing or mismatched receipts leave creation uncertain. The
+  published board is read-only. See [retention](../data-model.md#work-item-brainstorming).
 - This applies only to **Brainstorm with AI**. Persistent conversations for
   ordinary drafts remain a [separate proposal](../../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md).
 

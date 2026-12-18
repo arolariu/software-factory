@@ -68,7 +68,10 @@ const post = strictObject({
   kind: Type.Enum(['idea', 'guidance', 'proposal', 'revision', 'agree', 'object']), text, at,
 });
 const vote = strictObject({ peer, verdict: Type.Enum(['agree', 'object']), explanation });
-const member = strictObject({ peer, model, reasoningEffort: nullable(effort), credits: nullable(Type.Number({ minimum: 0 })) });
+const member = strictObject({
+  peer, model, reasoningEffort: nullable(effort), credits: nullable(Type.Number({ minimum: 0 })),
+  usageIncomplete: Type.Optional(Type.Boolean()),
+});
 const publication = strictObject({
   key: id, url: Type.Union([urlSchema, localIssueLink]),
   missingLabels: Type.Array(Type.String()), unverified: Type.Array(Type.Enum(['title', 'body', 'labels'])),

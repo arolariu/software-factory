@@ -23,6 +23,7 @@ it('warms an isolated client, confines the session and accepts only the requeste
   const replies = [
     '{\n  "text": "Consider all pages."\n}', '{"verdict":"object","explanation":"Page limit missing"}',
     '{"summary":"Covers pagination","draft":{"title":"Export","body":"All pages","labels":["UI"]}}',
+    JSON.stringify({ text: '{ "limit": 25 }' }),
     '{"text":"Extra field","private":"excluded"}', 'not json',
     '{"text":"fixture-sensitive-value"}', 'x'.repeat(100_001),
     '{"summary":"Changed","draft":{"title":"Export","body":"All pages","labels":["unavailable"]}}',
@@ -57,10 +58,11 @@ it('warms an isolated client, confines the session and accepts only the requeste
     expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({ text: 'Consider all pages.', credits: 0.5 });
     expect(await peer.ask({ ...common, stage: 'review' }, signal)).toMatchObject({ verdict: 'object', credits: 0 });
     expect(await peer.ask({ ...common, stage: 'revise' }, signal)).toMatchObject({ draft: { labels: ['ui'] } });
+    expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({ text: '{ "limit": 25 }' });
     for (const stage of ['contribute', 'contribute', 'contribute', 'contribute', 'revise', 'review'] as const) {
       await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
     }
-    expect(send).toHaveBeenCalledTimes(9);
+    expect(send).toHaveBeenCalledTimes(10);
   } finally { await worker.close(); }
   expect(stopped).toHaveBeenCalledOnce();
   expect(existsSync(home)).toBe(false);

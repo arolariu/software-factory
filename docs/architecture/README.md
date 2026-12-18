@@ -120,7 +120,9 @@ leases two or three isolated Copilot peers. The [discussion](../../src/server/sl
 runs on the server, independently of the owner's dialog. The browser reads
 the private board after post-commit notices. If a notice arrives but the read
 fails, it polls from the last applied sequence, not the last event ID. Each peer
-reviews the same version; guidance invalidates its votes. Only owner approval invokes the
+reviews the same version; guidance invalidates its votes. Retries of unconfirmed
+guidance reuse the original command and sequence. Pause and Archive can stop an
+active round even if a peer posted since the last read. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

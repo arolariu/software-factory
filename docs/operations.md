@@ -115,13 +115,16 @@ instead. Issue runs and runner pairing are not prerequisites.
    reviews, including the one writing this round's draft.
 2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
    available repository context. Each round can use up to five model turns
-   with two agents or seven with three. Credit figures include only measured
-   usage on accepted replies. Missing or interrupted calls may not be included,
-   even if another turn on the same agent reported usage.
+   with two agents or seven with three. Credit totals include only measured
+   usage on accepted replies. If a reply lacks a reading, the peer and board
+   keep their measured totals marked **partial**. Interrupted calls may not
+   be included.
    The three-slot pool is separate from coding sessions. If it is busy,
    refresh availability after another discussion ends.
-3. Follow **Message board** for proposals, votes and objections. Post a
-   message to steer everyone; this invalidates earlier votes. **Work item**
+3. Follow **Message board** for proposals, votes and objections. Tab into the
+   log to scroll through earlier messages. Post a message to steer everyone;
+   this invalidates earlier votes. If the response is lost, retry the unchanged
+   message in the same dialog to avoid posting it twice. **Work item**
    shows the candidate and changes. Closing the dialog does not stop work.
    At consensus or after three automatic rounds, the agents stop. Use
    **Pause** to stop sooner. After a pause, continue one round at a time.
@@ -136,7 +139,9 @@ instead. Issue runs and runner pairing are not prerequisites.
    one issue on GitHub or one Classic Git tracker record. It never starts
    a coding run. If a check fails before writing, fix the reported problem
    and approve again. If the outcome is unknown, use **Recheck**, not a
-   second manual creation. Check reported field differences on the linked issue.
+   second manual creation. If Classic Git proves the write never happened,
+   approve again or archive. Otherwise check reported field differences on
+   the linked issue, including unexpected GitHub labels.
    Published discussions lose their text after 30 days; the receipt remains.
 
 Brainstorming accepts text only: an idea up to 4,000 characters, title up to

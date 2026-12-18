@@ -10,6 +10,8 @@ import { fetchCsrfToken } from './api.js';
 const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/brainstorms`;
 const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
 
+export type BoardCommandOutcome = 'accepted' | 'rejected' | 'uncertain';
+
 async function post<T>(url: string, input: object, signal: AbortSignal) {
   const ctx = context.active();
   const csrfToken = await fetchCsrfToken(signal, ctx);
@@ -106,6 +108,7 @@ export function boardProblem(code?: string): string {
     case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';
     case 'LOCAL_GIT_CHECKED_OUT': return 'Switch every worktree away from the artifact branch before approving again.';
     case 'PROVIDER_ERROR': return 'Check that the repository and provider are reachable, then try again.';
+    case 'ISSUE_NOT_CREATED': return 'The local issue was not created. Review the work item and approve again, or archive the discussion.';
     case 'ISSUE_UPDATE_UNCERTAIN': return 'Creation is unconfirmed. Recheck the original issue instead of submitting again.';
     case 'ACCESS_UNVERIFIED': case 'ACCESS_DENIED': case 'NOT_FOUND': case 'AUTH_REQUIRED':
       return 'Check your sign-in and access to the original repository in Settings.';

@@ -12,7 +12,7 @@ import { DraftedIssueResponse, type DraftedIssueDto } from '../../../../shared/s
 import { COPILOT_FORCE_STOP_TIMEOUT_MS, COPILOT_SDK_PACKAGE_NAME } from '../../../core/copilot/constants.js';
 import { buildIsolatedCopilotEnv, deadline, type RuntimeOptions } from '../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { redactSecrets } from '../../../core/security/activity-redact.js';
+import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { readCopilotUsage } from '../../tasks/module.js';
@@ -91,8 +91,7 @@ function parseReply(raw: string, request: PeerRequest, credits: number | null, t
     if (error instanceof SyntaxError) throw invalid;
     throw error;
   }
-  const canonical = JSON.stringify(value);
-  if (redactSecrets(canonical, [token]) !== canonical) throw invalid;
+  if (containsSecrets(value, [token])) throw invalid;
   const clean = (text: string) => {
     const safe = neutralizeGitHubText(text.trim());
     if (!safe || safe.length > BRAINSTORM_EXPLANATION_LIMIT) throw invalid;
@@ -137,40 +136,41 @@ async function createBlankClient(options: BlankConfig): Promise<BlankClient> {
 export function createSdkWorkerFactory(create = createBlankClient): WorkerFactory {
   return async () => {
     const home = mkdtempDisposableSync(join(tmpdir(), 'factory-brainstorm-'));
-    let client: BlankClient | undefined;
-    let session: Session | undefined;
-    let closed = false;
-    async function disconnect(active: Session) {
-      try { await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
-      catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
-    }
-    const close = async () => {
-      closed = true;
-      try {
-        if (session) await disconnect(session);
-        if (client) await deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
-      } finally {
-        home.remove();
-      }
-    };
+    let client: BlankClient;
     try {
       client = await create({
         useLoggedInUser: false, mode: 'empty', logLevel: 'none',
         workingDirectory: home.path, baseDirectory: home.path,
         env: { ...buildIsolatedCopilotEnv(), HOME: home.path, USERPROFILE: home.path },
       });
-      await deadline(client.start(), DRAFT_SESSION_START_TIMEOUT_MS);
     } catch (error) {
-      await close();
+      home.remove();
       throw error;
     }
-    const ready = client;
+    let session: Session | undefined;
+    let closed = false;
+    async function disconnect(active: Session) {
+      try { await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
+      catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
+    }
     return {
-      async ping() { await deadline(ready.ping(), COPILOT_FORCE_STOP_TIMEOUT_MS); },
-      close,
+      async ping() {
+        // The pool must own the shutdown handle before startup can spawn a process.
+        await deadline(client.start(), DRAFT_SESSION_START_TIMEOUT_MS);
+        await deadline(client.ping(), COPILOT_FORCE_STOP_TIMEOUT_MS);
+      },
+      async close() {
+        closed = true;
+        try {
+          if (session) { await disconnect(session); session = undefined; }
+          await deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
+        } finally {
+          home.remove();
+        }
+      },
       async open(member, token, signal, checkAccess) {
         signal.throwIfAborted();
-        const opening = ready.createSession({
+        const opening = client.createSession({
           gitHubToken: token, model: member.model,
           ...(member.reasoningEffort && { reasoningEffort: member.reasoningEffort }),
           availableTools: [], enableConfigDiscovery: false, enableSkills: false, mcpServers: {},

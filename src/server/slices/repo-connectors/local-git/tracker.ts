@@ -167,6 +167,14 @@ export function createTracker(
     return head;
   }
 
+  function settledReceipt(requestId: string) {
+    const op = store.operation(ownerId, requestId);
+    if (!op || op.repositoryId !== repositoryId || op.generation !== generation || op.state === 'prepared') return;
+    if (op.state === 'failed') return { state: op.state } as const;
+    const receipt: Receipt = JSON.parse(op.result);
+    return { state: op.state, value: receipt.value } as const;
+  }
+
   function release(op: LocalOperation, { batch }: Receipt) {
     db.transaction(() => {
       if (store.fail(op).changes && batch) effects.revertAttachmentBatchPublish(ownerId, connectionId, batch.id);
@@ -246,7 +254,7 @@ export function createTracker(
   }
 
   return {
-    currentHead, readTracker,
+    currentHead, readTracker, settledReceipt,
     async recordCommits(head: string, path: string, filters: readonly string[]) {
       checkRepository(target);
       if (!objectId.test(head)) throw new ApiFailure('INVALID_REQUEST');
@@ -255,10 +263,8 @@ export function createTracker(
       return matches.split('\n').filter(Boolean);
     },
     confirmedValue(requestId: string) {
-      const op = store.operation(ownerId, requestId);
-      if (op?.state !== 'confirmed' || op.repositoryId !== repositoryId || op.generation !== generation) return undefined;
-      const receipt: Receipt = JSON.parse(op.result);
-      return receipt.value;
+      const receipt = settledReceipt(requestId);
+      return receipt?.state === 'confirmed' ? receipt.value : undefined;
     },
     reconcile() {
       return serialized(target.identity, async () => {

@@ -22,6 +22,25 @@ function setup() {
   return { store, id, read: () => store.read(binding, id) };
 }
 
+it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
+  const { store } = setup();
+  const body = '{ "limit": 25 }';
+  const seed = { ...input, requestId: 'with-json', seed: { body } };
+  const { id, sequence } = store.start(binding, seed);
+  expect(store.seed(binding, id).input.body).toBe(body);
+  const text = '[\n  { "offset": 50 }\n]';
+  const post = { action: 'post', requestId: 'details', expectedSequence: sequence, text } as const;
+  const result = store.command(binding, id, post);
+  expect(store.read(binding, id).posts.at(-1)?.text).toBe(text);
+
+  const unsafe = JSON.stringify({ example: JSON.stringify({ access_token: 'fixture' }) });
+  expect(() => store.start(binding, { ...seed, requestId: 'invalid', seed: { body: unsafe } })).toThrow('DRAFT_INVALID_INPUT');
+  expect(() => store.command(binding, id, {
+    ...post, requestId: 'invalid-post', expectedSequence: result.sequence, text: unsafe,
+  })).toThrow('DRAFT_INVALID_INPUT');
+  expect(store.read(binding, id).sequence).toBe(result.sequence);
+});
+
 it('invalidates votes when guidance arrives, rejects a late ballot and deduplicates commands', () => {
   const { store, id, read } = setup();
   const key = store.beginRound(binding, id)!;

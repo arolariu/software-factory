@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { createSdkWorkerFactory } from './peer.js';
 import { createBrainstormPool, type WorkerFactory } from './pool.js';
 import { rosterFor } from './store.js';
 
@@ -78,6 +79,36 @@ it('does not refill a slot whose previous process could not be stopped', async (
   await pool.close();
 });
 
+it('keeps a failed SDK startup in its slot until shutdown can confirm termination', async () => {
+  let spawned = 0;
+  const live = new Set<number>();
+  const pool = createBrainstormPool(createSdkWorkerFactory(async () => {
+    const id = ++spawned;
+    let refused = false;
+    return {
+      async start() {
+        live.add(id);
+        if (id === 1) throw new Error('Startup failed after spawn');
+      },
+      async forceStop() {
+        if (id === 1 && !refused) { refused = true; throw new Error('Stop not confirmed'); }
+        live.delete(id);
+      },
+      async ping() {},
+      async createSession() { throw new Error('No model calls expected'); },
+    };
+  }));
+  try {
+    const [initial] = await Promise.allSettled([pool.warm()]);
+    await pool.warm();
+    expect(live.size).toBe(3);
+    expect(pool.available()).toBe(2);
+    expect(initial.status).toBe('rejected');
+    expect(() => pool.acquire(3)).toThrow('BRAINSTORM_BUSY');
+  } finally { await pool.close(); }
+  expect(live.size).toBe(0);
+});
+
 it('drains late workers during shutdown even if another slot never started', async () => {
   const ready = Promise.withResolvers<void>();
   let spawned = 0, live = 0;
@@ -94,4 +125,41 @@ it('drains late workers during shutdown even if another slot never started', asy
   expect(live).toBe(0);
   expect(pool.available()).toBe(0);
   expect(() => pool.acquire(2)).toThrow('BRAINSTORM_BUSY');
+});
+
+it('keeps warming and shutdown pending while sibling preparations are still outstanding after a stop failure', async () => {
+  const pending = Promise.withResolvers<void>();
+  const failed = Promise.withResolvers<void>();
+  const stopped = new Set<number>();
+  let spawned = 0;
+  let failStop = true;
+  const pool = createBrainstormPool(async () => {
+    const id = ++spawned;
+    if (id !== 1) await pending.promise;
+    return {
+      async ping() { if (id === 1) throw new Error('Worker unavailable'); },
+      async open() { throw new Error('No session expected'); },
+      async close() {
+        if (id === 1 && failStop) {
+          failStop = false;
+          failed.resolve();
+          throw new Error('Stop failed');
+        }
+        stopped.add(id);
+      },
+    };
+  });
+  let warmed = false, closed = false;
+  const results = Promise.allSettled([pool.warm().finally(() => { warmed = true; })]);
+  await failed.promise;
+  await new Promise(resolve => setImmediate(resolve));
+  const closing = pool.close().then(() => { closed = true; });
+  await new Promise(resolve => setImmediate(resolve));
+  const early = { warmed, closed };
+  pending.resolve();
+  const [result] = await results;
+  await closing;
+  expect(early).toEqual({ warmed: false, closed: false });
+  expect(result.status).toBe('rejected');
+  expect(stopped).toEqual(new Set([1, 2, 3]));
 });
