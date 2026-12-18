@@ -129,17 +129,32 @@
         'baseVersion' in value && typeof value.baseVersion === 'number' &&
         'note' in value && typeof value.note === 'string' && 'selectedPath' in value && typeof value.selectedPath === 'string');
       if (editing) {
+        drafts.drop(draftKey);
         openFile(editing.selectedPath);
         if (editing.baseVersion !== shown.version) compareDraft(shown);
       }
     }
   }
 
+  function hasEdits() {
+    if (!editing) return false;
+    const { baseVersion, files, originals, note } = editing;
+    const base = shown?.version === baseVersion ? shown.files : originals;
+    return !!note || files.length !== base.length || files.some((file, index) => {
+      const before = base[index];
+      return !before || file.path !== before.path || ('text' in file
+        ? !('text' in before) || file.text !== before.text
+        : !('base64' in before) || file.base64 !== before.base64);
+    });
+  }
+
   onMount(() => {
     void perform(load);
+    const stop = drafts.watch('Skills', hasEdits);
     return () => {
+      stop();
       lifetime.abort();
-      if (editing) drafts.put(draftKey, $state.snapshot(editing));
+      if (editing) drafts.put(draftKey, $state.snapshot(editing), hasEdits() ? 'Skills' : undefined);
     };
   });
 

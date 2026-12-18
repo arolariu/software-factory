@@ -763,10 +763,10 @@ it('keeps unrelated Settings edits and only retires drafts for the repository th
   await expect.element(title).toHaveValue('');
 });
 
-function editableSession(path: string, refreshedOwner?: () => Response) {
+function editableSession(path: string, refreshedOwner?: () => Response | Promise<Response>, build?: Response) {
   let selected = false;
   let loggedOut = false;
-  return show(path, undefined, (url, init) => {
+  return show(path, build, (url, init) => {
     if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
     if (loggedOut) return new Response(null, { status: 401 });
     if (url === '/api/me') return selected && refreshedOwner
@@ -800,6 +800,106 @@ async function factoryDevice() {
   await page.getByRole('tab', { name: 'Factory', exact: true }).click();
   return page.getByLabelText('Device name');
 }
+
+async function offerBuild(wire: ReturnType<typeof show>) {
+  const reply = wire.getMockImplementation()!;
+  wire.mockImplementation((url, init) => url === '/api/build'
+    ? Promise.resolve(Response.json({ revision: 'd'.repeat(40), builtAt, runUrl })) : reply(url, init));
+  document.dispatchEvent(new Event('visibilitychange'));
+  const trigger = page.getByRole('button', { name: 'Reload when ready' });
+  await expect.element(trigger).toBeVisible();
+  return trigger;
+}
+
+it('returns from review to a parked issue and exempts only the explicit build reload from native unload', async () => {
+  const wire = editableSession('/issues?repo=ra&new=1', undefined, Response.json({ revision, builtAt, runUrl }));
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unpublished change');
+  const trigger = await offerBuild(wire);
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  const issues = dialog.getByRole('link', { name: 'Issues' });
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(mayUnload()).toBe(false);
+  await trigger.click();
+  await expect.element(dialog.getByRole('button', { name: 'Stay' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  const discard = page.getByRole('button', { name: 'Discard draft', exact: true }).element() as HTMLButtonElement;
+  const reload = trigger.element() as HTMLButtonElement;
+  discard.click();
+  await expect.element(page.getByRole('dialog', { name: 'Discard draft?' })).toBeVisible();
+  reload.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await trigger.click();
+  discard.click();
+  await expect.element(page.getByRole('dialog', { name: 'Discard draft?' })).not.toBeInTheDocument();
+  await issues.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue('Unpublished change');
+  expect(reads(wire, '/api/build')).toBe(2);
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('tab', { name: 'Connections' })).toBeVisible();
+  expect(mayUnload()).toBe(false);
+  const device = await factoryDevice();
+  await device.fill('Unsaved host');
+  await trigger.click();
+  await expect.element(dialog.getByRole('button', { name: 'Issues' })).toBeDisabled();
+  await expect.element(issues).not.toBeInTheDocument();
+  expect(dialog.element().textContent).not.toMatch(/Unpublished change|Unsaved host/);
+  await dialog.getByRole('button', { name: 'Stay' }).click();
+  await expect.element(device).toHaveValue('Unsaved host');
+  await device.fill('Host');
+  await trigger.click();
+  await expect.element(issues).toHaveAttribute('href', '/issues?repo=ra');
+  await issues.click();
+  await expect.element(title).toHaveValue('Unpublished change');
+  await expect.element(trigger).toBeVisible();
+
+  await trigger.click();
+  const accept = dialog.getByRole('button', { name: 'Reload and lose drafts' });
+  await expect.element(accept).toBeVisible();
+  const reloads: boolean[] = [];
+  // Cancel the navigation itself so Chromium keeps this test document alive.
+  window.navigation!.addEventListener('navigate', (event) => {
+    event.preventDefault();
+    reloads.push(mayUnload());
+  }, { once: true });
+  await accept.click();
+  expect(reloads).toEqual([true]);
+  expect(mayUnload()).toBe(false);
+});
+
+it.each(['owner', 'connection'])('closes the build review immediately on %s retirement', async (change) => {
+  const deferred = Promise.withResolvers<Response>();
+  const refreshOwner = vi.fn(() => deferred.promise);
+  const build = Response.json({ revision, builtAt, runUrl });
+  const path = '/issues?new=1';
+  const wire = change === 'owner' ? editableSession(path, refreshOwner, build) : show(path, build, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return deferred.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Pending issue');
+  await railLink('Settings').click();
+  if (change === 'owner') {
+    await page.getByRole('tab', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Use work as default' }).click();
+    await vi.waitFor(() => expect(refreshOwner).toHaveBeenCalled());
+  }
+  const trigger = await offerBuild(wire);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await expect.element(dialog).toBeVisible();
+  deferred.resolve(Response.json(change === 'owner'
+    ? { user: { id: 'u2', displayName: 'Other' }, accounts: [] } : { items: [] }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  await expect.element(trigger).toBeVisible();
+});
 
 it.each([
   ['unavailable', () => new Response(null, { status: 503 })],

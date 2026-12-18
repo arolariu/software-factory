@@ -42,17 +42,19 @@
   import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
   import ShellActivity from './layout/ShellActivity.svelte';
-  import ShellBanners from './layout/ShellBanners.svelte';
+  import ShellBanners, { type ReloadWork } from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
   import { createKeyReader, goTargets, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
   const confirmation = createConfirmController();
-  const navigation = createNavigation((reasons) => confirmation.ask({
+  let review = $state.raw<ReloadWork | null>(null);
+  const ask: typeof confirmation.ask = (request) => review ? Promise.resolve(false) : confirmation.ask(request);
+  const navigation = createNavigation((reasons) => ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
-  }), () => drafts.queues);
+  }), () => drafts.queues, () => drafts.areas().length > 0);
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
   const route = $derived(routeOf(navigation.url));
@@ -82,6 +84,7 @@
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
   function retireDrafts() {
+    review = null;
     deviceLabel = '';
     pulse.clearSession();
     toasts.dispose();
@@ -95,6 +98,7 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
+    review = null;
     pulse.recordOverview({});
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
@@ -288,7 +292,7 @@
     reportFreshness(next) { freshness = next; },
     notifyToast({ kind, message }) { toasts.push({ tone: kind, message }); },
     pushToast: toasts.push,
-    confirm: confirmation.ask,
+    confirm: ask,
     showToast: toasts.show,
     navigate: navigation.go,
     refreshSummary: loadShellSummary,
@@ -426,7 +430,7 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || confirmation.active) return;
+    if (event.defaultPrevented || event.isComposing || confirmation.active || review) return;
     const intent = readKey(event);
     if (!intent) return;
     event.preventDefault();
@@ -526,6 +530,7 @@
   $effect(() => {
     let stop: (() => void) | undefined;
     if (shownKey !== undefined && shownKey !== pageKey) {
+      review = null;
       pulse.dismissAuthRescue();
       stop = restoreScroll(main, navigation.scrollTarget ?? 0);
       main.focus({ preventScroll: true });
@@ -553,6 +558,7 @@
   onMount(() => {
     // A pending G chord wins over row shortcuts; editor chords still run before the palette.
     window.addEventListener('keydown', (event) => {
+      if (review && event.key === 'Escape') event.stopPropagation();
       if (!event.ctrlKey && !event.metaKey && readKey.awaitingTarget() && goTargets[event.code]) onWindowKeydown(event);
     }, { capture: true, signal: shellController.signal });
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
@@ -619,7 +625,8 @@
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
-    <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
+    <ShellBanners {pulse} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
+      bind:review busy={!!confirmation.active} />
     {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
     {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}
     {#if signOutError}

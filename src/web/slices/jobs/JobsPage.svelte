@@ -36,7 +36,7 @@
   } from './model.js';
 
   const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts;
-  let drafts: JobDraftStore | undefined;
+  let drafts = $state.raw<ReturnType<typeof ownerDrafts.forConnection>>();
   let width = $state(0), register = $state(DEFAULT_REGISTER_WIDTH);
   let contractWidth = $state(DEFAULT_CONTRACT_WIDTH), outputHeight = $state(DEFAULT_OUTPUT_HEIGHT);
   let inspectorHeight = $state(DEFAULT_INSPECTOR_HEIGHT);
@@ -88,6 +88,7 @@
   );
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
   const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
+  $effect(() => drafts?.watch('Jobs', () => contractDirty || instructionsDirty || !!changeNote));
   const savedChanges = $derived(
     contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : [],
   );
@@ -105,13 +106,16 @@
   const preserveJob = () => parkJobDrafts(drafts, syncedBaseKey, inspectedVersion, draftInstructions, syncedInstructions, changeNote, draftContract, syncedContract);
   function openVersion(job: ScheduledJob, entry: ScheduledJob['versions'][number]) {
     inspectedVersion = entry.version; syncedInstructions = entry.instructions;
-    [draftInstructions, changeNote] = (drafts ? readSavedInstructionDraft(jobInstructionDraftKey(syncedBaseKey, entry.version), drafts) : undefined) ?? [entry.instructions, ''];
+    const key = jobInstructionDraftKey(syncedBaseKey, entry.version);
+    [draftInstructions, changeNote] = (drafts && readSavedInstructionDraft(key, drafts)) ?? [entry.instructions, ''];
+    drafts?.drop(key);
     if (entry.version < job.currentVersion) diffBaseVersion = entry.version;
   }
 
   function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
     if (!preserveUnsaved) preserveJob();
     if (!job) {
+      drafts = undefined;
       draftContract = null; draftInstructions = ''; changeNote = ''; inspectedVersion = null; diffBaseVersion = null;
       selectedRunNumber = null; syncedBaseKey = ''; syncedJobKey = ''; syncedContract = null; syncedInstructions = '';
       return;
@@ -174,7 +178,7 @@
     const parked = store ? readSavedContractDraft(key, store) : undefined;
     if (store && submitted && parked && contractsEqual(parked.baseline, original.contract)) {
       if (contractsEqual(parked.contract, submitted)) store.drop(`job-contract:${key}`);
-      else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated.contract)));
+      else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated.contract)), 'Jobs');
     }
     replaceJob(updated);
     if (selectedJobKey !== key || syncedJobKey !== before) return false;

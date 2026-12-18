@@ -1,7 +1,9 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
+import { createDrafts, shellContext } from './context.js';
 import ShellBanners from './layout/ShellBanners.svelte';
+import { createNavigation } from './routing/navigation.svelte.js';
 import { createShellPulse } from './shell-pulse.svelte.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
@@ -117,6 +119,78 @@ it('recovers health on visibility and shows only a changed, undismissed build', 
     await page.getByRole('button', { name: 'Retry now' }).click();
     await expect.element(page.getByText(/factory is restarting/)).not.toBeInTheDocument();
   } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('requires a fresh review if work changes and sends only one explicit reload', async () => {
+  const pulse = createShellPulse(() => false);
+  const drafts = createDrafts();
+  const target = document.createElement('div');
+  document.body.append(target);
+  const reload = vi.fn();
+  const notifyToast = vi.fn();
+  const pendingReasons = () => ['Unsaved changes on this page', 'Unsaved changes on this page'];
+  const banners = mount(ShellBanners, {
+    target, context: shellContext({ drafts, notifyToast }), props: { pulse, reload, pendingReasons, refresh: vi.fn() },
+  });
+  const trigger = page.getByRole('button', { name: 'Reload when ready' });
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  const accept = dialog.getByRole('button', { name: 'Reload and lose drafts' });
+  vi.stubGlobal('fetch', async () => Response.json({ revision: 'new' }));
+  try {
+    pulse.recordInitialBuild('old');
+    await pulse.checkBuildNow();
+    await trigger.click();
+    expect(reload).not.toHaveBeenCalled();
+    await expect.element(dialog.getByText('Unsaved changes on this page', { exact: true })).toBeVisible();
+    drafts.put('edit', {}, 'Agents');
+    await accept.click();
+    expect(reload).not.toHaveBeenCalled();
+    expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/review/i) }));
+    await trigger.click();
+    await expect.element(dialog.getByRole('button', { name: 'Agents' })).toBeDisabled();
+    const choice = accept.element() as HTMLButtonElement;
+    choice.click();
+    choice.click();
+    expect(reload).toHaveBeenCalledOnce();
+    await expect.element(dialog).not.toBeInTheDocument();
+  } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('keeps run detail reachable when a late guard makes other draft links unsafe', async () => {
+  const original = location.href;
+  history.replaceState(null, '', '/runs/run-1');
+  const pulse = createShellPulse(() => false);
+  const drafts = createDrafts();
+  const target = document.createElement('div');
+  document.body.append(target);
+  const navigate = vi.fn();
+  const reload = vi.fn();
+  const navigation = createNavigation();
+  const banners = mount(ShellBanners, {
+    target, context: shellContext({ drafts, navigate }),
+    props: { pulse, reload, pendingReasons: navigation.pendingReasons, refresh: vi.fn() },
+  });
+  vi.stubGlobal('fetch', async () => Response.json({ revision: 'new' }));
+  try {
+    drafts.put('job', {}, 'Jobs');
+    drafts.put('feedback', {}, 'Runs');
+    pulse.recordInitialBuild('old');
+    await pulse.checkBuildNow();
+    await page.getByRole('button', { name: 'Reload when ready' }).click();
+    const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+    await expect.element(dialog.getByRole('link', { name: 'Jobs' })).toBeVisible();
+    navigation.guardLeave(() => 'unsent run feedback or question answer');
+    await tick();
+    expect(dialog.getByRole('link', { name: 'Jobs' }).elements()).toHaveLength(0);
+    await expect.element(dialog.getByRole('button', { name: 'Jobs' })).toBeDisabled();
+    await dialog.getByRole('link', { name: 'Runs' }).click();
+    await expect.element(dialog).not.toBeInTheDocument();
+    expect(navigate).not.toHaveBeenCalled();
+    expect(reload).not.toHaveBeenCalled();
+  } finally {
+    await unmount(banners); navigation.dispose(); pulse.dispose(); target.remove();
+    history.replaceState(null, '', original);
+  }
 });
 
 it('discards stale summary and runner reads and orders same-priority decisions oldest first', async () => {

@@ -175,7 +175,7 @@
   });
   $effect(() => {
     if (!store) return;
-    if (dirty) store.put(draftKey, draft);
+    if (dirty) store.put(draftKey, draft, 'Runs');
     else store.drop(draftKey);
   });
   onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer', () => {

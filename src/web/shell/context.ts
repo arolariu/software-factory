@@ -4,20 +4,38 @@ import type { ConfirmRequest } from './feedback/confirm.svelte.js';
 import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
 
+export type DraftArea = 'Issues' | 'Jobs' | 'Agents' | 'Skills' | 'Plugins' | 'Runs';
+
 function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
+  const tags = new Map<string, DraftArea>();
+  const readers = new Set<{ area: DraftArea; dirty: () => boolean }>();
   let active = true;
   return {
     hasAny: () => active && canUse() && slots.size > 0,
+    areas(): readonly DraftArea[] {
+      if (!active || !canUse()) return [];
+      const areas = new Set(tags.values());
+      for (const { area, dirty } of readers) if (dirty()) areas.add(area);
+      return [...areas];
+    },
+    watch(area: DraftArea, dirty: () => boolean): () => void {
+      const reader = { area, dirty };
+      if (active) readers.add(reader);
+      return () => { readers.delete(reader); };
+    },
     read<T>(key: string, accepts: (value: unknown) => value is T): T | undefined {
       const value = slots.get(key);
       return active && canUse() && accepts(value) ? value : undefined;
     },
-    put(key: string, value: unknown) {
-      if (active && canUse()) slots.set(key, value);
+    put(key: string, value: unknown, area?: DraftArea): void {
+      if (!active || !canUse()) return;
+      slots.set(key, value);
+      if (area) tags.set(key, area);
+      else tags.delete(key);
     },
-    drop(key: string) { slots.delete(key); },
-    retire() { active = false; slots.clear(); },
+    drop(key: string) { slots.delete(key); tags.delete(key); },
+    retire() { active = false; slots.clear(); tags.clear(); readers.clear(); },
   };
 }
 
@@ -28,11 +46,18 @@ export function createDrafts(canUse = () => true) {
   const owner = draftStore(canUse);
   const repositories = new Map<string, ReturnType<typeof draftStore>>();
   let queues = draftStore(canUse);
+  let retired = false;
   return {
     ...owner,
     hasAny: () => owner.hasAny() || [...repositories.values()].some((store) => store.hasAny()),
+    areas(): readonly DraftArea[] {
+      const areas = new Set(owner.areas());
+      for (const store of repositories.values()) for (const area of store.areas()) areas.add(area);
+      return [...areas];
+    },
     get queues() { return queues; },
     forConnection(id: string) {
+      if (retired) return owner;
       let store = repositories.get(id);
       if (!store) {
         store = draftStore(canUse);
@@ -41,6 +66,7 @@ export function createDrafts(canUse = () => true) {
       return store;
     },
     retireConnection(id: string) {
+      if (retired) return;
       repositories.get(id)?.retire();
       repositories.delete(id);
       // A queue can contain results from several repositories.
@@ -48,6 +74,7 @@ export function createDrafts(canUse = () => true) {
       queues = draftStore(canUse);
     },
     retire() {
+      retired = true;
       owner.retire();
       queues.retire();
       for (const store of repositories.values()) store.retire();

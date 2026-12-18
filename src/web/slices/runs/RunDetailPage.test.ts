@@ -551,6 +551,7 @@ it('keeps feedback written before owner discovery and drops it only after a conf
     expect(drafts.hasAny()).toBe(false);
     owner.current = true;
     await vi.waitFor(() => expect(drafts.hasAny()).toBe(true));
+    expect(drafts.areas()).toEqual(['Runs']);
     await expect.element(field).toHaveValue('Include the acceptance checks');
     await nav.go('/runs');
     expect(drafts.hasAny()).toBe(true);
@@ -560,6 +561,7 @@ it('keeps feedback written before owner discovery and drops it only after a conf
     instance = show();
     await expect.element(page.getByRole('button', { name: 'Request changes…' })).toBeVisible();
     expect(drafts.hasAny()).toBe(false);
+    expect(drafts.areas()).toEqual([]);
   } finally { nav.dispose(); }
 });
 

@@ -15,6 +15,8 @@ import { loadFactoryCatalogs } from './model.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import JobsPage from './JobsPage.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import ShellBanners from '../../shell/layout/ShellBanners.svelte';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import '../../portal.css';
 
 let target: HTMLDivElement;
@@ -1330,6 +1332,41 @@ it('retains both draft panes when Sync discovers a new revision and a filtered e
   await expect.element(instructions).toHaveValue('Different published digest');
 });
 
+it('reviewing a build reload preserves active and parked work', async () => {
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
+  const job = makeSeededJobs()[0]!;
+  const { spy } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  const pulse = createShellPulse(() => false);
+  const reload = vi.fn();
+  const banners = mount(ShellBanners, { target, context, props: { pulse, reload, refresh: vi.fn() } });
+  try {
+    drafts.forConnection(job.connectionId).put('issue', { title: 'Parked item' }, 'Issues');
+    app = mount(JobsPage, { target, context });
+    const note = page.getByLabelText('Version change note');
+    await note.fill('Local note');
+    pulse.recordInitialBuild('old');
+    spy.mockResolvedValueOnce(Response.json({ revision: 'new' }));
+    await pulse.checkBuildNow();
+    await page.getByRole('button', { name: 'Reload when ready' }).click();
+    expect(reload).not.toHaveBeenCalled();
+    const review = page.getByRole('dialog', { name: 'Review drafts' });
+    await expect.element(review.getByRole('link', { name: 'Issues' })).toHaveAttribute('href', '/issues');
+    await expect.element(review.getByRole('link', { name: 'Jobs' })).toHaveAttribute('href', '/jobs');
+    expect(review.element().textContent).not.toMatch(/Parked item|Local note/);
+    await review.getByRole('button', { name: 'Stay' }).click();
+    expect(drafts.areas()).toEqual(expect.arrayContaining(['Issues', 'Jobs']));
+    expect(reload).not.toHaveBeenCalled();
+    await expect.element(note).toHaveValue('Local note');
+    await expect.element(page.getByRole('button', { name: 'Reload when ready' })).toHaveFocus();
+    drafts.retireConnection(job.connectionId);
+    drafts.queues.put('scroll:1', 210);
+    expect(drafts.areas()).toEqual([]);
+    await page.getByRole('button', { name: 'Reload when ready' }).click();
+    expect(reload).toHaveBeenCalledOnce();
+  } finally { await unmount(banners); pulse.dispose(); }
+});
+
 it('does not park repository edits after losing checked access during teardown', async () => {
   const drafts = createDrafts();
   const context = shellContext({ drafts });
@@ -1339,9 +1376,15 @@ it('does not park repository edits after losing checked access during teardown',
   const branch = page.getByLabelText('Target branch');
   const instructions = page.getByLabelText('Session instructions in Markdown');
   await branch.fill('local');
+  expect(drafts.areas()).toEqual(['Jobs']);
+  await branch.fill('main');
+  expect(drafts.areas()).toEqual([]);
   await instructions.fill('Local edit');
+  expect(drafts.areas()).toEqual(['Jobs']);
+  await branch.fill('local');
   drafts.retireConnection(job.connectionId);
   await unmount(app);
+  expect(drafts.areas()).toEqual([]);
   app = mount(JobsPage, { target, context });
   await expect.element(branch).toHaveValue('main');
   await expect.element(instructions).toHaveValue(job.versions[1]!.instructions);
@@ -1351,12 +1394,14 @@ it('recovers a parked contract and requires review before replacing a newer save
   const jobs = makeSeededJobs();
   const job = jobs[0]!;
   const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
-  const context = shellContext({});
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
   app = mount(JobsPage, { target, context });
   const branch = page.getByLabelText('Target branch');
   const save = page.getByRole('button', { name: 'Save contract' });
   await branch.fill('local-release');
   await page.getByRole('button', { name: /pr-digest/ }).click();
+  expect(drafts.areas()).toEqual(['Jobs']);
   job.updatedAt = '2026-12-15T10:00:00Z';
   job.contract = { ...job.contract, targetBranch: 'published-elsewhere' };
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
@@ -1372,6 +1417,7 @@ it('recovers a parked contract and requires review before replacing a newer save
   expect(calls.filter(({ method }) => method === 'PATCH')).toHaveLength(0);
   await save.click();
   await expect.element(page.getByText('Saved execution contract for ci-triage.')).toBeVisible();
+  expect(drafts.areas()).toEqual([]);
   expect(calls.find(({ method }) => method === 'PATCH')?.body).toMatchObject({
     expectedUpdatedAt: job.updatedAt, contract: { targetBranch: 'local-release' },
   });

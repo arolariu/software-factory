@@ -201,7 +201,7 @@
     if (!detail || !draftBase || isReadOnly) return;
     const key = draftKey(detail.plugin.id);
     if (dirty || versionNote || staleBase) {
-      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath));
+      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath), 'Plugins');
     } else drafts.drop(key);
   });
 

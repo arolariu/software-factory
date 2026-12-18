@@ -907,6 +907,7 @@ src/web/shell/feedback/**
 !src/web/shell/feedback/ConfirmDialog.svelte
 !src/web/shell/feedback/ConfirmDialog.test.ts
 !src/web/shell/feedback/DialogShell.svelte
+!src/web/shell/feedback/ReloadReview.svelte
 !src/web/shell/feedback/ToastHost.svelte
 !src/web/shell/feedback/ToastHost.test.ts
 !src/web/shell/feedback/toasts.svelte.ts

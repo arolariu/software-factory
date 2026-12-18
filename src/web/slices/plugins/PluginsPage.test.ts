@@ -319,6 +319,7 @@ it('returns to the package draft and its note without leaking input into the oth
   await path.click();
   await file.fill('Unpublished');
   await note.fill('Describe verification');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await page.getByRole('tab', { name: /MCP/ }).click();
   const input = page.getByLabelText('Secret value for TRACKER_TOKEN');
   await input.fill('placeholder');
@@ -334,6 +335,7 @@ it('returns to the package draft and its note without leaking input into the oth
   await expect.element(note).toHaveValue('Describe verification');
   await page.getByRole('button', { name: 'Discard' }).click();
   await expect.element(note).toHaveValue('');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
   await page.getByRole('tab', { name: 'Diff' }).click();
   await expect.element(page.getByText('Binary file changed.')).toBeVisible();
 });

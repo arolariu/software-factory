@@ -3,7 +3,7 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import IssueComposerPanel from './components/IssueComposerPanel.svelte';
 import IssuesPage from './IssuesPage.svelte';
@@ -220,16 +220,23 @@ async function openDraft(context: Map<unknown, unknown>, writes: string[], uploa
 it('minimize retains a draft; discard requires consent', async () => {
   const ask = vi.fn().mockResolvedValue(false);
   const writes: string[] = [];
-  await openDraft(shellContext({ confirm: ask }), writes);
+  const drafts = createDrafts();
+  await openDraft(shellContext({ drafts, confirm: ask }), writes);
   const title = page.getByLabelText('Title', { exact: true });
   const discard = button('Discard draft');
+  expect(drafts.areas()).toEqual([]);
   await title.fill('Kept');
+  expect(drafts.areas()).toEqual(['Issues']);
+  expect(drafts.hasAny()).toBe(false);
   await button('Minimize draft').click();
+  expect(drafts.areas()).toEqual(['Issues']);
+  expect(drafts.hasAny()).toBe(true);
   await expect.element(title).not.toBeInTheDocument();
   await button('New work item').click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Kept');
   expect(ask).not.toHaveBeenCalled();
   await title.fill('');
+  expect(drafts.areas()).toEqual([]);
   await discard.click();
   await expect.element(button('New work item')).toHaveFocus();
   expect(ask).not.toHaveBeenCalled();
@@ -242,6 +249,7 @@ it('minimize retains a draft; discard requires consent', async () => {
   await idea.fill('');
   const label = page.getByRole('checkbox', { name: 'bug', exact: true });
   await label.click();
+  expect(drafts.areas()).toEqual(['Issues']);
   await discard.click();
   await expect.element(label).toBeChecked();
   await label.click();
@@ -253,6 +261,7 @@ it('minimize retains a draft; discard requires consent', async () => {
   expect(writes).toEqual(['POST /api/connections/c1/attachments']);
   writes.length = 0;
   await page.getByLabelText('Description (Markdown)').fill('');
+  expect(drafts.areas()).toEqual(['Issues']);
   await discard.click();
   expect(ask).toHaveBeenCalledTimes(3);
   await expect.element(button('View screenshots (1)')).toBeVisible();
@@ -260,6 +269,7 @@ it('minimize retains a draft; discard requires consent', async () => {
   ask.mockResolvedValue(true);
   await discard.click();
   await expect.poll(() => writes).toEqual([expect.stringMatching(/^POST \/api\/connections\/c1\/attachments\/batches\/[^/]+\/abandon$/)]);
+  expect(drafts.areas()).toEqual([]);
   await button('New work item').click();
   await expect.element(button('View screenshots (1)')).not.toBeInTheDocument();
 });
@@ -313,7 +323,8 @@ it.each(['edit', 'retarget', 'unmount', 'access loss'])('ignores a delayed disca
 
 it('keeps upload recovery live when minimized but never parks it on teardown', async () => {
   const pending = Promise.withResolvers<Response>();
-  const context = shellContext({});
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
   const writes: string[] = [];
   await openDraft(context, writes, pending.promise);
   const title = page.getByLabelText('Title', { exact: true });
@@ -328,7 +339,9 @@ it('keeps upload recovery live when minimized but never parks it on teardown', a
   await button('Minimize draft').click();
   await button('New work item').click();
   await expect.element(button('Recheck screenshot')).toBeVisible();
+  expect(drafts.areas()).toEqual(['Issues']);
   await unmount(instance!);
+  expect(drafts.areas()).toEqual([]);
   instance = mount(IssuesPage, { target, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('');

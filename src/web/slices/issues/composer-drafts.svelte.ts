@@ -23,6 +23,12 @@ export function createComposerDrafts(
   const owner = shell.drafts;
   let active = $state.raw<Editor | null>(null);
 
+  $effect(() => active?.store.watch('Issues', () => hasDraftWork(state)));
+  $effect(() => {
+    // Clearing a reopened, minimized draft also supersedes its parked snapshot.
+    if (active && !hasDraftWork(state)) active.store.drop(active.key);
+  });
+
   let pendingCreate: ComposerSnapshot['pendingCreate'] = null;
 
   // Compare only the final submission, so edits undone before retry don't retire an uncertain write.
@@ -43,7 +49,7 @@ export function createComposerDrafts(
     store.put(key, new IssueDraft({
       prompt: state.prompt, title: state.title, body: state.body, labels: [...state.labels],
       open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreate,
-    }));
+    }), 'Issues');
   }
 
   function restore(snapshot?: ComposerSnapshot) {

@@ -469,11 +469,15 @@ it('restores a companion and version note when reopening the same bundle, but no
   await page.getByRole('button', { name: 'List', exact: true }).click();
   await page.getByRole('button', { name: 'Tree', exact: true }).click();
   const field = page.getByLabelText('Edit notes.md');
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(mayUnload()).toBe(true);
   await field.fill('Draft for conventions');
+  expect(mayUnload()).toBe(false);
   await page.getByRole('tab', { name: 'Edit', exact: true }).click();
   await page.getByLabelText('Note').fill('Clarify examples');
   await page.getByRole('tab', { name: 'Bundle files' }).click();
   await open(root, planner.name);
+  expect(mayUnload()).toBe(false);
   await page.getByRole('tab', { name: 'Bundle files' }).click();
   await expect.element(page.getByRole('button', { name: 'List', exact: true })).not.toBeInTheDocument();
   await expect.element(field).not.toBeInTheDocument();
@@ -484,6 +488,7 @@ it('restores a companion and version note when reopening the same bundle, but no
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await page.getByRole('button', { name: 'Notes', exact: true }).click();
   await expect.element(field).toHaveValue('Original');
+  expect(mayUnload()).toBe(true);
 });
 
 it('switches full paths in the focused bundle editor without losing the text or its display settings', async () => {

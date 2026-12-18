@@ -184,11 +184,16 @@ it('switches open files without overwriting an edit or making defaults editable'
   await page.getByRole('button', { name: auditor.name, exact: true }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const body = page.getByLabelText('System instructions (Markdown)');
+  await expect.element(body).toBeVisible();
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(mayUnload()).toBe(true);
   await body.fill('Keep my\u200B edit.');
+  expect(mayUnload()).toBe(false);
   await page.getByRole('button', { name: 'Strip hidden characters' }).click();
   await expect.element(body).toHaveValue('Keep my edit.');
   const tabs = page.getByRole('tablist', { name: 'Open files' });
   await tabs.getByRole('tab', { name: 'reviewer.agent.md', exact: true }).click();
+  expect(mayUnload()).toBe(false);
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
   await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Fold frontmatter' }).click();

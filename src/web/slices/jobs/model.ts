@@ -18,6 +18,7 @@ import type {
   JobRepositoryStatusDto,
 } from '../../../shared/slices/jobs/schemas.js';
 import type { JobContractDocument, JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
+import type { DraftArea } from '../../shell/context.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import type { CreateJobInput } from './api.js';
 import {
@@ -569,7 +570,7 @@ export async function loadFactoryCatalogs(
 /** Minimal connection-scoped draft store interface matching `shell.drafts.forConnection`. */
 export interface JobDraftStore {
   read<T>(key: string, guard: (value: unknown) => value is T): T | undefined;
-  put(key: string, value: unknown): void;
+  put(key: string, value: unknown, area?: DraftArea): void;
   drop(key: string): void;
 }
 
@@ -607,7 +608,7 @@ export function parkInstructionDraft(
 ): void {
   if (!store || !baseKey || version === null) return;
   const key = jobInstructionDraftKey(baseKey, version);
-  if (draftInstructions !== syncedInstructions || changeNote) store.put(key, [draftInstructions, changeNote]);
+  if (draftInstructions !== syncedInstructions || changeNote) store.put(key, [draftInstructions, changeNote], 'Jobs');
   else store.drop(key);
 }
 
@@ -626,7 +627,7 @@ export function parkJobDrafts(
   if (!store || !baseKey) return;
   const key = `job-contract:${baseKey}`;
   if (draftContract && syncedContract && !contractsEqual(draftContract, syncedContract)) {
-    store.put(key, new ContractDraft(cloneContract(draftContract), syncedContract));
+    store.put(key, new ContractDraft(cloneContract(draftContract), syncedContract), 'Jobs');
   } else {
     store.drop(key);
   }

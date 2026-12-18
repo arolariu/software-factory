@@ -14,6 +14,11 @@ flowchart LR
   O & I & P & A --> Detail
   Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
   Shell --> Shortcuts["Keyboard shortcuts · dialog"]
+  Shell --> Build["Reload when ready"]
+  Build -->|Unsaved work| Drafts["Review drafts · dialog"]
+  Drafts -->|Stay| Shell
+  Drafts -->|Reload and lose drafts| Reload["Reload portal"]
+  Build -->|No unsaved work| Reload
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
   Factory --> Jobs["Jobs · /jobs"]
@@ -42,7 +47,8 @@ Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,
 drafts, selected file paths and queue scroll offsets stay in memory. Both sign-out
 controls and user-initiated scope changes on scoped pages consult the active
-editor's leave guard before changing the session or scope. Revoked access does
-not wait for confirmation. See [AppShell](../../../src/web/shell/AppShell.svelte),
+editor's leave guard before changing the session or scope. Review drafts links
+to affected areas without leaving a guarded edit. Revoked access does not wait
+for confirmation. See [AppShell](../../../src/web/shell/AppShell.svelte),
 [ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md) and
 [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md).
