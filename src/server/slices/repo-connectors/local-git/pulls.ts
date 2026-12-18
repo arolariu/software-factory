@@ -114,10 +114,8 @@ export function createLocalRunHost(
       return { number, id: key, url: items.row(item).url, title: item.title, body: item.body,
         state: item.closedAt ? 'closed' : 'open', labels: item.labels, assigneeLogins: [] };
     },
-    async requesterComments(number) {
-      const detail = await items.issue(String(number), 20, null);
-      return detail.comments.items.map((comment) => comment.body.content);
-    },
+    // Unsigned local history cannot establish that a comment was written by the requester.
+    async requesterComments() { return []; },
     async createPull(input) {
       const current = requireRun();
       if (input.base !== binding.targetBranch || input.head !== runBranchName(current.parentIssueNumber, current.id)) {

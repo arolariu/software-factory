@@ -4,15 +4,13 @@ import { expect, it, onTestFinished } from 'vitest';
 import { createRuns } from '../../runs/module.js';
 import { createRunStore } from '../../runs/store/store.js';
 import type { LocalTurnLaunch } from '../../runs/runtimes/factory-managed/sessions/types.js';
-import { connectedFixture } from './fixtures.js';
+import { connectedFixture, localFixture } from './fixtures.js';
+import { createLocalGitConnector } from './connector.js';
+import { createLocalSelections } from './selection.js';
+import { createRunEffects } from '../../runs/store/run-effects.js';
+import { jsonEntry } from './tracker.js';
 
-it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
-  const { owner, connector, connectionId, db, git, root, data, initial } = await connectedFixture();
-  const issues = connector.workItems(connectionId, owner);
-  await issues.create({ title: 'Document output', requestId: 'create' });
-  writeFileSync(join(root, 'README.md'), 'user edit');
-  writeFileSync(join(root, 'untracked.txt'), 'user draft');
-  const index = readFileSync(join(root, '.git', 'index'));
+function runService({ db, connector, data }: Pick<Awaited<ReturnType<typeof connectedFixture>>, 'db' | 'connector' | 'data'>) {
   const launches: LocalTurnLaunch[] = [];
   const unsupported = async (): Promise<never> => { throw new Error('Unexpected hosted call'); };
   const runs = createRuns({
@@ -20,7 +18,8 @@ it('runs a local plan in a private clone with no repository token, upstream or r
     options: { settings: () => ({ mode: 'all' }), workspacesRoot: join(data, 'workspaces') },
     identity: {
       repositoryContext: connector.resolve, readGrant: () => 'valid', readTokens: unsupported,
-      readCopilotToken: async () => 'fixture', copilotLaunchAccount: () => ({ id: 'model', identityId: 'inference' }),
+      readCopilotToken: async () => 'fixture', copilotLaunchAccount: (_, id) =>
+        id === 'model' ? { id, identityId: 'inference' } : undefined,
       copilotAccounts: () => ({ defaultAccountId: 'model', items: [{
         id: 'model', host: 'github.com', accountLabel: 'Fixture', state: 'connected', entitlement: 'verified',
       }] }),
@@ -30,6 +29,49 @@ it('runs a local plan in a private clone with no repository token, upstream or r
       abortAll: async () => {}, recoverInterrupted: () => 0 },
   });
   onTestFinished(() => runs.close());
+  return { runs, launches, store: createRunStore(db) };
+}
+
+function writePlan(turn: LocalTurnLaunch) {
+  const plan = {
+    schemaVersion: 2, issueNumber: 1, summary: 'Document the output.', goal: 'Explain what the command prints.',
+    constraints: ['Only documentation'], nonGoals: ['Code edits'], risks: [{ risk: 'Stale docs', mitigation: 'Review output' }],
+    pieces: [{ id: 'p1', title: 'Document', scope: 'Explain the output.', targetPaths: ['README.md'],
+      acceptanceChecks: ['Includes output'], verification: ['git diff --check'], dependsOn: [], visualEvidenceRequired: false }],
+  };
+  const dir = join(turn.workspacePath, 'docs', 'plans', 'issue-1');
+  writeFileSync(join(dir, 'plan.md'), ['# Specification', '## Problem\nMissing help.', '## Goals\nSupply it.',
+    '## Non-goals\nChanges to code.', '## Approach\n```mermaid\nflowchart LR\n  A --> B\n```',
+    '## Risks\nStale help.', '## Pieces\nOne.', `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``].join('\n\n'));
+  writeFileSync(join(dir, 'adr.md'), '# Decision\n## Context\nHelp.\n## Decision\nDocument it.\n## Alternatives\nNone.\n## Consequences\nClear output.\n');
+  return { plan, dir };
+}
+
+async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
+  const { owner, git, binding } = fixture;
+  const { db, data, base } = await localFixture();
+  const copy = join(base, 'copied.git');
+  git('clone', '--mirror', '--no-local', '-q', fixture.root, copy);
+  const selections = createLocalSelections(db, data);
+  const connector = createLocalGitConnector(db, selections);
+  const service = runService({ db, data, connector });
+  const { connectionId } = await connector.connectLocal(owner, {
+    selectionId: await selections.stageLocalSelection(owner.id, copy),
+    targetBranch: 'main', expectedTargetSha: git('rev-parse', 'main'),
+    expectedArtifactHead: git('rev-parse', binding.artifactBranch), requestId: 'adopt', confirmed: true,
+  });
+  return { ...service, db, connectionId, connector, git: (...args: string[]) => git(`--git-dir=${copy}`, ...args) };
+}
+
+it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
+  const fixture = await connectedFixture();
+  const { owner, connector, connectionId, db, git, root, data, initial } = fixture;
+  const issues = connector.workItems(connectionId, owner);
+  await issues.create({ title: 'Document output', requestId: 'create' });
+  writeFileSync(join(root, 'README.md'), 'user edit');
+  writeFileSync(join(root, 'untracked.txt'), 'user draft');
+  const index = readFileSync(join(root, '.git', 'index'));
+  const { runs, launches, store } = runService(fixture);
   if (!runs.port.refresh || !runs.port.pull) throw new Error('Expected managed run operations');
   const options = await runs.port.options(owner, connectionId, {});
   expect(options.workModes.factory_managed.available).toBe(true);
@@ -54,18 +96,7 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   expect(readFileSync(join(turn.workspacePath, 'README.md'), 'utf8')).toBe('initial\n');
   expect(existsSync(join(turn.workspacePath, 'untracked.txt'))).toBe(false);
   expect(readFileSync(join(turn.workspacePath, '.git', 'config'), 'utf8')).not.toContain('url =');
-  const plan = {
-    schemaVersion: 2, issueNumber: 1, summary: 'Document the output.', goal: 'Explain what the command prints.',
-    constraints: ['Only documentation'], nonGoals: ['Code edits'], risks: [{ risk: 'Stale docs', mitigation: 'Review output' }],
-    pieces: [{ id: 'p1', title: 'Document', scope: 'Explain the output.', targetPaths: ['README.md'],
-      acceptanceChecks: ['Includes output'], verification: ['git diff --check'], dependsOn: [], visualEvidenceRequired: false }],
-  };
-  const dir = join(turn.workspacePath, 'docs', 'plans', 'issue-1');
-  writeFileSync(join(dir, 'plan.md'), ['# Specification', '## Problem\nMissing help.', '## Goals\nSupply it.',
-    '## Non-goals\nChanges to code.', '## Approach\n```mermaid\nflowchart LR\n  A --> B\n```',
-    '## Risks\nStale help.', '## Pieces\nOne.', `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``].join('\n\n'));
-  writeFileSync(join(dir, 'adr.md'), '# Decision\n## Context\nHelp.\n## Decision\nDocument it.\n## Alternatives\nNone.\n## Consequences\nClear output.\n');
-  const store = createRunStore(db);
+  const { plan, dir } = writePlan(turn);
   store.updateLocalTurn(turn.sessionRowId, { status: 'completed', endedAt: Date.now() });
   await runs.port.refresh(owner, runId);
   expect(store.run(runId)?.state).toBe('awaiting_approval');
@@ -118,6 +149,20 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   await runs.port.refresh(owner, runId);
   await runs.port.refresh(owner, runId);
   expect(checkpoint().status.state).toBe('ready_for_review');
+  const manual = await adopt(fixture);
+  const preview = await manual.runs.port.takeoverPreview!(owner, runId);
+  const local = { confirmed: true as const, artifactHead: preview.local!.artifactHead, targetSha: initial, runSha: finalSha };
+  await manual.runs.port.takeover!(owner, runId, { requestId: 'recover', expectedBlobSha: preview.snapshotBlobSha,
+    copilotAccountId: 'model', expectedEpoch: preview.epoch, local, intent: 'resume' });
+  await manual.runs.port.act(owner, runId, { requestId: 'check', action: 'recheck' });
+  manual.git('update-ref', 'refs/heads/main', finalSha, initial);
+  manual.git('branch', '-D', pull.sourceBranch);
+  await manual.runs.syncLocal!(owner, manual.connectionId);
+  expect(manual.store.run(runId)?.state).toBe('completed');
+  const manualItems = manual.connector.workItems(manual.connectionId, owner);
+  expect((await manualItems.pullRequests())[0]?.state).toBe('merged');
+  expect((await manualItems.issues())[0]?.state).toBe('open');
+  expect(manual.launches).toEqual([]);
   const candidate = { requestId: 'land', method: 'merge' as const, expectedHeadSha: finalSha,
     expectedBaseSha: initial, expectedEpoch: 1 };
   await expect(runs.port.merge!(owner, runId, candidate)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
@@ -130,4 +175,109 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   expect(git('rev-parse', 'HEAD')).toBe(initial);
   expect(readFileSync(join(root, 'README.md'), 'utf8')).toBe('user edit');
   expect(launches).toHaveLength(3);
+  const restored = await adopt(fixture);
+  expect(restored.store.run(runId)).toMatchObject({ state: 'completed', syncMode: 'mirrored' });
+  expect(restored.store.revisions(runId)).toEqual(store.revisions(runId));
+  expect(restored.store.rounds(runId, 'p1')[0]?.verdict).toEqual(verdict);
+  expect(restored.store.run(runId)?.pull?.url).toBe(`/runs/${runId}`);
+  await expect(restored.runs.port.takeoverPreview!(owner, runId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+}, 300_000);
+
+it('imports an inert interrupted run, fences stale claims, reconciles one lost claim and retires explicitly', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, initial } = fixture;
+  const origin = runService(fixture);
+  const items = connector.workItems(connectionId, owner);
+  await items.create({ title: 'Document output', requestId: 'create', body: 'Describe it' });
+  await items.comment('1', { requestId: 'comment', expectedRevision: '1', body: 'Include an example' });
+  const input = { workItemKey: '1', workMode: 'factory_managed' as const, copilotAccountId: 'model', startRequestId: 'run' };
+  const { runId } = await origin.runs.port.start(owner, connectionId, input);
+  await origin.runs.port.refresh!(owner, runId);
+  const planner = origin.launches[0]!;
+  writePlan(planner);
+  origin.store.updateLocalTurn(planner.sessionRowId, { status: 'completed', endedAt: Date.now() });
+  await origin.runs.port.refresh!(owner, runId);
+  const source = origin.store.run(runId)!;
+  const copy = await adopt(fixture);
+  const { runs, store, launches, db, git } = copy;
+  const { port } = runs;
+  expect(store.run(runId)).toMatchObject({ syncMode: 'mirrored', state: 'awaiting_approval', ownershipEpoch: 1 });
+  expect(store.revisions(runId)).toEqual(origin.store.revisions(runId));
+  const issue = await copy.connector.workItems(copy.connectionId, owner).issue('1', 20, null);
+  expect(issue.description.content).toBe('Describe it');
+  expect(issue.comments.items[0]?.body.content).toBe('Include an example');
+  await runs.runNext();
+  expect(launches).toEqual([]);
+  await expect(port.start(owner, copy.connectionId, input)).rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
+  const preview = await port.takeoverPreview!(owner, runId);
+  const head = git('rev-parse', binding.artifactBranch);
+  expect(preview.local).toMatchObject({ artifactHead: head, targetSha: initial, runSha: source.pull!.headSha });
+  const claim = { requestId: 'recover', intent: 'resume' as const, expectedBlobSha: preview.snapshotBlobSha,
+    expectedEpoch: 1, copilotAccountId: 'model' };
+  await expect(port.takeover!(owner, runId, claim)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const local = { artifactHead: head, targetSha: initial, runSha: source.pull!.headSha, confirmed: true as const };
+  await expect(port.takeover!(owner, runId, { ...claim, local, copilotAccountId: 'missing' }))
+    .rejects.toMatchObject({ code: 'COPILOT_REAUTH_REQUIRED' });
+  await expect(port.takeover!(owner, runId, { ...claim, local: { ...local, targetSha: 'a'.repeat(40) } }))
+    .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(head);
+  db.exec(`CREATE TRIGGER lost_claim BEFORE UPDATE OF sync_mode ON runs WHEN NEW.sync_mode='owned'
+    BEGIN SELECT RAISE(ABORT,'interrupted claim'); END`);
+  await expect(port.takeover!(owner, runId, { ...claim, local })).rejects.toThrow('interrupted claim');
+  db.exec('DROP TRIGGER lost_claim');
+  const claimedHead = git('rev-parse', binding.artifactBranch);
+  expect(claimedHead).not.toBe(head);
+  await port.takeover!(owner, runId, { ...claim, local });
+  await port.takeover!(owner, runId, { ...claim, local });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(claimedHead);
+  expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2, state: 'needs_attention',
+    attentionCode: 'LOCAL_SESSION_TRANSFERRED', resumeState: 'awaiting_approval' });
+  expect(store.sessions(runId).every((session) => !session.active && !session.sessionId)).toBe(true);
+  await port.act(owner, runId, { action: 'recheck', requestId: 'resume' });
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+  expect(launches).toHaveLength(0);
+  await port.decide(owner, runId, { requestId: 'approve', revision: 1, decision: 'approve' });
+  await port.refresh!(owner, runId);
+  expect(launches.map((turn) => turn.passKind)).toEqual(['implement_piece']);
+  expect(launches[0]?.workspacePath).not.toBe(planner.workspacePath);
+  const retired = await adopt(fixture);
+  await retired.runs.port.takeover!(owner, runId, { ...claim, intent: 'stop', local });
+  expect(retired.store.run(runId)).toMatchObject({ state: 'stopped', syncMode: 'owned', ownershipEpoch: 2 });
+  expect(retired.launches).toHaveLength(0);
+  expect(retired.git('rev-parse', preview.local!.runRef)).toBe(source.pull!.headSha);
+  const next = await retired.runs.port.start(owner, retired.connectionId, { ...input, startRequestId: 'next' });
+  expect(next.runId).not.toBe(runId);
+  const missing = await adopt(fixture);
+  missing.git('branch', '-D', preview.local!.runRef);
+  await expect(missing.runs.port.takeoverPreview!(owner, runId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(missing.store.run(runId)?.syncMode).toBe('mirrored');
+  const changed = await adopt(fixture);
+  const moved = changed.git('commit-tree', 'main^{tree}', '-p', initial, '-m', 'Advance target');
+  changed.git('update-ref', 'refs/heads/main', moved, initial);
+  await expect(changed.runs.port.takeover!(owner, runId, { ...claim, local }))
+    .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(changed.git('rev-parse', binding.artifactBranch)).toBe(head);
+  expect(changed.launches).toHaveLength(0);
+
+  const uncertain = await adopt(fixture);
+  const localBinding = uncertain.connector.requireBinding(uncertain.connectionId, owner);
+  const tracker = uncertain.connector.tracker(localBinding);
+  const checkpoint = await uncertain.connector.checkpoints(localBinding).read(runId);
+  const { effects } = checkpoint.snapshot;
+  const push = effects.find((effect) => effect.kind === 'push_branch')!;
+  const originalSubject = push.subject;
+  Object.assign(push, { state: 'uncertain', providerRef: null, subject: `push:${preview.local!.runRef}:${'e'.repeat(40)}` });
+  checkpoint.snapshot.snapshotVersion++;
+  const pending = await tracker.publish(head, 'unproven', [jsonEntry(`runs/${runId}.json`, checkpoint.snapshot)]);
+  await expect(uncertain.runs.port.takeoverPreview!(owner, runId)).rejects.toMatchObject({ code: 'TAKEOVER_UNAVAILABLE' });
+  expect(uncertain.git('rev-parse', binding.artifactBranch)).toBe(pending);
+  push.subject = originalSubject;
+  checkpoint.snapshot.snapshotVersion++;
+  const proven = await tracker.publish(pending, 'proof', [jsonEntry(`runs/${runId}.json`, checkpoint.snapshot)]);
+  const verified = await uncertain.runs.port.takeoverPreview!(owner, runId);
+  expect(verified.local?.pendingEffects).toBe(1);
+  await uncertain.runs.port.takeover!(owner, runId, { ...claim, expectedBlobSha: verified.snapshotBlobSha,
+    local: { ...local, artifactHead: proven } });
+  expect(createRunEffects(uncertain.db).find(runId, 'push_branch', originalSubject)?.state).toBe('confirmed');
+  expect(uncertain.launches).toHaveLength(0);
 }, 300_000);

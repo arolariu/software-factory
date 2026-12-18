@@ -773,6 +773,11 @@ export type RunPullDto = Static<typeof RunPullResponse>;
 /** Response schema for `GET /api/runs/:id/takeover-preview`. */
 export const TakeoverPreviewResponse = object({
   runId: id,
+  local: Type.Optional(object({
+    artifactHead: gitSha, issueKey: id, targetRef: nonempty, targetSha: gitSha,
+    runRef: nonempty, runSha: nullable(gitSha), planRevision: nullable(revisionNumber),
+    pendingEffects: count,
+  })),
   state: runState,
   workMode,
   ownerDeviceName: nullable(Type.String({ minLength: 1, maxLength: RUN_DEVICE_NAME_MAX_LENGTH })),
@@ -805,6 +810,9 @@ export type TakeoverPreviewDto = Static<typeof TakeoverPreviewResponse>;
 /** Request body schema for `POST /api/runs/:id/takeover`. */
 export const TakeoverRunRequest = object({
   requestId: id,
+  local: Type.Optional(object({
+    confirmed: Type.Literal(true), artifactHead: gitSha, targetSha: gitSha, runSha: nullable(gitSha),
+  })),
   expectedEpoch: Type.Integer({ minimum: 1 }),
   expectedBlobSha: Type.Optional(gitSha),
   copilotAccountId: id,

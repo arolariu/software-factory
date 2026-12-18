@@ -6,12 +6,14 @@ import {
   type WorkItemBranchMetadata,
 } from '../../../shared/slices/artifacts/branch-metadata.js';
 import { runSnapshotPath } from '../../../shared/slices/artifacts/manifest.js';
+import type { LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { MetadataSyncService } from '../artifacts/module.js';
 import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
 import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { restoreLocalHistory } from './local-checkpoint.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
   HydratedActivity,
@@ -65,6 +67,29 @@ interface HydrateRunSnapshotInput {
   now?: () => number;
 }
 
+type LocalConnection = Extract<RunConnection, { provider: 'local_git' }>;
+type Projection = Omit<HydrateRunSnapshotInput, 'snapshot' | 'connection'> & {
+  snapshot: RunBranchSnapshot | ReturnType<typeof localProjection>;
+  connection: HydratorConnection | LocalConnection;
+};
+
+function localProjection(archive: LocalRunArchive, connection: LocalConnection) {
+  const { snapshot, history } = archive;
+  const { revisions, reviews } = restoreLocalHistory(snapshot, history);
+  const pull = snapshot.status.pull;
+  return {
+    ...snapshot, repository: { repositoryId: snapshot.repositoryId, defaultBranch: snapshot.targetRef },
+    requester: { login: connection.target.scope, githubId: connection.subject ?? '' },
+    workItem: { key: snapshot.issueKey, parentIssueNumber: Number(snapshot.issueKey), title: snapshot.title },
+    status: { ...snapshot.status, pull: pull && { ...pull, url: `/runs/${snapshot.runId}` } },
+    revisions: revisions.map((rev) => ({ ...rev, createdAt: new Date(rev.createdAt).toISOString(),
+      decidedAt: rev.decidedAt === null ? null : new Date(rev.decidedAt).toISOString() })),
+    reviewRounds: snapshot.reviewRounds.map((r) => ({
+      ...r, verdict: reviews.find((v) => v.attempt === r.attempt && v.pieceId === r.pieceId)?.verdict ?? null,
+    })),
+  };
+}
+
 const SHA_PATTERN = /^[0-9a-f]{40,64}$/;
 const VALID_RESUME_STATES = new Set<RunState>([
   'planning',
@@ -99,7 +124,8 @@ function sanitizeNullableNonEmpty(raw: string | null | undefined, maxLength: num
   return cleaned.trim().length === 0 ? null : cleaned;
 }
 
-function canonicalIssueUrl(connection: HydratorConnection, key: string | number): string {
+function canonicalIssueUrl(connection: Projection['connection'], key: string | number): string {
+  if (connection.grantId === null) return `/issues?repo=${connection.repoId}&issue=${key}`;
   const { target } = connection;
   const enc = encodeURIComponent;
   if (connection.provider === 'azure_devops') {
@@ -108,7 +134,8 @@ function canonicalIssueUrl(connection: HydratorConnection, key: string | number)
   return `https://${target.host}/${enc(target.scope)}/${enc(target.name)}/issues/${key}`;
 }
 
-function canonicalPullUrl(connection: HydratorConnection, number: number): string {
+function canonicalPullUrl(connection: Projection['connection'], number: number, runId: string): string {
+  if (connection.grantId === null) return `/runs/${runId}`;
   const { target } = connection;
   const enc = encodeURIComponent;
   if (connection.provider === 'azure_devops') {
@@ -199,9 +226,8 @@ function isSqliteConstraintError(error: unknown): boolean {
     && (error as { code: string }).code.startsWith('SQLITE_CONSTRAINT');
 }
 
-function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle | null {
+function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   const { snapshot, blobSha, connection, requesterId } = input;
-  if (!Value.Check(RunBranchSnapshot, snapshot)) return null;
   const identityId = connection.identityId ?? input.identityId;
   if (!identityId || identityId.length === 0) return null;
   if (!SHA_PATTERN.test(blobSha)) return null;
@@ -297,7 +323,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
         : null,
       prNumber: piece.prNumber,
       prUrl: piece.prNumber !== null && piece.prUrl !== null
-        ? canonicalPullUrl(connection, piece.prNumber)
+        ? canonicalPullUrl(connection, piece.prNumber, runId)
         : null,
       headSha: piece.headSha,
       headRef: piece.headRef,
@@ -310,7 +336,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
       assignedAt,
       attempts: piece.attempts,
       retryGuidance: sanitizeNullableNonEmpty(piece.retryGuidance, 4_000),
-      closedPrs: piece.closedPrs.map(({ number }) => ({ number, url: canonicalPullUrl(connection, number) })),
+      closedPrs: piece.closedPrs.map(({ number }) => ({ number, url: canonicalPullUrl(connection, number, runId) })),
       updatedAt: pieceUpdatedAt,
     });
   }
@@ -593,7 +619,7 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
         ? null
         : {
           number: snapshot.status.pull.number,
-          url: canonicalPullUrl(connection, snapshot.status.pull.number),
+          url: canonicalPullUrl(connection, snapshot.status.pull.number, runId),
           headSha: snapshot.status.pull.headSha,
           ...(snapshot.status.pull.draft !== undefined && { draft: snapshot.status.pull.draft }),
         },
@@ -623,6 +649,26 @@ function buildHydratedBundle(input: HydrateRunSnapshotInput): HydratedRunBundle 
 
 /** Validates, neutralizes, and hydrates a remote `RunBranchSnapshot` into SQLite mirror/takeover state. */
 export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
+  if (!Value.Check(RunBranchSnapshot, input.snapshot)) return 'invalid';
+  return hydrateProjection(input);
+}
+
+export function hydrateLocalRun(
+  archive: LocalRunArchive, connection: LocalConnection, requesterId: string, localInstanceId: string, store: RunStore,
+) {
+  if (connection.targetBranch !== archive.snapshot.targetRef || !connection.subject ||
+    archive.snapshot.sessions.some((s) => s.sessionId || s.sessionUrl || s.pendingTurnId || s.workMode !== 'factory_managed')) {
+    throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
+  const snapshot = localProjection(archive, connection);
+  store.atomic(() => {
+    const result = hydrateProjection({ snapshot, connection, blobSha: archive.blobSha, requesterId, localInstanceId, store });
+    if (result === 'invalid' || result === 'skipped') throw new ApiFailure('LOCAL_GIT_DRIFT');
+    for (const entry of archive.history) store.queueLocalHistory(snapshot.runId, entry);
+  });
+}
+
+function hydrateProjection(input: Projection): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
   // BYOC runs are bound to a paired local runner (`runs.runner_id REFERENCES runners(id)` and

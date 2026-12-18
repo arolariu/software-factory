@@ -31,6 +31,7 @@ import { createAgentTasks } from './github/agent-tasks.js';
 import { createGitHubPort } from './github/github-port.js';
 import { hydrateCosts } from './hydrate-costs.js';
 import { createLocalCheckpointSync } from './local-checkpoint.js';
+import { createLocalRecovery } from './local-recovery.js';
 import { isSafeRepoRelativePath } from './instructions/primitives.js';
 import {
   appendVisualEvidenceBonus,
@@ -300,16 +301,10 @@ export function createRuns(deps: CreateRunsDeps) {
   });
   cancelInFlightRun = engine.cancelRun;
 
-  const takeoverPort: RunTakeoverPort | undefined =
-    artifacts &&
-    createArtifactTakeoverPort({
-      store,
-      artifacts,
-      identity,
-      metadata,
-      metadataSync,
-      hydrateRemoteRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
-    });
+  const takeoverPort: RunTakeoverPort | undefined = artifacts && createArtifactTakeoverPort({
+    store, artifacts, identity, metadata, metadataSync, hydrateRemoteRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
+  });
+  const recovery = deps.localGit && createLocalRecovery(deps.localGit, store, factoryInstance, identity, engine, flushCheckpoint);
 
   const commands = createRunCommands({
     store,
@@ -320,6 +315,7 @@ export function createRuns(deps: CreateRunsDeps) {
     instance: factoryInstance,
     activityIngest,
     ...(takeoverPort && { takeover: takeoverPort }),
+    ...(recovery && { localTakeover: recovery.takeover }),
     onRunChanged: publishRunChange,
     ...(byocDeps?.runLoadouts && {
       pinLoadout: (requester, runId) => {
@@ -367,14 +363,7 @@ export function createRuns(deps: CreateRunsDeps) {
     insightsRevision: () => store.insightsRevision(),
   };
 
-  const pullReads = createRunPullReads({
-    store,
-    access,
-    identity,
-    cursorKey,
-    visibleRun,
-    now,
-  });
+  const pullReads = createRunPullReads({ store, access, identity, cursorKey, visibleRun, now });
 
   const port: RunRoutesPort = {
     options: capabilities.options,
@@ -402,7 +391,8 @@ export function createRuns(deps: CreateRunsDeps) {
       const run = visibleRun(requester, runId);
       pullReads.clearRunCaches(runId);
       if (run.syncMode === 'mirrored') {
-        await metadataSync?.refreshConnection?.(requester, run.connectionId);
+        if (recovery?.takeover(requester, run)) await recovery.sync(requester, run.connectionId);
+        else await metadataSync?.refreshConnection?.(requester, run.connectionId);
         return reads.detail(requester, runId);
       }
       if (!isTerminal(run.state)) await engine.refreshRun(runId);
@@ -412,6 +402,10 @@ export function createRuns(deps: CreateRunsDeps) {
     takeoverPreview: (requester, runId) => commands.takeoverPreview(requester, runId),
     async takeover(requester, runId, input) {
       await commands.takeover(requester, runId, input);
+      if (input.local && input.intent === 'stop') {
+        await engine.refreshRun(runId);
+        await flushCheckpoint(runId);
+      }
       pullReads.clearRunCaches(runId);
       return reads.detail(requester, runId);
     },
@@ -438,6 +432,7 @@ export function createRuns(deps: CreateRunsDeps) {
     port,
     insightsSource,
     localCheckpointWriter,
+    syncLocal: recovery?.sync,
     byocBridge,
     runNext: engine.runNext,
     advanceFinalizations: engine.advanceFinalizations,

@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../../shared/core/types.js';
-import { LocalManifest } from '../../../../shared/slices/artifacts/local-records.js';
+import { LocalManifest, type LocalRunArchive } from '../../../../shared/slices/artifacts/local-records.js';
 import { artifactBranchName, fallbackOwnerAliasFromHash, sanitizeOwnerAlias } from '../../../../shared/slices/artifacts/manifest.js';
 import type { LocalConnectDto } from '../../../../shared/slices/repo-connectors/local-git.js';
 import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
@@ -14,7 +14,7 @@ import { branchHead } from './refs.js';
 import { checkRepository } from './repository.js';
 import type { createLocalSelections } from './selection.js';
 import { createLocalGitStore, type LocalBinding } from './store.js';
-import { createTracker, initialRecords, readRecord, trackerPaths } from './tracker.js';
+import { createTracker, initialRecords, readRecord } from './tracker.js';
 import { localWorkItems } from './work-items.js';
 import { createLocalMedia } from './media.js';
 import { createLocalSource } from './source.js';
@@ -35,6 +35,10 @@ interface ConnectionRow {
 }
 
 export function createLocalGitConnector(db: SQLite.Database, selections: ReturnType<typeof createLocalSelections>) {
+  let importer: {
+    atomic<T>(work: () => T): T;
+    hydrate(owner: Requester, id: string, archive: LocalRunArchive): void;
+  } | undefined;
   const store = createLocalGitStore(db);
   const records = createLocalConnectionRecords(db);
   const branches = createArtifactBranchStore(db);
@@ -137,12 +141,12 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
       gitText(repo.root, ['rev-list', '--min-parents=2', '--max-count=1', head]),
     ]);
     if (root.length !== 40 || parents) throw new ApiFailure('LOCAL_GIT_DRIFT');
-    await tracker.readTracker(head);
-    await trackerPaths(repo, head);
+    const archives = await localCheckpoints({ ...target, head }, tracker).readAll(head);
+    if (archives.length && !importer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     if (await branchHead(repo, artifactBranch) !== head || await branchHead(repo, input.targetBranch) !== input.expectedTargetSha) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
     }
-    return db.transaction(() => {
+    const attach = () => {
       selections.consume(ownerId, input.selectionId);
       records.attach(ownerId, repositoryId, connectionId, generation, preview.label);
       store.bind({ ...target, head });
@@ -153,8 +157,10 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
         intendedHead: head, result: JSON.stringify(result), state: 'prepared' as const };
       store.prepare(op);
       store.confirm(op);
+      for (const archive of archives) importer?.hydrate(requester, connectionId, archive);
       return result;
-    }).immediate();
+    };
+    return importer ? importer.atomic(attach) : db.transaction(attach).immediate();
   }
 
   function disconnect(id: string, requester: Requester) {
@@ -202,7 +208,9 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
   }
 
   return { selections, connectLocal, resolve, verify, list, requireBinding, tracker, disconnect, workItems,
-    media, image, documentation, runHost, checkpoints };
+    media, image, documentation, runHost, checkpoints,
+    bindRunHistory(handler: NonNullable<typeof importer>) { importer = handler; },
+  };
 }
 
 export type LocalGitConnector = ReturnType<typeof createLocalGitConnector>;

@@ -69,6 +69,14 @@ export const LocalCheckpoint = strictObject({
 });
 export type LocalCheckpoint = Static<typeof LocalCheckpoint>;
 
+export interface LocalRunArchive {
+  snapshot: LocalCheckpoint;
+  blobSha: string;
+  headSha: string;
+  history: LocalEntry[];
+  pull: LocalPull | null;
+}
+
 const recordPaths = [
   /^(?:manifest|local\/counters)\.json$/,
   /^local\/branches\/[a-zA-Z0-9_-]{1,128}\.json$/,

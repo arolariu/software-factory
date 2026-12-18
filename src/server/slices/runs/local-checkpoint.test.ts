@@ -3,6 +3,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { migrate } from '../../core/persistence/migrations.js';
 import { seedRun } from './fake-ports.js';
 import { buildLocalCheckpoint, restoreLocalHistory } from './local-checkpoint.js';
+import { hydrateLocalRun } from './snapshot-hydrator.js';
 import { createRunStore } from './store/store.js';
 import type { Plan, Verdict } from './types.js';
 
@@ -59,6 +60,20 @@ it('retains every decision and superseded verdict across coalescing and a writer
   expect(restored.revisions).toEqual(store.revisions(runId));
   expect(restored.reviews.map(({ verdict }) => verdict)).toEqual(verdicts);
   expect(restored.reviews[0]?.documentSha).toBe('1'.padStart(40, '0'));
+  const fresh = fixture();
+  const connection = { id: 'conn', repoId: 'repo', generation: 1, grantId: null, provider: 'local_git',
+    identityId: 'identity', repositoryId: summary.repositoryId, scope: 'project', subject: '14',
+    target: { host: 'local', scope: 'org', project: null, name: 'repo' }, targetBranch: 'main',
+    runModes: ['factory_managed'] } as const;
+  const archive = { snapshot: summary, history, blobSha: 'c'.repeat(40), headSha: 'd'.repeat(40), pull: null };
+  hydrateLocalRun(archive, connection, 'alice', 'new', fresh.store);
+  expect(fresh.store.revisions(runId)).toEqual(store.revisions(runId));
+  expect(fresh.store.rounds(runId, 'guide').map((round) => round.verdict)).toEqual(verdicts);
+  expect(fresh.store.localHistory(runId)).toEqual(history);
+  expect(fresh.store.run(runId)?.syncMode).toBe('mirrored');
+  const unsafe = { ...summary, sessions: [{ ...summary.sessions[0]!, sessionId: 'untrusted' }] };
+  expect(() => hydrateLocalRun({ ...archive, snapshot: unsafe }, connection, 'alice', 'new', fresh.store))
+    .toThrow('LOCAL_GIT_DRIFT');
   expect(() => restoreLocalHistory(summary, history.slice(1))).toThrow('LOCAL_GIT_DRIFT');
   expect(() => restoreLocalHistory(summary, [{ ...history[0]!, bytes: Buffer.from('{}') }, ...history.slice(1)]))
     .toThrow('LOCAL_GIT_DRIFT');

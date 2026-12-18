@@ -485,6 +485,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/models.ts
 !src/server/slices/runs/local-checkpoint.test.ts
 !src/server/slices/runs/local-checkpoint.ts
+!src/server/slices/runs/local-recovery.ts
 !src/server/slices/runs/module.test.ts
 !src/server/slices/runs/module.ts
 !src/server/slices/runs/phase.ts

@@ -280,7 +280,7 @@ export function createConfiguredPortal(
         artifactBranches.getForUser(connectionId, requester.id) !== undefined,
       async inspect(requester, connectionId) {
         if (localGit?.resolve(connectionId, requester)) {
-          await localGit.verify(connectionId, requester);
+          await teamRuns?.syncLocal?.(requester, connectionId);
           return;
         }
         await metadataSync.refreshConnection(requester, connectionId);
