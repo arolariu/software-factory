@@ -101,6 +101,30 @@ it('allows refreshing the workbench after access is lost while loading a cursor'
   expect(depends.mock.calls).toEqual([['factory:workbench'], ['factory:workbench']]);
 });
 
+it.each([
+  ['/connections', 'first'],
+  ['/connections/github%3A2', 'github%3A2'],
+])('loads open issues for the selected connection at %s without probing a different repository', async (path, selected) => {
+  const requests: string[] = [];
+  const items = ['first', 'github:2'].map((id) => ({
+    id, repoId: id, name: `org/${id}`, provider: 'github', access: 'checked', state: 'connected',
+  }));
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items });
+    if (url.startsWith('/api/connections/')) {
+      requests.push(url);
+      return Response.json({ items: [], freshness: 'current', nextCursor: null, fetchedAt: null });
+    }
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', path);
+  instance = mount(Portal, { target: document.body });
+  await expect.element(page.getByText('No records match this view.')).toBeVisible();
+  expect(requests.sort()).toEqual([
+    `/api/connections/${selected}/issues?state=open`, `/api/connections/${selected}/runs?state=active`,
+  ]);
+});
+
 it('keeps status filtering local and retires session details on an unauthorized refresh', async () => {
   const depends = vi.fn();
   let reports = 0;
@@ -244,6 +268,33 @@ it.each([
   expect(button.elements()).toHaveLength(0);
   expect(queries).toEqual(['archived=false', 'archived=false&cursor=page%2F2', 'archived=true']);
   expect(depends.mock.calls).toEqual([[`factory:${id}`], [`factory:${id}`]]);
+});
+
+it('keeps a failed cursor retryable and never displays active rows as archived on a failed filter refresh', async () => {
+  let pages = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/settings/skills?archived=false') return Response.json({
+      items: [{ id: 'guide', name: 'guide', origin: 'owner', latestVersion: 1, description: 'Guide', hiddenCharacters: 0,
+        archived: false, updatedAt: '2026-12-10T09:00:00Z', sourceRelease: null }], nextCursor: 'next',
+    });
+    if (url.endsWith('&cursor=next') && ++pages === 2) return Response.json({ items: [], nextCursor: null });
+    return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+  });
+  history.replaceState(null, '', '/settings/skills');
+  instance = mount(Portal, { target: document.body });
+  const more = page.getByRole('button', { name: 'Show more skills' });
+  const guide = page.getByRole('button', { name: 'guide', exact: true });
+  const denied = page.getByText(/Only the instance owner can manage skills/);
+  await more.click();
+  await expect.element(denied).toBeVisible();
+  await expect.element(guide).toBeVisible();
+  await more.click();
+  await expect.element(more).not.toBeInTheDocument();
+  await expect.element(denied).not.toBeInTheDocument();
+  await page.getByLabelText('Archived').click();
+  await expect.element(denied).toBeVisible();
+  expect(guide.elements()).toHaveLength(0);
+  expect(page.getByText('No archived skills.').elements()).toHaveLength(0);
 });
 
 it('retries a failed route once and does not refetch it on mount', async () => {

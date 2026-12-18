@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
-import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
+import { params } from '../../params.js';
+import { describeRoute, lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
 
 it('routes old settings links to the current configuration or shortcut dialog', () => {
   for (const hash of ['#crew', '#loadouts', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
@@ -15,6 +16,31 @@ const settings = route('settings', 'settings', 'Settings');
 const overview = route('overview', 'overview', 'Overview', { scoped: true });
 const insights = route('insights', 'insights', 'Insights', { scoped: true });
 const missing = route('not-found', null, 'Page not found');
+
+it('keeps decoded connection IDs and workbench aliases in sync with Kit, without accepting path separators', async () => {
+  const id = await params.opaque['~standard'].validate('github:repo.1');
+  if (id.issues) throw new Error('Valid connection rejected');
+  for (const tab of ['tasks', 'issues', 'pull-requests', 'runs']) {
+    const view = await params.workbench['~standard'].validate(tab);
+    if (view.issues) throw new Error('Valid workbench view rejected');
+    const selected = describeRoute('/connections/[connectionId=opaque]/[view=workbench]', {
+      connectionId: id.value, view: view.value,
+    });
+    expect(selected.connectionId).toBe('github:repo.1');
+    expect(selected.view).toBe(tab === 'tasks' ? 'issues' : tab);
+  }
+  expect((await params.opaque['~standard'].validate('a/b')).issues).toBeDefined();
+  expect((await params.workbench['~standard'].validate('settings')).issues).toBeDefined();
+  expect(describeRoute(null, {})).toEqual(missing);
+  expect(describeRoute('/runs/[runId=opaque]', {})).toEqual(missing);
+});
+
+it('leaves reserved server addresses out of the portal fallback, without swallowing similar page names', async () => {
+  for (const name of ['api', 'AUTH/callback', 'assets/missing.js', 'healthz']) {
+    expect((await params.portal['~standard'].validate(name)).issues).toBeDefined();
+  }
+  expect(await params.portal['~standard'].validate('api-notes')).toEqual({ value: 'api-notes' });
+});
 
 it.each([
   ['/', overview],

@@ -987,6 +987,29 @@ it('retires a syncing snapshot read when the owner switches repositories', async
   expect(target.textContent).not.toContain(issue.title);
 });
 
+it('does not let a previous repository cursor or capability denial replace the new list', async () => {
+  const other = { ...repo, id: 'r2', name: 'Other repo' };
+  const probe = Promise.withResolvers<Response>();
+  const more = Promise.withResolvers<Response>();
+  let cursor: AbortSignal | null | undefined;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo, other] });
+    if (url.endsWith('&cursor=next')) { cursor = init?.signal; return more.promise; }
+    if (url.startsWith('/api/connections/r.1/')) return Response.json(snapshot([issue], 'next'));
+    return Response.json(snapshot([{ ...issue, title: 'Current work' }]));
+  }, (url) => url.startsWith('/api/connections/r.1/') ? probe.promise : runsUnavailable());
+  await press('Load more');
+  await vi.waitFor(() => expect(cursor?.aborted).toBe(false));
+  await page.getByRole('link', { name: other.name }).click();
+  await expect.element(page.getByText('Current work')).toBeVisible();
+  expect(cursor?.aborted).toBe(true);
+  more.resolve(Response.json(snapshot([{ ...issue, key: '43' }])));
+  probe.resolve(new Response(null, { status: 401 }));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(target.textContent).not.toMatch(/Document startup|Signed out/);
+  await expect.element(page.getByText('Current work')).toBeVisible();
+});
+
 it('only displays Sync progress and completion in the repository that owns the receipt', async () => {
   const receipt = Promise.withResolvers<Response>();
   const other = { ...repo, id: 'r2', name: 'Other repo' };

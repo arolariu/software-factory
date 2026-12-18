@@ -137,6 +137,28 @@ it('distinguishes a zero-credit measurement from a day with no measurement', asy
   await expect.element(page.getByText(/latest observation\. Last period is partial\./)).toBeVisible();
 });
 
+it('keeps the last usable report and retries only that range when a poll and its plan read are unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    requests.push(url);
+    if (url === '/api/runs/run-1' || requests.length === 3) return new Response(null, { status: 503 });
+    return Response.json(sampleOverview);
+  });
+  try {
+    instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-1' }) });
+    await expect.element(page.getByText(/Revision unavailable/)).toBeVisible();
+    await vi.advanceTimersByTimeAsync(30_000);
+    const retry = page.getByRole('alert').getByRole('button', { name: 'Retry' });
+    await expect.element(retry).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'Review plan', exact: true })).toBeVisible();
+    await retry.click();
+    await expect.element(retry).not.toBeInTheDocument();
+    const report = '/api/runs?range=7d&repoId=repo-1';
+    expect(requests).toEqual([report, '/api/runs/run-1', report, report]);
+  } finally { vi.useRealTimers(); }
+});
+
 it('rejects mismatched plan evidence and shows the actual recovery work when priorities change', async () => {
   const first = sampleOverview.runs[0]!;
   const working = sampleOverview.runs[1]!;

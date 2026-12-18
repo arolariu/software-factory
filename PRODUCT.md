@@ -8,7 +8,7 @@ web
 
 ## Stack
 
-Svelte 5 with a same-origin Fastify backend and SQLite, shipped as a Docker image or a desktop install.
+Svelte 5 with static SvelteKit routing and data loading in the browser. One Fastify server serves the portal and same-origin API, with SQLite for local storage. The container image and desktop install ship the same portal.
 
 ## Users
 

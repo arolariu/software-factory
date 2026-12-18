@@ -1196,6 +1196,36 @@ describe('RunnersPage', () => {
     expect(refreshSummary).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps one approval poll through a transient list failure and stops it when the list loses access', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const activeCopilotFlow: FlowStart = {
+      flowId: FLOW_1, expiresAt: Date.now() + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' },
+    };
+    const payload = makePayload({ runners: [makeRunner({ state: 'needs_copilot', activeCopilotFlow })] });
+    let status = 200;
+    let polls = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url === '/api/runners') return status === 200 ? Response.json(payload) : new Response(null, { status });
+      if (url.endsWith(`/copilot-grant/${FLOW_1}`)) { polls++; return Response.json({ state: 'pending' }); }
+      throw new Error('Unexpected runner action');
+    });
+    mountPage();
+    const flow = page.getByText('FLOW-AAAA', { exact: true });
+    await expect.element(flow).toBeVisible();
+    await vi.advanceTimersByTimeAsync(10_000);
+    status = 503;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(flow).toBeVisible();
+    expect(polls).toBe(10);
+    status = 401;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(flow).not.toBeInTheDocument();
+    const retired = polls;
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(polls).toBe(retired);
+  });
+
   it('re-targets the Copilot polling timer when a background refresh replaces a runner flow', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const now = Date.now();

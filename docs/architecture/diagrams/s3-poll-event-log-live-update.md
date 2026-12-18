@@ -7,7 +7,17 @@ sequenceDiagram
   participant Source as GitHub poll or local SDK
   participant Factory
   participant Store as SQLite
-  participant Portal
+  participant Portal as Static portal
+  loop Online with connections, every 30 seconds including hidden tabs
+    Portal->>Factory: GET /api/run-pulse
+    Factory->>Store: Visible active runs and weekly usage candidates
+    Factory-->>Portal: Run links, pending decisions and credits
+  end
+  opt A report view needs history
+    Portal->>Factory: GET /api/runs with the selected range
+    Factory-->>Portal: Full report for the page
+  end
+  Note over Portal,Factory: The Activity tab owns a separate per-run stream
   Portal->>Factory: GET /api/runs/:id/activity
   Factory->>Store: Read authorized page
   Factory-->>Portal: Snapshot with sequence values
@@ -23,7 +33,10 @@ sequenceDiagram
   end
 ```
 
-The sequence is ordered but not gapless per run. This is not the proposed global
+The [run pulse](../../../src/server/slices/runs/pulse.ts) is global, not scoped to the
+current repository. Its weekly usage includes qualifying finished runs. It is
+independent of report refreshes and does not open an event stream.
+The Activity sequence is ordered but not gapless per run. This is not the proposed global
 stream in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md).
 [Telemetry](t2-telemetry-flow.md) is separate.
 

@@ -1043,7 +1043,7 @@ it('loads credits for the default account and refreshes them after Settings sele
     if (url === '/api/settings/instance') {
       return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
     }
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/connections') return Response.json({ items: [] });
     if (url === '/api/copilot/accounts') return Response.json(accounts());
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'credits-csrf' });
     if (url === '/api/copilot/accounts/default' && init?.method === 'PUT') {

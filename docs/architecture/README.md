@@ -1,6 +1,6 @@
 # Software Factory architecture
 
-One owner uses a Svelte portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
+One owner uses a static SvelteKit portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
 One Fastify process serves the portal and API, owns the local databases, and advances work
 even when the browser is closed. It does not need a public webhook receiver, message broker
 or separate database server.
@@ -15,14 +15,24 @@ shared schema does not by itself make a capability available.
 
 ## From the browser to the server
 
-- [AppShell](../../src/web/shell/AppShell.svelte) selects a [route](../../src/web/shell/routing/routes.ts)
-  from the URL. Overview, Runs, Issues, Pull requests and Insights can narrow to a repository.
-  Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
-  have their own pages. The old `/statistics` URL opens Insights. The separate
+- SvelteKit resolves [file-based routes](../../src/web/routes/) in the browser.
+  A [reroute hook](../../src/web/hooks.ts) keeps old links such as `/statistics`
+  working without redirecting. [Parameter matchers](../../src/web/params.ts)
+  check run IDs and workbench paths before loading a page. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [root layout](../../src/web/routes/+layout.svelte) keeps one
+  [AppShell](../../src/web/shell/AppShell.svelte) around the current page.
+  Its [loader](../../src/web/routes/+layout.ts) starts build, owner, account and
+  connection reads in parallel. Page loaders start a slice read or provide a typed
+  operation that the mounted view calls with its restored scope and filters.
+  [Read bindings](../../src/web/shell/http/route-read.svelte.ts) invalidate only
+  the relevant `factory:` dependency and cancel superseded reads. Matching
+  [in-flight GETs](../../src/web/shell/http/shared-get.ts) can share transport
+  in the same tab. Hover can preload code, not data or commands.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
-  selections in memory. History records scope and an opaque return key, not
-  filters, file contents or drafts. Cancelling Back or Forward returns to the
+  selections in memory. Kit owns history; the [navigation adapter](../../src/web/shell/routing/navigation.svelte.ts)
+  adds scope and an opaque return key, not filters, file contents or drafts.
+  Cancelling Back or Forward returns to the
   original entry without changing the stack. Back re-reads the queue and focuses
   its originating link if still available. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
@@ -34,14 +44,18 @@ shared schema does not by itself make a capability available.
   Copy failures inside a modal are announced in that dialog, not behind it.
   A screenshot viewer handles arrow keys only in its own dialog.
   [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
-  Search terms, draft text, scroll positions and selected file paths do not.
+  Kit can keep numeric viewport offsets and router bookkeeping in `sessionStorage`.
+  Search terms, draft text, queue filters and selected file paths stay in memory.
   Run links can name a tab by fragment. Information links use a published
   `record` identifier and optional `short=1`, not the text used to find it.
-  While online with a connected repository, the shell keeps its existing
-  30-second run summary poll active in a background tab for decision badges.
-- [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
-  serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
-  errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
+- [Vite and the static adapter](../../vite.config.ts) write `dist/web/index.html`
+  and `dist/web/assets/`. TypeScript builds the server separately. Ship both
+  outputs together; neither a Kit server nor a backend-for-frontend starts.
+  [Fastify](../../src/server/core/app.ts) revalidates HTML and `assets/version.json`;
+  only fingerprinted files under `assets/immutable/` receive immutable caching.
+  The [navigation fallback](../../src/server/core/http/navigation.ts) never
+  captures `/api`, `/auth`, `/assets` or `/healthz` errors.
+  `/healthz` checks schema readiness and drain state;
   `/api/build` identifies the artifact.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
@@ -186,7 +200,15 @@ and invalidates the cached live PR. The portal clears both the
 preview and any open merge confirmation when the revision changes. See the
 [evidence boundary](threat-model.md#boundaries).
 
-The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
+The [shell](../../src/web/shell/shell-pulse.svelte.ts) reads `GET /api/run-pulse`
+with connected repositories and every 30 seconds while online, even in a background tab.
+The [pulse](../../src/server/slices/runs/pulse.ts) projects checked, visible active
+runs and the first pending item per run. Its seven UTC days of credits include
+finished sessions and unmeasured usage. An indexed window selects candidates
+before attribution. This is not the historical `GET /api/runs` report used by
+Overview, Runs and the work queues. A badge tick does not reload the current page.
+
+The Activity tab (`RunActivityTab`) separately reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
 using server-sent events across all three runtimes, including full 158-event Copilot
 SDK forwarding from BYOC runners (`runtime_source = 'byoc'`). The
@@ -256,6 +278,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 
 | Code | Responsibility |
 |---|---|
+| [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0035](../adr/0035-serve-a-static-sveltekit-portal-from-fastify.md)) |
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
@@ -272,6 +295,8 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
 before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
 registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flow.md)).
+The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
+before the first layout and route reads. Navigation events use route templates, not raw URLs.
 The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
 reuse compiled schemas for exact matches without sharing mutable schema bytes
 between callers ([S13](diagrams/s13-artifact-sync.md)).

@@ -85,6 +85,25 @@ it('a superseded leave answer cannot discard the next editor', async () => {
   expect(where()).toBe('/start');
 });
 
+it('replays an ordinary link only after the guard accepts the still-current destination', async () => {
+  const link = document.createElement('a');
+  link.href = '/settings/skills';
+  document.body.append(link);
+  const discarded: string[] = [];
+  const release = navigation.guardLeave(() => 'pending input', () => discarded.push(location.pathname));
+  try {
+    const decision = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(decision.promise);
+    link.click();
+    expect(where()).toBe('/start');
+    expect(discarded).toEqual([]);
+    decision.resolve(true);
+    await expect.poll(where).toBe('/settings/skills');
+    expect(discarded).toEqual(['/settings/skills']);
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally { release(); link.remove(); }
+});
+
 it('pushes an entry, and remounts the page', async () => {
   navigation.go('/one?state=open');
   expect(where()).toBe('/one?state=open');

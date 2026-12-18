@@ -120,6 +120,30 @@ it('recovers health on visibility and shows only a changed, undismissed build', 
   } finally { await unmount(banners); pulse.dispose(); target.remove(); }
 });
 
+it('skips overlapping badge ticks but supersedes a slow pulse after an explicit action', async () => {
+  const pulse = createShellPulse();
+  const session = new AbortController();
+  const pending = Promise.withResolvers<Response>();
+  const latest = { runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 8, unmeasuredSessions: 0 } };
+  const signals: AbortSignal[] = [];
+  vi.stubGlobal('fetch', async (_url: string, init: RequestInit) => {
+    signals.push(init.signal!);
+    if (signals.length === 1) return pending.promise;
+    return Response.json({ uncheckedCount: 0, runs: [], summary: latest });
+  });
+  try {
+    const first = pulse.loadSummary(session.signal);
+    await pulse.loadSummary(session.signal, true);
+    expect(signals).toHaveLength(1);
+    await pulse.loadSummary(session.signal);
+    expect(signals[0]?.aborted).toBe(true);
+    pending.resolve(new Response(null, { status: 401 }));
+    await first;
+    expect(pulse.summary).toEqual(latest);
+    expect(signals).toHaveLength(2);
+  } finally { pulse.dispose(); }
+});
+
 it('discards stale summary and runner reads and orders same-priority decisions oldest first', async () => {
   const pulse = createShellPulse();
   const stale = Promise.withResolvers<Response>();

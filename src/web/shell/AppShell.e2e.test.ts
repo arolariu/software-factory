@@ -135,7 +135,7 @@ test('maps direct, legacy and invalid portal URLs without issuing invalid run re
   expect(details).toEqual(['/api/runs/run-1']);
 });
 
-async function reviewedQueue(page: Page) {
+async function reviewedQueue(page: Page, measured = 0) {
   const head = 'a'.repeat(40);
   const at = '2026-12-10T09:00:00.000Z';
   const repositoryUrl = 'https://github.com/contoso/catalog-api';
@@ -149,7 +149,7 @@ async function reviewedQueue(page: Page) {
     title: `Check manifest ${'longIdentifier'.repeat(10)}`, repoId: 'r1', connectionId: 'c1', repoName: connection.name,
     state: 'working', stage: 'build', workMode: 'github_managed', liveSessions: 1, attention: null, pendingItems: [],
     plannerModel: 'gpt-5', pull: { ...pull, status: 'draft' }, pieces: [], createdAt: at, updatedAt: at,
-    usage: { measured: 0, unmeasuredSessions: 1, premiumRequests: null },
+    usage: { measured, unmeasuredSessions: 1, premiumRequests: null },
     hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
   };
   const overview: RunsOverview = {
@@ -206,7 +206,7 @@ async function reviewedQueue(page: Page) {
         uncheckedCount: 0,
         runs: [{ runId: run.runId, repoId: run.repoId, repoName: run.repoName, workItemKey: run.workItemKey,
           title: run.title, state: run.state, pending: null }],
-        summary: { runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 0, unmeasuredSessions: 1 } },
+        summary: { runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured, unmeasuredSessions: 1 } },
       });
       case '/api/insights': return json({
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
@@ -239,6 +239,70 @@ async function reviewedQueue(page: Page) {
   });
   return { path, advance: () => { headSha = 'b'.repeat(40); } };
 }
+
+test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {
+  await page.clock.install();
+  await reviewedQueue(page, 12);
+  await page.route('**/api/setup/status', (route) => route.fulfill({ json: {
+    state: 'claimed', paired: true, pairingAvailable: false, signInAvailable: false,
+  } }));
+  await page.route('**/api/settings/instance', (route) => route.fulfill({ json: {
+    version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Factory',
+  } }));
+  const reports: string[] = [];
+  const release = Promise.withResolvers<void>();
+  let pulseCount = 0;
+  await page.route('**/api/run-pulse', (route) =>
+    ++pulseCount === 2 ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.route('**/api/runs?*', async (route) => {
+    reports.push(new URL(route.request().url()).search);
+    if (reports.length === 2) await release.promise;
+    await route.fallback();
+  });
+  await page.goto('/settings');
+  const credits = page.getByRole('link', { name: /12 AI credits this week/ });
+  await expect(credits).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Connections' })).toBeVisible();
+  expect([pulseCount, reports.length]).toEqual([1, 0]);
+
+  // Headless Chromium doesn't reliably background a page when another tab is opened.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const checked = page.waitForResponse('**/healthz');
+  await page.clock.fastForward(30_001);
+  await checked;
+  expect([pulseCount, reports.length]).toEqual([2, 0]);
+  await expect(credits).toBeVisible();
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden');
+    Reflect.deleteProperty(document, 'visibilityState');
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Overview' }).click();
+  const stage = page.getByRole('button', { name: /^Build 1/ });
+  await expect(stage).toBeVisible();
+  expect(reports).toEqual(['?range=7d']);
+  await page.clock.fastForward(30_001);
+  await expect.poll(() => reports.length).toBe(2);
+  await page.clock.fastForward(30_001);
+  await expect.poll(() => pulseCount).toBe(4);
+  expect(reports).toEqual(['?range=7d', '?range=7d']);
+  const settled = page.waitForResponse('**/api/runs?*');
+  release.resolve();
+  await settled;
+  await stage.click();
+  const run = page.getByRole('link', { name: /Check manifest/ });
+  await run.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(run).toBeFocused();
+  expect(reports).toEqual(['?range=7d', '?range=7d', '?range=7d']);
+  expect(pulseCount).toBe(4);
+});
 
 test('cancels and replays a dirty multi-entry traversal without losing the forward entry', async ({ page, context }) => {
   await reviewedQueue(page);

@@ -1416,7 +1416,7 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
 });
 
-it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
+function localReview() {
   const headSha = 'a'.repeat(40), baseSha = 'b'.repeat(40);
   const detail = {
     ...sampleDetail, localGit: { targetRef: 'main', checkpointPending: false },
@@ -1428,13 +1428,42 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
       pieceId: null, pieceOrdinal: null, since: sampleDetail.run.updatedAt, actionLabel: 'Merge', externalUrl: null }],
     actions: { ...sampleDetail.actions, merge: ok },
   };
+  const pull = { ...detail.pull, title: 'Local result', headRef: 'factory/result',
+    baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
+    filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+    additions: null, deletions: null, documents: { plan: null, adr: null } };
+  return { detail, pull, headSha, baseSha };
+}
+
+it.each(['base', 'epoch', 'checkpoint'])('revokes a Classic Git merge confirmation when a route poll changes the %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, pull } = localReview();
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    return Response.json(url.endsWith('/pull') ? { pull } : detail);
+  });
+  try {
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+    const confirm = page.getByRole('button', { name: 'Confirm merge' });
+    await page.getByRole('button', { name: 'Merge pull request' }).click();
+    await expect.element(confirm).toBeEnabled();
+    if (change === 'base') pull.baseSha = 'c'.repeat(40);
+    else if (change === 'epoch') detail.ownership.epoch++;
+    else detail.localGit.checkpointPending = true;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(confirm).not.toBeInTheDocument();
+    await expect.element(page.getByText(/Review the changes before merging/)).toBeVisible();
+    expect(posts).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
+  const { detail, pull, baseSha, headSha } = localReview();
   const posts: object[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
-    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
-      baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
-      filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
-      additions: null, deletions: null, documents: { plan: null, adr: null } } });
+    if (url.endsWith('/pull')) return Response.json({ pull });
     if (url.endsWith('/merge')) {
       posts.push(JSON.parse(String(init?.body)));
       return Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409 });

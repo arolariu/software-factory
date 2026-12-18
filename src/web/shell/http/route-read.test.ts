@@ -43,3 +43,18 @@ it('does not replay a retired route ticket when the same page remounts after acc
   next.dispose();
   expect(applied).toEqual(['first', 'second']);
 });
+
+it('does not start a late refresh or apply an old denial after disposal', async () => {
+  const reply = Promise.withResolvers<string>();
+  const applied: string[] = [];
+  let reads = 0;
+  const read = async () => { reads++; return reply.promise; };
+  const controller = createReadController<string>((result) => { applied.push(result.ok ? result.value : 'denied'); });
+  const pending = controller.start(read);
+  controller.dispose();
+  reply.reject(new Error('Access denied'));
+  await pending;
+  await controller.start(read);
+  expect(reads).toBe(1);
+  expect(applied).toEqual([]);
+});

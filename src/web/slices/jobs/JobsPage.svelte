@@ -178,12 +178,7 @@
       selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
     }
   }
-  function applyConfirmedSnapshot(snapshot: JobsListResponse) {
-    list.cancel();
-    applySnapshot(snapshot);
-  }
   const replaceJob = (updated: ScheduledJob) => {
-    list.cancel();
     const key = jobKey(updated); jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   };
   function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, store: JobDraftStore | undefined, submitted?: JobContract) {
@@ -214,6 +209,7 @@
   }
 
   async function runAction(fallback: string, work: () => Promise<void>) {
+    list.cancel();
     busy = true; errorNotice = '';
     try { await work(); } catch (error) { errorNotice = formatJobsError(error, fallback); } finally { busy = false; }
   }
@@ -222,7 +218,8 @@
     syncing = true; errorNotice = '';
     try {
       const result = await runSyncJobsAction();
-      applyConfirmedSnapshot(result);
+      list.cancel();
+      applySnapshot(result);
       statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;
     } catch (error) { errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
@@ -281,7 +278,6 @@
   function deleteSelectedJob(job: ScheduledJob) {
     return runAction(`Could not delete job ${job.name}.`, async () => {
       await runDeleteJobAction(job);
-      list.cancel();
       const remaining = jobs.filter((item) => jobKey(item) !== jobKey(job));
       jobs = remaining; selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
       confirmingDelete = false; statusNotice = `Deleted job ${job.name}.`;
@@ -293,7 +289,6 @@
       const sameRepoNames = jobs.filter((j) => j.connectionId === target.connectionId).map((j) => j.name);
       const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
       const created = await runCreateJobAction(target.connectionId, input, 'clone_template');
-      list.cancel();
       jobs = [created, ...jobs]; railMode = 'jobs'; creating = false;
       selectedJobKey = jobKey(created); studioTab = 'instructions';
       statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
@@ -324,8 +319,8 @@
   function handleBranchMutation(repo: JobRepositoryStatus, action: 'initialize' | 'recheck') {
     return runAction(`Could not ${action} artifact branch for ${repo.name}.`, async () => {
       const out = await runBranchMutationAction(repo.connectionId, action);
-      if (out.synced) applyConfirmedSnapshot(out.synced);
-      else if (out.listed) applyConfirmedSnapshot(out.listed);
+      const snapshot = out.synced ?? out.listed;
+      if (snapshot) applySnapshot(snapshot);
       statusNotice = `${action === 'initialize' ? 'Initialized' : 'Rechecked'} artifact branch for ${repo.name}.`;
     });
   }
@@ -344,7 +339,7 @@
   function handleAcknowledgeDrift(review: DriftReviewState) {
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
       const synced = await runAcknowledgeDriftAction(review.connectionId);
-      driftReview = null; applyConfirmedSnapshot(synced);
+      driftReview = null; applySnapshot(synced);
       statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
     });
   }
