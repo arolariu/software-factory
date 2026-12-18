@@ -1,41 +1,14 @@
+import { Cron } from 'croner';
 import {
   CRON_DAY_NAMES,
-  CRON_MONTH_NAMES,
   DIGITS_PATTERN,
-  FALLBACK_LOOKBACK_MINUTES,
   IANA_TIMEZONE_PATTERN,
+  LEGACY_CRON_BOUNDS,
   MAX_CRON_FORMATTER_CACHE_SIZE,
+  MAX_CRON_LENGTH,
   MAX_LOOKAHEAD_MINUTES,
   MINUTE_MS,
 } from './constants.js';
-
-/** Parsed 5-field cron schedule sets (`minutes`, `hours`, `doms`, `months`, `dows`). */
-export interface ParsedCron {
-  minutes: Set<number>;
-  hours: Set<number>;
-  doms: Set<number>;
-  months: Set<number>;
-  dows: Set<number>;
-}
-
-interface LocalDateParts {
-  year: number;
-  month: number;
-  day: number;
-  hour: number;
-  minute: number;
-  dow: number;
-}
-
-const dayNameToIndex: Record<string, number> = {
-  Sun: 0,
-  Mon: 1,
-  Tue: 2,
-  Wed: 3,
-  Thu: 4,
-  Fri: 5,
-  Sat: 6,
-};
 
 const formatterCache = new Map<string, Intl.DateTimeFormat>();
 
@@ -45,130 +18,64 @@ function getFormatter(timezone: string): Intl.DateTimeFormat | null {
   if (cached) return cached;
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
-      timeZone: timezone,
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-      weekday: 'short',
-      hourCycle: 'h23',
+      timeZone: timezone, month: 'short', day: 'numeric', weekday: 'short',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
     if (formatterCache.size >= MAX_CRON_FORMATTER_CACHE_SIZE) formatterCache.clear();
     formatterCache.set(timezone, formatter);
     return formatter;
-  } catch {
-    return null;
+  } catch (error) {
+    if (error instanceof RangeError) return null;
+    throw error;
   }
 }
 
-function readLocalParts(formatter: Intl.DateTimeFormat, epochMs: number): LocalDateParts {
-  let year = 0;
-  let month = 0;
-  let day = 0;
-  let hour = 0;
-  let minute = 0;
-  let dow = 0;
-  for (const part of formatter.formatToParts(epochMs)) {
-    if (part.type === 'year') year = Number(part.value);
-    else if (part.type === 'month') month = Number(part.value);
-    else if (part.type === 'day') day = Number(part.value);
-    else if (part.type === 'hour') hour = Number(part.value) % 24;
-    else if (part.type === 'minute') minute = Number(part.value);
-    else if (part.type === 'weekday') dow = dayNameToIndex[part.value] ?? 0;
-  }
-  return { year, month, day, hour, minute, dow };
-}
-
-function wallClockKey(parts: LocalDateParts): string {
-  return `${parts.year}-${parts.month}-${parts.day}-${parts.hour}-${parts.minute}`;
-}
-
-function isRepeatedFallbackWallClock(
-  formatter: Intl.DateTimeFormat,
-  epochMs: number,
-  parts: LocalDateParts,
-): boolean {
-  const target = wallClockKey(parts);
-  for (const offsetMinutes of FALLBACK_LOOKBACK_MINUTES) {
-    const prior = readLocalParts(formatter, epochMs - offsetMinutes * MINUTE_MS);
-    if (wallClockKey(prior) === target) return true;
-  }
-  return false;
-}
-
-function matchesCron(parsed: ParsedCron, parts: LocalDateParts): boolean {
-  return (
-    parsed.months.has(parts.month) &&
-    parsed.doms.has(parts.day) &&
-    parsed.dows.has(parts.dow) &&
-    parsed.hours.has(parts.hour) &&
-    parsed.minutes.has(parts.minute)
-  );
-}
-
-function parseStrictInt(raw: string): number | null {
-  if (!DIGITS_PATTERN.test(raw)) return null;
-  return Number.parseInt(raw, 10);
-}
-
-function parseField(part: string, min: number, max: number): Set<number> | null {
-  const out = new Set<number>();
-  for (const segment of part.split(',')) {
-    const trimmed = segment.trim();
-    if (!trimmed) return null;
-    const slashParts = trimmed.split('/');
-    if (slashParts.length > 2) return null;
-    const rangePart = slashParts[0]!;
-    const stepPart = slashParts[1];
-    const step = stepPart === undefined ? 1 : parseStrictInt(stepPart);
-    if (step === null || step <= 0) return null;
-
-    let start = min;
-    let end = max;
-    if (rangePart !== '*') {
-      if (rangePart.includes('-')) {
-        const bounds = rangePart.split('-');
-        if (bounds.length !== 2) return null;
-        const a = parseStrictInt(bounds[0]!);
-        const b = parseStrictInt(bounds[1]!);
-        if (a === null || b === null || a < min || b > max || a > b) return null;
-        start = a;
-        end = b;
-      } else {
-        const value = parseStrictInt(rangePart);
-        if (value === null || value < min || value > max) return null;
-        start = value;
-        end = stepPart === undefined ? value : max;
-      }
-    }
-    for (let value = start; value <= end; value += step) out.add(value);
-  }
-  return out;
-}
-
-/** Returns `true` when `tz` is a valid IANA timezone identifier supported by `Intl.DateTimeFormat`. */
 export function validateTimezone(tz: string): boolean {
   return getFormatter(tz) !== null;
 }
 
-/** Parses a standard 5-field cron expression (`min hour dom month dow`) or returns `null` if invalid. */
-export function parseCron(expr: string): ParsedCron | null {
-  const parts = expr.trim().split(/\s+/);
-  if (parts.length !== 5) return null;
-  const minutes = parseField(parts[0]!, 0, 59);
-  const hours = parseField(parts[1]!, 0, 23);
-  const doms = parseField(parts[2]!, 1, 31);
-  const months = parseField(parts[3]!, 1, 12);
-  const dows = parseField(parts[4]!, 0, 6);
-  if (!minutes || !hours || !doms || !months || !dows) return null;
-  return { minutes, hours, doms, months, dows };
+// Old versions permit n/step through the field maximum and steps wider than the field.
+// Keep step syntax (including single-result steps) for Croner's interval DST behavior.
+function translateStep(member: string, field: number): string | null {
+  const prefix = field === 4 && member.startsWith('+') ? '+' : '';
+  const match = /^(\*|(\d+)(?:-(\d+))?)\/(\d+)$/.exec(member.slice(prefix.length));
+  if (!match) return member;
+  const [min, max] = LEGACY_CRON_BOUNDS[field]!;
+  const start = Number(match[2] ?? min);
+  const end = Number(match[3] ?? max);
+  const step = Number(match[4]);
+  // Croner may skip an invalid upper bound if the step never lands on it.
+  if (start < min || start > end || end > (field === 4 ? 7 : max) || step < 1) return null;
+  if (end > max) return member;
+  const range = match[1] === '*' ? '*' : `${start}-${end}`;
+  return `${prefix}${range}/${Math.min(step, max - min + 1)}`;
+}
+
+function compileSchedule(expr: string, timezone: string): Cron | null {
+  if (expr.length > MAX_CRON_LENGTH || /[@:]/.test(expr) || !validateTimezone(timezone)) return null;
+  const fields = expr.trim().split(/\s+/);
+  if (fields.length !== 5) return null;
+  for (const [index, field] of fields.entries()) {
+    if (!field.includes('/')) continue;
+    const members = field.split(',').map((item) => translateStep(item, index));
+    if (members.includes(null)) return null;
+    fields[index] = members.join(',');
+  }
+  try {
+    return new Cron(fields.join(' '), { timezone, mode: '5-part', domAndDow: false, fixedTimeRule: 'single-value' });
+  } catch (error) {
+    if (error instanceof TypeError || error instanceof RangeError) return null;
+    throw error;
+  }
+}
+
+export function isValidCron(expr: string): boolean {
+  return compileSchedule(expr, 'UTC') !== null;
 }
 
 /** Produces a concise human-readable summary of a 5-field cron expression, or a validation hint when invalid. */
 export function describeCron(expr: string): { valid: boolean; text: string } {
-  const parsed = parseCron(expr);
-  if (!parsed) return { valid: false, text: 'Enter 5 cron fields: min hour day month weekday' };
+  if (!isValidCron(expr)) return { valid: false, text: 'Enter 5 cron fields: min hour day month weekday' };
   const [min, hour, dom, month, dow] = expr.trim().split(/\s+/) as [string, string, string, string, string];
   const hhmm = DIGITS_PATTERN.test(hour) && DIGITS_PATTERN.test(min)
     ? `${hour.padStart(2, '0')}:${min.padStart(2, '0')}`
@@ -184,78 +91,65 @@ export function describeCron(expr: string): { valid: boolean; text: string } {
   return { valid: true, text: `Custom schedule (${expr.trim()})` };
 }
 
-/** Future epoch milliseconds in the job's calendar, counting a repeated wall time once. */
-export function nextScheduledInstants(expr: string, timezone: string, fromDate = new Date(), count = 3): number[] {
-  const parsed = parseCron(expr);
-  const formatter = getFormatter(timezone);
-  if (!parsed || !formatter || count <= 0 || !Number.isFinite(fromDate.getTime())) return [];
-
-  const results: number[] = [];
-  const seenWallClock = new Set<string>();
-  const startMs = Math.floor(fromDate.getTime() / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
-  const endMs = startMs + MAX_LOOKAHEAD_MINUTES * MINUTE_MS;
-
-  for (let cursorMs = startMs; cursorMs < endMs && results.length < count;) {
-    const parts = readLocalParts(formatter, cursorMs);
-    if (matchesCron(parsed, parts)) {
-      const key = wallClockKey(parts);
-      if (!seenWallClock.has(key) && !isRepeatedFallbackWallClock(formatter, cursorMs, parts)) {
-        seenWallClock.add(key);
-        results.push(cursorMs);
-      }
-      cursorMs += MINUTE_MS;
-    } else if (!parsed.hours.has(parts.hour)) {
-      const stepMinutes = 15 - (parts.minute % 15);
-      cursorMs += stepMinutes * MINUTE_MS;
-    } else {
-      cursorMs += MINUTE_MS;
+function occurrences(schedule: Cron, firstMs: number, lastMs: number, count: number): number[] {
+  if (firstMs > lastMs) return [];
+  const instants: number[] = [];
+  // enumerate is exclusive; both window boundaries are inclusive UTC minutes.
+  let previous = firstMs - MINUTE_MS;
+  for (const date of schedule.enumerate(new Date(previous))) {
+    const ms = date.getTime();
+    if (!Number.isFinite(ms) || ms <= previous || ms % MINUTE_MS !== 0) {
+      throw new RangeError('Invalid schedule occurrence.');
     }
+    if (ms > lastMs) break;
+    instants.push(ms);
+    if (instants.length === count) break;
+    previous = ms;
   }
-  return results;
+  return instants;
+}
+
+/** Return UTC instants strictly after the supplied time, even when displayed in another zone. */
+export function previewSchedule(expr: string, timezone: string, from: Date, count = 3): { valid: boolean; instants: number[] } {
+  const firstMs = (Math.floor(from.getTime() / MINUTE_MS) + 1) * MINUTE_MS;
+  const lastMs = firstMs + (MAX_LOOKAHEAD_MINUTES - 1) * MINUTE_MS;
+  if (!Number.isSafeInteger(count) || count < 1 || !Number.isFinite(new Date(lastMs).getTime())) {
+    return { valid: false, instants: [] };
+  }
+  const schedule = compileSchedule(expr, timezone);
+  return schedule
+    ? { valid: true, instants: occurrences(schedule, firstMs, lastMs, count) }
+    : { valid: false, instants: [] };
+}
+
+export function formatPreview(instants: readonly number[], zone: string): string[] {
+  const formatter = getFormatter(zone);
+  if (!formatter) return [];
+  const tag = zone === 'UTC' ? '' : ` ${zone.split('/').at(-1)}`;
+  return instants.map((ms) => {
+    const { weekday, month, day, hour, minute } = Object.fromEntries(
+      formatter.formatToParts(ms).map(({ type, value }) => [type, value]),
+    );
+    return `${weekday} ${month} ${day} ${hour}:${minute}${tag}`;
+  });
+}
+
+export function nextScheduledInstants(expr: string, timezone: string, fromDate = new Date(), count = 3): number[] {
+  return previewSchedule(expr, timezone, fromDate, count).instants;
 }
 
 /** Compute in the job timezone; the optional preview timezone changes presentation only. */
 export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3, displayZone = timezone): string[] {
-  const display = getFormatter(displayZone);
-  if (!display) return [];
-  const tzTag = displayZone === 'UTC' ? '' : ` ${displayZone.split('/').at(-1)}`;
-  return nextScheduledInstants(expr, timezone, fromDate, count).map((instant) => {
-    const shown = readLocalParts(display, instant);
-    const day = CRON_DAY_NAMES[shown.dow]!;
-    const mon = CRON_MONTH_NAMES[shown.month - 1]!;
-    const hh = String(shown.hour).padStart(2, '0');
-    const mm = String(shown.minute).padStart(2, '0');
-    return `${day} ${mon} ${shown.day} ${hh}:${mm}${tzTag}`;
-  });
+  return formatPreview(nextScheduledInstants(expr, timezone, fromDate, count), displayZone);
 }
 
-/** Computes all due epoch-millisecond cron slots within `[windowStartMs, nowMs]`, deduplicating DST fall-back repeats. */
-export function dueSlotsInWindow(
-  expr: string,
-  timezone: string,
-  windowStartMs: number,
-  nowMs: number,
-): number[] {
-  const parsed = parseCron(expr);
-  const formatter = getFormatter(timezone);
-  if (!parsed || !formatter || !Number.isFinite(windowStartMs) || !Number.isFinite(nowMs) || windowStartMs > nowMs) {
-    return [];
-  }
-
-  const slots: number[] = [];
-  const seenWallClock = new Set<string>();
+/** Compute due UTC minutes without creating timers or making dispatch decisions. */
+export function dueSlotsInWindow(expr: string, timezone: string, windowStartMs: number, nowMs: number): number[] {
   const firstMs = Math.ceil(windowStartMs / MINUTE_MS) * MINUTE_MS;
   const lastMs = Math.floor(nowMs / MINUTE_MS) * MINUTE_MS;
-
-  for (let cursorMs = firstMs; cursorMs <= lastMs; cursorMs += MINUTE_MS) {
-    const parts = readLocalParts(formatter, cursorMs);
-    if (!matchesCron(parsed, parts)) continue;
-    const key = wallClockKey(parts);
-    if (seenWallClock.has(key) || isRepeatedFallbackWallClock(formatter, cursorMs, parts)) continue;
-    seenWallClock.add(key);
-    slots.push(cursorMs);
-  }
-  return slots;
+  if (!Number.isFinite(new Date(firstMs - MINUTE_MS).getTime()) || !Number.isFinite(new Date(lastMs).getTime())) return [];
+  const schedule = compileSchedule(expr, timezone);
+  return schedule ? occurrences(schedule, firstMs, lastMs, Infinity) : [];
 }
 
 /** Formats a minute-aligned UTC epoch timestamp as `YYYYMMDDTHHMMZ` for scheduled `runKey` values. */

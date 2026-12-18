@@ -507,10 +507,33 @@ describe('createJobScheduler', () => {
   });
 
   describe('multi-instance Git-CAS slot claim races', () => {
-    it('allows only one instance to execute when two instances race on the same slot', async () => {
-      const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
+    it('isolates invalid schedules in the local projection and still claims a valid job', async () => {
+      const now = () => Date.parse('2026-12-10T07:31Z');
+      const { branch, scheduler, sync, store, db } = createHarness({ now });
+      for (const id of ['bad-cron', 'bad-zone', 'valid']) {
+        const job = makeJobDoc(id);
+        branch.seedJob(job, makeVersionDoc(job));
+      }
+      await sync.syncConnection(requester, 'c1');
+      db.exec(`UPDATE job_records SET cron = '@daily' WHERE job_id = 'bad-cron';
+        UPDATE job_records SET timezone = 'Mars/Olympus' WHERE job_id = 'bad-zone'`);
+      await scheduler.tick(requester);
+      await scheduler.close();
+      const at = new Date(now()).toISOString();
+      expect(store.getJob(requester.id, 'c1', 'bad-cron')?.lastScheduleProblem).toEqual({ code: 'INVALID_CRON', at });
+      expect(store.getJob(requester.id, 'c1', 'bad-zone')?.lastScheduleProblem).toEqual({ code: 'INVALID_TIMEZONE', at });
+      expect(branch.readRun('valid', 'sched-20261210T0730Z')).not.toBeNull();
+    });
+
+    it.each([
+      ['2026-12-10T07:31Z', baseContract.cron, 'sched-20261210T0730Z'],
+      ['2026-12-01T09:05Z', '0 9 1 * 1', 'sched-20261201T0900Z'],
+    ])('allows only one instance to execute when two race at %s for a stored schedule', async (at, cron, slot) => {
+      const nowMs = Date.parse(at);
       const branch = new InMemoryArtifactBranch();
-      const job = makeJobDoc('shared-triage');
+      const job = makeJobDoc('shared-triage', {
+        createdAt: '2026-11-30T00:00:00.000Z', contract: { ...baseContract, cron },
+      });
       branch.seedJob(job, makeVersionDoc(job));
       const initialHeadSha = branch.headSha;
 
@@ -590,7 +613,7 @@ describe('createJobScheduler', () => {
       const loserSyncSpy = winnerIsA ? syncConnB : syncConnA;
       const loserStore = winnerIsA ? instB.store : instA.store;
       expect(loserSyncSpy).toHaveBeenCalledWith(requester, 'c1', { force: true });
-      expect(loserStore.getJobRun('c1', 'shared-triage', 'sched-20261210T0730Z')?.claimedByInstanceId).toBe(
+      expect(loserStore.getJobRun('c1', 'shared-triage', slot)?.claimedByInstanceId).toBe(
         winners[0]!.instanceId,
       );
 
@@ -598,7 +621,7 @@ describe('createJobScheduler', () => {
       expect(winnerIsA ? execA : execB).toHaveBeenCalledTimes(1);
       expect(winnerIsA ? execB : execA).not.toHaveBeenCalled();
 
-      const savedRun = branch.readRun('shared-triage', 'sched-20261210T0730Z');
+      const savedRun = branch.readRun('shared-triage', slot);
       expect(savedRun?.claimedByInstanceId).toBe(winners[0]!.instanceId);
       expect(savedRun?.outcome).toBe('succeeded');
     });
