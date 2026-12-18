@@ -194,7 +194,7 @@
     {#if dirty}<span class="muted dirty">Unsaved changes</span>{/if}
   </div>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
-  <FrontmatterNotice {problems} {saving} fields={[
+  <FrontmatterNotice {problems} {saving} escapedHidden={header.escapedHidden} fields={[
     { id: `${id}-skill-md`, label: 'SKILL.md', text: skillMd, update: (value) => skillMd = value },
   ]} />
   <div>

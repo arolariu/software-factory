@@ -26,6 +26,13 @@ it('accepts flat inline metadata but flags prohibited YAML even under ignored fi
   expect((await inspect('extra: &ignored text'))?.state).toBe('error');
 });
 
+it('flags hidden characters introduced by double-quoted skill fields, not literal or ignored escapes', async () => {
+  const source = (fields: string) => main(header.replace('Example', `Example\n${fields}`));
+  expect((await check([source('metadata: {note: "\\U0000202E"}')])).get('Unicode'))
+    .toMatchObject({ state: 'review', paths: ['SKILL.md'] });
+  expect((await check([source(`license: '\\u200B'\nextra: "\\u202E"`)])).get('Unicode')?.state).toBe('clear');
+});
+
 it('checks actual paths, Unicode, encoding, broken links and cycles without resolving by basename', async () => {
   const results = await check([
     main(header + '[One](docs/item.md) [Missing](absent.md) [External](https://example.test)'),
