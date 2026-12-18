@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T14:48:14.187Z"
+    "lastHeartbeatAt": "2026-12-18T14:48:18.193Z"
   },
-  "snapshotVersion": 209,
-  "updatedAt": "2026-12-18T14:41:39.229Z",
+  "snapshotVersion": 212,
+  "updatedAt": "2026-12-18T14:48:14.607Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 162,
       "url": "https://github.com/arolariu/software-factory/pull/162",
-      "headSha": "1dd5cec797d4e9153093876f272251d15a8cb93c",
+      "headSha": "30f6c0657be2fe72f015861e64e77c20b35ed2fe",
       "draft": true
     }
   },
@@ -360,19 +360,19 @@
       "sessionId": "4a2be647-68ee-43c6-b371-be58a0d8b04d",
       "sessionUrl": null,
       "headSha": "1dd5cec797d4e9153093876f272251d15a8cb93c",
-      "pendingTurnId": "mention:review:rail-integration:1",
+      "pendingTurnId": null,
       "providerState": "completed",
       "observedAt": "2026-12-18T14:48:13.940Z",
       "readMarker": 1797604980432,
       "turnEndedAt": "2026-12-18T14:48:13.940Z",
-      "active": true,
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 100.5536609,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T14:42:09.508Z",
-      "updatedAt": "2026-12-18T14:48:13.940Z"
+      "updatedAt": "2026-12-18T14:48:14.607Z"
     }
   ],
   "reviewRounds": [
@@ -435,9 +435,81 @@
       "attempt": 1,
       "headSha": "1dd5cec797d4e9153093876f272251d15a8cb93c",
       "reviewerSession": "71e98dd9-3b58-44a0-bc95-54bfd02de6ec",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rail-integration",
+        "round": 1,
+        "headSha": "1dd5cec797d4e9153093876f272251d15a8cb93c",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "fail",
+            "evidence": "Bounds and reflow are covered, but after a pointer drag focus remains on the previous control and ArrowRight does not resize the rail."
+          },
+          {
+            "index": 2,
+            "status": "fail",
+            "evidence": "Crossing the mobile breakpoint during a drag destroys the divider without saving the moved width; expanding the viewport restores the previous saved width."
+          },
+          {
+            "index": 3,
+            "status": "fail",
+            "evidence": "Enter resets the visible rail to 208px during a drag, but the subsequent pointer-up restores the older drag value in storage, which returns on reload."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Rail styles independently constrain and ellipsize navigation and badge text; Chromium component tests cover 192px, 208px and 420px without overlap."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Shell and Rail tests cover the 48px collapsed rail, 208px mobile drawer, Menu, Escape and focus return."
+          },
+          {
+            "index": 6,
+            "status": "fail",
+            "evidence": "The PR description lacks a Before and after section; images in the implementation comment use the light palette even for the dark browser scheme."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 1,
+            "path": "src/web/shell/layout/PaneDivider.svelte",
+            "line": 52,
+            "summary": "Starting a rail drag prevents the pointer's default focus action without focusing the separator.",
+            "suggestion": "Focus the separator without scrolling when the drag begins, and test switching directly from a pointer drag to arrow-key resizing."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 2,
+            "path": "src/web/shell/AppShell.svelte",
+            "line": 608,
+            "summary": "Removing the rail divider during an active drag loses the latest width and restores the previous preference on remount.",
+            "suggestion": "Finalize an active drag when the divider is destroyed, including when collapse or the mobile breakpoint removes it; test the resulting restored width."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 3,
+            "path": "src/web/shell/layout/PaneDivider.svelte",
+            "line": 83,
+            "summary": "A keyboard resize or reset during a pointer drag is overwritten in storage by the later pointer-up.",
+            "suggestion": "Finish the active drag before applying a recognized keyboard action so that the keyboard resize or reset is the final persisted choice; test reload after pointer-up."
+          },
+          {
+            "severity": "medium",
+            "criterionIndex": 6,
+            "path": "docs/plans/issue-161/plan.md",
+            "line": 106,
+            "summary": "The required PR description section and genuine dark-theme comparisons are missing.",
+            "suggestion": "Add the matching evidence under a Before and after heading in the PR description. Provide actual light and dark theme captures at the requested sizes, or obtain owner clarification if the portal cannot support dark-theme evidence without changing scope."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -448,7 +520,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T14:42:10.298Z",
-      "updatedAt": "2026-12-18T14:42:10.298Z"
+      "updatedAt": "2026-12-18T14:48:14.608Z"
     }
   ],
   "costCheckpoints": [
