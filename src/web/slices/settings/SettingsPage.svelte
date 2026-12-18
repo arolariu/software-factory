@@ -243,7 +243,10 @@
       runDefaultsStatus = 'hidden';
     }
     me = next.owner ?? undefined;
-    if (!next.owner) return;
+    if (!next.owner) {
+      if (next.expired) shell.sessionExpired?.();
+      return;
+    }
     if (!hostDirty) {
       settings = next.settings;
       showTeamRuns(settings);

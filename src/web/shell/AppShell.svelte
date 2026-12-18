@@ -17,7 +17,7 @@
   import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './http/client.js';
   import { resolveRead, type Outcome } from './http/pending.js';
   import type { RegisterId, RegisterPage } from './http/register-read.svelte.js';
-  import { retireReads } from './http/shared-get.js';
+  import { retireReads, supersedeGet } from './http/shared-get.js';
   import type { SessionReads } from './session.js';
   import AccountMenu from './layout/AccountMenu.svelte';
   import type { Freshness as FreshnessState } from './layout/freshness.js';
@@ -77,7 +77,7 @@
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
   const bookmark = $derived(entry.queue && drafts.queues.has(`queue:${entry.queue}`) ? entry.queue : '');
-  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}`);
+  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
   function retireDrafts() {
     deviceLabel = '';
     pulse.clearSession();
@@ -92,7 +92,6 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
-    retireReads();
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
@@ -282,6 +281,7 @@
     get connectionsCount() { return connections?.length ?? null; },
     get copilotCount() { return copilot?.items.length ?? null; },
     signOut: () => signOut('Management'),
+    sessionExpired: clearSession,
     invalidate: (key) => invalidate(key),
     replaceView(href) { void navigation.go(href, { replace: true, remount: false, shallow: true, state: entry }); },
     get scope() { return scope; },
@@ -308,6 +308,7 @@
     );
     connections = next;
     if (changed) {
+      supersedeGet('/api/connections');
       accessVersion += 1;
       loadShellSummary();
     }
@@ -341,6 +342,22 @@
     );
   }
 
+  function clearSession() {
+    retireReads();
+    session.cancel();
+    retireDrafts();
+    me = null;
+    connections = null;
+    copilot = null;
+    creditLoads.next();
+    credits = null;
+    creditsLoading = false;
+    sessionController.abort();
+    catalogs = {};
+    stopAccessChecks?.();
+    stopAccessChecks = null;
+  }
+
   async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
     if (!await navigation.confirmLeave()) return;
     signOutError = false;
@@ -354,19 +371,7 @@
         }, ctx);
         if (!response.ok) throw new Error('Sign out failed');
       });
-      retireReads();
-      session.cancel();
-      retireDrafts();
-      me = null;
-      connections = null;
-      copilot = null;
-      creditLoads.next();
-      credits = null;
-      creditsLoading = false;
-      sessionController.abort();
-      catalogs = {};
-      stopAccessChecks?.();
-      stopAccessChecks = null;
+      clearSession();
       navigation.go('/settings', { remount: false });
     } catch {
       if (!shellController.signal.aborted) signOutError = true;
@@ -510,15 +515,21 @@
 
   // After the effect above, so a remounting link to an unknown repository still says so.
   $effect(() => {
-    if (connections === null) return;
-    const { repoId, unknown } = resolved;
-    if (unknown) unknownRepository = true;
-    if (repoId !== remembered) remember(repoId);
-    // The entry records the scope it shows. Then the next run finds it recorded, and the address canonical, so it stops.
-    const canonical = canonicalUrl(navigation.url, route, repoId);
-    if (canonical || recorded !== repoId || (route.scoped && !entry.queue)) {
-      const state: PortalEntry = { scope: repoId };
-      if (route.scoped) state.queue = entry.queue ?? crypto.randomUUID();
+    // A shallow goto during a Kit transition would supersede its commit and discard callbacks.
+    if (router.loading) return;
+    const state: PortalEntry = {};
+    if (recorded !== undefined) state.scope = recorded;
+    let canonical: URL | null = null;
+    if (connections !== null) {
+      const { repoId, unknown } = resolved;
+      if (unknown) unknownRepository = true;
+      if (repoId !== remembered) remember(repoId);
+      state.scope = repoId;
+      canonical = canonicalUrl(navigation.url, route, repoId);
+    }
+    // Report rows can be interactive before the repository picker has loaded.
+    if (route.scoped) state.queue = entry.queue ?? crypto.randomUUID();
+    if (canonical || recorded !== state.scope || entry.queue !== state.queue) {
       void navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, shallow: true, state });
     }
   });

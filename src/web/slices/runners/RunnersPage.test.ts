@@ -122,6 +122,40 @@ function mountPage() {
 }
 
 describe('RunnersPage', () => {
+  it('reads past a pre-rename runner poll still in use by the rail', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const poll = Promise.withResolvers<Response>();
+    const original = makeRunner();
+    let current = original;
+    let reads = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/runners') {
+        if (++reads === 2) return poll.promise;
+        return Response.json(makePayload({ runners: [current] }));
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+      if (url === `/api/runners/${RUNNER_1}` && init?.method === 'PATCH') {
+        current = makeRunner({ name: 'new-name' });
+        return Response.json(current);
+      }
+      throw new Error('Unexpected runner request');
+    });
+    mountPage();
+    await expect.element(page.getByText(original.name, { exact: true })).toBeVisible();
+    const rail = readRunners(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toBe(2);
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
+    await page.getByLabelText('New runner name').fill('new-name');
+    await page.getByRole('button', { name: 'Save name' }).click();
+    await vi.waitFor(() => expect(reads).toBe(3));
+    const renamed = page.getByText('new-name', { exact: true });
+    await expect.element(renamed).toBeVisible();
+    poll.resolve(Response.json(makePayload({ runners: [original] })));
+    await rail;
+    await expect.element(renamed).toBeVisible();
+  });
+
   it('does not overlap a slow list poll or overwrite a relay edit made during it', async () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     const refresh = Promise.withResolvers<Response>();

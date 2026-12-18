@@ -36,6 +36,7 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
   const guards = new Map<Guard, (() => void) | undefined>();
   let version = 0;
   let visit = $state(0);
+  let reentry = $state(0);
   let scrollTarget: number | null = null;
   let replay: { href: string; delta: number } | null = null;
   let intent: { href: string; replace: boolean; remount: boolean; discard: (() => void)[] } | null = null;
@@ -67,11 +68,14 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     const original = router.url;
     const approved = replay?.href === next.href && replay.delta === delta;
     replay = null;
-    const sameView = next.pathname === original.pathname && next.search === original.search;
-    const allowed = approved || sameView || confirmLeave();
+    // Kit handles shallow history itself. A nonzero traversal can restore a different
+    // queue (and destroy this editor) even when the two URLs are identical.
+    const fragment = next.pathname === original.pathname && next.search === original.search &&
+      next.hash !== original.hash && (!delta || !router.route.scoped);
+    const allowed = approved || fragment || confirmLeave();
     if (allowed !== true) {
       // Kit reverses a cancelled traversal asynchronously. Wait for the original entry before replay.
-      const restored = delta && location.href !== original.href
+      const restored = delta
         ? new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
         : undefined;
       const ticket = version;
@@ -95,6 +99,10 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     const committed = intent?.href === next.href ? intent : null;
     intent = null;
     for (const discard of committed?.discard ?? []) discard();
+    // Kit reuses the component for a command targeting the current path. Only
+    // restart that view, never a shallow scope update or a fragment change.
+    if (committed?.remount && from.pathname === next.pathname &&
+      (from.search !== next.search || from.hash === next.hash)) reentry++;
     if (committed?.remount || (pop && from.pathname === next.pathname && from.search !== next.search &&
       queues?.().has(`queue:${router.state?.queue}`))) visit++;
     const source = routeTemplateOf(from);
@@ -114,6 +122,7 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     get url() { return router.url; },
     get state() { return router.state; },
     get visit() { return visit; },
+    get reentry() { return reentry; },
     get scrollTarget() { return scrollTarget; },
     dispose() {
       version++;

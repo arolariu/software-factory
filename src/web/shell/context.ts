@@ -82,6 +82,7 @@ export interface ShellPorts {
   readonly connectionsCount: number | null;
   readonly copilotCount: number | null;
   signOut(): Promise<void>;
+  sessionExpired?(): void;
   invalidate?(key: ReadKey): Promise<void>;
   /** Update display state without leaving the current editor. */
   replaceView(href: string): void;

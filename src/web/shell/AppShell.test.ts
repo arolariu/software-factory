@@ -176,7 +176,7 @@ it('opens Information as a read-only page with active navigation', async () => {
 it("follows the workbench's own view links", async () => {
   const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
   const wire = show('/connections/r.1/issues?state=open', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [repo] });
     if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
     return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
   });
@@ -731,6 +731,25 @@ it('shares the pending owner read between layout and Settings, even if the accou
   owner.resolve(new Response(null, { status: 401 }));
   await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   expect(reads(wire, '/api/me')).toBe(1);
+});
+
+it('keeps sign-in usable when the session expires before entering Settings', async () => {
+  let expired = false;
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: false, pairingAvailable: false, signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (expired) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    return Response.json({ items: [] });
+  });
+  const account = page.getByRole('button', { name: 'Account: Owner' });
+  await expect.element(account).toBeVisible();
+  expired = true;
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('button', { name: 'Sign in with GitHub' })).toBeEnabled();
+  await expect.element(account).not.toBeInTheDocument();
+  expect(reads(wire, '/api/settings/instance')).toBe(1);
+  expect(wire.mock.calls.some(([url, init]) => url === '/api/authorization/flows' && init?.method === 'POST')).toBe(false);
 });
 
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {

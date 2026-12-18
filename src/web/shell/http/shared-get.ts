@@ -7,6 +7,7 @@ interface Flight {
 }
 
 const pending = new Map<string, Flight>();
+const active = new Set<AbortController>();
 const sharedPath = /^\/api\/(?:me|connections|copilot\/accounts|runners|settings\/(?:agents|plugins|skills|mcp-servers)(?:\?archived=(?:true|false))?)$/;
 
 export function canShareGet(path: string, init: RequestInit): boolean {
@@ -14,9 +15,15 @@ export function canShareGet(path: string, init: RequestInit): boolean {
     Object.keys(init).every((key) => key === 'signal' || key === 'method');
 }
 
-/** Forget the previous authority before another request for the same URL can join it. */
+/** Existing subscribers may finish, but a post-write read must not join their earlier flight. */
+export function supersedeGet(path: string) {
+  pending.delete(path);
+}
+
+/** Session loss also cancels superseded flights that still have subscribers. */
 export function retireReads() {
-  for (const flight of pending.values()) flight.controller.abort();
+  for (const controller of active) controller.abort();
+  active.clear();
   pending.clear();
 }
 
@@ -26,8 +33,10 @@ export async function shareGet(path: string, signal: AbortSignal, read: Read<Res
   if (!flight) {
     const controller = new AbortController();
     const response = read(controller.signal).finally(() => {
+      active.delete(controller);
       if (pending.get(path)?.controller === controller) pending.delete(path);
     });
+    active.add(controller);
     flight = { controller, response, subscribers: 0 };
     pending.set(path, flight);
   }
@@ -35,8 +44,8 @@ export async function shareGet(path: string, signal: AbortSignal, read: Read<Res
   const lifetime = AbortSignal.any([signal, flight.controller.signal]);
   const cancelled = Promise.withResolvers<never>();
   const release = () => {
-    if (--flight.subscribers === 0 && pending.get(path) === flight) {
-      pending.delete(path);
+    if (--flight.subscribers === 0 && active.delete(flight.controller)) {
+      if (pending.get(path) === flight) pending.delete(path);
       flight.controller.abort();
     }
   };

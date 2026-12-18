@@ -9,6 +9,7 @@
   } from '../../../shared/slices/runners/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
+  import { supersedeGet } from '../../shell/http/shared-get.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -202,8 +203,9 @@
     }
   });
 
-  function refreshRunners(showErrors = false) {
-    showLoadErrors = showErrors;
+  function refreshRunners(reason: 'changed' | 'poll' | 'manual' = 'changed') {
+    if (reason !== 'poll') supersedeGet('/api/runners');
+    showLoadErrors = reason === 'manual';
     return lifetime.refresh();
   }
 
@@ -402,7 +404,7 @@
 
   onMount(() => {
     listTimer = setInterval(() => {
-      if (!document.hidden && !lifetime.pending) void refreshRunners();
+      if (!document.hidden && !lifetime.pending) void refreshRunners('poll');
     }, RUNNERS_POLL_INTERVAL_MS);
     return () => {
       clearInterval(listTimer);
@@ -431,7 +433,7 @@
     {#if loadError}
       <div>
         <p class="notice" role="alert">{loadError}</p>
-        <button type="button" onclick={() => void refreshRunners(true)}>Retry</button>
+        <button type="button" onclick={() => void refreshRunners('manual')}>Retry</button>
       </div>
     {:else if !gateway || !settings}
       <p class="notice" role="status">Loading runners…</p>
@@ -466,7 +468,7 @@
             Pairing and BYOC runs stay disabled until the gateway is ready.
           {/if}
         </p>
-        <button type="button" onclick={() => void refreshRunners(true)}>Check gateway</button>
+        <button type="button" onclick={() => void refreshRunners('manual')}>Check gateway</button>
       {:else if gateway.state === 'ready'}
         <p class="muted">Pair a machine, then approve Copilot access separately. Online runners with an active Copilot grant and working container engine can execute BYOC issue runs when Team runs is set to all.</p>
       {/if}

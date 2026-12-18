@@ -9,7 +9,7 @@ import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
 export type SettingsSnapshot = {
   setup: SetupStatus;
   flow: DeviceApprovalFlow | undefined;
-} & ({ owner: null } | {
+} & ({ owner: null; expired?: true } | {
   owner: MeDto;
   settings: InstanceSettings;
   connections: ConnectionsDto['items'];

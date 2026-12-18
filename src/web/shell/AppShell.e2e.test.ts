@@ -237,7 +237,7 @@ async function reviewedQueue(page: Page, measured = 0) {
       default: return route.fulfill({ status: 401 });
     }
   });
-  return { path, advance: () => { headSha = 'b'.repeat(40); } };
+  return { path, detail, advance: () => { headSha = 'b'.repeat(40); } };
 }
 
 test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {
@@ -330,6 +330,110 @@ test('cancels and replays a dirty multi-entry traversal without losing the forwa
   expect(await page.evaluate(() => history.length)).toBe(size);
   await page.goForward();
   await expect(page).toHaveURL(/\/information$/);
+});
+
+test('guards traversal between two Issues entries with the same URL', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/issues');
+  const search = page.getByRole('searchbox');
+  await search.fill('manifest');
+  await page.getByRole('button', { name: /Check manifest/ }).click();
+  const link = page.getByRole('link', { name: 'Open run', exact: true });
+  await link.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const title = page.getByRole('dialog').getByLabel('Title', { exact: true });
+  await title.fill('An unsaved title');
+  const size = await page.evaluate(() => history.length);
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(title).toHaveValue('An unsaved title');
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(search).toHaveValue('manifest');
+  await expect(link).toBeFocused();
+  expect(await page.evaluate(() => history.length)).toBe(size);
+  await page.goForward();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+});
+
+test('discards approved run feedback even when the new queue records its scope', async ({ page }) => {
+  const { detail } = await reviewedQueue(page);
+  const review: RunDetail = {
+    ...detail, run: { ...detail.run, state: 'awaiting_approval' },
+    plan: { revision: 1, summary: 'Review manifest', pieces: [], decision: null, feedback: null, documents: null, outsideFiles: null },
+    pendingItems: [{ id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval', detail: 'Plan v1',
+      pieceId: null, pieceOrdinal: null, since: detail.run.updatedAt, actionLabel: 'Review plan', externalUrl: null }],
+    actions: { ...detail.actions, requestChanges: { available: true } },
+  };
+  await page.route('**/api/runs/run-42', (route) => route.fulfill({ json: review }));
+  await page.goto('/runs/run-42');
+  await expect(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  const request = page.getByRole('button', { name: 'Request changes…' });
+  await request.click();
+  const feedback = page.getByLabel('What should the planner change?');
+  await feedback.fill('Review the edge case');
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page.getByRole('button', { name: /Check manifest/ })).toBeVisible();
+  await page.goBack();
+  await expect(request).toBeVisible();
+  await request.click();
+  await expect(feedback).toHaveValue('');
+});
+
+test('restores Overview filters chosen before connection discovery', async ({ page }) => {
+  await reviewedQueue(page);
+  const connections = Promise.withResolvers<void>();
+  await page.route('**/api/connections', async (route) => { await connections.promise; await route.fallback(); });
+  await page.goto('/overview');
+  await expect(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  const range = page.getByLabel('Date range');
+  await range.selectOption('30d');
+  await page.getByRole('button', { name: /^Build 1/ }).click();
+  const run = page.getByRole('link', { name: /Check manifest/ });
+  await run.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  const reports: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/runs') reports.push(url.search);
+  });
+  connections.resolve();
+  await page.goBack();
+  await expect(range).toHaveValue('30d');
+  await expect(run).toBeFocused();
+  expect(reports).toEqual(['?range=30d']);
+});
+
+test('applies Needs you on the already-open Runs page', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/run-pulse', (route) => route.fulfill({ json: {
+    uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true, credits: { measured: null, unmeasuredSessions: 0 },
+    },
+  } }));
+  await page.goto('/runs');
+  const search = page.getByRole('searchbox', { name: 'Search runs' });
+  await search.fill('filter that hides decisions');
+  await page.getByRole('button', { name: '1 needs you', exact: true }).click();
+  await expect(page).toHaveURL(/\/runs\?needs=1$/);
+  await expect(search).toHaveValue('');
+  await expect(page.getByRole('button', { name: /^Needs you \d/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('opens New work item from the palette on the already-open Issues page', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/connections/c1/issue-create-options', (route) => route.fulfill({ json: { labels: [] } }));
+  await page.goto('/issues');
+  await expect(page.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox', { name: 'Go to a page or repository' });
+  await search.fill('New work item');
+  await search.press('Enter');
+  await expect(page).toHaveURL(/\/issues\?new=1$/);
+  await expect(page.getByLabel('Title', { exact: true })).toBeVisible();
 });
 
 test('switches runs without retaining a pending pull or reloading the new detail', async ({ page }) => {

@@ -12,6 +12,7 @@ import type {
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
+import { accessProblem, readPortal } from '../../shell/http/client.js';
 import { resolveRead } from '../../shell/http/pending.js';
 import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
@@ -31,7 +32,12 @@ export async function readSettings(session: SessionReads, signal: AbortSignal): 
   const owner = identity.value;
   if (!owner) return { setup, flow, owner };
   signal.throwIfAborted();
-  const settings = await fetchInstanceSettings(signal);
+  const instance = await resolveRead(fetchInstanceSettings, signal);
+  if (!instance.ok) {
+    if (accessProblem(instance.error) === 'AUTH_REQUIRED') return { setup, flow, owner: null, expired: true };
+    throw instance.error;
+  }
+  const settings = instance.value;
   const connections = await session.connections.result;
   if (!connections.ok) throw connections.error;
   signal.throwIfAborted();
@@ -165,7 +171,7 @@ export const cancelDeviceAuthorizationFlow = (
 
 /** Reads `GET /api/settings/instance`. */
 export const fetchInstanceSettings = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<InstanceSettings>('/api/settings/instance', signal, undefined, traceContext);
+  readPortal<InstanceSettings>('/api/settings/instance', signal, undefined, traceContext);
 
 /** Updates `PUT /api/settings/instance`. */
 export const saveInstanceSettings = (

@@ -533,6 +533,38 @@ it('retries a failed BYOC read and saves the account limit separately from unsav
   await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
 });
 
+it('keeps fresh owner and account requests alive when a disconnect resolves first', async () => {
+  const wire = signedInOwner(() => json({ workMode: null }));
+  const base = wire.getMockImplementation()!;
+  const release = Promise.withResolvers<void>();
+  const signals: (AbortSignal | null | undefined)[] = [];
+  let disconnected = false;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
+      disconnected = true;
+      return noContent();
+    }
+    if (url === '/api/connections') return json({ items: [{
+      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+    }] });
+    if (disconnected && (url === '/api/me' || url === '/api/copilot/accounts')) {
+      signals.push(init?.signal);
+      await release.promise;
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  release.resolve();
+  expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Reconnect Sample' })).toBeEnabled();
+});
+
 it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
   const wire = signedInOwner();
   const base = wire.getMockImplementation()!;

@@ -1,6 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { tracedFetch } from '../telemetry/fetch.js';
-import { retireReads } from './shared-get.js';
+import { retireReads, supersedeGet } from './shared-get.js';
 import { beginRead } from './pending.js';
 
 afterEach(() => {
@@ -49,6 +49,24 @@ it('cancels the last subscriber and prevents an old 401 from clearing the new ow
   expect(fetch.mock.calls[1]![1].signal?.aborted).toBe(true);
   await Promise.all([second.result, third.result]);
   next.resolve(Response.json({}));
+});
+
+it('retires both pre-write and post-write transports on session loss', async () => {
+  const requests: AbortSignal[] = [];
+  vi.stubGlobal('fetch', (_url: string, init: RequestInit) => {
+    requests.push(init.signal!);
+    return new Promise<Response>((_, reject) => {
+      init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
+    });
+  });
+  const read = (signal: AbortSignal) => tracedFetch('/api/runners', { signal });
+  const before = beginRead(read);
+  supersedeGet('/api/runners');
+  const after = beginRead(read);
+  expect(requests.map((signal) => signal.aborted)).toEqual([false, false]);
+  retireReads();
+  expect(requests.map((signal) => signal.aborted)).toEqual([true, true]);
+  await expect(Promise.all([before.result, after.result])).resolves.toMatchObject([{ ok: false }, { ok: false }]);
 });
 
 it('never shares different filters, CSRF, setup, commands, cross-origin or custom-header requests', async () => {
