@@ -115,7 +115,9 @@ instead. Issue runs and runner pairing are not prerequisites.
    reviews, including the one writing this round's draft.
 2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
    available repository context. Each round can use up to five model turns
-   with two agents or seven with three. Credits not reported are unknown.
+   with two agents or seven with three. Credit figures include only measured
+   usage on accepted replies. Missing or interrupted calls may not be included,
+   even if another turn on the same agent reported usage.
    The three-slot pool is separate from coding sessions. If it is busy,
    refresh availability after another discussion ends.
 3. Follow **Message board** for proposals, votes and objections. Post a
@@ -132,16 +134,17 @@ instead. Issue runs and runner pairing are not prerequisites.
 5. After unanimous agreement, **Refine** with another message, **Archive**,
    or review **Work item** and choose **Approve and create**. This creates
    one issue on GitHub or one Classic Git tracker record. It never starts
-   a coding run. If the outcome is unknown, use **Recheck**, not a second
-   manual creation. Check any reported field differences on the linked issue.
+   a coding run. If a check fails before writing, fix the reported problem
+   and approve again. If the outcome is unknown, use **Recheck**, not a
+   second manual creation. Check reported field differences on the linked issue.
    Published discussions lose their text after 30 days; the receipt remains.
 
 Brainstorming accepts text only: an idea up to 4,000 characters, title up to
 256, description up to 20,000 and at most ten labels. A round has a three-minute
 deadline. If the 32,000-character discussion budget cannot accommodate all
 guidance and open objections, archive and start with a shorter brief.
-Finish pending uploads
-and keep screenshot drafts in the regular composer. Do not submit secrets.
+Finish pending uploads and keep screenshot drafts in the regular composer.
+Do not submit secrets.
 Protect the [local board and backups](architecture/data-model.md#work-item-brainstorming).
 
 ## Classic Git

@@ -75,7 +75,10 @@ connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
 application records, not SDK history. A vote counts only for the current
 version and guidance sequence. A request receipt binds the owner and request
-ID to a fingerprint; each board has at most one publication record.
+ID to a fingerprint; each board has at most one publication record. It stays
+reserved through preflight. GitHub marks it in flight immediately before the
+create request; Classic Git does so in the transaction preparing the tracker
+operation. A proven refusal permits a new approval, not an automatic retry.
 
 On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
 An undispatched reservation returns to ready; a dispatched, unconfirmed create

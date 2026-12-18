@@ -6,13 +6,13 @@ import type { Peer } from './peer.js';
 
 interface Worker {
   ping(): Promise<void>;
-  open(member: BrainstormMember, token: string, signal: AbortSignal): Promise<Peer>;
+  open(member: BrainstormMember, token: string, signal: AbortSignal, checkAccess: () => void): Promise<Peer>;
   close(): Promise<void>;
 }
 export type WorkerFactory = () => Promise<Worker>;
 export interface PeerLease {
   readonly peers: readonly Peer[];
-  open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal): Promise<void>;
+  open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal, checkAccess: () => void): Promise<void>;
   release(): Promise<void>;
 }
 
@@ -62,12 +62,12 @@ export function createBrainstormPool(factory: WorkerFactory) {
     let opened = false;
     const lease: PeerLease = {
       peers,
-      async open(roster, token, signal) {
+      async open(roster, token, signal, checkAccess) {
         if (opened || releasing || roster.length !== count) throw new ApiFailure('BRAINSTORM_CHANGED');
         opened = true;
         try {
           signal.throwIfAborted();
-          const results = await Promise.all(workers.map((worker, i) => worker.open(roster[i]!, token, signal)));
+          const results = await Promise.all(workers.map((worker, i) => worker.open(roster[i]!, token, signal, checkAccess)));
           signal.throwIfAborted();
           peers.push(...results);
         } catch (error) {

@@ -44,6 +44,7 @@
   let otherEffort = $state('');
   let cross = $state(false);
   let polling = $state(false);
+  let stale = $state(false);
   let attempt: { input: string; requestId: string } | undefined;
   let stopWatching: (() => void) | undefined;
   let publishRequested = false;
@@ -103,6 +104,7 @@
         dirty = false;
         const next = await readBoard(connection.id, key, signal, board);
         if (signal.aborted) return;
+        if (stale) { error = ''; stale = false; }
         board = next;
         if (next.publication) {
           stopWatching?.();
@@ -129,7 +131,7 @@
     if (signal.aborted || !board || board.publication) return;
     stopWatching?.();
     stopWatching = watchBoard(connection.id, key, board.sequence,
-      () => { void refresh(key).catch(fail); }, signal, () => { polling = true; });
+      () => refresh(key), signal, () => { polling = true; }, problem => { stale = true; fail(problem); });
   }
 
   async function openSaved(key: string) {
@@ -155,6 +157,7 @@
     if (!proposedSeed || !canStart || !options?.accountId || !main) return;
     const config = {
       accountId: options.accountId, agents, seed: proposedSeed,
+      ...(connection.generation !== undefined && { expectedGeneration: connection.generation }),
       primary: { model: main.id, ...(effort && { reasoningEffort: effort }) },
       ...(cross && other && { secondary: { model: other.id, ...(otherEffort && { reasoningEffort: otherEffort }) } }),
     };
@@ -203,7 +206,7 @@
       <p class="muted">Reopen Brainstorms after restoring access.</p>
     {:else if board}
       {#if polling}<p class="muted" role="status">Live updates disconnected. Checking every five seconds.</p>{/if}
-      <BrainstormBoard {board} {busy} local={connection.provider === 'local_git'} onCommand={command} />
+      <BrainstormBoard {board} busy={busy || stale} local={connection.provider === 'local_git'} onCommand={command} />
     {:else if seed}
       <label for={`${uid}-idea`}>What are you exploring?</label>
       <textarea id={`${uid}-idea`} rows="3" bind:value={idea} maxlength={COMPOSER_PROMPT_MAX_LENGTH}

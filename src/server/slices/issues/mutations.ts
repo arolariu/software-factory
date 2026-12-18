@@ -124,7 +124,7 @@ export interface IssueMutationsDeps {
 /** Mutation command surface returned by {@link createIssueMutations}. */
 export interface IssueMutations {
   publishBrainstorm(
-    binding: BoardBinding, draft: DraftedIssueDto, intent: PublicationIntent, recheck: boolean,
+    binding: BoardBinding, draft: DraftedIssueDto, intent: PublicationIntent, recheck: boolean, beforeDispatch: () => void,
   ): Promise<BrainstormPublication>;
   createIssue(
     requester: Requester,
@@ -163,6 +163,7 @@ interface HostedPublication {
   binding: BoardBinding;
   marker: string;
   recheck: boolean;
+  beforeDispatch(): void;
   since: number;
   confirmed?: RawGitHubIssue;
 }
@@ -269,6 +270,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
               error instanceof ApiFailure ? error : new ApiFailure('ACCESS_UNVERIFIED');
             throw dispatchGuardError;
           }
+          publication?.beforeDispatch();
         }
         return request(url, init);
       };
@@ -354,7 +356,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
           createdInFactory: true,
         };
-        const issue = deps.decorateCreatedRow
+        const issue = !publication && deps.decorateCreatedRow
           ? deps.decorateCreatedRow(requester, connectionId, baseRow)
           : baseRow;
         void Promise.resolve()
@@ -444,14 +446,11 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         }));
       } catch (error) {
         const failure = dispatchGuardError ?? error;
-        if (batchId !== undefined) {
-          const definitive =
-            dispatchGuardError !== undefined ||
-            (failure instanceof ApiFailure &&
-              (DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES as readonly string[]).includes(failure.code));
-          if (definitive) {
-            artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
-          }
+        const definitive = dispatchGuardError !== undefined ||
+          (failure instanceof ApiFailure && DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES.some(code => failure.code === code));
+        if (publication && definitive && failure instanceof ApiFailure) failure.effectFailed = true;
+        if (batchId !== undefined && definitive) {
+          artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
         }
         throw failure;
       }
@@ -484,9 +483,9 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
 
   return {
     createIssue,
-    async publishBrainstorm(binding, draft, intent, recheck) {
+    async publishBrainstorm(binding, draft, intent, recheck, beforeDispatch) {
       const proof: HostedPublication = {
-        binding, recheck, since: intent.createdAt, marker: `<!-- software-factory:brainstorm:${intent.effectId} -->`,
+        binding, recheck, beforeDispatch, since: intent.createdAt, marker: `<!-- software-factory:brainstorm:${intent.effectId} -->`,
       };
       const { issue } = await createIssue({ id: binding.ownerId }, binding.connectionId, draft, proof);
       const raw = proof.confirmed!;

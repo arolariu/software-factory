@@ -22,12 +22,12 @@ function setup() {
   const control = {
     generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
-    writes: 0,
+    writes: 0, workers: 0, stopped: 0,
   };
   const publisher = createBrainstormPublisher({
     store, prepareCandidate: draft => draft, localItems: () => undefined, sync() {},
-    async publishHosted(_binding, _draft, _intent, recheck) {
-      if (!recheck) { control.writes++; throw new Error('Lost reply'); }
+    async publishHosted(_binding, _draft, _intent, recheck, beforeDispatch) {
+      if (!recheck) { beforeDispatch(); control.writes++; throw new Error('Lost reply'); }
       return { key: '42', url: 'https://github.com/example/app/issues/42', missingLabels: [], unverified: [] };
     },
   });
@@ -47,7 +47,7 @@ function setup() {
       id, name: id, policy: 'enabled' as const, reasoning: ['high'], defaultReasoning: 'high',
     })) : null }),
     workerFactory: async () => ({
-      async ping() {}, async close() {},
+      async ping() { control.workers++; }, async close() { control.stopped++; },
       async open() {
         return { async ask({ stage }, signal) {
           control.signal = signal;
@@ -97,16 +97,33 @@ it('continues when a view disconnects, sends only committed notices, and denies 
   expect(read).toThrow('NOT_FOUND');
 });
 
-it('stops an in-flight discussion on access loss without accepting the result', async () => {
+it('aborts a detached discussion on access loss without waiting for the peer or an open view', async () => {
   const { service, control, wait } = setup();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const { id } = await service.start(owner, 'c', input);
+    await vi.waitFor(() => expect(control.calls).toBe(2));
+    control.access = 'denied';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(control.signal?.aborted).toBe(true);
+    expect(() => service.read(owner, 'c', id)).toThrow('ACCESS_DENIED');
+    wait.resolve();
+    control.access = 'valid';
+    expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED', current: null, votes: [] });
+    expect((await service.options(owner, 'c')).available).toBe(3);
+  } finally { vi.useRealTimers(); }
+});
+
+it('drains a running team during shutdown without starting replacement clients', async () => {
+  const { service, control } = setup();
   const { id } = await service.start(owner, 'c', input);
   await vi.waitFor(() => expect(control.calls).toBe(2));
-  control.access = 'denied';
-  expect(() => service.read(owner, 'c', id)).toThrow('ACCESS_DENIED');
-  wait.resolve();
-  await vi.waitFor(() => expect(control.signal?.aborted).toBe(true));
-  control.access = 'valid';
-  expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', current: null, votes: [] });
+  const initial = control.workers;
+  await service.close();
+  expect(control.signal?.aborted).toBe(true);
+  expect(service.read(owner, 'c', id).state).toBe('paused');
+  expect(control.workers).toBe(initial);
+  expect(control.stopped).toBe(initial);
 });
 
 it('refuses unavailable account or catalog without creating boards or billing sessions', async () => {
@@ -134,6 +151,9 @@ it('does not transfer authorization across a catalog request, a denied host or a
   const pending = service.start(owner, 'c', input);
   control.generation++;
   await expect(pending).rejects.toThrow('ACCESS_UNVERIFIED');
+  const stale = { ...input, expectedGeneration: 1 };
+  await expect(service.start(owner, 'c', stale)).rejects.toThrow('ACCESS_UNVERIFIED');
+  expect(service.list(owner, 'c').items).toHaveLength(0);
   const choices = await service.options(owner, 'c');
   expect(choices.models.map(m => [m.id, m.family])).toEqual([
     ['gpt-5', 'openai'], ['claude-sonnet', 'anthropic'], ['custom', null],

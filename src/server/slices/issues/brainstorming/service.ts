@@ -85,7 +85,8 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     return result;
   }
 
-  async function work(binding: BoardBinding, id: string, lease: PeerLease, signal: AbortSignal) {
+  async function work(binding: BoardBinding, id: string, lease: PeerLease, controller: AbortController) {
+    const { signal } = controller;
     const owner = { id: binding.ownerId };
     const { accountId, input } = store.seed(binding, id);
     const checkAccess = () => {
@@ -93,22 +94,29 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
       checkBinding(binding);
       if (!accountFor(owner, accountId)) throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
     };
-    checkAccess();
-    const context = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
-    checkAccess();
-    const token = await deadline(identity.readCopilotToken(accountId, owner), 20_000, signal);
-    checkAccess();
-    await lease.open(store.read(binding, id).roster, token, signal);
-    checkAccess();
-    await runDiscussion({
-      id, store, binding, lease, context, checkAccess,
-      prepareCandidate: draft => deps.prepareCandidate(draft, binding.provider),
-    }, signal);
+    // A detached view cannot signal revocation while the SDK is awaiting a reply.
+    const accessTimer = setInterval(() => {
+      try { checkAccess(); }
+      catch (error) { controller.abort(error); }
+    }, 5_000).unref();
+    try {
+      checkAccess();
+      const context = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
+      checkAccess();
+      const token = await deadline(identity.readCopilotToken(accountId, owner), 20_000, signal);
+      checkAccess();
+      await lease.open(store.read(binding, id).roster, token, signal, checkAccess);
+      checkAccess();
+      await runDiscussion({
+        id, store, binding, lease, context, checkAccess,
+        prepareCandidate: draft => deps.prepareCandidate(draft, binding.provider),
+      }, signal);
+    } finally { clearInterval(accessTimer); }
   }
 
   function launch(binding: BoardBinding, id: string, lease: PeerLease) {
     const controller = new AbortController();
-    const done = work(binding, id, lease, controller.signal)
+    const done = work(binding, id, lease, controller)
       .catch((error: unknown) => store.pause(id, discussionProblem(error)))
       .finally(async () => {
         try { await lease.release(); }
@@ -147,6 +155,9 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     options: (owner: Requester, connectionId: string) => optionsFor(owner, bindingFor(owner, connectionId)),
     async start(owner: Requester, connectionId: string, input: StartBrainstormDto) {
       const binding = bindingFor(owner, connectionId);
+      if (input.expectedGeneration !== undefined && input.expectedGeneration !== binding.generation) {
+        throw new ApiFailure('ACCESS_UNVERIFIED');
+      }
       return store.replay(binding, null, input) ?? launchCommand(owner, binding, null, input, input);
     },
     list: (owner: Requester, connectionId: string, cursor?: string) =>
@@ -197,8 +208,7 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
       closed = true;
       clearInterval(pruneTimer);
       for (const job of active.values()) job.controller.abort();
-      await Promise.all([...active.values()].map(job => job.done));
-      await pool.close();
+      await Promise.all([pool.close(), ...[...active.values()].map(job => job.done)]);
     },
   };
 }

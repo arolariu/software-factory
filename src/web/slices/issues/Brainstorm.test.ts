@@ -78,8 +78,9 @@ async function open(local = false, respond?: Transport) {
   } };
 }
 
-it('opens without a title, configures two families, and never submits the composer or starts a run', async () => {
-  const { writes, control } = await open();
+it('opens without a title, pins the connection and two families, and never submits the composer or starts a run', async () => {
+  const { writes, control } = await open(false, url => url === '/api/connections'
+    ? Response.json({ items: [{ ...connections[0], generation: 3 }] }) : undefined);
   await button('Brainstorm with AI').click();
   await expect.element(button('Start brainstorming')).toBeDisabled();
   await page.getByLabelText('What are you exploring?').fill('Export orders');
@@ -93,7 +94,7 @@ it('opens without a title, configures two families, and never submits the compos
   await expect.element(tab(/Message board/)).toBeVisible();
   expect(writes).toHaveLength(1);
   expect(writes[0]).toMatchObject({ url: '/api/connections/c1/issues/brainstorms', input: {
-    agents: 3, primary: { model: 'gpt-5', reasoningEffort: 'high' }, secondary: { model: 'claude', reasoningEffort: 'high' },
+    expectedGeneration: 3, agents: 3, primary: { model: 'gpt-5', reasoningEffort: 'high' }, secondary: { model: 'claude', reasoningEffort: 'high' },
   } });
   await page.getByLabelText('Message the agents').fill('Include all pages');
   await button('Post message').click();
@@ -464,6 +465,23 @@ it('rejects a stale approval and shows the new direction without inventing votes
   expect(writes).toHaveLength(2);
 });
 
+it.each([
+  ['LOCAL_GIT_CHECKED_OUT', /switch.*artifact branch/i],
+  ['PROVIDER_ERROR', /repository.*reachable/i],
+] as const)('explains how to recover from %s and waits for explicit approval again', async (problem, remedy) => {
+  const local = problem === 'LOCAL_GIT_CHECKED_OUT';
+  const { control, detail, writes } = await open(local);
+  control.state = 'ready';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), problem }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText(remedy)).toBeVisible();
+  await button('Review work item').click();
+  await expect.element(button(`Approve and create ${local ? 'local' : 'GitHub'} issue`)).toBeEnabled();
+  await expect.element(button('Recheck')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
 it.each(['accepted', 'lost'])('honors live confirmation before the %s approval response and clears the originating draft', async outcome => {
   const { control, change, writes } = await open();
   control.state = 'ready';
@@ -595,5 +613,30 @@ it('uses a single polling loop without EventSource and shows actionable pause re
   await closeDialog();
   await vi.advanceTimersByTimeAsync(15_000);
   expect(reads).toBe(situations.length + 1);
+  expect(writes).toHaveLength(0);
+});
+
+it('recovers the final consensus after its notice arrives but the board read fails', async () => {
+  const { control, detail, change, writes } = await open();
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(button('Pause')).toBeVisible();
+  const cursors: string[] = [];
+  control.respond = url => {
+    if (!url.includes('/brainstorms/board?')) return;
+    cursors.push(new URL(url, location.href).search);
+    if (cursors.length === 1) return new Response(null, { status: 503 });
+    return Response.json({ ...detail(), posts: [
+      { sequence: 3, peer: 2, round: 2, version: 2, kind: 'agree', text: 'All pages accounted for.', at },
+    ] });
+  };
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  change('ready');
+  await expect.element(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.element(button('Review work item')).toBeVisible();
+  expect(cursors).toEqual(['?afterSeq=2', '?afterSeq=2']);
+  await expect.element(page.getByText('All pages accounted for.')).toBeVisible();
+  await expect.element(page.getByRole('dialog').getByRole('alert')).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 });

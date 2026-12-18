@@ -26,8 +26,9 @@ shared schema does not by itself make a capability available.
   original entry without changing the stack. Back re-reads the queue and focuses
   its originating link if still available. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
-  Losing repository access retires that connection's drafts and shared
-  queue snapshots without remounting unrelated settings editors.
+  Losing repository access or observing a new connection generation retires
+  that connection's drafts, private views and shared queue snapshots without
+  remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
   [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
@@ -117,8 +118,9 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
 leases two or three isolated Copilot peers. The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
 runs on the server, independently of the owner's dialog. The browser reads
-the private board after post-commit notices. Each peer reviews the same
-version; guidance invalidates its votes. Only owner approval invokes the
+the private board after post-commit notices. If a notice arrives but the read
+fails, it polls from the last applied sequence, not the last event ID. Each peer
+reviews the same version; guidance invalidates its votes. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

@@ -345,8 +345,11 @@ The [brainstorming pool](../../src/server/slices/issues/brainstorming/pool.ts)
 also uses B4. Warm clients have no account token until assignment. Only
 explicit, validated contributions cross between peers through the factory;
 neither private reasoning nor raw SDK history belongs on the board. Board
-reads are owner- and repository-bound. Live notices contain only a board ID,
-sequence and state. The protected local database and backups contain the
+reads are owner- and repository-bound. A changed connection generation retires
+old views even when the ID is reused. The server rechecks local grant state
+before dispatch and every five seconds during work, including with no view
+attached. This does not probe upstream access every five seconds. Live notices
+contain only a board ID, sequence and state. The protected database and backups contain the
 owner's shared text. B6 publication uses a version-bound approval and a
 factory-generated marker or Classic Git operation receipt. Only the approved
 issue and normal connector metadata become visible to repository readers.
