@@ -285,6 +285,10 @@ src/server/slices/issues/**
 !src/server/slices/issues/updates-store.ts
 !src/server/slices/issues/brainstorming/
 src/server/slices/issues/brainstorming/**
+!src/server/slices/issues/brainstorming/peer.test.ts
+!src/server/slices/issues/brainstorming/peer.ts
+!src/server/slices/issues/brainstorming/pool.test.ts
+!src/server/slices/issues/brainstorming/pool.ts
 !src/server/slices/issues/brainstorming/publication-store.ts
 !src/server/slices/issues/brainstorming/store.test.ts
 !src/server/slices/issues/brainstorming/store.ts

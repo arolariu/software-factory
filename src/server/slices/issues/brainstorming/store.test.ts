@@ -8,7 +8,7 @@ import { createBrainstormStore } from './store.js';
 
 const binding = { ownerId: 'owner', connectionId: 'repo', generation: 1, provider: 'github', repositoryId: '123' } as const;
 const input = {
-  requestId: 'start', accountId: 'account', agents: 2, seed: { title: 'Export orders' },
+  requestId: 'start', accountId: 'account', agents: 2, seed: { prompt: 'Export orders' },
   primary: { model: 'gpt-5' }, secondary: { model: 'claude' },
 } as const;
 const draft = { title: 'Export orders', body: 'All matches', labels: [] };
