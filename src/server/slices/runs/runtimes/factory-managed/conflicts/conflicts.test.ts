@@ -505,6 +505,8 @@ describe('factoryConflicts', () => {
     expect(f.launched).toHaveLength(1);
     expect(f.launched[0]!.prompt).not.toContain('@copilot');
     expect(f.launched[0]!.prompt).toContain('src/app.ts');
+    expect(f.launched[0]!.prompt.includes('MERGE_HEAD is missing')).toBe(true);
+    expect(/git fetch|--mode clean/.test(f.launched[0]!.prompt)).toBe(false);
     expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
     expect(f.store.conflictAttempts(f.run.id)).toHaveLength(1);
     expect(f.store.conflictAttempts(f.run.id)[0]?.state).toBe('running');

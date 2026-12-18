@@ -255,6 +255,9 @@ describe('byocPieces', () => {
 
     // 3. Enqueue review_piece with allowedWritePrefixes
     await byocPieces(makeCtx(), onAllReady);
+    const reviewPrompt = vi.mocked(byoc.enqueueLease).mock.calls[1]![0].offer.prompt;
+    expect(reviewPrompt.includes('no shell') && reviewPrompt.includes('missing evidence')).toBe(true);
+    expect(/submit_review|ask_requester|report_progress/.test(reviewPrompt)).toBe(false);
     expect(vi.mocked(byoc.enqueueLease).mock.calls[1]![0]).toMatchObject({
       role: 'reviewer',
       passKind: 'review_piece',

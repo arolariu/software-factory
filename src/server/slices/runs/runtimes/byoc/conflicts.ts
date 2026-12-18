@@ -1,7 +1,7 @@
-import { renderLocalInstruction } from '../factory-managed/instructions/builders.js';
+import { workspaceConflictGuidance } from '../factory-managed/instructions/builders.js';
 import { classifyMergeability } from '../../github/mergeability.js';
 import { documentPaths } from '../github-managed/documents.js';
-import { conflictFailureGuidance } from '../github-managed/instructions.js';
+import { renderByocInstruction } from './instructions.js';
 import { checkEvidenceCurrent, checksReady } from '../../pull-checks.js';
 import { isTerminal } from '../../states.js';
 import type {
@@ -11,7 +11,6 @@ import type {
   SessionRecord,
 } from '../../types.js';
 import {
-  appendByocToolGuidance,
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   clipNote,
@@ -536,11 +535,11 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     : currentRun.merger.reasoningEffort;
   const latestFailed = store.conflictAttempts(currentRun.id)
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
-  const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
+  const failureGuidance = workspaceConflictGuidance(latestFailed?.problemCode ?? null);
 
   // Conflict resolution uses the implementer's lease and its exact pinned loadout.
   const pin = ctx.instructionPin(currentRun.id, 'implementer');
-  const rendered = renderLocalInstruction({
+  const rendered = renderByocInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
     baseBranch: currentRun.defaultBranch,
@@ -554,7 +553,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     failureGuidance,
     ownerGuidance: requestedOwnerAttempt?.guidance ?? null,
     customInstructions: currentRun.customInstructions,
-  });
+  }, pin, []);
 
   if (!rendered.ok) {
     failConflict(ctx, pull, codes.failed, 'Conflict resolution instructions exceed the size limit.');
@@ -562,13 +561,6 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
   }
 
   const branchName = pull.headRef || byocBranchName(currentRun.parentIssueNumber, currentRun.id);
-  const byocMergePrompt = [
-    rendered.text,
-    '',
-    `## BYOC Conflict Resolution Step`,
-    `- Merge \`origin/${currentRun.defaultBranch}\` (commit \`${baseInfo.sha}\`) into \`${branchName}\` inside the container workspace, resolve all conflicts, verify no conflict markers remain, and leave the resolved repository ready for the runner to commit and push.`,
-  ].join('\n');
-
   const launched = store.atomic(() => {
     const latest = store.run(currentRun.id);
     if (!latest || latest.state !== 'resolving_conflicts' || !latest.runnerId) return null;
@@ -650,7 +642,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
       model,
       reasoningEffort: reasoningEffort ?? '',
       instructions: '',
-      prompt: appendByocToolGuidance(byocMergePrompt, 'implementer'),
+      prompt: rendered.text,
       loadoutDigest: pin.digest,
       author: ctx.author,
       commitMessage: conflictCommitMessage(launched.run, pull),

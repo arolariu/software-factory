@@ -1,3 +1,4 @@
+import { documentPaths } from '../../instructions/document-contracts.js';
 import { validatePlanDocuments, type PlanDocumentProblem, type PlanV2 } from '../../instructions/plan-v2.js';
 import type { ValidationDiagnostic } from '../../instructions/primitives.js';
 import {
@@ -9,11 +10,7 @@ import {
 import type { PhaseContext } from '../../phase.js';
 import type { PullFile, RunRecord } from '../../types.js';
 
-/** Copilot writes a run's plan documents, and later its reviews, in the run's pull request under the parent issue's directory. */
-export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
-  const directory = `docs/plans/issue-${issueNumber}`;
-  return { directory, plan: `${directory}/plan.md`, adr: `${directory}/adr.md` };
-}
+export { documentPaths };
 
 /** Returns the canonical repository path for piece `pieceId` review round `round`. */
 export function reviewPath(issueNumber: number, pieceId: string, round: number): string {

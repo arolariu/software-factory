@@ -409,6 +409,8 @@ describe('factoryPlanning', () => {
     });
     expect(mockSup.launched[0]!.prompt).toContain('Prefer small testable modules.');
     expect(mockSup.launched[0]!.prompt).toContain('Keep batching optional.');
+    expect(mockSup.launched[0]!.prompt.includes('submit_plan')).toBe(true);
+    expect(mockSup.launched[0]!.prompt.includes('## When to stop')).toBe(true);
 
     // Tick 2 while live: no-op.
     await tick();

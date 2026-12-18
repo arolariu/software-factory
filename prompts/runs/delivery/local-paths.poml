@@ -1,0 +1,1 @@
+<poml><p>For built-in file tools, use absolute paths rooted at the assigned workspace root, not a temporary home directory.</p></poml>

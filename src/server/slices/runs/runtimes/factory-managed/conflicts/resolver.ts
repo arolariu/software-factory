@@ -2,7 +2,6 @@ import { classifyMergeability } from '../../../github/mergeability.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../../pull-checks.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../../../types.js';
 import { documentPaths } from '../../github-managed/documents.js';
-import { conflictFailureGuidance } from '../../github-managed/instructions.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   effectivePhaseCtx,
@@ -11,7 +10,7 @@ import {
   retireLocalSession,
   type LocalPhaseContext,
 } from '../context.js';
-import { renderLocalInstruction } from '../instructions/builders.js';
+import { renderLocalInstruction, workspaceConflictGuidance } from '../instructions/builders.js';
 import { publishStagedVisualEvidence } from '../visual-evidence.js';
 import { watchLocalPull } from '../watch.js';
 import {
@@ -297,7 +296,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const latestFailed = store
     .conflictAttempts(currentRun.id)
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
-  const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
+  const failureGuidance = workspaceConflictGuidance(latestFailed?.problemCode ?? null);
 
   const phaseAgent = resolvePhaseAgent('resolve_conflicts');
   const agentScripts = phaseAgent.scripts.map((script) => script.name);

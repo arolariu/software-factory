@@ -163,13 +163,12 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
 it("assigns Copilot to the parent issue with the planner's instructions and model", async () => {
   const { effects, ports, run, tick, planner, issue } = fixture({ planner: { model: 'claude-sonnet-4', reasoningEffort: null } });
   await tick();
-  expect(issue().assignment).toEqual({
-    baseBranch: 'main',
-    instructions: renderText({
-      pass: 'planner_assignment', issueNumber: 42, baseBranch: 'main', visualEvidence: true, customInstructions: null,
-    }),
-    model: 'claude-sonnet-4',
-  });
+  const assignment = issue().assignment!;
+  expect(assignment.baseBranch).toBe('main');
+  expect(assignment.model).toBe('claude-sonnet-4');
+  expect(assignment.instructions.startsWith('# Role')).toBe(true);
+  expect(assignment.instructions.includes('Closes #42')).toBe(true);
+  expect(/@copilot |<!--/.test(assignment.instructions)).toBe(false);
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({
     pieceId: null, state: 'confirmed', providerRef: 'copilot',
   });

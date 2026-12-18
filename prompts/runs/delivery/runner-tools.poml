@@ -1,1 +1,1 @@
-<poml><p>Use only the listed factory tools for this pass. Check prerequisites before editing. Read work and plan facts with `get_run_context`.</p></poml>
+<poml><p>Check prerequisites before editing. Use only the listed factory tools for this pass. Report milestones or unrelated findings only through a corresponding available tool.</p></poml>

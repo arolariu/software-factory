@@ -252,13 +252,13 @@ it('asks Copilot to implement the pieces in dependency order', async () => {
   const { clock, run, store, tick, piece, row, head, posted } = fixture();
   await tick();
   const subject = 'mention:implement:a:1';
-  expect(posted(subject)).toEqual([
-    `${renderText({
-      pass: 'implement_piece', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
-      piece: pieceA, planContext, piecePosition: { index: 1, total: 2 }, pieceProgress: initialProgressA,
-      retryGuidance: null, customInstructions: null,
-    })}\n\n${marker(run.id, subject)}`,
-  ]);
+  expect(posted(subject)).toHaveLength(1);
+  const message = posted(subject)[0]!;
+  expect(message.match(/@copilot /g)).toHaveLength(1);
+  expect(message.match(/<!--/g)).toHaveLength(1);
+  expect(message.endsWith(marker(run.id, subject))).toBe(true);
+  expect(message.startsWith('@copilot \n\n# Role') && message.includes('Commit and push')).toBe(true);
+  expect(message.includes('## When to stop') && message.includes('`a` (1 of 2)')).toBe(true);
   expect(piece('a')).toMatchObject({ state: 'implementing', attempts: 1, assignedAt: clock.now, blocker: null });
   expect(piece('b')).toMatchObject({ state: 'pending', attempts: 0, assignedAt: null });
   expect(row('implementer')).toMatchObject({ pendingTurnId: subject, model: 'auto', headSha: head(), active: true });
@@ -439,7 +439,7 @@ it.each(['review_body', 'pull_comment'] as const)(
     const subject = row('implementer')!.pendingTurnId as string;
     const text = posted(subject)[0]!;
     expect(text).toContain('address every applicable finding');
-    expect(text).toContain('Commit and push your fixes directly to this pull request branch');
+    expect(text.includes('Commit and push only the assigned changes to the current pull request branch')).toBe(true);
     expect(text).toContain('Do not open a separate pull request');
     const data = /<untrusted-data source="copilot-review-feedback">\n([\s\S]*?)\n<\/untrusted-data>/.exec(text);
     expect(JSON.parse(data![1]!)).toEqual([{ source, body }]);

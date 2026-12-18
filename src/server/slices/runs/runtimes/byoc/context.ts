@@ -1,5 +1,5 @@
 import { ApiFailure } from '../../../../core/http/problems.js';
-import type { ByocLeaseRole, ByocModule } from '../../../runners/module.js';
+import type { ByocModule } from '../../../runners/module.js';
 import type { RunStore } from '../../store/store.js';
 import type { RunLoadoutRole, RunLoadoutStore } from '../../../loadouts/module.js';
 import type { EffectsRunner } from '../../effects-runner.js';
@@ -177,28 +177,4 @@ export function recordByocValidationFailure(
       });
     }
   });
-}
-
-/** Appends role-specific BYOC tool and branch-push instructions onto a rendered prompt. */
-export function appendByocToolGuidance(
-  prompt: string,
-  role: ByocLeaseRole,
-  allowedWritePrefixes?: readonly string[],
-): string {
-  const lines = [
-    '',
-    '## BYOC Runner Environment & Built-in Tools',
-    '- You are executing inside an isolated container managed by a paired BYOC runner. The runner handles committing and pushing your changes when you finish; do not run `git push` or modify `.git/` or `.github/workflows/`.',
-    '- Built-in Factory tools available to you:',
-    '  - `get_run_context`: inspect structured run metadata and current state.',
-    '  - `ask_owner`: pause and ask the owner a clarifying question when blocked on a decision.',
-    ...(role === 'implementer' || role === 'resolver'
-      ? ['  - `report_progress`: report a short progress update to the run activity timeline.']
-      : []),
-    '  - `report_finding`: record a notable repository finding during this pass.',
-  ];
-  if (allowedWritePrefixes && allowedWritePrefixes.length > 0) {
-    lines.push(`- Write restriction: ONLY create, edit, or delete files inside ${allowedWritePrefixes.map((p) => `\`${p}\``).join(', ')}. Any change outside those paths will be rejected.`);
-  }
-  return `${prompt}\n${lines.join('\n')}`;
 }

@@ -4,12 +4,10 @@ import {
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
-import { renderLocalInstruction, type LocalInstructionSpec } from '../factory-managed/instructions/builders.js';
 import { classifyChanges, documentPaths } from '../github-managed/documents.js';
 import { marker, neutralizeGitHubText } from '../../instructions/shared-instructions.js';
 import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import {
-  appendByocToolGuidance,
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   clipNote,
@@ -24,6 +22,7 @@ import {
   type InstructionPin,
 } from './context.js';
 import { readPlanDocumentsFromGitHub, validatePushedCompare } from './github-validator.js';
+import { renderByocInstruction, type ByocInstructionSpec } from './instructions.js';
 import { watchByocPull } from './watch.js';
 
 const planningStates: readonly RunState[] = ['planning', 'needs_attention'];
@@ -169,7 +168,7 @@ function launchPlannerLease(
       model: launched.run.planner.model,
       reasoningEffort: launched.run.planner.reasoningEffort ?? '',
       instructions: '',
-      prompt: appendByocToolGuidance(input.prompt, 'planner', input.allowedWritePrefixes),
+      prompt: input.prompt,
       loadoutDigest: input.pin.digest,
       author: ctx.author,
       commitMessage: plannerCommitMessage(input.passKind, launched.run.parentIssueNumber),
@@ -199,7 +198,7 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
   const turnBaseSha = expectedHeadSha ?? defaultBranchInfo.sha;
 
   let passKind: 'planner_initial' | 'planner_revise' | 'planner_replan';
-  let spec: LocalInstructionSpec;
+  let spec: ByocInstructionSpec;
 
   if (run.pull === null) {
     passKind = 'planner_initial';
@@ -248,7 +247,7 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
   }
 
   const pin = ctx.instructionPin(run.id, 'planner');
-  const rendered = renderLocalInstruction(spec);
+  const rendered = renderByocInstruction(spec, pin, allowedWritePrefixes);
   if (!rendered.ok) {
     hold(ctx, 'PLANNING_FAILED', instructionTooLarge);
     return;
@@ -352,7 +351,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
         return;
       }
       const pin = ctx.instructionPin(run.id, 'planner');
-      const fixRendered = renderLocalInstruction({
+      const fixRendered = renderByocInstruction({
         pass: 'planner_fix',
         issueNumber: run.parentIssueNumber,
         baseBranch: run.defaultBranch,
@@ -361,7 +360,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
         diagnostics: parsed.diagnostics,
         visualEvidence: false,
         customInstructions: run.customInstructions,
-      });
+      }, pin, allowedWritePrefixes);
       if (!fixRendered.ok) {
         giveUp(ctx, planner, 'PLANNING_FAILED', instructionTooLarge);
         return;

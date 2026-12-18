@@ -7,6 +7,11 @@ type OutputContract = NonNullable<InstructionBlueprint['outputContract']>;
 const heading = (name: string) => `\`## ${name.charAt(0).toUpperCase()}${name.slice(1)}\``;
 const count = (value: number) => value.toLocaleString('en-US');
 
+export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
+  const directory = `docs/plans/issue-${issueNumber}`;
+  return { directory, plan: `${directory}/plan.md`, adr: `${directory}/adr.md` };
+}
+
 export function planContract(
   issueNumber: number,
   paths: { plan: string; adr: string; directory: string },

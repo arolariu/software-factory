@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import { githubIssueAssignmentProfile, githubPrCommentProfile } from '../runtimes/github-managed/instructions.js';
+import { localSdkProfile } from '../runtimes/factory-managed/instructions/prompts.js';
 import { neutralizeGitHubText } from './primitives.js';
 import {
   InstructionBlueprintSchema,
@@ -50,20 +52,38 @@ const baseBlueprint: InstructionBlueprint = {
   ],
   rules: ['Stay in scope.', 'Commit to this branch.'],
   verification: ['Run unit tests.'],
+  output: 'Tested changes.',
+  stop: ['Stop after verification.'],
 };
 
 describe('renderInstruction', () => {
-  it('renders deterministic 6-section output and validates input blueprint schema', () => {
+  it.each([
+    [githubIssueAssignmentProfile, 32_768], [githubPrCommentProfile, 65_280], [localSdkProfile, 261_120],
+  ] as const)('counts the last protected byte on $0.id', (profile, limit) => {
+    const render = (content: string) => renderInstruction({
+      ...baseBlueprint,
+      untrusted: [{ source: 'checks', preamble: 'Checks', format: 'json', content, truncatable: false }],
+    }, profile);
+    const payload = '🚀' + 'x'.repeat(limit - render('🚀').bytes);
+    const result = render(payload);
+    expect(result.ok && result.bytes === limit).toBe(true);
+    const overflow = render(`${payload}x`);
+    expect(!overflow.ok && overflow.reason === 'INSTRUCTION_TOO_LARGE' && overflow.limit === limit).toBe(true);
+  });
+
+  it('renders complete sections and validates input blueprint schema', () => {
     expect(InstructionBlueprintSchema).toBeDefined();
     const res = renderInstruction(baseBlueprint, githubProfile);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.text.startsWith('@copilot Implement piece `stream-rows`.')).toBe(true);
+    expect(res.text.startsWith('@copilot \n\nimplementer\n\nImplement piece `stream-rows`.')).toBe(true);
     expect(res.text).toContain('## Context');
     expect(res.text).toContain('## Untrusted inputs');
-    expect(res.text).toContain('## Rules & guardrails');
-    expect(res.text).toContain('## Verification before finishing');
+    expect(res.text.includes('## Constraints') && res.text.includes('## Verification')).toBe(true);
+    expect(res.text.endsWith('## When to stop\n\n- Stop after verification.')).toBe(true);
     expect(res.truncatedSources).toEqual([]);
+    expect(() => renderInstruction({ ...baseBlueprint, output: ' ' }, githubProfile)).toThrow(/Invalid instruction/);
+    expect(() => renderInstruction({ ...baseBlueprint, stop: [] }, githubProfile)).toThrow(/Invalid instruction/);
     expect(() => renderInstruction({ ...baseBlueprint, role: '' }, githubProfile)).toThrow(/Invalid instruction blueprint/);
   });
 
@@ -103,7 +123,7 @@ describe('renderInstruction', () => {
     const res = renderInstruction(baseBlueprint, offlineProfile);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.text.startsWith('Implement piece `stream-rows`.')).toBe(true);
+    expect(res.text.startsWith('implementer\n\nImplement piece `stream-rows`.')).toBe(true);
     expect(() => renderInstruction(
       { ...baseBlueprint, rules: ['Ping @someone directly'] },
       githubProfile,
@@ -121,6 +141,8 @@ describe('renderInstruction', () => {
       untrusted: [],
       rules: ['Read before planning.'],
       verification: ['Verify JSON block.'],
+      output: '# Output Format',
+      stop: ['Wait for approval.'],
       outputContract: {
         rules: ['Emit a trailing json block.'],
         exampleLabel: 'Example plan JSON:',
@@ -132,7 +154,7 @@ describe('renderInstruction', () => {
     expect(res.text).toContain('- Base branch: main');
     expect(res.text).toContain('- Checks:\n  - npm test\n  - npm run check');
     expect(res.text).not.toContain('## Untrusted inputs');
-    expect(res.text).toContain('## Output contract');
+    expect(res.text.includes('# Output Format')).toBe(true);
     expect(res.text).toContain('Example plan JSON:');
     expect(res.text).toContain('```json\n{\n  "schemaVersion": 2\n}\n```');
 
@@ -143,6 +165,8 @@ describe('renderInstruction', () => {
       untrusted: [],
       rules: ['Stay concise.'],
       verification: ['Check title.'],
+      output: '# Output Format',
+      stop: ['Finish.'],
       outputContract: {
         rules: ['Return JSON.'],
         exampleJson: { ok: true },
@@ -160,13 +184,15 @@ describe('renderInstruction', () => {
       untrusted: [],
       rules: ['Stay concise.'],
       verification: ['Check title.'],
+      output: '# Output Format',
+      stop: ['Finish.'],
       outputContract: {
         rules: ['Return plain markdown.'],
       },
     }, offlineProfile);
     expect(rulesOnlyContract.ok).toBe(true);
     if (!rulesOnlyContract.ok) return;
-    expect(rulesOnlyContract.text).toContain('## Output contract');
+    expect(rulesOnlyContract.text.includes('# Output Format')).toBe(true);
     expect(rulesOnlyContract.text).not.toContain('```json');
   });
 
@@ -222,6 +248,8 @@ describe('renderInstruction', () => {
     const blueprint: InstructionBlueprint = {
       role: 'implementer',
       objective: 'Implement change.',
+      output: 'Tested change.',
+      stop: ['Finish.'],
       context: [],
       untrusted: [
         {
@@ -262,6 +290,8 @@ describe('renderInstruction', () => {
     const blueprint: InstructionBlueprint = {
       role: 'fixer',
       objective: 'Fix review findings.',
+      output: 'Tested fix.',
+      stop: ['Finish.'],
       context: [{ label: 'Round', value: '2' }],
       untrusted: [
         {

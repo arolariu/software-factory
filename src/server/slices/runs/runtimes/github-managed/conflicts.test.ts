@@ -247,7 +247,9 @@ it('automatically enters the resolving stage for a conflicted pull request', asy
     outcome: 'running', attempts: 1, expectedBaseSha: fakeBaseMainSha, problemCode: null,
   });
   expect(pull.draft).toBe(true);
-  expect(ports.state.comments.at(-1)?.body).toContain('@copilot Resolve the merge conflict');
+  const message = ports.state.comments.at(-1)!.body;
+  expect(message.startsWith('@copilot \n\n# Role') && message.includes('Resolve the merge conflicts')).toBe(true);
+  expect(message.includes('true merge commit') && !message.includes('host prepared')).toBe(true);
 });
 
 it.each([
@@ -670,7 +672,7 @@ it('refreshes a prepared attempt when another session releases the pull request'
   expect(store.conflictStage(run.id)).toMatchObject({
     outcome: 'running', attempts: 3, expectedBaseSha: 'b000000000000000000000000000000000000002', expectedHeadSha: refreshedHead,
   });
-  expect(ports.state.comments.at(-1)?.body).toContain(`head \`${refreshedHead}\``);
+  expect(ports.state.comments.at(-1)?.body.includes(`Bound PR head: \`${refreshedHead}\``)).toBe(true);
   expect(ports.state.comments.at(-1)?.body).toContain('`main` at `b000000000000000000000000000000000000002`');
 });
 
@@ -1509,8 +1511,7 @@ it('uses the persisted base and head in a deferred resolver mention', async () =
     expectedBaseSha: fakeBaseMainSha, expectedHeadSha: originalHead, attempts: 1,
   });
   expect(body).toContain(`\`main\` at \`${fakeBaseMainSha}\``);
-  expect(body).toContain('head `');
-  expect(body).toContain(originalHead);
+  expect(body.includes(`Bound PR head: \`${originalHead}\``)).toBe(true);
   expect(body).not.toContain('base-next');
   expect(body).not.toContain('head-next');
 });

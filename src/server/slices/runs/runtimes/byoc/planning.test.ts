@@ -185,6 +185,15 @@ function makeFixture() {
 }
 
 describe('byocPlanning', () => {
+  it('holds oversized protected issue data before a session or lease is created', async () => {
+    const { store, ports, run, byoc, makeCtx } = makeFixture();
+    ports.state.issues[0]!.labels = ['x'.repeat(262_144)];
+    await byocPlanning(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
+  });
+
   it.each(['missing digest', 'missing manifest', 'different digest', 'missing required tool'])(
     'refuses a pin with %s without launching a turn',
     async (problem) => {
@@ -233,6 +242,9 @@ describe('byocPlanning', () => {
     expect(enqueued.offer.loadoutDigest).toBe('digest-planner');
     expect(enqueued.offer.prompt).toContain('get_run_context');
     expect(enqueued.offer.prompt).toContain('ask_owner');
+    expect(enqueued.offer.prompt.includes('no shell')).toBe(true);
+    expect(/submit_plan|ask_requester|report_progress|report_finding/.test(enqueued.offer.prompt)).toBe(false);
+    expect(enqueued.offer.instructions).toBe('');
 
     const plannerSession = store.activeSession(run.id, 'planner', null)!;
     expect(plannerSession.workMode).toBe('byoc');

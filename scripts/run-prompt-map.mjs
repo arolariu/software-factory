@@ -157,7 +157,7 @@ function bind(profile, kind) {
       if (evidence) fields.rules.push('delivery/local-evidence');
       if (plan || review) fields.stop.push(plan ? 'delivery/local-plan' : 'delivery/local-review');
       fields.stop.push('delivery/local-stop');
-      optional.push('delivery/local-scripts');
+      optional.push('delivery/local-scripts', 'delivery/local-paths');
     } else {
       fields.rules.push('delivery/runner-workspace', 'delivery/runner-tools');
       if (plan || review) fields.rules.push('delivery/runner-inspect');

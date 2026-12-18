@@ -185,6 +185,9 @@ describe('byocConflicts', () => {
     expect(enqueued.role).toBe('implementer');
     expect(enqueued.passKind).toBe('resolve_conflicts');
     expect(enqueued.offer.loadoutDigest).toBe('digest-implementer');
+    expect(enqueued.offer.prompt.includes('MERGE_HEAD is missing')).toBe(true);
+    expect(enqueued.offer.prompt.includes('ask_user')).toBe(true);
+    expect(/Merge `origin|git fetch|ask_owner|--mode clean/.test(enqueued.offer.prompt)).toBe(false);
     expect(enqueued.offer.pushBranch).toBe(true);
     expect(enqueued.offer.headMustExist).toBe(true);
     expect(enqueued.offer.expectedHeadSha).toBe(headSha);

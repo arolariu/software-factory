@@ -2240,6 +2240,8 @@ it('automatically triggers one bounded @copilot visual-evidence pass, handles fa
   await engine.refreshRun(gh.id);
   expect(visualComments()).toHaveLength(1);
   expect(visualComments()[0]!.body).toContain('@copilot ');
+  expect(visualComments()[0]!.body.includes('# Output Format')).toBe(true);
+  expect(visualComments()[0]!.body.includes('## When to stop')).toBe(true);
   expect(store.activeSession(gh.id, 'resolver', null)?.pendingTurnId).toBe(`mention:visual-evidence:${pullNumber}:1`);
   expect(store.run(gh.id)?.nextPollAt).toBe(clock.now + pollMs.active);
 

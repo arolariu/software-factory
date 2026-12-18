@@ -571,6 +571,7 @@ src/server/slices/runs/instructions/**
 !src/server/slices/runs/instructions/blueprint.ts
 !src/server/slices/runs/instructions/document-contracts.test.ts
 !src/server/slices/runs/instructions/document-contracts.ts
+!src/server/slices/runs/instructions/pass-facts.ts
 !src/server/slices/runs/instructions/pass-sections.generated.ts
 !src/server/slices/runs/instructions/pass-sections.test.ts
 !src/server/slices/runs/instructions/plan-v2.test.ts
@@ -598,6 +599,7 @@ src/server/slices/runs/runtimes/byoc/**
 !src/server/slices/runs/runtimes/byoc/context.ts
 !src/server/slices/runs/runtimes/byoc/github-validator.test.ts
 !src/server/slices/runs/runtimes/byoc/github-validator.ts
+!src/server/slices/runs/runtimes/byoc/instructions.ts
 !src/server/slices/runs/runtimes/byoc/pieces.test.ts
 !src/server/slices/runs/runtimes/byoc/pieces.ts
 !src/server/slices/runs/runtimes/byoc/planning.test.ts
@@ -1420,6 +1422,7 @@ prompts/runs/delivery/**
 !prompts/runs/delivery/local-unexpected.poml
 !prompts/runs/delivery/local-workspace.poml
 !prompts/runs/delivery/local-stop.poml
+!prompts/runs/delivery/local-paths.poml
 !prompts/runs/delivery/github/
 prompts/runs/delivery/github/**
 !prompts/runs/delivery/github/conflict_markers_present.poml
