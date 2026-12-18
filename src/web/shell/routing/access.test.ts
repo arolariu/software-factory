@@ -39,6 +39,24 @@ it('posts connectionId when checking one connection', async () => {
   }));
 });
 
+it.each(['changed target', 'retired session'])('does not dispatch after CSRF for a %s', async (change) => {
+  const csrf = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/auth/csrf') return csrf.promise;
+    writes.push(`${init.method} ${url}`);
+    return Response.json({ items: [] });
+  });
+  const controller = new AbortController();
+  let eligible = true;
+  const check = requestAccessCheck('c', controller.signal, undefined, () => eligible);
+  if (change === 'changed target') eligible = false;
+  else controller.abort();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await check;
+  expect(writes).toEqual([]);
+});
+
 it('runs at 0 and every 600,000 ms, skips while a run is pending, and stops after stop()', async () => {
   vi.useFakeTimers();
   let pending: (() => void) | null = null;

@@ -17,7 +17,7 @@
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
-  import { createDrafts, provideShell } from './context.js';
+  import { createDrafts, provideShell, type AccessProgress } from './context.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -31,7 +31,7 @@
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
-  import { requestAccessCheck, startAccessChecks } from './routing/access.js';
+  import { canCheckAccess, currentAccessTarget, requestAccessCheck, startAccessChecks } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
@@ -87,6 +87,8 @@
   function retireDrafts() {
     review = null;
     deviceLabel = '';
+    accessBatch = [];
+    accessExpired = false;
     pulse.clearSession();
     toasts.dispose();
     confirmation.resolve(false);
@@ -135,6 +137,13 @@
   let RunnersPage = $state<typeof import('../slices/runners/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
+  type AccessEntry = { target: Connection | undefined; state: AccessProgress['state'] };
+  let accessBatch = $state<AccessEntry[]>([]);
+  let accessExpired = $state(false);
+  const accessProgress = $derived(accessBatch.flatMap(({ target, state }) => target ? [{ id: target.id, state }] : []));
+  const confirmed = $derived(accessBatch.filter((item) => item.state === 'checked'));
+  const unconfirmed = $derived(accessBatch.filter((item) => item.state === 'unconfirmed'));
+  const completed = $derived(confirmed.length + unconfirmed.length);
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
     nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
@@ -223,6 +232,8 @@
     sessionController = new AbortController();
     const { signal } = sessionController;
     checking = new Set();
+    accessBatch = [];
+    accessExpired = false;
     catalogs = {};
     const accountTicket = creditLoads.next();
     credits = null;
@@ -290,6 +301,8 @@
     setScope,
     get accessVersion() { return accessVersion; },
     checkAccess,
+    checkRemaining,
+    get accessProgress() { return accessProgress; },
     reportFreshness(next) { freshness = next; },
     notifyToast({ kind, message }) { toasts.push({ tone: kind, message }); },
     pushToast: toasts.push,
@@ -302,10 +315,17 @@
 
   function applyConnections(next: readonly Connection[]) {
     retireLostConnections(next);
-    const changed = connections !== null && (
-      next.length !== connections.length ||
-      next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
-    );
+    for (const item of accessBatch) {
+      if (!item.target) continue;
+      item.target = currentAccessTarget(item.target, next);
+      if (item.target?.state === 'connected' && item.target.access === 'checked') item.state = 'checked';
+      else if (!canCheckAccess(item.target) || item.state === 'checked') item.state = 'unconfirmed';
+    }
+    const previous = connections;
+    const changed = previous !== null && (next.length !== previous.length || next.some((item) => {
+      const before = currentAccessTarget(item, previous);
+      return before?.access !== item.access || before.state !== item.state;
+    }));
     connections = next;
     if (changed) {
       accessVersion += 1;
@@ -313,25 +333,49 @@
     }
   }
 
-  async function performCheckAccess(connectionId: string | null): Promise<void> {
+  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
     const { signal } = sessionController;
+    const owner = drafts;
+    const current = () => !signal.aborted && drafts === owner && !accessExpired && (!entry || (accessBatch.includes(entry) &&
+      entry.state === 'checking' && canCheckAccess(entry.target)));
+    if (!current() || (connectionId !== null && checking.has(connectionId))) return;
     if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
-      const answer = await requestAccessCheck(connectionId, signal);
-      if (!signal.aborted && connections && Array.isArray(answer?.items)) applyConnections(answer.items);
+      const answer = await requestAccessCheck(connectionId, signal, undefined, current);
+      if (current() && connections && Array.isArray(answer?.items)) applyConnections(answer.items);
     } catch (error) {
-      if (signal.aborted) return;
+      if (signal.aborted || owner !== drafts || accessExpired) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
         stopAccessChecks?.();
         stopAccessChecks = null;
+        accessExpired = accessBatch.length > 0;
+        accessBatch = [];
       }
-      if (connectionId !== null) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
+      if (connectionId !== null && !entry && !accessExpired) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
     } finally {
       if (!signal.aborted && connectionId !== null) {
         const next = new Set(checking);
         next.delete(connectionId);
         checking = next;
       }
+    }
+  }
+
+  async function checkRemaining(ids: readonly string[]): Promise<void> {
+    const { signal } = sessionController;
+    if (signal.aborted || !connections || completed < accessBatch.length) return;
+    if (!stopAccessChecks) { accessExpired = true; return; }
+    const listed = new Map(connections.map((repo) => [repo.id, repo]));
+    const targets = [...new Set(ids)].filter((id) => !checking.has(id) && canCheckAccess(listed.get(id)));
+    if (!targets.length) return;
+    accessBatch = targets.map((id) => ({ target: listed.get(id), state: 'waiting' }));
+    const batch = accessBatch;
+    for (const item of batch) {
+      if (signal.aborted || batch !== accessBatch) return;
+      if (!item.target || item.state !== 'waiting') continue;
+      item.state = 'checking';
+      await performCheckAccess(item.target.id, item);
+      if (item.state === 'checking') item.state = 'unconfirmed';
     }
   }
 
@@ -637,6 +681,24 @@
     {#if unknownRepository}
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
     {/if}
+    {#if route.scoped && accessExpired}
+      <p class="notice" role="alert">Access checks stopped. Sign in again in <a href="/settings">Settings</a>.</p>
+    {:else if route.scoped && scope === null && accessBatch.length}
+      <div class="notice access-report" data-numeric>
+        <span role="status">Access checks: {completed} of {accessBatch.length} complete. {confirmed.length} checked, {unconfirmed.length} unconfirmed.</span>
+        {#each confirmed as item (item)}
+          <span>{item.target?.name}: access checked.</span>
+        {/each}
+        {#each unconfirmed as item (item)}
+          {#if item.target?.access !== 'unchecked'}
+            <span role="status">{item.target ? `${item.target.name}: access couldn't be confirmed.` : 'A connection changed.'} Review it in <a href="/settings">Settings</a>.</span>
+          {/if}
+        {/each}
+        {#if completed === accessBatch.length}
+          <button class="quiet-action" type="button" onclick={() => { accessBatch = []; }}>Dismiss access results</button>
+        {/if}
+      </div>
+    {/if}
     {#key pageKey}
       <ErrorBoundary label={route.title}>
       {#if route.page === 'overview'}
@@ -689,6 +751,10 @@
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }
+  .access-report {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4);
+    max-block-size: 30dvh; overflow: auto; overflow-wrap: anywhere;
+  }
   .palette-trigger {
     display: inline-flex;
     align-items: center;

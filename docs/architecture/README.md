@@ -26,6 +26,12 @@ shared schema does not by itself make a capability available.
   lists waiting runs from the [shared summary](../../src/web/shell/shell-pulse.svelte.ts)
   that the page can still verify. It flags incomplete lists and leaves the
   queue and its totals alone. **Show all repositories** widens the scope.
+- Under **All repositories**, [Check remaining repositories](../../src/web/shell/ui/Coverage.svelte)
+  takes the unchecked connections shown at the time of the click, skips busy
+  ones and [checks](../../src/web/shell/routing/access.ts) one at a time. The shell
+  keeps progress across queue remounts, not across sessions. Only returned
+  access can confirm a check. An unconfirmed repository keeps its individual
+  recovery action. A check never reconnects a repository.
 - The [command palette](../../src/web/shell/feedback/CommandPalette.svelte)
   searches the shell's [commands](../../src/web/shell/routing/commands.ts) in memory.
   Start with `run:` for active runs including Needs You, `repo:` for repository

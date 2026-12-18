@@ -38,6 +38,17 @@ sequenceDiagram
   end
   Portal->>Factory: Read a source
   Factory-->>Portal: Source state and available results
+  opt Owner chooses Check remaining repositories
+    Portal->>Portal: Snapshot distinct unchecked connections not already being checked
+    loop One connection at a time while signed in
+      Portal->>Portal: Recheck the binding and eligibility after CSRF
+      opt Still eligible
+        Portal->>Factory: Check access for this connection
+        Factory-->>Portal: Current connections or error
+        Portal-->>Owner: Show progress, confirmed access and remaining fixes
+      end
+    end
+  end
   opt Owner chooses Disconnect in Settings
     Portal-->>Owner: Name the repository and warn about access and unsaved drafts
     opt Owner confirms

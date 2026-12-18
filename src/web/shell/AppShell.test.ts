@@ -1,6 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import type { AccessCheckRequestDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from './AppShell.svelte';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
 import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
@@ -771,6 +772,156 @@ it('checks one connection from the repository picker', async () => {
   await check.click();
   await vi.waitFor(() => expect(bodies).toEqual(['{}', '{"connectionId":"a"}']));
   await expect.element(check).not.toBeInTheDocument();
+});
+
+it('check remaining survives a queue remount', async () => {
+  const first = Promise.withResolvers<void>();
+  const manual = Promise.withResolvers<Response>();
+  const busy = { ...catalog, id: 'c', repoId: 'rc', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
+  const previous = { ...catalog, id: 'd', repoId: 'rd', name: 'previous', repositoryUrl: 'https://github.com/contoso/previous' };
+  let items = [catalog, portal, busy].map((repo) => ({ ...repo, access: 'unchecked' })).concat(previous);
+  let duplicate = false, holdManual = false;
+  let inFlight = 0, peakConcurrent = 0;
+  const writes: string[] = [];
+  const checks: string[] = [];
+  show('/active-sessions', undefined, async (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items });
+    if (url === '/api/active-sessions') {
+      const repositories = items.filter((item) => item.access === 'checked');
+      const unchecked = items.filter((item) => item.access === 'unchecked')
+        .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+      if (duplicate) unchecked.push(unchecked[0]!);
+      return Response.json({ repositories, unchecked, sessions: [] });
+    }
+    if (url === '/api/auth/csrf') {
+      if (holdManual) { holdManual = false; return manual.promise; }
+      return Response.json({ csrfToken: 'fixture' });
+    }
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url === '/api/auth/logout') return new Response(null, { status: 204 });
+    if (url !== '/api/access-checks') return new Response(null, { status: 401 });
+    const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+    if (!connectionId) return Response.json({ items });
+    checks.push(connectionId);
+    peakConcurrent = Math.max(peakConcurrent, ++inFlight);
+    try {
+      if (connectionId === catalog.id) {
+        await first.promise;
+        // Losing another connection forces a real queue remount.
+        items = items.filter((item) => item.id !== previous.id);
+      }
+      if (connectionId === portal.id) throw new Error('offline');
+      items = items.map((item) => item.id === connectionId ? { ...item, access: 'checked' } : item);
+      return Response.json({ items });
+    } finally { inFlight--; }
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories', exact: true });
+  await expect.element(batch).toBeEnabled();
+  duplicate = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('Showing 1 of 4 repositories.')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  holdManual = true;
+  await picker().getByRole('button', { name: 'Check access to contoso/docs' }).click();
+  await userEvent.keyboard('{Escape}');
+  const initial = batch.element() as HTMLButtonElement;
+  initial.click();
+  initial.click();
+  const progress = page.getByRole('status').filter({ hasText: 'Access checks' });
+  await expect.element(progress).toHaveTextContent('Access checks: 0 of 2 complete. 0 checked, 0 unconfirmed.');
+  await expect.element(batch).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Check access to catalog-api' })).toBeDisabled();
+  await expect.element(page.getByText(/web-portal: waiting/i)).toBeVisible();
+  await vi.waitFor(() => expect(checks).toEqual([catalog.id]));
+  first.resolve();
+  await expect.element(progress).toHaveTextContent('Access checks: 2 of 2 complete. 1 checked, 1 unconfirmed.');
+  expect(initial.isConnected).toBe(false);
+  expect(checks).toEqual([catalog.id, portal.id]);
+  manual.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByText('Showing 2 of 3 repositories.')).toBeVisible();
+  await expect.element(progress).toHaveTextContent('Access checks: 2 of 2 complete. 1 checked, 1 unconfirmed.');
+  await expect.element(page.getByText(/catalog-api: access checked/i)).toBeVisible();
+  const unresolved = page.getByRole('listitem').filter({ hasText: /access couldn't be confirmed/ });
+  await expect.element(unresolved.getByRole('button', { name: 'Check access to web-portal' })).toBeEnabled();
+  await expect.element(unresolved.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  await expect.element(unresolved.getByRole('status')).toHaveTextContent(
+    "web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.",
+  );
+  expect(unresolved.elements()).toHaveLength(1);
+  expect(peakConcurrent).toBe(1);
+  expect(checks).toEqual([catalog.id, portal.id, busy.id]);
+  expect(writes).toEqual(Array(4).fill('POST /api/access-checks'));
+  await page.getByRole('button', { name: 'Account: Owner' }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.poll(where).toBe('/settings');
+  history.back();
+  await expect.element(page.getByText('web-portal: access needs a check')).toBeVisible();
+  await expect.element(progress).not.toBeInTheDocument();
+  expect(unresolved.elements()).toHaveLength(0);
+});
+
+it('revalidates the original access targets and does not mistake a resolved request for checked access', async () => {
+  const first = { ...catalog, access: 'unchecked' };
+  const denied = { ...first, id: 'c', repoId: 'rc', name: 'docs' };
+  const replaced = { ...first, id: 'd', repoId: 'rd', name: 'archive' };
+  const removing = { ...first, id: 'e', repoId: 're', name: 'legacy', state: 'removing' };
+  let items = [first, { ...portal, access: 'unchecked' }, denied, replaced, removing];
+  const checks: string[] = [];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (connectionId) {
+        checks.push(connectionId);
+        const replacement = checks.length === 1 ? 'replacement' : 'updated';
+        items = [first, portal, { ...denied, access: 'denied' }, { ...replaced, repoId: replacement, name: replacement },
+          removing, { ...first, id: 'f', repoId: 'rf', name: 'new' }];
+      }
+      return Response.json({ items });
+    }
+    return connected(items)(url);
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  expect(checks).toEqual([catalog.id]);
+  await expect.element(page.getByText(/catalog-api: access couldn't be confirmed/)).toBeVisible();
+  await expect.element(page.getByText(/web-portal: access checked/)).toBeVisible();
+  await expect.element(page.getByText(/docs: access couldn't be confirmed.*Settings/)).toBeVisible();
+  await expect.element(page.getByText('replacement: access needs a check')).toBeVisible();
+  await expect.element(page.getByText('new: access needs a check')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss access results' }).click();
+  await expect.element(page.getByText(/web-portal: access checked/)).not.toBeInTheDocument();
+  // Only the binding changes on the second pass. Refresh labels, not the confirmed repository.
+  await batch.click();
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  expect(checks).toEqual([catalog.id, catalog.id, 'f']);
+  await expect.element(page.getByText('updated: access needs a check')).toBeVisible();
+});
+
+it('stops the access batch on authentication loss and retires its results', async () => {
+  const items = [catalog, portal].map((repo) => ({ ...repo, access: 'unchecked' }));
+  let checks = 0;
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      if (init?.body === '{}') return Response.json({ items });
+      checks++;
+      return new Response(null, { status: 401 });
+    }
+    return connected(items)(url);
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByRole('alert').filter({ hasText: 'Access checks stopped' })).toHaveTextContent(
+    'Access checks stopped. Sign in again in Settings.',
+  );
+  await expect.element(page.getByText(/Access checks:/)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/access couldn't be confirmed/)).not.toBeInTheDocument();
+  expect(checks).toBe(1);
 });
 
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {

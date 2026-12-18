@@ -83,6 +83,12 @@ export function createDrafts(canUse = () => true) {
   };
 }
 
+/** One connection in the current session's access-check batch. */
+export interface AccessProgress {
+  id: string;
+  state: 'waiting' | 'checking' | 'checked' | 'unconfirmed';
+}
+
 /** Typed Svelte context ports exposed by `AppShell` to portal pages and widgets. */
 export interface ShellPorts {
   /** Ephemeral draft and queue-position cache retired on sign-out or connection loss. */
@@ -107,6 +113,8 @@ export interface ShellPorts {
   readonly accessVersion: number;
   /** Triggers an access verification check for `connectionId`. */
   checkAccess(connectionId: string): Promise<void>;
+  checkRemaining?(ids: readonly string[]): Promise<void>;
+  readonly accessProgress?: readonly AccessProgress[];
   /** Reports the current page's data freshness indicator to the top bar. */
   reportFreshness(freshness: Freshness | null): void;
   /** Displays save feedback in the shared stack. */
