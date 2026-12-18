@@ -4,7 +4,7 @@ import { defineConfig } from 'vitest/config';
 
 export default defineConfig({
   plugins: [svelte()],
-  optimizeDeps: { include: ['mermaid', '@opentelemetry/api', '@opentelemetry/resources', '@opentelemetry/sdk-trace'] },
+  optimizeDeps: { include: ['mermaid', 'p-limit', '@opentelemetry/api', '@opentelemetry/resources', '@opentelemetry/sdk-trace'] },
   test: {
     include: ['src/web/**/*.test.ts'],
     exclude: ['**/*.e2e.test.ts'],
