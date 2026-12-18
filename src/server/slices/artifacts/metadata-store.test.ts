@@ -1,6 +1,6 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createMetadataStore } from './metadata-store.js';
 
 const databases: SQLite.Database[] = [];
@@ -11,10 +11,8 @@ afterEach(() => {
 const sha = (hexChar: string) => hexChar.repeat(40);
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id, user_id, provider, issuer, subject) VALUES

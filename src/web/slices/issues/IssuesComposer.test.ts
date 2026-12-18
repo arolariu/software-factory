@@ -1,0 +1,1499 @@
+import { mount, tick, unmount } from 'svelte';
+import { createSubscriber, SvelteMap } from 'svelte/reactivity';
+import { afterEach, beforeEach, expect, it, vi } from 'vitest';
+import { cdp, page, userEvent } from 'vitest/browser';
+import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
+import { shellContext } from '../../shell/context.js';
+import { getBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
+import IssueComposerPanel from './components/IssueComposerPanel.svelte';
+import IssuesPage from './IssuesPage.svelte';
+import type { ComposerDraftState } from './types.js';
+import { connections, labelChoices, sampleIssue, reactiveComposerState } from './work-pages.test-helper.js';
+import '../../portal.css';
+
+let target: HTMLDivElement;
+let instance: ReturnType<typeof mount> | undefined;
+
+beforeEach(() => {
+  target = document.createElement('div');
+  document.body.append(target);
+});
+
+afterEach(async () => {
+  if (instance) await unmount(instance);
+  instance = undefined;
+  const activeTelemetry = getBrowserTelemetry();
+  if (activeTelemetry) await activeTelemetry.shutdown();
+  vi.unstubAllGlobals();
+  target.remove();
+});
+
+it('keeps repository drafts separate on retarget and forgets a cancelled draft', async () => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    return new Response(null, { status: 404 });
+  });
+  const context = shellContext({});
+  instance = mount(IssuesPage, { target, context });
+  const open = page.getByRole('button', { name: /New work item/ });
+  await open.click();
+  const repo = page.getByRole('combobox', { name: 'Repository', exact: true });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('First workspace');
+  await repo.selectOptions('c2');
+  await expect.element(title).toHaveValue('');
+  await title.fill('Second workspace');
+  await repo.selectOptions('c1');
+  await expect.element(title).toHaveValue('First workspace');
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context });
+  await open.click();
+  await expect.element(title).toHaveValue('');
+  await repo.selectOptions('c2');
+  await expect.element(title).toHaveValue('Second workspace');
+});
+
+it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  const proxy = '/api/connections/c1/attachments/receipt/preview';
+  const secondPinned = pinned.replace('/a.png', '/b.png');
+  let uploads = 0;
+  let issuePayload: Record<string, unknown> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      if (uploads === 1) return pending.promise;
+      if (uploads === 2) return new Response(null, { status: 400 });
+      return Response.json({ id: 'receipt2', url: secondPinned, previewUrl: proxy, mimeType: 'image/png',
+        sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: String(issuePayload['body'] ?? '') } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  for (const control of [page.getByLabelText('Description (Markdown)'), page.getByRole('button', { name: 'Attach screenshot' })]) {
+    await expect.element(control).toHaveAccessibleDescription(expect.stringContaining('Repository readers can see it before you publish'));
+  }
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('before after');
+  const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const file = new File([bytes], 'screen.png', { type: 'image/png' });
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  textarea.setSelectionRange(7, 7);
+  textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  textarea.value += ' edited';
+  textarea.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: proxy, mimeType: 'image/png',
+    sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await vi.waitFor(() => expect(textarea.value).toBe(`before ![screenshot](${pinned})after edited`));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  const current = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  current.setSelectionRange(0, 7);
+  current.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshot upload failed. Your description has been preserved.');
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  const picker = target.querySelector('input[type=file]') as HTMLInputElement;
+  const openPicker = vi.spyOn(picker, 'click').mockImplementation(() => {});
+  current.setSelectionRange(0, 0);
+  (page.getByRole('button', { name: 'Attach screenshot' }).element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(openPicker).toHaveBeenCalledOnce();
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await vi.waitFor(() => expect(current.value).toBe(`![screenshot](${secondPinned})before ![screenshot](${pinned})after edited`));
+  current.value = current.value.replace(`![screenshot](${secondPinned})`, '');
+  current.dispatchEvent(new Event('input', { bubbles: true }));
+
+  const tooMany = new DataTransfer();
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT; i++) tooMany.items.add(file);
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: tooMany, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  const invalid = new DataTransfer();
+  invalid.items.add(new File(['bad'], 'bad.txt', { type: 'text/plain' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: invalid, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Choose a valid PNG, JPEG, GIF, or WebP screenshot.');
+  const oversized = new DataTransfer();
+  oversized.items.add(new File([new Uint8Array(ATTACHMENT_MAX_BYTES + 1)], 'big.png', { type: 'image/png' }));
+  current.dispatchEvent(new ClipboardEvent('paste', { clipboardData: oversized, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshots must be at most 10 MiB.');
+  expect(uploads).toBe(3);
+  expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(issuePayload).toMatchObject({
+    body: `before ![screenshot](${pinned})after edited`, attachmentReceiptIds: ['receipt'],
+    attachmentBatchId: expect.any(String),
+  }));
+});
+
+it('surfaces actionable Settings guidance when screenshot upload fails due to artifact branch state and preserves draft text', async () => {
+  const uuidUrl = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/550e8400-e29b-41d4-a716-446655440000.png`;
+  const proxy = '/api/connections/c1/attachments/receipt-uuid/preview';
+  const problemCodes = [
+    'ARTIFACT_BRANCH_DRIFTED',
+    'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+    'CAPABILITY_UNAVAILABLE',
+  ] as const;
+  let attempt = 0;
+  let issuePayload: Record<string, unknown> | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      const idx = attempt++;
+      if (idx < problemCodes.length) {
+        return Response.json({ code: problemCodes[idx] }, { status: 409 });
+      }
+      return Response.json({
+        id: 'receipt-uuid', url: uuidUrl, previewUrl: proxy,
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png',
+      }, { status: 201 });
+    }
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issuePayload = JSON.parse(String(init.body)) as Record<string, unknown>;
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: String(issuePayload['body'] ?? '') } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Artifact branch screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('Keep before  and after');
+  const textarea = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+
+  const expectedPatterns = [
+    /drifted.*Settings → Repository connections/i,
+    /recovery.*Settings → Repository connections/i,
+    /unavailable.*Settings → Repository connections/i,
+  ];
+
+  for (const pattern of expectedPatterns) {
+    textarea.setSelectionRange(12, 12);
+    textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('alert').element().textContent).toMatch(pattern));
+    // Placeholder removed, all surrounding user text intact, no recovery buttons spawned
+    expect(textarea.value).toBe('Keep before  and after');
+    expect(page.getByRole('button', { name: 'Recheck screenshot' }).elements()).toHaveLength(0);
+  }
+
+  // Subsequent upload succeeds with attachments/<uuid>.png, renders authenticated same-origin preview, and submits receipts
+  textarea.setSelectionRange(12, 12);
+  textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(textarea.value).toBe(`Keep before ![screenshot](${uuidUrl}) and after`));
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(issuePayload).toMatchObject({
+    body: `Keep before ![screenshot](${uuidUrl}) and after`,
+    attachmentReceiptIds: ['receipt-uuid'],
+    attachmentBatchId: expect.any(String),
+  }));
+});
+
+it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  const requests: Record<string, unknown>[] = [];
+  let rechecks = 0;
+  let cancelled = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      requests.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      if (requests.length === 1) throw new TypeError('network failure');
+      if (requests.length === 2 || requests.length === 4) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+      return Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/recheck')) {
+      if (cancelled) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
+      rechecks += 1;
+      return Response.json({ code: 'ATTACHMENT_RETRYABLE', existingId: 'effect' }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) {
+      cancelled += 1;
+      return new Response(cancelled === 1 ? 'failed' : null, { status: cancelled === 1 ? 500 : 204 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Screenshot');
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  expect(input.value).toBe('original');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  expect(requests[0]).toEqual(requests[1]);
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  expect(rechecks).toBe(1);
+  expect(requests[0]).toEqual(requests[2]);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await expect.element(page.getByRole('alert'))
+    .toHaveTextContent('Screenshot outcome is still uncertain. Recheck or cancel the upload.');
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(cancelled).toBe(2));
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+});
+
+it.each([204, 503])('abandons the original screenshot batch only on explicit discard and reports a %i response', async (status) => {
+  const notifyToast = vi.fn();
+  const context = shellContext({ notifyToast });
+  let batchId: string | undefined;
+  const abandoned: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) {
+      batchId = (JSON.parse(String(init?.body)) as { batchId: string }).batchId;
+      return Response.json({ id: 'receipt', url: 'https://example.test/screen.png', previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    }
+    if (url.endsWith('/abandon') && init?.method === 'POST' && init.body === '{}') {
+      abandoned.push(url);
+      return new Response(null, { status });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const open = page.getByRole('button', { name: 'New work item' });
+  await open.click();
+  const file = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
+    'screen.png', { type: 'image/png' });
+  await page.elementLocator(target.querySelector('input[type="file"]')!).upload(file);
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context });
+  await open.click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('![screenshot](https://example.test/screen.png)');
+  expect(abandoned).toEqual([]);
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await vi.waitFor(() => expect(abandoned).toEqual([`/api/connections/c1/attachments/batches/${batchId}/abandon`]));
+  await open.click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByText('Screenshot uploaded.')).not.toBeInTheDocument();
+  if (status === 204) expect(notifyToast).not.toHaveBeenCalled();
+  else expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ kind: 'error', message: expect.stringMatching(/screenshots/i) }));
+});
+
+it('keeps a successful upload when repository scope changes during the request', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const scope = new SvelteMap<string, string | null>([['value', null]]);
+  const context = shellContext({});
+  const ports = [...context.values()][0] as Record<string, unknown>;
+  Object.defineProperty(ports, 'scope', { get: () => scope.get('value') });
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) { uploads += 1; return pending.promise; }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  scope.set('value', 'r2');
+  await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
+  await expect.element(page.getByText(/Return to the original repository/)).toBeVisible();
+  pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByText('Screenshot uploaded.')).not.toBeInTheDocument();
+  scope.set('value', 'r1');
+  await vi.waitFor(() => expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value)
+    .toContain(`![screenshot](${pinned})`));
+});
+
+it('counts unresolved effects and allows another upload after cancelling one', async () => {
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel') && init?.method === 'POST') return new Response(null, { status: 204 });
+    if (url.endsWith('/recheck')) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('body');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  for (let i = 1; i <= ATTACHMENT_MAX_COUNT; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
+  (page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()[0] as HTMLButtonElement).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(ATTACHMENT_MAX_COUNT - 1));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
+  expect(input.value).toBe('body');
+});
+
+it('prevents AI and recovery from racing and counts a confirmed cancelled upload', async () => {
+  const draft = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues/draft')) return draft.promise;
+    if (url.endsWith('/attachments')) {
+      uploads += 1;
+      return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: `effect-${uploads}` }, { status: 409 });
+    }
+    if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+    if (url.endsWith('/effect-1/recheck')) return Response.json({ id: 'receipt-1', url: pinned,
+      previewUrl: '/api/connections/c1/attachments/receipt/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    if (url.endsWith('/recheck')) return Response.json({ id: 'receipt-2', url: pinned.replace('/a.png', '/b.png'),
+      previewUrl: '/api/connections/c1/attachments/receipt-2/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeDisabled();
+  draft.resolve(Response.json({ title: 'Title', body: 'enhanced', labels: [] }));
+  await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeEnabled();
+  await page.getByRole('button', { name: 'Recheck screenshot' }).click();
+  await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
+  await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(0));
+  expect(input.value).toContain(`![screenshot](${pinned})`);
+  for (let i = 0; i < ATTACHMENT_MAX_COUNT - 2; i++) {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i + 1));
+  }
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('A work item can have at most 10 screenshots.');
+  expect(uploads).toBe(ATTACHMENT_MAX_COUNT);
+});
+
+it('does not reinsert removed pending placeholders and supports successful drop', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/c.png`;
+  let uploads = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      uploads += 1;
+      const response = { id: `receipt${uploads}`, url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' };
+      return uploads === 1 ? pending.promise : Response.json(response);
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Description (Markdown)').fill('original');
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const bytes = Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0));
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
+  input.setSelectionRange(0, 0);
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(uploads).toBe(1));
+  input.value = 'owner edits';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  pending.resolve(Response.json({ id: 'receipt1', url: pinned, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    mimeType: 'image/png', sizeBytes: bytes.length, displayName: 'screen.png' }));
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  expect(input.value).toBe('owner edits');
+  input.setSelectionRange(6, 6);
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await vi.waitFor(() => expect(input.value).toBe(`owner ![screenshot](${pinned})edits`));
+});
+
+
+it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
+  const choices = ['bug, urgent', ...Array.from({ length: 19 }, (_, i) => `label-${i}`)];
+  const calls: { url: string; body: Record<string, unknown> }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: choices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (init?.method === 'POST') {
+      calls.push({ url, body: JSON.parse(String(init.body)) as Record<string, unknown> });
+      if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: choices });
+      if (url.endsWith('/draft')) return Response.json({ title: 'Enhanced', body: 'Enhanced body', labels: choices.slice(0, 10) });
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
+  await expect.element(page.getByRole('checkbox', { name: 'label-18' })).toBeChecked();
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(calls[2]?.body['labels']).toEqual(choices));
+});
+
+it('preserves the draft when label choices fail and rejects unknown AI labels after retry', async () => {
+  let attempts = 0;
+  const calls: Record<string, unknown>[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) {
+      return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['bug, urgent'] });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Drafted body', labels: ['invented'] });
+    if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      calls.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this');
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
+  await expect.element(page.getByText('Label suggestions were not applied', { exact: false })).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'invented' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(calls).toHaveLength(1));
+  expect(calls[0]?.['labels']).toBeUndefined();
+});
+
+it('preserves selections and rejects unknown AI labels after retrying label lookup', async () => {
+  let attempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) {
+      return ++attempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['bug, urgent'], hasMore: false });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this');
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await page.getByRole('button', { name: 'Retry loading labels' }).click();
+  await page.getByRole('checkbox', { name: 'bug, urgent' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this');
+});
+
+it('allows label-free drafting while label choices are still loading', async () => {
+  const pending = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return pending.promise;
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Body', labels: ['unknown'] });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await expect.element(page.getByText('Loading labels…')).toBeVisible();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
+  await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeEnabled();
+  await expect.element(page.getByRole('checkbox', { name: 'unknown' })).not.toBeInTheDocument();
+  pending.resolve(Response.json({ labels: [], hasMore: false }));
+});
+
+it('selects and generates labels from later pages while retaining earlier selections', async () => {
+  const calls: Record<string, unknown>[] = [];
+  const first = Array.from({ length: 100 }, (_, i) => `label-${i}`);
+  let pageAttempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: first, hasMore: true });
+    if (url.endsWith('/issue-create-options?page=2')) {
+      return ++pageAttempts === 1 ? new Response(null, { status: 503 }) : Response.json({ labels: ['later'], hasMore: false });
+    }
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/draft-field')) {
+      calls.push(JSON.parse(String(init?.body)) as Record<string, unknown>);
+      return Response.json({ field: 'labels', value: ['later'] });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Title');
+  await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'label-0', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Retry loading labels' }).click();
+  await page.getByRole('checkbox', { name: 'later', exact: true }).click();
+  await page.getByRole('button', { name: 'Previous labels' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
+  await vi.waitFor(() => expect(calls[0]?.['labelPage']).toBe(2));
+  await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'label-0', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'later', exact: true })).toBeChecked();
+});
+
+it('generates, retries, cancels and undoes individual create fields without changing siblings', async () => {
+  const requests: { body: { field: string }; signal: AbortSignal; resolve: (response: Response) => void }[] = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Whole draft', body: 'Whole body', labels: ['bug'] });
+    if (url.endsWith('/issues/draft-field')) return await new Promise<Response>((resolve) => {
+      requests.push({ body: JSON.parse(String(init?.body)) as { field: string }, signal: init?.signal as AbortSignal, resolve });
+    });
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('Keep body');
+  await page.getByRole('checkbox', { name: 'bug', exact: true }).click();
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(1));
+  expect(requests[0]?.body.field).toBe('title');
+  await expect.element(page.getByRole('button', { name: 'Generating title…' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(2));
+  await page.getByRole('button', { name: 'Cancel description generation' }).click();
+  expect(requests[1]?.signal.aborted).toBe(true);
+  requests[1]?.resolve(Response.json({ field: 'description', value: 'Stale' }));
+  requests[0]?.resolve(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate title. Try again.');
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(3));
+  requests[2]?.resolve(Response.json({ field: 'title', value: 'Generated' }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Generated');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Keep body');
+  await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Undo title AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await page.getByRole('button', { name: 'Generate labels with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(4));
+  requests[3]?.resolve(Response.json({ field: 'title', value: 'Wrong field' }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(5));
+  requests[4]?.resolve(Response.json({ field: 'labels', value: Array.from({ length: 21 }, (_, i) => `label-${i}`) }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not generate labels. Try again.');
+  await page.getByRole('button', { name: 'Retry labels' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(6));
+  requests[5]?.resolve(Response.json({ field: 'labels', value: ['frontend'] }));
+  await expect.element(page.getByRole('checkbox', { name: 'frontend', exact: true })).toBeChecked();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await page.getByRole('button', { name: 'Undo labels AI edit' }).click();
+  await expect.element(page.getByRole('checkbox', { name: 'bug', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Whole draft');
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
+  await vi.waitFor(() => expect(requests).toHaveLength(7));
+  requests[6]?.resolve(Response.json({ field: 'title', value: 'Field draft' }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Field draft');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(page.getByRole('button', { name: 'Undo title AI edit' })).not.toBeInTheDocument();
+});
+
+it('generates and enhances work items with AI, supports Preview and Undo, and handles AI errors', async () => {
+  const draftCalls: unknown[] = [];
+  let draftError: Response | null = null;
+  let holdDraftResponse = false;
+  let resolveDraftResponse: ((response: Response) => void) | undefined;
+  let draftRequestSignal: AbortSignal | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url === '/api/connections/c1/issues/draft' && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body));
+      draftCalls.push(body);
+      if (draftError) {
+        const res = draftError;
+        draftError = null;
+        return res;
+      }
+      if (holdDraftResponse) {
+        draftRequestSignal = init?.signal as AbortSignal;
+        return await new Promise<Response>((resolve) => { resolveDraftResponse = resolve; });
+      }
+      return Response.json(
+        (body as { mode?: string }).mode === 'generate'
+          ? {
+            title: 'Add webhook retry backoff with dead-letter visibility',
+            body: '## Summary\n\nRetry failed webhooks with exponential backoff.\n\n## Acceptance criteria\n- [ ] Retries back off cleanly',
+            labels: ['enhancement', 'backend'],
+          }
+          : {
+            title: 'Add configurable webhook retry backoff and dead-letter queue',
+            body: '## Summary\n\nEnhanced specification for webhook retries.',
+            labels: ['enhancement', 'reliability'],
+          },
+      );
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+
+  // Empty preview state
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByText(/Nothing to preview yet/)).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Generate mode error uses the Generate verb and preserves the prompt
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add webhook retry backoff');
+  draftError = new Response(null, { status: 500 });
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'AI could not generate a work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.',
+  );
+
+  // Generate from an idea prompt
+  await page.getByRole('button', { name: 'Generate with AI' }).click();
+  await expect.element(page.getByText('Generated a structured title, description, and labels — review before creating.')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByRole('checkbox', { name: 'enhancement', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
+  expect(draftCalls[1]).toMatchObject({ mode: 'generate', prompt: 'Add webhook retry backoff' });
+
+  // Preview renders the structured Markdown
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  await expect.element(page.getByRole('heading', { name: 'Summary' })).toBeVisible();
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+
+  // Enhance existing draft + Undo restores prior draft
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByText('Enhanced your draft with clear structure and acceptance criteria — review before creating.')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add configurable webhook retry backoff and dead-letter queue');
+  expect(draftCalls[2]).toMatchObject({ mode: 'enhance', title: 'Add webhook retry backoff with dead-letter visibility' });
+
+  const beforeFailure = {
+    idea: (page.getByLabelText(/Idea or enhancement prompt/).element() as HTMLTextAreaElement).value,
+    title: (page.getByLabelText('Title').element() as HTMLInputElement).value,
+    body: (page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value,
+    labels: [...target.querySelectorAll<HTMLInputElement>('fieldset input:checked')].map((element) => element.parentElement?.textContent?.trim()),
+  };
+  const failures = [
+    { code: 'DRAFT_INVALID_RESPONSE', status: 502, guidance: 'valid response' },
+    { code: 'DRAFT_TIMEOUT', status: 504, guidance: 'too long' },
+    { code: 'DRAFT_NETWORK', status: 502, guidance: 'connection to AI failed' },
+    { code: 'DRAFT_AUTH', status: 409, guidance: 'Copilot access is unavailable' },
+    { code: 'DRAFT_RATE_LIMIT', status: 429, guidance: 'Too many AI draft requests' },
+    { code: 'DRAFT_QUOTA', status: 429, guidance: 'quota is unavailable or exhausted' },
+    { code: 'DRAFT_CANCELLED', status: 409, guidance: 'request was cancelled' },
+    { code: 'DRAFT_INVALID_INPUT', status: 400, guidance: 'input is too large or invalid' },
+    { code: 'DRAFT_UNKNOWN', status: 502, guidance: 'unexpected error' },
+  ];
+  const messages = new Set<string>();
+  for (const { code, status, guidance } of failures) {
+    draftError = Response.json({ code }, { status });
+    await page.getByRole('button', { name: 'Enhance with AI' }).click();
+    const alert = page.getByRole('alert');
+    await vi.waitFor(() => {
+      const content = alert.element().textContent ?? '';
+      expect(content).toContain(guidance);
+      expect(content).toContain('Your draft was left unchanged.');
+    });
+    const message = alert.element().textContent ?? '';
+    expect(message).toBe(message.trim());
+    expect(message).not.toMatch(/[\r\n]/);
+    messages.add(message);
+    await expect.element(page.getByLabelText(/Idea or enhancement prompt/)).toHaveValue(beforeFailure.idea);
+    await expect.element(page.getByLabelText('Title')).toHaveValue(beforeFailure.title);
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue(beforeFailure.body);
+    expect([...target.querySelectorAll<HTMLInputElement>('fieldset input:checked')].map((element) => element.parentElement?.textContent?.trim())).toEqual(beforeFailure.labels);
+    await expect.element(page.getByRole('button', { name: 'Enhance with AI' })).toBeEnabled();
+  }
+  expect(messages).toHaveLength(failures.length);
+
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Add webhook retry backoff with dead-letter visibility');
+  await expect.element(page.getByRole('checkbox', { name: 'enhancement', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
+
+  // Two activations during one in-flight request produce one request; destroying the page aborts it.
+  holdDraftResponse = true;
+  const callCountBeforePending = draftCalls.length;
+  const enhanceButton = page.getByRole('button', { name: 'Enhance with AI' }).element();
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  enhanceButton.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  await vi.waitFor(() => expect(draftCalls).toHaveLength(callCountBeforePending + 1));
+  await expect.element(page.getByRole('button', { name: 'Enhancing with AI…' })).toBeDisabled();
+  expect(draftRequestSignal?.aborted).toBe(false);
+  await unmount(instance!);
+  instance = undefined;
+  expect(draftRequestSignal?.aborted).toBe(true);
+  resolveDraftResponse?.(Response.json({
+    title: 'Stale response',
+    body: 'Must not be applied.',
+    labels: ['stale'],
+  }));
+  await Promise.resolve();
+  expect(target.textContent).toBe('');
+});
+
+it('shows staged optimistic placeholders until a generated draft replaces them together', async () => {
+  let resolveDraft!: (response: Response) => void;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') return pending;
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status).not.toBeNull();
+  expect(status?.textContent).toBe('');
+  await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(target.querySelector(`[data-testid="${id}"]`)).not.toBeNull();
+    }
+    const progress = target.querySelector('progress');
+    expect(progress).not.toBeNull();
+    expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
+    expect(progress?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
+    expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
+    for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+      expect(getComputedStyle(target.querySelector(`[data-testid="${id}"]`)!).animationName).toBe('none');
+    }
+    expect(target.querySelector('button[type="submit"]:not([disabled])')).toBeNull();
+
+    await vi.advanceTimersByTimeAsync(1_999);
+    await tick();
+    expect(progress?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(55);
+    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
+    await vi.advanceTimersByTimeAsync(2_999);
+    await tick();
+    expect(progress?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1);
+    await tick();
+    expect(progress?.value).toBe(85);
+    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
+    resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
+  } finally {
+    vi.useRealTimers();
+    await cdp().send('Emulation.setEmulatedMedia', { features: [] });
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Retry deliveries');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('## Requirements\n\nRetry safely.');
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).toBeChecked();
+  for (const id of ['draft-loading-title', 'draft-loading-description', 'draft-loading-labels']) {
+    expect(target.querySelector(`[data-testid="${id}"]`)).toBeNull();
+  }
+  expect(target.querySelector('progress')).toBeNull();
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+  await expect.element(page.getByRole('checkbox', { name: 'backend', exact: true })).not.toBeChecked();
+  await expect.element(page.getByRole('checkbox', { name: 'reliability', exact: true })).not.toBeChecked();
+});
+
+it('clears loading when the scoped connection changes and ignores its late response', async () => {
+  let updateScope = () => {};
+  const subscribe = createSubscriber((update) => { updateScope = update; });
+  let scope: string | null = 'r1';
+  const context = shellContext({});
+  const shell = [...context.values()][0] as object;
+  Object.defineProperty(shell, 'scope', { get() { subscribe(); return scope; } });
+  let resolveDraft!: (response: Response) => void;
+  let draftSignal: AbortSignal | undefined;
+  const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
+  const twoGitHub = [connections[0]!, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' }];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: twoGitHub });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      draftSignal = init.signal ?? undefined;
+      return pending;
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Keep this draft');
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await vi.waitFor(() => expect(draftSignal).toBeDefined());
+  await expect.element(page.getByTestId('draft-loading-title')).toBeVisible();
+  scope = 'r2';
+  updateScope();
+  await vi.waitFor(() => expect(draftSignal?.aborted).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  expect(target.querySelector('progress')).toBeNull();
+  let staleRead = false;
+  const staleResponse = Response.json({ title: 'Stale response', body: 'Stale body', labels: ['stale'] });
+  const staleJson = staleResponse.json.bind(staleResponse);
+  staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+  resolveDraft(staleResponse);
+  await vi.waitFor(() => expect(staleRead).toBe(true));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  scope = 'r1';
+  updateScope();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
+});
+
+it('cancels a pending draft on close and ignores its stale response and timers after re-entry', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  const signals: AbortSignal[] = [];
+  const startedResolvers: Array<() => void> = [];
+  const started = [0, 1].map(() => new Promise<void>((resolve) => { startedResolvers.push(resolve); }));
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      signals.push(init.signal!);
+      return new Promise<Response>((resolve) => { pending.push(resolve); startedResolvers[pending.length - 1]!(); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
+  await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeEnabled();
+  const realTimeout = window.setTimeout.bind(window);
+  const waitFor = async (condition: () => boolean) => {
+    for (let attempt = 0; attempt < 100 && !condition(); attempt++) {
+      await new Promise<void>((resolve) => realTimeout(resolve, 10));
+      await tick();
+    }
+    expect(condition()).toBe(true);
+  };
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[0];
+    await vi.advanceTimersByTimeAsync(1_000);
+    (page.getByRole('button', { name: 'Close', exact: true }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(signals[0]?.aborted).toBe(true);
+    expect(target.querySelector('progress')).toBeNull();
+    (page.getByRole('button', { name: 'New work item' }).element() as HTMLButtonElement).click();
+    await tick();
+    await waitFor(() => !(page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).disabled);
+    (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
+    await started[1];
+    let staleRead = false;
+    const staleResponse = Response.json({ title: 'Stale title', body: 'Stale body', labels: ['stale'] });
+    const staleJson = staleResponse.json.bind(staleResponse);
+    staleResponse.json = async () => { const result: unknown = await staleJson(); staleRead = true; return result; };
+    pending[0]!(staleResponse);
+    await waitFor(() => staleRead);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(85);
+    pending[1]!(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
+    await waitFor(() => !target.querySelector('progress'));
+  } finally {
+    vi.useRealTimers();
+  }
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Fresh title');
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Fresh body');
+  await expect.element(page.getByRole('checkbox', { name: 'fresh', exact: true })).toBeChecked();
+});
+
+it('rejects malformed successful draft responses without partially replacing the draft', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original title');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByRole('checkbox', { name: 'original', exact: true }).click();
+  for (const malformed of [
+    { title: 'Partial title', body: null, labels: ['changed'] },
+    { title: 'Partial title', body: 'Partial description', labels: [42] },
+  ]) {
+    resolveDraft = undefined!;
+    await page.getByRole('button', { name: 'Enhance with AI' }).click();
+    await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+    await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+    resolveDraft(Response.json(malformed));
+    await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item with a valid response. Shorten the draft and try again. Your draft was left unchanged.');
+    await expect.element(page.getByLabelText('Title')).toHaveValue('Original title');
+    await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('Original description');
+    await expect.element(page.getByRole('checkbox', { name: 'original', exact: true })).toBeChecked();
+    expect(target.querySelector('progress')).toBeNull();
+    expect(target.querySelector('[data-testid="draft-loading-title"]')).toBeNull();
+  }
+});
+
+it('prevents activating obscured Preview links while drafting and restores them on failure', async () => {
+  let resolveDraft!: (response: Response) => void;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { resolveDraft = resolve; });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const link = page.getByRole('link', { name: 'Reference' }).element() as HTMLAnchorElement;
+  let activations = 0;
+  link.addEventListener('click', (event) => { event.preventDefault(); activations++; });
+  const clickLinkPosition = async () => {
+    link.scrollIntoView();
+    const rect = link.getBoundingClientRect();
+    const x = rect.left + rect.width / 2;
+    const y = rect.top + rect.height / 2;
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await cdp().send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  };
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await vi.waitFor(() => expect(resolveDraft).toBeDefined());
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(true);
+  await clickLinkPosition();
+  link.focus();
+  expect(document.activeElement).not.toBe(link);
+  (page.getByRole('button', { name: 'Preview', exact: true }).element() as HTMLButtonElement).focus();
+  await userEvent.tab();
+  await userEvent.keyboard('{Enter}');
+  expect(activations).toBe(0);
+
+  resolveDraft(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(link.closest('.composer-preview')?.hasAttribute('inert')).toBe(false);
+  link.focus();
+  expect(document.activeElement).toBe(link);
+  await clickLinkPosition();
+  expect(activations).toBe(1);
+  await page.getByRole('button', { name: 'Write', exact: true }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
+});
+
+it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
+  const pending: Array<(response: Response) => void> = [];
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issues/draft') && init?.method === 'POST') {
+      return new Promise<Response>((resolve) => { pending.push(resolve); });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('Original');
+  await page.getByLabelText('Description (Markdown)').fill('Original description');
+  await page.getByRole('checkbox', { name: 'original', exact: true }).click();
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(1));
+  pending[0]!(Response.json({ title: 'Enhanced', body: 'Enhanced description', labels: ['enhanced'] }));
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await page.getByRole('button', { name: 'Preview', exact: true }).click();
+  const status = target.querySelector('[role="status"][aria-live="polite"]');
+  expect(status?.textContent).toBe('');
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await vi.waitFor(() => expect(pending).toHaveLength(2));
+  expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+  await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
+  expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
+  expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
+  pending[1]!(new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('AI could not enhance the work item because of an unexpected error. Try again; if it repeats, check the server logs. Your draft was left unchanged.');
+  expect(status?.textContent).toBe('');
+  expect(target.querySelector('[data-testid="draft-loading-description"]')).toBeNull();
+  await expect.element(page.getByText('Enhanced description')).toBeVisible();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
+  await expect.element(page.getByRole('checkbox', { name: 'enhanced', exact: true })).toBeChecked();
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(page.getByText('Original description')).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: 'original', exact: true })).toBeChecked();
+
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  try {
+    (page.getByRole('button', { name: 'Enhance with AI' }).element() as HTMLButtonElement).click();
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
+    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(target.textContent).toContain('Extracting repository context…');
+    await vi.advanceTimersByTimeAsync(2_000);
+    await tick();
+    expect(target.querySelector('progress')?.value).toBe(55);
+    await unmount(instance!);
+    instance = undefined;
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(5_000);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('generates and undoes title and description fields with AI and rejects invalid field responses', async () => {
+  let titleAttempts = 0;
+  let descAttempts = 0;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [], nextCursor: null });
+    if (url.endsWith('/draft-field') && init?.method === 'POST') {
+      const { field } = JSON.parse(String(init.body)) as { field: string };
+      if (field === 'title') {
+        titleAttempts++;
+        return titleAttempts === 1 ? Response.json({ field: 'title', value: '' }) : Response.json({ field: 'title', value: 'AI Title' });
+      }
+      descAttempts++;
+      return descAttempts === 1 ? Response.json({ field: 'description', value: 123 }) : Response.json({ field: 'description', value: 'AI Description' });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill('My title');
+  await page.getByLabelText('Description (Markdown)').fill('My body');
+
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
+  await page.getByRole('button', { name: 'Retry title' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('AI Title');
+  await page.getByRole('button', { name: 'Undo title AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('My title');
+
+  await page.getByRole('button', { name: 'Generate description with AI' }).click();
+  await page.getByRole('button', { name: 'Retry description' }).click();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('AI Description');
+  // Non-empty issue edit dialog open/close and save flow on IssuesPage (covers onClose, onSaved, editedRows reconciliation).
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z', items: [sampleIssue], nextCursor: null });
+    if (url.endsWith('/issues/42') && init?.method === 'PATCH') {
+      return Response.json({ issue: { ...sampleIssue, title: 'Edited title', revision: 'rev-2' } });
+    }
+    if (url.includes('/issues/42')) {
+      return Response.json({
+        issue: { ...sampleIssue, revision: 'rev-1' },
+        description: { format: 'markdown', content: 'Body' },
+        edit: {
+          available: true,
+          revision: 'rev-1',
+          fields: [
+            { name: 'title', required: true, generation: 'available', value: sampleIssue.title },
+            { name: 'description', required: false, generation: 'available', value: { format: 'markdown', content: 'Body' } },
+          ],
+        },
+        fields: [],
+        related: [],
+        comments: { items: [], nextCursor: null },
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+  await unmount(instance);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: new RegExp(sampleIssue.title) }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).not.toBeInTheDocument();
+
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByRole('dialog').getByLabelText('Title', { exact: true }).fill('Edited title');
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await expect.element(page.getByText(/Updated work item #42/)).toBeVisible();
+});
+
+it('resets stale receipts and rotates batch when selecting files on a new connection', async () => {
+  const conn1 = connections[0]!;
+  const conn2 = { ...conn1, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const staleBatch = '11111111-1111-4111-8111-111111111111' as ReturnType<typeof crypto.randomUUID>;
+  const stalePinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/stale.png`;
+  const freshPinned = `https://github.com/contoso/other/raw/${'b'.repeat(40)}/attachments/fresh.png`;
+  const uploadedPayloads: { url: string; body: Record<string, unknown> }[] = [];
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/attachments') && init?.method === 'POST') {
+      const body = JSON.parse(String(init.body)) as Record<string, unknown>;
+      uploadedPayloads.push({ url, body });
+      return Response.json({
+        id: 'fresh-receipt',
+        url: freshPinned,
+        previewUrl: '/api/connections/c2/attachments/fresh-receipt/preview',
+        mimeType: 'image/png',
+        sizeBytes: 68,
+        displayName: 'fresh.png',
+      });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  const composer = reactiveComposerState<ComposerDraftState>({
+    creating: true,
+    targetConnectionId: conn2.id,
+    prompt: '',
+    title: 'Fresh connection upload',
+    body: '',
+    labels: [],
+    receipts: [{
+      id: 'stale-receipt',
+      url: stalePinned,
+      previewUrl: '/api/connections/c1/attachments/stale-receipt/preview',
+      mimeType: 'image/png',
+      sizeBytes: 68,
+      displayName: 'stale.png',
+    }],
+    recoveries: [],
+    uploadsPending: 0,
+    batch: staleBatch,
+    connectionId: conn1.id,
+    createBusy: false,
+    createError: '',
+  });
+
+  const key2 = JSON.stringify(['issue', conn2.repoId, conn2.id]);
+  instance = mount(IssueComposerPanel, {
+    target,
+    context: shellContext({}),
+    props: {
+      uid: 'reset-batch-test',
+      composer,
+      githubTargets: [conn1, conn2],
+      selectedCreateConn: conn2,
+      editingKey: key2,
+      composerKey: key2,
+      unsafeToLeave: false,
+      runStartBusy: false,
+      hasScopedStarts: false,
+      signedOut: false,
+      lifetime: new AbortController().signal,
+      onDiscard: () => {},
+      onIssueCreated: async () => {},
+    },
+  });
+
+  const bytes = Uint8Array.from(
+    atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='),
+    (c) => c.charCodeAt(0),
+  );
+  const transfer = new DataTransfer();
+  transfer.items.add(new File([bytes], 'fresh.png', { type: 'image/png' }));
+  const picker = target.querySelector('input[type=file]') as HTMLInputElement;
+  picker.files = transfer.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+
+  await vi.waitFor(() => expect(uploadedPayloads).toHaveLength(1));
+  expect(uploadedPayloads[0]!.url).toBe('/api/connections/c2/attachments');
+  expect(uploadedPayloads[0]!.body['batchId']).not.toBe(staleBatch);
+  expect(composer.batch).toBe(uploadedPayloads[0]!.body['batchId']);
+  await vi.waitFor(() => expect(composer.receipts.map((r) => r.id)).toEqual(['fresh-receipt']));
+  expect(composer.connectionId).toBe('c2');
+});
+
+it('blocks createWorkItem when referencedReceipts belong to a different connection', async () => {
+  const conn1 = connections[0]!;
+  const conn2 = { ...conn1, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
+  let issueCreatePosts = 0;
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      issueCreatePosts += 1;
+      return Response.json({ issue: sampleIssue, description: { format: 'markdown', content: '' } }, { status: 201 });
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  let sawCreateBusy = false;
+  let notify = () => {};
+  const subscribe = createSubscriber((update) => { notify = update; });
+  const rawComposer: ComposerDraftState = {
+    creating: true,
+    targetConnectionId: conn2.id,
+    prompt: '',
+    title: 'Cross-connection publish attempt',
+    body: `Screenshot from c1: ![screenshot](${pinned})`,
+    labels: [],
+    receipts: [{
+      id: 'c1-receipt',
+      url: pinned,
+      previewUrl: '/api/connections/c1/attachments/c1-receipt/preview',
+      mimeType: 'image/png',
+      sizeBytes: 68,
+      displayName: 'screen.png',
+    }],
+    recoveries: [],
+    uploadsPending: 0,
+    batch: '22222222-2222-4222-8222-222222222222',
+    connectionId: conn1.id,
+    createBusy: false,
+    createError: '',
+  };
+  const composer = new Proxy(rawComposer, {
+    get(obj, key, receiver) { subscribe(); return Reflect.get(obj, key, receiver); },
+    set(obj, key, value, receiver) {
+      if (key === 'createBusy' && value === true) sawCreateBusy = true;
+      const ok = Reflect.set(obj, key, value, receiver);
+      notify();
+      return ok;
+    },
+  });
+
+  const key2 = JSON.stringify(['issue', conn2.repoId, conn2.id]);
+  instance = mount(IssueComposerPanel, {
+    target,
+    context: shellContext({}),
+    props: {
+      uid: 'cross-conn-guard-test',
+      composer,
+      githubTargets: [conn1, conn2],
+      selectedCreateConn: conn2,
+      editingKey: key2,
+      composerKey: key2,
+      unsafeToLeave: false,
+      runStartBusy: false,
+      hasScopedStarts: false,
+      signedOut: false,
+      lifetime: new AbortController().signal,
+      onDiscard: () => {},
+      onIssueCreated: async () => {},
+    },
+  });
+
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent(
+    'Return to the original repository or remove its screenshots before publishing.',
+  );
+  expect(sawCreateBusy).toBe(false);
+  expect(issueCreatePosts).toBe(0);
+});
+
+it('preserves composer AI undo buffers, page-2 labels, and safe Close across Open/Closed queue switches', async () => {
+  let resolveClosedIssues: ((response: Response) => void) | undefined;
+  let resolveArchivedIssues: ((response: Response) => void) | undefined;
+  const createdBodies: Record<string, unknown>[] = [];
+
+  const snapshotOf = (items: typeof sampleIssue[]) => ({
+    freshness: 'current' as const,
+    fetchedAt: '2026-12-01T10:00:00Z',
+    items,
+    nextCursor: null,
+  });
+
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
+    const parsed = new URL(url, location.origin);
+    if (parsed.pathname === '/api/connections') return Response.json({ items: connections });
+    if (parsed.pathname === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-tok' });
+    if (parsed.pathname === '/api/connections/c1/issue-create-options') {
+      const p = parsed.searchParams.get('page') ?? '1';
+      return p === '2'
+        ? Response.json({ labels: ['page-two-only'], hasMore: false })
+        : Response.json({ labels: ['bug'], hasMore: true });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues/draft' && init?.method === 'POST') {
+      return Response.json({
+        title: 'AI suggested title',
+        body: 'AI suggested body',
+        labels: ['page-two-only'],
+      });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues' && init?.method === 'POST') {
+      createdBodies.push(JSON.parse(String(init.body)) as Record<string, unknown>);
+      return Response.json({
+        issue: { ...sampleIssue, key: '99', title: 'Original manual title' },
+        description: { format: 'markdown', content: 'Original manual body' },
+      }, { status: 201 });
+    }
+    if (parsed.pathname === '/api/connections/c1/issues') {
+      const state = parsed.searchParams.get('state');
+      if (state === 'closed') {
+        return await new Promise<Response>((resolve) => { resolveClosedIssues = resolve; });
+      }
+      if (state === 'archived') {
+        return await new Promise<Response>((resolve) => { resolveArchivedIssues = resolve; });
+      }
+      return Response.json(snapshotOf([sampleIssue]));
+    }
+    return new Response(null, { status: 404 });
+  }));
+
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /New work item/ }).click();
+
+  // Load page 2 of labels and select 'page-two-only'
+  await page.getByRole('button', { name: 'Next labels' }).click();
+  await page.getByRole('checkbox', { name: 'page-two-only' }).click();
+
+  // Enter manual text and run whole-draft AI so previousDraft undo buffer is populated
+  await page.getByLabelText('Title', { exact: true }).fill('Original manual title');
+  await page.getByLabelText('Description (Markdown)', { exact: true }).fill('Original manual body');
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('AI suggested title');
+  await expect.element(page.getByRole('button', { name: 'Undo AI edit' })).toBeVisible();
+
+  // Switch to Closed: queue snapshot stays pending first, then resolves
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await vi.waitFor(() => expect(resolveClosedIssues).toBeDefined());
+  resolveClosedIssues!(Response.json(snapshotOf([])));
+
+  // Composer must retain both its AI Undo buffer AND remembered page-2 label validity!
+  await expect.element(page.getByRole('button', { name: 'Undo AI edit' })).toBeVisible();
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Original manual title');
+
+  const submitBtn = page.getByRole('button', { name: 'Create work item', exact: true });
+  await expect.element(submitBtn).toBeEnabled();
+
+  // Also verify clicking header 'Close' while Archived queue load is still pending never throws
+  await page.getByRole('button', { name: 'Archived', exact: true }).click();
+  await vi.waitFor(() => expect(resolveArchivedIssues).toBeDefined());
+  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: /New work item/ })).toBeVisible();
+  resolveArchivedIssues!(Response.json(snapshotOf([])));
+  expect(createdBodies).toHaveLength(0);
+});
+

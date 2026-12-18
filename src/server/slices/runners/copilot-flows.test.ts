@@ -8,8 +8,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
 import { githubDeviceApproval, type createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createSetupStore, sessionHash, type SetupStore } from '../settings/setup.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createByocStore, type ByocStore, type RunnerRecord } from './store/store.js';
 import { createRunnerCopilotFlows } from './copilot-flows.js';
 
@@ -30,8 +29,7 @@ interface Harness {
 
 function createHarness(): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-copilot-'));
-  const db = openDatabase(join(dir, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
   db.exec(`
     INSERT INTO users (id) VALUES ('u-owner'), ('u-other');
     INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)

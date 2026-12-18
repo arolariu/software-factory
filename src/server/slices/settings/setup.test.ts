@@ -2,8 +2,7 @@ import { chmodSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { openDatabase } from '../../core/persistence/open.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createSetupStore } from './setup.js';
 import { loadOrInitializeVaultKey } from './vault-key.js';
 import { openManagementRuntime } from '../../core/composition/management-runtime.js';
@@ -12,9 +11,8 @@ const proof = { provider: 'github' as const, host: 'github.com', subject: '42', 
 
 it('pairs once, supersedes unspent codes, and allows only the paired session to claim ownership', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-setup-'));
-  const db = openDatabase(join(root, 'db.sqlite'));
+  const db = openMigratedFileTestDb(join(root, 'db.sqlite'));
   try {
-    migrate(db);
     let now = 0;
     const setup = createSetupStore(db, () => now);
     expect(setup.status()).toEqual({ state: 'unclaimed' });
@@ -63,9 +61,8 @@ it('keeps the generated vault key across restart and refuses to replace a missin
 
 it('uses supplied native key material without creating a hosted key and fails closed on a mismatch', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-native-key-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   try {
-    migrate(db);
     const publicOrigin = 'https://factory.example';
     const first = Buffer.alloc(32, 1);
     const opened = openManagementRuntime(db, root, {
@@ -97,9 +94,8 @@ it('uses supplied native key material without creating a hosted key and fails cl
 
 it('rate limits unsuccessful pairing across browser sessions and resets the window', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-pair-limit-'));
-  const db = openDatabase(join(root, 'db.sqlite'));
+  const db = openMigratedFileTestDb(join(root, 'db.sqlite'));
   try {
-    migrate(db);
     let now = 0;
     const setup = createSetupStore(db, () => now);
     const active = setup.issueCode();
@@ -116,9 +112,8 @@ it('rate limits unsuccessful pairing across browser sessions and resets the wind
 
 it('grants, refreshes, extends, and rejects native setup claims across expiry and claimed states', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-native-claim-'));
-  const db = openDatabase(join(root, 'db.sqlite'));
+  const db = openMigratedFileTestDb(join(root, 'db.sqlite'));
   try {
-    migrate(db);
     let now = 1_000;
     const setup = createSetupStore(db, () => now);
     const { sessionId } = setup.preSession();

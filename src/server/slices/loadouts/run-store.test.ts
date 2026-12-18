@@ -2,10 +2,10 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunStore } from '../runs/store/store.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import {
@@ -71,9 +71,7 @@ const count = (table: string) => db.prepare(`SELECT count(*) FROM ${table}`).plu
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-run-loadouts-'));
   vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
-  db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  db = openMigratedTestDb();
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

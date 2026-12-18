@@ -2,6 +2,7 @@
 import { copyFileSync, lstatSync, mkdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { basename, dirname, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const ATTACHMENT_MAX_BYTES = 10_485_760;
@@ -273,7 +274,7 @@ function planStagedImage(stagingCanonical, source, role, diagnostics) {
   return { destFileName, destPath, destKey, sourcePath: source.canonicalPath, sourceKey, sameFile };
 }
 
-function parseCli(argv) {
+function parseCli(argv, cwd = process.cwd()) {
   let values;
   try {
     ({ values } = parseArgs({
@@ -308,7 +309,7 @@ function parseCli(argv) {
   }
 
   return {
-    workspacePath: resolve(values.workspace.trim()),
+    workspacePath: resolve(cwd, values.workspace.trim()),
     beforeRaw: values.before,
     beforeAltRaw: values['before-alt'],
     afterRaw: values.after,
@@ -316,8 +317,8 @@ function parseCli(argv) {
   };
 }
 
-function main() {
-  const { workspacePath, beforeRaw, beforeAltRaw, afterRaw, afterAltRaw } = parseCli(process.argv.slice(2));
+function main(argv = process.argv.slice(2), cwd = process.cwd()) {
+  const { workspacePath, beforeRaw, beforeAltRaw, afterRaw, afterAltRaw } = parseCli(argv, cwd);
   const diagnostics = [];
 
   let workspaceCanonical;
@@ -408,14 +409,41 @@ function main() {
   );
 }
 
-try {
-  main();
-} catch (error) {
-  if (error instanceof CliExit) {
-    process.stdout.write(`${JSON.stringify(error.payload, null, 2)}\n`, () => {
-      process.exit(error.exitCode);
+export function runCli(argv, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    main(argv, cwd);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  } catch (error) {
+    if (error instanceof CliExit) {
+      return {
+        exitCode: error.exitCode,
+        stdout: `${JSON.stringify(error.payload, null, 2)}\n`,
+        stderr: '',
+      };
+    }
+    throw error;
+  }
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  (() => {
+    try {
+      return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return false;
+    }
+  })();
+
+if (isMain) {
+  const result = runCli(process.argv.slice(2));
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stdout) {
+    process.stdout.write(result.stdout, () => {
+      process.exit(result.exitCode);
     });
   } else {
-    throw error;
+    process.exit(result.exitCode);
   }
 }

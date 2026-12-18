@@ -1086,3 +1086,31 @@ it('samples incoming requests with unsampled traceparent (00) under default pare
     await telemetry.shutdown();
   }
 });
+
+it('does not load the Node SDK, OTLP exporters or instrumentations when telemetry is disabled', async () => {
+  const { execFileSync } = await import('node:child_process');
+  const { resolve } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const loaderUrl = pathToFileURL(resolve('scripts/ts-loader.mjs')).href;
+  const probeScript = `
+    import { registerHooks } from 'node:module';
+    const loaded = new Set();
+    registerHooks({
+      resolve(specifier, context, next) {
+        const result = next(specifier, context);
+        const name = result.url.split('/node_modules/').at(-1);
+        if (name.startsWith('@opentelemetry/sdk-node/') || name.startsWith('@grpc/grpc-js/') ||
+            name.startsWith('@opentelemetry/exporter-') || name.startsWith('@opentelemetry/instrumentation-') ||
+            name.startsWith('@fastify/otel/') || name.startsWith('protobufjs/')) loaded.add(name);
+        return result;
+      },
+    });
+    const { startBackendTelemetry } = await import('./src/server/core/telemetry/sdk.js');
+    await startBackendTelemetry({ OTEL_SDK_DISABLED: 'true' }).shutdown();
+    process.stdout.write(JSON.stringify([...loaded]));
+  `;
+  const out = execFileSync(process.execPath, ['--import', loaderUrl, '--input-type=module', '-e', probeScript], {
+    encoding: 'utf8',
+  });
+  expect(JSON.parse(out)).toEqual([]);
+});

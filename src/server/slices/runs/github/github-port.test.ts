@@ -1,8 +1,11 @@
+import Compile from 'typebox/compile';
 import { expect, it, vi, type Mock } from 'vitest';
 import type { GitHubPort } from '../types.js';
 import { createGitHubPort } from './github-port.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
 import { fileIdFor } from '../pull-file.js';
+
+vi.mock('typebox/compile', { spy: true });
 
 const api = 'https://api.github.com';
 const repo = `${api}/repos/octo-org/widgets`;
@@ -143,6 +146,15 @@ it('links a sub-issue by its database ID', async () => {
   expect(sent(fetcher)).toEqual([{ method: 'POST', url: `${repo}/issues/12/sub_issues`, body: { sub_issue_id: 9030 } }]);
   await expect(port.addSubIssue(12, 'I_kwDO9030')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it('reuses the ID list validator across requests without caching response data', async () => {
+  const { port } = github(Response.json([{ id: 7 }]), Response.json([{ id: 8 }]), Response.json([{ id: 'bad' }]));
+  expect(await port.subIssueIds(12)).toEqual(['7']);
+  const compiled = vi.mocked(Compile).mock.calls.length;
+  expect(await port.blockedByIds(31)).toEqual(['8']);
+  await expect(port.subIssueIds(12)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(Compile).toHaveBeenCalledTimes(compiled);
 });
 
 it('lists sub-issue IDs', async () => {

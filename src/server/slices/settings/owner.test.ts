@@ -1,13 +1,11 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from './owner.js';
 
 it('accepts only the bound instance owner with a live portal grant', () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   try {
-    db.pragma('foreign_keys = ON');
-    migrate(db);
     db.exec(`INSERT INTO users VALUES ('owner'), ('guest');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
         ('owner-id','owner','github','portal:github.com','42'), ('guest-id','guest','github','portal:github.com','43');
@@ -25,9 +23,7 @@ it('accepts only the bound instance owner with a live portal grant', () => {
 
 // The bound owner's identity with the given delegated_grants rows: (id, purpose, registration_binding, revoked_at).
 function withOwnerGrants(grants: string): SQLite.Database {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,purpose,registration_binding,revoked_at,user_id,identity_id,host_id,credential_ref)

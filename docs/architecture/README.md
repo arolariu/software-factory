@@ -203,6 +203,13 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v45`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
+[Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
+before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
+registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flow.md)).
+The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
+reuse compiled schemas for exact matches without sharing mutable schema bytes
+between callers ([S13](diagrams/s13-artifact-sync.md)).
+
 ## Deployment
 
 | Entry point | Process and storage |

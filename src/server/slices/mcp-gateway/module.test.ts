@@ -2,7 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ListingFailure, type HttpReply, type HttpTransport } from '../../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
@@ -20,7 +20,7 @@ import {
 import { createPluginStore } from '../plugins/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { createSkillStore } from '../skills/module.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createToolAuditStore } from '../runners/store/audit-store.js';
 import type { ToolAuditEntry, ToolAuditSink } from './audit.js';
 import { createMcpGateway, type ToolChangeDiff } from './module.js';
@@ -48,9 +48,7 @@ interface Fixture {
 function setupFixture(): Fixture {
   const dir = mkdtempSync(join(tmpdir(), 'factory-mcp-gateway-'));
   const vault = openCredentialVault(join(dir, 'credentials.sqlite'), randomBytes(32));
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
 
   db.exec(`
     INSERT INTO users (id) VALUES ('owner');

@@ -9,8 +9,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ChildProcessLike } from '../../slices/runners/module.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
+import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { ManagementVaultError, openManagementRuntime } from './management-runtime.js';
 
 const cleanups: Array<() => void> = [];
@@ -21,8 +20,7 @@ afterEach(() => {
 
 function workspace() {
   const root = mkdtempSync(join(tmpdir(), 'factory-runtime-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   cleanups.push(() => {
     if (db.open) db.close();
     rmSync(root, { recursive: true, force: true });

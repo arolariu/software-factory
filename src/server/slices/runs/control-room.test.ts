@@ -1,8 +1,8 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
 import { RunDetailResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
@@ -45,10 +45,8 @@ const newSession = (runId: string, pieceId: string | null, role: 'planner' | 'im
 });
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -14,7 +14,7 @@ import {
   type AttachmentUploadRequest,
 } from '../../../../shared/slices/artifacts/attachments.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createArtifactBranchStore } from '../branch-store.js';
 import {
   ArtifactRequestIdReuseError,
@@ -75,10 +75,8 @@ interface MockGitCommit {
 }
 
 function createFixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id, user_id, provider, issuer, subject, login) VALUES

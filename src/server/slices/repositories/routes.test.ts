@@ -1,5 +1,5 @@
 import { resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
@@ -9,7 +9,7 @@ import type {
 import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRepositoriesModule } from './module.js';
 import {
   registerRepositoryRoutes,
@@ -326,9 +326,8 @@ describe('repositories slice HTTP routes, module composition, and architecture i
   });
 
   it('composes createRepositoriesModule against SQLite and invalidates documentation cache on sync', async () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     databases.push(db);
-    migrate(db);
     db.exec(`
       INSERT INTO users VALUES ('user-one');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
