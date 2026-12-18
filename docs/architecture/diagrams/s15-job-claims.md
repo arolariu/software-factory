@@ -34,6 +34,8 @@ sequenceDiagram
 This example uses a factory-managed job with `draft_issues` output. A `report_only`
 job saves a report instead. A GitHub-managed `draft_pr` job [opens a tracking issue
 and assigns Copilot](../../../src/server/slices/jobs/runtimes/github-managed.ts) without a separate
-publication step. The [scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts)
+publication step. If the head changed without a claim, a scheduled retry is
+allowed only for the same job definition. An edit leaves the next tick to
+compute a fresh slot. The [scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts)
 does not fall back from an unavailable runtime. See [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md)
 and the [jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md).
