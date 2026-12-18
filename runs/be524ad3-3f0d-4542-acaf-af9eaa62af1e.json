@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T13:06:55.049Z",
-    "lastHeartbeatAt": "2026-12-15T09:18:03.047Z"
+    "lastHeartbeatAt": "2026-12-18T22:35:16.998Z"
   },
-  "snapshotVersion": 237,
-  "updatedAt": "2026-12-13T19:14:27.109Z",
+  "snapshotVersion": 238,
+  "updatedAt": "2026-12-18T22:35:16.092Z",
   "createdAt": "2026-12-13T13:06:55.049Z",
   "requester": {
     "login": "arolariu",
@@ -55,9 +55,9 @@
     }
   },
   "status": {
-    "state": "needs_attention",
+    "state": "needs_auth",
     "resumeState": "working",
-    "attentionCode": "PIECES_BLOCKED",
+    "attentionCode": "REAUTH_REQUIRED",
     "attentionNote": null,
     "pendingFeedback": null,
     "planCorrectionUsed": false,
@@ -827,12 +827,6 @@
     {
       "pieceId": "define-url-state",
       "kind": "tool",
-      "label": "Ran a command",
-      "occurredAt": "2026-12-13T18:13:35.576Z"
-    },
-    {
-      "pieceId": "define-url-state",
-      "kind": "tool",
       "label": "Searched",
       "occurredAt": "2026-12-13T18:13:53.937Z"
     },
@@ -1423,6 +1417,12 @@
       "kind": "note",
       "label": "GitHub status check failed (PROVIDER_ERROR); retrying automatically",
       "occurredAt": "2026-12-14T15:20:45.320Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Needs auth",
+      "occurredAt": "2026-12-18T22:35:16.092Z"
     }
   ]
 }
