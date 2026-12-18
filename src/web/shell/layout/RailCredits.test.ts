@@ -2,7 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import RailCredits from './RailCredits.svelte';
-import Tooltip from '../ui/Tooltip.svelte';
+import TooltipHost from '../ui/TooltipHost.svelte';
 import type { CopilotCredits } from './rail-credits.js';
 import '../../portal.css';
 
@@ -15,7 +15,7 @@ beforeEach(async () => {
   target = document.createElement('div');
   target.style.inlineSize = '208px';
   document.body.append(target);
-  host = mount(Tooltip, { target });
+  host = mount(TooltipHost, { target });
 });
 
 afterEach(async () => {

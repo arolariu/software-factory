@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import When from './When.svelte';
-import Tooltip from './Tooltip.svelte';
+import TooltipHost from './TooltipHost.svelte';
 import { exactUtc, formatWhen } from './when.js';
 
 // This file also holds When.svelte's tests: When.test.ts and when.test.ts are one path on Windows and macOS.
@@ -83,7 +83,7 @@ it('shows a value that is not a time as Unknown time, in its text and its title'
 });
 
 it('offers both local and exact UTC time to keyboard users', async () => {
-  apps.push(mount(Tooltip, { target }));
+  apps.push(mount(TooltipHost, { target }));
   show({ at: '2026-11-28T12:51:15Z', now });
   await tick();
   target.querySelector('time')!.focus();
@@ -98,7 +98,7 @@ it('copies the unrounded wire timestamp and does not append an age to a calendar
   const at = '2025-11-28T09:00:00.450Z';
   const copy = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   try {
-    apps.push(mount(Tooltip, { target }), mount(When, { target, props: { at, now, copyable: true } }));
+    apps.push(mount(TooltipHost, { target }), mount(When, { target, props: { at, now, copyable: true } }));
     await tick();
     target.querySelector('time')!.focus();
     await vi.waitFor(() => {

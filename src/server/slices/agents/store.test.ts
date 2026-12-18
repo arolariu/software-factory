@@ -3,11 +3,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
 import { AGENT_GIT_BRANCH, serializeAgentMd } from '../../../shared/slices/agents/format.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInAgents } from './builtins.js';
 import { createAgentGitMirror } from './git-mirror.js';
@@ -17,9 +17,7 @@ const owner = { id: 'owner-1' };
 const outsider = { id: 'other-1' };
 
 function setupDb() {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`INSERT INTO users VALUES ('owner-1'), ('other-1');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner-1','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

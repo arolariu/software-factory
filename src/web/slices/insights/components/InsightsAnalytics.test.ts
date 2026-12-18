@@ -2,7 +2,7 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { costBuckets } from '../../../../shared/slices/insights/analytics.js';
-import Tooltip from '../../../shell/ui/Tooltip.svelte';
+import TooltipHost from '../../../shell/ui/TooltipHost.svelte';
 import InsightsAnalytics from './InsightsAnalytics.svelte';
 import type { InsightsFilter, InsightsSummary } from '../model.js';
 
@@ -13,7 +13,7 @@ let tooltip: ReturnType<typeof mount>;
 beforeEach(() => {
   target = document.createElement('div');
   document.body.append(target);
-  tooltip = mount(Tooltip, { target });
+  tooltip = mount(TooltipHost, { target });
 });
 afterEach(async () => {
   if (instance) await unmount(instance);

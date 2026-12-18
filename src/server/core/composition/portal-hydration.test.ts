@@ -1,10 +1,9 @@
 import { randomBytes } from 'node:crypto';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import SQLite from 'better-sqlite3';
 import { expect, it, vi } from 'vitest';
 import { buildApp } from '../app.js';
-import { migrate } from '../persistence/migrations.js';
+import { openMigratedTestDb } from '../persistence/test-db.test-helper.js';
 import type { CredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { createConfiguredPortal } from './portal.js';
@@ -33,8 +32,7 @@ vi.mock('../../slices/runs/module.js', async (importOriginal) => {
 
 it('serves readiness while startup hydration is waiting, and starts only one pass', async () => {
   const pending = Promise.withResolvers<void>();
-  const db = new SQLite(':memory:');
-  migrate(db);
+  const db = openMigratedTestDb();
   const innerFetch = vi.fn<typeof fetch>(async () => Response.json({}));
   fake.hydrate.mockImplementation(async (signal: AbortSignal, wrap: (s: AbortSignal, fn: () => Promise<void>) => Promise<void>) => {
     await wrap(signal, async () => {
@@ -72,8 +70,7 @@ it('serves readiness while startup hydration is waiting, and starts only one pas
 });
 
 it('cancels pending startup hydration on immediate stop and logs safe errors when hydration rejects', async () => {
-  const db = new SQLite(':memory:');
-  migrate(db);
+  const db = openMigratedTestDb();
   const registry = createRegistry([{
     hostname: 'github.com', label: 'GitHub', deviceClientId: 'test-app', copilotEnabled: true,
   }]);

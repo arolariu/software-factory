@@ -39,7 +39,7 @@
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
-  import Tooltip from './ui/Tooltip.svelte';
+  import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners from './layout/ShellBanners.svelte';
@@ -669,7 +669,7 @@
     {/key}
   </main>
   <ToastHost {toasts} />
-  <Tooltip />
+  <TooltipHost />
 </div>
 
 <style>

@@ -1,6 +1,6 @@
 import Value from 'typebox/value';
 import { Compile } from 'typebox/schema';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
@@ -17,6 +17,8 @@ import {
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
 } from './branch-metadata.js';
+
+vi.mock('typebox/schema', { spy: true });
 
 const sha = 'a'.repeat(40);
 const at = '2026-12-10T10:15:00.000Z';
@@ -322,6 +324,19 @@ function sampleRunSnapshot(): RunBranchSnapshot {
 }
 
 describe('branch metadata schemas and parsers', () => {
+  it('reuses compiled validators across schema catalog reads', () => {
+    getBranchMetadataSchemaArtifacts();
+    const compiled = vi.mocked(Compile).mock.calls.length;
+    expect(compiled).toBeGreaterThan(0);
+
+    for (let i = 0; i < 2; i += 1) {
+      for (const { repositoryPath, bytes } of getBranchMetadataSchemaArtifacts()) {
+        compileBranchMetadataSchemaArtifact(repositoryPath, bytes);
+      }
+    }
+    expect(Compile).toHaveBeenCalledTimes(compiled);
+  });
+
   it('materializes deterministic JSON Schema artifacts for both branch metadata records', () => {
     const first = getBranchMetadataSchemaArtifacts();
     const second = getBranchMetadataSchemaArtifacts();
@@ -383,6 +398,14 @@ describe('branch metadata schemas and parsers', () => {
     expect(() => parseBranchMetadataSchemaArtifact(
       workItem.repositoryPath,
       new TextEncoder().encode('{"type":"object","properties":{"bad":{"unknownKeyword":true}}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      workItem.repositoryPath,
+      new TextEncoder().encode('{"type":"object","properties":{"nested":{"type":"string","minLength":-5}}}'),
+    )).toThrow('not a valid JSON Schema');
+    expect(() => parseBranchMetadataSchemaArtifact(
+      run.repositoryPath,
+      new TextEncoder().encode('{"type":"array","items":{"anyOf":[{"type":"unknown"}]}}'),
     )).toThrow('not a valid JSON Schema');
     expect(() => parseBranchMetadataSchemaArtifact(
       workItem.repositoryPath,
@@ -555,5 +578,17 @@ describe('branch metadata schemas and parsers', () => {
     // Exceeding 512 KiB rejected
     const oversized = JSON.stringify(valid) + ' '.repeat(RUN_SNAPSHOT_MAX_BYTES + 1);
     expect(parseRunBranchSnapshot(oversized, expected)).toBeNull();
+  });
+
+  it('keeps verified schema bytes and validators independent of caller mutations', () => {
+    const { repositoryPath, bytes } = getBranchMetadataSchemaArtifacts()[0]!;
+    const schema = parseBranchMetadataSchemaArtifact(repositoryPath, bytes);
+    Object.assign(schema, { type: 'string' });
+    bytes[0] = 0xff;
+    expect(() => compileBranchMetadataSchemaArtifact(repositoryPath, bytes)).toThrow('not valid UTF-8 JSON');
+    const fresh = getBranchMetadataSchemaArtifacts()[0]!;
+    expect(parseBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)).toHaveProperty('type', 'object');
+    expect(compileBranchMetadataSchemaArtifact(repositoryPath, fresh.bytes)(JSON.stringify(sampleWorkItemMetadata())))
+      .toBe(true);
   });
 });

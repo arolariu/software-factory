@@ -244,6 +244,14 @@ describe('scanArchitectureViolations', () => {
     ]);
   });
 
+  it('treats *.test-helper.ts files as test files for line limits and cross-slice test setup', () => {
+    const root = makeTempRoot();
+    writeTree(root, {
+      'src/server/core/persistence/test-db.test-helper.ts': lines(1200),
+    });
+    expect(scanArchitectureViolations({ rootDir: root })).toEqual([]);
+  });
+
   it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
     const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
@@ -440,7 +448,10 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssueEditDialog.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/AiAssistance.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/ChoicePicker.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/WorkPages.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesComposer.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesQueue.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/issues/IssuesSyncAndLaunch.test.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/PullRequestsQueue.test.ts'))).toBe(true);
     expect(
       readFileSync(resolve(repoRoot, 'src/web/slices/issues/IssuesPage.svelte'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(500);

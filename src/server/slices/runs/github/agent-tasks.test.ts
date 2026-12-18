@@ -1,6 +1,9 @@
+import Compile from 'typebox/compile';
 import { expect, it, vi, type Mock } from 'vitest';
 import { createAgentTasks } from './agent-tasks.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
+
+vi.mock('typebox/compile', { spy: true });
 
 const api = 'https://api.github.com';
 const tasksUrl = `${api}/agents/repos/octo-org/widgets/tasks`;
@@ -161,6 +164,9 @@ it('falls back to open pull requests when a numeric PR ID falls outside the 300 
     return Response.json([{ id: 1, number: 1 }], next);
   });
   expect(await tasks.task('task-old-open')).toMatchObject({ pullNumbers: [12] });
+  const compiled = vi.mocked(Compile).mock.calls.length;
+  expect(await tasks.task('another-task')).toMatchObject({ pullNumbers: [12] });
+  expect(Compile).toHaveBeenCalledTimes(compiled);
 });
 
 it('returns null for a missing task', async () => {

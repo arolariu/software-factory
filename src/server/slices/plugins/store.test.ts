@@ -1,9 +1,8 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createLoadoutsModule } from '../loadouts/module.js';
@@ -22,9 +21,7 @@ afterEach(() => {
 
 function setup() {
   const dir = mkdtempSync(join(tmpdir(), 'sf-plugin-store-'));
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('u1'), ('u2');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','u1','github','portal:github.com','42');

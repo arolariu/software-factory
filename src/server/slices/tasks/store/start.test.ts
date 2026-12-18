@@ -1,7 +1,7 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createSupervisedLaunch } from '../supervised-launch.js';
 import { createTaskStarts, type StartClaim } from './start.js';
 
@@ -14,10 +14,8 @@ afterEach(() => {
 });
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');

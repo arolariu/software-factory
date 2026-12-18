@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { lstatSync, readdirSync, readFileSync, readlinkSync, realpathSync, statSync } from 'node:fs';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const NULL_HOOKS_PATH = process.platform === 'win32' ? 'NUL' : '/dev/null';
@@ -158,10 +159,10 @@ const SAFE_GIT_FLAGS = [
   '-c', 'core.quotepath=false',
 ];
 
-function buildGitEnv() {
+function buildGitEnv(sourceEnv = process.env) {
   const env = {};
   for (const key of ALLOWED_GIT_ENV_KEYS) {
-    const value = process.env[key];
+    const value = sourceEnv[key];
     if (value !== undefined) {
       env[key] = value;
     }
@@ -173,11 +174,12 @@ function buildGitEnv() {
 }
 
 const ISOLATED_GIT_ENV = buildGitEnv();
+let activeGitEnv = ISOLATED_GIT_ENV;
 
 function runGit(cwd, args) {
   return execFileSync('git', [...SAFE_GIT_FLAGS, ...args], {
     cwd,
-    env: ISOLATED_GIT_ENV,
+    env: activeGitEnv,
     encoding: 'utf8',
     stdio: ['ignore', 'pipe', 'pipe'],
     maxBuffer: 32 * 1024 * 1024,
@@ -351,7 +353,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, gitCommonDir, e
       try {
         configList = execFileSync('git', ['config', '--file', configPath, '--list', '-z'], {
           cwd: workspaceCanonical,
-          env: ISOLATED_GIT_ENV,
+          env: activeGitEnv,
           encoding: 'utf8',
           stdio: ['ignore', 'pipe', 'pipe'],
           maxBuffer: 4 * 1024 * 1024,
@@ -426,7 +428,7 @@ function inspectProtectedGitMetadata(workspaceCanonical, gitDir, gitCommonDir, e
   return { forbidden: [...forbidden].sort(), inspectionFailed };
 }
 
-function parseCli(argv) {
+function parseCli(argv, cwd = process.cwd()) {
   let values;
   try {
     ({ values } = parseArgs({
@@ -469,11 +471,11 @@ function parseCli(argv) {
   }
 
   const targetPaths = parseTargetPaths(values['target-paths']);
-  return { workspacePath: resolve(workspaceRaw), baseRef, targetPaths, expectedConfigSha256 };
+  return { workspacePath: resolve(cwd, workspaceRaw), baseRef, targetPaths, expectedConfigSha256 };
 }
 
-function main() {
-  const { workspacePath, baseRef, targetPaths, expectedConfigSha256 } = parseCli(process.argv.slice(2));
+function main(argv = process.argv.slice(2), cwd = process.cwd()) {
+  const { workspacePath, baseRef, targetPaths, expectedConfigSha256 } = parseCli(argv, cwd);
   const diagnostics = [];
 
   let workspaceCanonical;
@@ -679,14 +681,45 @@ function main() {
   );
 }
 
-try {
-  main();
-} catch (error) {
-  if (error instanceof CliExit) {
-    process.stdout.write(`${JSON.stringify(error.payload, null, 2)}\n`, () => {
-      process.exit(error.exitCode);
+export function runCli(argv, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  const prevEnv = activeGitEnv;
+  activeGitEnv = options.env ? buildGitEnv(options.env) : ISOLATED_GIT_ENV;
+  try {
+    main(argv, cwd);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  } catch (error) {
+    if (error instanceof CliExit) {
+      return {
+        exitCode: error.exitCode,
+        stdout: `${JSON.stringify(error.payload, null, 2)}\n`,
+        stderr: '',
+      };
+    }
+    throw error;
+  } finally {
+    activeGitEnv = prevEnv;
+  }
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  (() => {
+    try {
+      return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return false;
+    }
+  })();
+
+if (isMain) {
+  const result = runCli(process.argv.slice(2));
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stdout) {
+    process.stdout.write(result.stdout, () => {
+      process.exit(result.exitCode);
     });
   } else {
-    throw error;
+    process.exit(result.exitCode);
   }
 }

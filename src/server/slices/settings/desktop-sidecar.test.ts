@@ -11,8 +11,7 @@ import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar
 import * as main from '../../main.js';
 import * as bootstrap from '../../core/bootstrap.js';
 import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
-import { openDatabase } from '../../core/persistence/open.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 
@@ -252,9 +251,8 @@ it.each(['locked', 'owner', 'vault', 'startup'] as const)('reports only an allow
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
   else {
-    const db = openDatabase(join(dataDir, 'factory.sqlite'));
+    const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {
-      migrate(db);
       db.exec("INSERT INTO management_owner VALUES(1,'github','github.com','42','not-this-app')");
     } finally { db.close(); }
   }

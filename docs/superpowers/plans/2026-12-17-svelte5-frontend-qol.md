@@ -4,9 +4,9 @@
 
 **Goal:** Implement all 100 approved Quality-of-Life UI/UX updates across `src/web/` in 6 dependency-ordered waves while preserving Production Proof design rules, zero new dependencies, `<= 1,000` lines per implementation file, and `>= 95%` server and UI test coverage.
 
-**Architecture:** Build a zero-dependency Svelte 5 (`5.58.0`) shared shell primitive layer first (`ToastHost` unification, `<NoticeBanner>`, singleton Popover-API `<Tooltip>` / `{@attach tooltip}` / `{@attach overflowTooltip}`, `<DialogShell>`, async `<ConfirmDialog>`, `<CopyButton>`, `<MiddleTruncate>`, `<ErrorBoundary>`, `shell-pulse.svelte.ts`, and `preferences.svelte.ts`), keeping `src/web/shell/**` strictly free of `src/web/slices/**` imports. Roll those primitives and typography/Markdown upgrades across `Overview`, `Runs`, `RunDetail`, `Issues`, `PullRequests`, `Jobs`, customization stores (`Agents`, `Skills`, `Plugins`, `MCP Servers`, `Loadouts`), `Settings`, `Runners`, `Insights`, and `Information`, decomposing 750–883 LOC files into focused sub-components so every file stays comfortably below `1,000` lines.
+**Architecture:** Build a zero-dependency Svelte 5 (`5.58.0`) shared shell primitive layer first (`ToastHost` unification, `<NoticeBanner>`, singleton Popover-API `<TooltipHost>` / `{@attach tooltip}` / `{@attach overflowTooltip}`, `<DialogShell>`, async `<ConfirmDialog>`, `<CopyButton>`, `<MiddleTruncate>`, `<ErrorBoundary>`, `shell-pulse.svelte.ts`, and `preferences.svelte.ts`), keeping `src/web/shell/**` strictly free of `src/web/slices/**` imports. Roll those primitives and typography/Markdown upgrades across `Overview`, `Runs`, `RunDetail`, `Issues`, `PullRequests`, `Jobs`, customization stores (`Agents`, `Skills`, `Plugins`, `MCP Servers`, `Loadouts`), `Settings`, `Runners`, `Insights`, and `Information`, decomposing 750–883 LOC files into focused sub-components so every file stays comfortably below `1,000` lines.
 
-**Tech Stack:** Node `24.22.3`, npm `12.2.3`, TypeScript `6.0.3` (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), Svelte `5.58.0` runes (`<svelte:boundary>`, `{@attach}`), `marked` `18.2.1`, `dompurify` `3.4.18`, `mermaid` `11.17.2`, `d3-*`, Vite `8.3.8`, Vitest `5.1.1` (`@vitest/browser-playwright` Chromium), Playwright `1.65.1`.
+**Tech Stack:** Node `24.22.3`, npm `12.2.3`, TypeScript `7.0.2` with the TypeScript 6 API for tooling (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`, `verbatimModuleSyntax`), Svelte `5.58.0` runes (`<svelte:boundary>`, `{@attach}`), `marked` `18.2.1`, `dompurify` `3.4.18`, `mermaid` `11.17.2`, `d3-*`, Vite `8.3.8`, Vitest `5.1.1` (`@vitest/browser-playwright` Chromium), Playwright `1.65.1`.
 
 **Spec:** [docs/superpowers/specs/2026-12-17-svelte5-frontend-qol-design.md](../specs/2026-12-17-svelte5-frontend-qol-design.md)
 
@@ -25,7 +25,7 @@
 
 ## Review Focus
 
-1. **`Escape` pressed while a `<Tooltip>` or `<PopoverCard>` is visible inside an open `<dialog>` (`CustomRunDialog`, `IssueEditDialog`, `CommandPalette`):** Pressing `Escape` MUST dismiss the active tooltip/popover first and stop propagation (`event.preventDefault(); event.stopPropagation()`) so the underlying modal `<dialog>` does not close and discard user input (pinned in Task 3).
+1. **`Escape` pressed while a tooltip or `<PopoverCard>` is visible inside an open `<dialog>` (`CustomRunDialog`, `IssueEditDialog`, `CommandPalette`):** Pressing `Escape` MUST dismiss the active tooltip/popover first and stop propagation (`event.preventDefault(); event.stopPropagation()`) so the underlying modal `<dialog>` does not close and discard user input (pinned in Task 3).
 2. **Browser `Back` (`popstate`) cancelled in async `<ConfirmDialog>` followed by a second `Back` or forward click:** Rolling back `history.go(distance)` while `<ConfirmDialog>` awaits MUST reset `restoring` cleanly on cancel without re-opening the dialog in a loop, and confirming `Discard changes` MUST navigate to the target entry without writing repo content into `history.state`, `localStorage`, or `sessionStorage` (pinned in Task 2 and Task 4).
 3. **Untrusted XSS payloads or regex metacharacters in enhanced Markdown (`markdown.ts`) and `<HighlightText>` (`#32–#36`, `#80`):** Fenced code blocks containing `</script>`, GFM callouts (`> [!WARNING]`) containing `<img src=x onerror=alert(1)>` or `javascript:` links, and unbalanced regex tokens (`[unclosed`, `\`, `(a+)+`) typed into queue search boxes MUST render safely as inert text without script execution or `SyntaxError` exceptions (pinned in Task 6 and Task 12).
 4. **Unified diff lines starting with `+---` / `----` inside hunks vs file headers, and `@@ -0,0 +1,N @@` added/deleted file hunks (`#62`):** `parseDiffLines` in `src/web/slices/runs/diff-lines.ts` MUST classify `--- ` / `+++ ` as neutral file headers only outside hunks (or before the first `@@` hunk), so an added code line `+---divider` inside a hunk highlights green with an incremented `newLine` number and `0,0` hunks never display line `0` (pinned in Task 9).
@@ -37,7 +37,7 @@
 
 | Wave | Tasks | QoL Items | New / Extracted Focused Modules |
 |---|---|---|---|
-| **Wave 1** | Tasks 1–4 | `#1–#24`, `#40`, `#91`, `#100` | `shell/ui/{clipboard.ts,CopyButton.svelte,MiddleTruncate.svelte,NoticeBanner.svelte,CrossScopeNotice.svelte,ErrorBoundary.svelte,tooltip.svelte.ts,Tooltip.svelte,PopoverCard.svelte,glossary-terms.ts,GlossaryTerm.svelte}`, `shell/feedback/{DialogShell.svelte,confirm.svelte.ts,ConfirmDialog.svelte}`, `shell/shell-pulse.svelte.ts`, `shell/layout/ShellBanners.svelte` (retires `shell/feedback/{Toast.svelte,toast.ts,toast.test.ts}`) |
+| **Wave 1** | Tasks 1–4 | `#1–#24`, `#40`, `#91`, `#100` | `shell/ui/{clipboard.ts,CopyButton.svelte,MiddleTruncate.svelte,NoticeBanner.svelte,CrossScopeNotice.svelte,ErrorBoundary.svelte,tooltip.svelte.ts,TooltipHost.svelte,PopoverCard.svelte,glossary-terms.ts,GlossaryTerm.svelte}`, `shell/feedback/{DialogShell.svelte,confirm.svelte.ts,ConfirmDialog.svelte}`, `shell/shell-pulse.svelte.ts`, `shell/layout/ShellBanners.svelte` (retires `shell/feedback/{Toast.svelte,toast.ts,toast.test.ts}`) |
 | **Wave 2** | Tasks 5–7 | `#25`, `#31–#39`, `#41–#50`, `#97–#99` | `shell/ui/{DocumentOutline.svelte,ImageLightbox.svelte,HighlightText.svelte}` |
 | **Wave 3** | Task 8 | `#19`, `#51–#60` | `slices/overview/{TriageStepperBar.svelte,OnboardingChecklist.svelte}`, `slices/runs/stable-snapshot.svelte.ts` |
 | **Wave 4** | Tasks 9–10 | `#27`, `#29–#30`, `#61–#70` | `slices/runs/{diff-lines.ts,diff-lines.test.ts}`, `slices/runs/components/PlanRevisionDiff.svelte` |
@@ -155,13 +155,13 @@ git commit -m "feat(web): unify ToastHost and add DialogShell with async Confirm
 ### Task 3: Singleton Popover Tooltip, Rich PopoverCard, Dual-Timezone `When`, Precondition/Status/Glossary Micro-Help & Clamped Menus (`#11–#18`, `#20`)
 
 **Files:**
-- Create: `src/web/shell/ui/tooltip.svelte.ts`, `src/web/shell/ui/Tooltip.svelte`, `src/web/shell/ui/PopoverCard.svelte`, `src/web/shell/ui/glossary-terms.ts`, `src/web/shell/ui/GlossaryTerm.svelte`, `src/web/shell/ui/Tooltip.test.ts`
+- Create: `src/web/shell/ui/tooltip.svelte.ts`, `src/web/shell/ui/TooltipHost.svelte`, `src/web/shell/ui/PopoverCard.svelte`, `src/web/shell/ui/glossary-terms.ts`, `src/web/shell/ui/GlossaryTerm.svelte`, `src/web/shell/ui/TooltipHost.test.ts`
 - Modify: `src/web/shell/ui/When.svelte`, `src/web/shell/ui/when.ts`, `src/web/shell/ui/when.test.ts`, `src/web/shell/ui/StatusChip.svelte`, `src/web/shell/ui/StatusChip.test.ts`, `src/web/shell/ui/status-families.ts`, `src/web/shell/layout/Rail.svelte`, `src/web/shell/layout/RailCredits.svelte`, `src/web/shell/layout/ScopePicker.svelte`, `src/web/shell/layout/AccountMenu.svelte`, `src/web/shell/ui/FileTree.svelte`, `.containerignore`
 
 **Interfaces:**
 - Consumes: `CopyButton.svelte` (Task 1), `clock.svelte.ts`.
 - Produces:
-  - `tooltip.svelte.ts` + `Tooltip.svelte` (mounted once in `AppShell.svelte`):
+  - `tooltip.svelte.ts` + `TooltipHost.svelte` (mounted once in `AppShell.svelte`):
     - `export type TooltipInput = string | null | undefined | { readonly text: string; readonly detail?: string; readonly placement?: 'top' | 'bottom' | 'right' };`
     - `export function tooltip(getInput: TooltipInput | (() => TooltipInput)): Attachment<HTMLElement | SVGElement>` (`180ms` pointer delay, `400ms` warm-handoff window, `0ms` `:focus-visible` display, `8px` viewport collision clamping, `Escape` dismissal consuming event before parent `<dialog>`).
     - `export function overflowTooltip(getText?: () => string): Attachment<HTMLElement>` (shows tooltip only when `node.scrollWidth > node.clientWidth`).
@@ -171,16 +171,16 @@ git commit -m "feat(web): unify ToastHost and add DialogShell with async Confirm
   - `when.ts` / `When.svelte`: `formatDualTimestamp(iso: string): { local: string; utc: string }`; attaches `tooltip` showing both local time (with short timezone) and exact UTC, plus optional `copyable?: boolean`.
   - `StatusChip.svelte`: optional `explain?: string | boolean` prop attaching status-family actor guidance (`Needs your decision — waiting on your reply`, `Needs your action — explicit step required`, `Waiting — waiting on external checks or agent`, etc.).
 
-- [ ] **Step 1: Write failing tests in `Tooltip.test.ts`, `when.test.ts`, and `StatusChip.test.ts`**
+- [ ] **Step 1: Write failing tests in `TooltipHost.test.ts`, `when.test.ts`, and `StatusChip.test.ts`**
 
 Assert: (1) `tooltip` attachment shows after `180ms` hover and immediately on keyboard focus, clamps inside narrow viewports, and **Review Focus #1:** pressing `Escape` while a tooltip or `PopoverCard` is open inside an open `<dialog>` dismisses only the tooltip/popover while `dialog.open` stays `true`; (2) `overflowTooltip` suppresses tooltip when `scrollWidth <= clientWidth` and shows when overflowing; (3) `disabledReason` keeps a button focusable with `aria-disabled="true"`, blocks `onclick`, and shows the precondition text on focus; (4) `When.svelte` tooltip includes both local and UTC lines; (5) `GlossaryTerm` and `Rail` build provenance popover expose full commit SHA copy and `target="_blank" rel="noopener noreferrer"` external links.
 
 - [ ] **Step 2: Run UI tests to verify failure**
 
-Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ui/Tooltip.test.ts src/web/shell/ui/when.test.ts src/web/shell/ui/StatusChip.test.ts`
+Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ui/TooltipHost.test.ts src/web/shell/ui/when.test.ts src/web/shell/ui/StatusChip.test.ts`
 Expected: FAIL.
 
-- [ ] **Step 3: Implement `tooltip.svelte.ts`, `Tooltip.svelte`, `PopoverCard.svelte`, `glossary-terms.ts`, `GlossaryTerm.svelte`, and upgrade `When`, `StatusChip`, `Rail`, `RailCredits`, `ScopePicker`, `AccountMenu`, `FileTree`, and `.containerignore`**
+- [ ] **Step 3: Implement `tooltip.svelte.ts`, `TooltipHost.svelte`, `PopoverCard.svelte`, `glossary-terms.ts`, `GlossaryTerm.svelte`, and upgrade `When`, `StatusChip`, `Rail`, `RailCredits`, `ScopePicker`, `AccountMenu`, `FileTree`, and `.containerignore`**
 
 Clamp `ScopePicker` and `AccountMenu` panels within viewport bounds (`#20`) and apply `overflowTooltip` to `Rail` nav labels, `ScopePicker` trigger label, and `FileTree` entries (`#18`).
 
@@ -205,13 +205,13 @@ git commit -m "feat(web): add singleton Popover Tooltip, PopoverCard, GlossaryTe
 - Modify: `src/web/shell/AppShell.svelte`, `src/web/shell/AppShell.test.ts`, `src/web/shell/context.ts`, `src/web/slices/jobs/JobsPage.svelte`, `src/web/slices/skills/SkillsPage.svelte`, `src/web/slices/mcp-servers/McpServerDetail.svelte`, `src/web/slices/mcp-servers/McpServersPage.svelte`, `.containerignore`
 
 **Interfaces:**
-- Consumes: `NoticeBanner.svelte`, `CopyButton.svelte`, `ErrorBoundary.svelte`, `Tooltip.svelte`, `ConfirmDialog.svelte` (Tasks 1–3).
+- Consumes: `NoticeBanner.svelte`, `CopyButton.svelte`, `ErrorBoundary.svelte`, `TooltipHost.svelte`, `ConfirmDialog.svelte` (Tasks 1–3).
 - Produces:
   - `src/web/shell/shell-pulse.svelte.ts` (uses `import type { ControlRoomRunDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js'`):
     - `RepoPulseCount`: `{ readonly inFlight: number; readonly needsYou: number; readonly hasDecision: boolean }`
     - `PulseRunItem`: `{ readonly runId: string; readonly repoId: string; readonly repoName: string; readonly workItemKey: string; readonly title: string; readonly state: string; readonly href: string; readonly decisionLabel: string | null }`
     - `ShellPulse`: `{ readonly repoCounts: ReadonlyMap<string, RepoPulseCount>; readonly needsYouQueue: readonly PulseRunItem[]; readonly activeRuns: readonly PulseRunItem[]; readonly offline: boolean; readonly serverUnreachable: boolean; readonly buildUpdateAvailable: boolean; readonly authRescue: { unsavedText?: string } | null; otherScopeNeedsYou(scope: string | null): { count: number; hasDecision: boolean }; recordOverview(overview: Partial<RunsOverviewDto>): void; recordInitialBuild(revision: string | null): void; checkBuildNow(signal: AbortSignal): Promise<void>; reportNetworkFailure(): void; reportNetworkRecovery(): void; reportAuthWriteBlocked(unsavedText?: string): void; dismissAuthRescue(): void; dispose(): void }`
-  - `AppShell.svelte`: drops below ~600 lines by delegating summary pulse, offline/healthz/build checks, `<ShellBanners>`, `<Tooltip />`, `<ErrorBoundary>` route wrapper, and hidden-tab `(N) <Title>` + data-URI favicon badge (`#9`).
+  - `AppShell.svelte`: drops below ~600 lines by delegating summary pulse, offline/healthz/build checks, `<ShellBanners>`, `<TooltipHost />`, `<ErrorBoundary>` route wrapper, and hidden-tab `(N) <Title>` + data-URI favicon badge (`#9`).
   - Replaces every remaining `window.confirm(...)` in `JobsPage.svelte`, `SkillsPage.svelte`, and `McpServerDetail.svelte` with `await shell.confirm(...)` (`#21`).
 
 - [ ] **Step 1: Write failing tests in `shell-pulse.test.ts` and `AppShell.test.ts`**
@@ -229,7 +229,7 @@ Ensure `McpServersPage.svelte` awaits `inspector.allowClose()` (`Promise<boolean
 
 - [ ] **Step 4: Run full Wave 1 verification**
 
-Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ src/web/slices/jobs/JobsPage.test.ts src/web/slices/skills/SkillsPage.test.ts src/web/slices/mcp-servers/McpServersPage.test.ts && npx vitest run src/server/core/architecture-rules.test.ts src/server/core/persistence/open.image.test.ts && npm run check`
+Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ src/web/slices/jobs/JobsPage.test.ts src/web/slices/skills/ src/web/slices/mcp-servers/McpServersPage.test.ts && npx vitest run src/server/core/architecture-rules.test.ts src/server/core/persistence/open.image.test.ts && npm run check`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -320,7 +320,7 @@ Ensure `MarkdownPreview` wraps `MermaidDiagram` in `ErrorBoundary` (`#100`).
 
 - [ ] **Step 4: Run verification**
 
-Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ui/ src/web/slices/skills/SkillsPage.test.ts src/web/slices/issues/WorkPages.test.ts && npx vitest run src/server/core/architecture-rules.test.ts src/server/core/persistence/open.image.test.ts && npm run check`
+Run: `npx vitest run --config vitest.ui.config.ts src/web/shell/ui/ src/web/slices/skills/ src/web/slices/issues/ src/web/slices/pull-requests/ && npx vitest run src/server/core/architecture-rules.test.ts src/server/core/persistence/open.image.test.ts && npm run check`
 Expected: PASS.
 
 - [ ] **Step 5: Commit**
@@ -512,7 +512,7 @@ git commit -m "feat(web): add plan revision diffs, activity search/export, feedb
 
 **Files:**
 - Create: `src/web/slices/issues/markdown-shortcuts.ts`, `src/web/slices/issues/markdown-shortcuts.test.ts`, `src/web/slices/issues/components/AiDraftDiffPanel.svelte`
-- Modify: `src/web/slices/issues/components/IssueComposerPanel.svelte`, `src/web/slices/issues/components/AttachmentStrip.svelte`, `src/web/slices/issues/IssueEditDialog.svelte`, `src/web/slices/issues/IssueEditDialog.test.ts`, `src/web/slices/issues/WorkPages.test.ts`, `.containerignore`
+- Modify: `src/web/slices/issues/components/IssueComposerPanel.svelte`, `src/web/slices/issues/components/AttachmentStrip.svelte`, `src/web/slices/issues/IssueEditDialog.svelte`, `src/web/slices/issues/IssueEditDialog.test.ts`, `src/web/slices/issues/IssuesComposer.test.ts`, `.containerignore`
 
 **Interfaces:**
 - Consumes: `lineDiff`, `MarkdownPreview.svelte`, `DialogShell.svelte`, `disabledReason`.
@@ -524,13 +524,13 @@ git commit -m "feat(web): add plan revision diffs, activity search/export, feedb
   - `AiDraftDiffPanel.svelte`: props `{ before: { title: string; body: string; labels: readonly string[] }; current: { title: string; body: string; labels: readonly string[] }; onRevertField: (field: 'title' | 'body' | 'labels') => void; onRevertAll: () => void }` (`#73`).
   - `IssueComposerPanel.svelte` & `IssueEditDialog.svelte`: `Write | Preview | Split` mode toggle (`#71`), `75%` character-limit proximity counters (`tabular-nums`, `--red-ink` at `100%`, never amber) (`#74`), `Ctrl/⌘+Enter` submit (`#27`), `disabledReason` on gated Create/Save buttons (`#13`), and `Review changes` baseline diff toggle in `IssueEditDialog.svelte` (`#28`).
 
-- [ ] **Step 1: Write failing tests in `markdown-shortcuts.test.ts`, `IssueEditDialog.test.ts`, and `WorkPages.test.ts`**
+- [ ] **Step 1: Write failing tests in `markdown-shortcuts.test.ts`, `IssueEditDialog.test.ts`, and `IssuesComposer.test.ts`**
 
 Test: (1) `applyMarkdownKeydown` and `applyMarkdownUrlPaste` wrap bold/italic/links, continue `- [ ] ` checklists, and turn pasted `https://example.com` over selected text `docs` into `[docs](https://example.com)`; (2) pasting a `File(['png'], 'shot.png', { type: 'image/png' })` into the composer description textarea invokes `AttachmentStrip.uploadFiles` and inserts Markdown image syntax; (3) `AiDraftDiffPanel` shows `lineDiff` after whole-draft AI enhancement and reverts only `title` when `Revert title` is clicked while keeping `body` and `labels`; (4) `IssueEditDialog` toggles `Review changes` diff against `baseline` and shows character counters above `75%` length.
 
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `npx vitest run src/web/slices/issues/markdown-shortcuts.test.ts && npx vitest run --config vitest.ui.config.ts src/web/slices/issues/IssueEditDialog.test.ts src/web/slices/issues/WorkPages.test.ts`
+Run: `npx vitest run --config vitest.ui.config.ts src/web/slices/issues/markdown-shortcuts.test.ts src/web/slices/issues/IssueEditDialog.test.ts src/web/slices/issues/IssuesComposer.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement `markdown-shortcuts.ts`, `AiDraftDiffPanel.svelte`, `AttachmentStrip.svelte`, `IssueComposerPanel.svelte`, `IssueEditDialog.svelte`, and update `.containerignore`**
@@ -556,7 +556,7 @@ git commit -m "feat(web): add split Markdown composer shortcuts, screenshot past
 **Files:**
 - Modify: `src/web/slices/issues/ChoicePicker.svelte`, `src/web/slices/issues/IssuesPage.svelte`, `src/web/slices/issues/components/IssuesQueueList.svelte`, `src/web/slices/issues/components/IssueDetailPane.svelte`, `src/web/slices/issues/model.ts`, `src/web/slices/issues/types.ts`
 - Modify: `src/web/slices/pull-requests/PullRequestsPage.svelte`, `src/web/slices/workbench/scope-sync.ts`
-- Modify: `src/web/shell/feedback/ShortcutsDialog.svelte`, `src/web/slices/issues/WorkPages.test.ts`
+- Modify: `src/web/shell/feedback/ShortcutsDialog.svelte`, `src/web/slices/issues/IssuesQueue.test.ts`, `src/web/slices/issues/IssuesSyncAndLaunch.test.ts`, `src/web/slices/pull-requests/PullRequestsQueue.test.ts`
 
 **Interfaces:**
 - Consumes: `CrossScopeNotice.svelte`, `CopyButton.svelte`, `MiddleTruncate.svelte`, `HighlightText.svelte`, `tooltip`, `shortcuts`.
@@ -566,13 +566,13 @@ git commit -m "feat(web): add split Markdown composer shortcuts, screenshot past
   - `PullRequestsPage.svelte`: `PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title'` (`#75`), `<CrossScopeNotice>` (`#8`), `S` sync shortcut (`#78`), per-piece check breakdown tooltip (`#19`), `<MiddleTruncate>` + `<CopyButton>` on `sourceBranch`, `#key`, and PR URL inside expanded proof rows (`#76`), and `<HighlightText>` on `#key`, `title`, and branch names (`#80`).
   - `ChoicePicker.svelte`: pins selected chips/options first, supports `ArrowDown`/`ArrowUp`/`Enter` keyboard selection, and removes the last selected item on `Backspace` when filter input is empty (`#79`).
 
-- [ ] **Step 1: Write failing tests in `WorkPages.test.ts`**
+- [ ] **Step 1: Write failing tests in `IssuesQueue.test.ts`, `IssuesSyncAndLaunch.test.ts`, and `PullRequestsQueue.test.ts`**
 
 Test: (1) `IssuesPage` sorts by `Oldest` / `Active run first` while keeping an expanded proof row open, opens composer on `N`, triggers sync on `S` showing `Syncing 1 of ...`, and **Review Focus #3:** typing regex characters `[foo` into search highlights literal `[foo` via `<HighlightText>` without throwing; (2) `PullRequestsPage` sorts `Ready before Draft`, copies `sourceBranch` inside an expanded proof row, and preserves 18/24-row compact density; (3) `ChoicePicker` pins selected labels at top and removes the trailing chip on `Backspace`.
 
 - [ ] **Step 2: Run UI tests to verify failure**
 
-Run: `npx vitest run --config vitest.ui.config.ts src/web/slices/issues/WorkPages.test.ts`
+Run: `npx vitest run --config vitest.ui.config.ts src/web/slices/issues/IssuesQueue.test.ts src/web/slices/issues/IssuesSyncAndLaunch.test.ts src/web/slices/pull-requests/PullRequestsQueue.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement Task 12 updates across `issues`, `pull-requests`, `workbench/scope-sync.ts`, and `ShortcutsDialog.svelte`**
@@ -637,7 +637,7 @@ git commit -m "feat(web): upgrade BranchDriftDialog modal, cron/timezone presets
 
 **Files:**
 - Create: `src/web/slices/loadouts/LoadoutBudgetBar.svelte`, `src/web/slices/mcp-servers/json-diagnostics.ts`, `src/web/slices/mcp-servers/json-diagnostics.test.ts`
-- Modify: `src/web/slices/skills/SkillsPage.svelte`, `src/web/slices/skills/SkillEditor.svelte`, `src/web/slices/skills/SkillsPage.test.ts`
+- Modify: `src/web/slices/skills/SkillsPage.svelte`, `src/web/slices/skills/SkillEditor.svelte`, `src/web/slices/skills/SkillsCatalogAndCreate.test.ts`, `src/web/slices/skills/SkillsVersionsAndBundle.test.ts`
 - Modify: `src/web/slices/agents/AgentsPage.svelte`, `src/web/slices/agents/AgentEditor.svelte`, `src/web/slices/agents/AgentsPage.test.ts`
 - Modify: `src/web/slices/plugins/PluginsPage.svelte`, `src/web/slices/plugins/PluginIde.svelte`, `src/web/slices/plugins/PluginsPage.test.ts`
 - Modify: `src/web/slices/mcp-servers/McpServersPage.svelte`, `src/web/slices/mcp-servers/McpServerEditor.svelte`, `src/web/slices/mcp-servers/McpServersPage.test.ts`
@@ -655,13 +655,13 @@ git commit -m "feat(web): upgrade BranchDriftDialog modal, cron/timezone presets
   - `McpServersPage.svelte`: `.json` dropzone (`#85`), pre-dry-run `diagnoseJsonSyntax` line/column banner + vault-encrypted vs plain-value badges (`#89`), and `Ctrl+S`/`⌘+S` (`#83`), keeping `McpServersPage.svelte` `< 930` lines.
   - `SettingsPage.svelte`, `AgenticSettingsTab.svelte` & `SetupClaimPanel.svelte`: `shell.guardLeave(() => (runDefaultsDirty || loadoutsSummary?.unsaved) ? 'unsaved Agentic Runs settings' : false)` + sticky `"Unsaved default model changes · Reset · Save"` bar (`#88`), and migrate `SetupClaimPanel` device code copy onto `<CopyButton>` (`#91`).
 
-- [ ] **Step 1: Write failing tests in `json-diagnostics.test.ts`, `SkillsPage.test.ts`, `AgentsPage.test.ts`, `PluginsPage.test.ts`, `McpServersPage.test.ts`, `DefaultLoadouts.test.ts`, and `SettingsPage.test.ts`**
+- [ ] **Step 1: Write failing tests in `json-diagnostics.test.ts`, `SkillsCatalogAndCreate.test.ts`, `SkillsVersionsAndBundle.test.ts`, `AgentsPage.test.ts`, `PluginsPage.test.ts`, `McpServersPage.test.ts`, `DefaultLoadouts.test.ts`, and `SettingsPage.test.ts`**
 
 Test: (1) `diagnoseJsonSyntax('{\n  "mcpServers": [\n}')` reports exact `line` and `column`; (2) `SkillsPage` filters skills by search text and handles `.md` file drop; (3) `SkillEditor` / `AgentEditor` flags invalid YAML frontmatter and strips zero-width `\u200B` characters on click; (4) `AgentsPage` / `PluginIde` closes tab on middle-click and `Ctrl+S` saves dirty edits; (5) `LoadoutBudgetBar` displays `tools / threshold` and `SANDBOX_UNAVAILABLE` reason; (6) `SettingsPage` registers dirty `guardLeave` when `plannerModel` changes and resets via the sticky bar; **Review Focus #5:** `DefaultLoadouts.svelte`, `McpServersPage.svelte`, `PluginsPage.svelte`, and `AgentsPage.svelte` all remain `<= 1,000` lines.
 
 - [ ] **Step 2: Run tests to verify failure**
 
-Run: `npx vitest run src/web/slices/mcp-servers/json-diagnostics.test.ts && npx vitest run --config vitest.ui.config.ts src/web/slices/skills/SkillsPage.test.ts src/web/slices/agents/AgentsPage.test.ts src/web/slices/plugins/PluginsPage.test.ts src/web/slices/mcp-servers/McpServersPage.test.ts src/web/slices/loadouts/DefaultLoadouts.test.ts src/web/slices/settings/SettingsPage.test.ts`
+Run: `npx vitest run src/web/slices/mcp-servers/json-diagnostics.test.ts && npx vitest run --config vitest.ui.config.ts src/web/slices/skills/ src/web/slices/agents/AgentsPage.test.ts src/web/slices/plugins/PluginsPage.test.ts src/web/slices/mcp-servers/McpServersPage.test.ts src/web/slices/loadouts/DefaultLoadouts.test.ts src/web/slices/settings/SettingsPage.test.ts`
 Expected: FAIL.
 
 - [ ] **Step 3: Implement Task 14 components and update `.containerignore`**

@@ -1,7 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
-import Tooltip from './Tooltip.svelte';
+import TooltipHost from './TooltipHost.svelte';
 import GlossaryTerm from './GlossaryTerm.svelte';
 import { disabledReason, overflowTooltip, tooltip } from './tooltip.svelte.js';
 
@@ -18,7 +18,7 @@ beforeEach(() => {
   button.textContent = 'Save';
   dialog.showModal();
   button.blur();
-  host = mount(Tooltip, { target });
+  host = mount(TooltipHost, { target });
 });
 afterEach(async () => {
   detach?.();

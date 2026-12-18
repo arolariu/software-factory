@@ -1,10 +1,21 @@
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import type { Static, TSchema } from 'typebox';
-import Value from 'typebox/value';
+import Compile from 'typebox/compile';
 import { EmptySchema } from '../../../shared/core/schemas.js';
 import type { MaybePromise } from '../../../shared/core/types.js';
 import { ACCEPTED_HTTP_STATUS, JSON_CONTENT_TYPE, NO_STORE_CACHE_CONTROL } from './constants.js';
 import { ApiFailure, sendProblem } from './problems.js';
+
+const compiledSchemas = new WeakMap<TSchema, { Check(value: unknown): boolean }>();
+
+function checkSchema(schema: TSchema, value: unknown): boolean {
+  let validator = compiledSchemas.get(schema);
+  if (validator === undefined) {
+    validator = Compile(schema);
+    compiledSchemas.set(schema, validator);
+  }
+  return validator.Check(value);
+}
 
 /** HTTP methods supported by {@link RouteRegistrar.route}. */
 export type RouteMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
@@ -73,7 +84,7 @@ export function sendJson<S extends TSchema>(
   schema: S,
   output: Static<S>,
 ): FastifyReply {
-  if (!Value.Check(schema, output)) throw new ApiFailure('INTERNAL_ERROR');
+  if (!checkSchema(schema, output)) throw new ApiFailure('INTERNAL_ERROR');
   reply.header('Cache-Control', NO_STORE_CACHE_CONTROL).code(status);
   if (output === null) {
     return reply.type(JSON_CONTENT_TYPE).send('null');
@@ -91,7 +102,7 @@ export function sendAccepted<S extends TSchema>(
   schema: S,
   output: Static<S>,
 ): FastifyReply {
-  if (!Value.Check(schema, output)) throw new ApiFailure('INTERNAL_ERROR');
+  if (!checkSchema(schema, output)) throw new ApiFailure('INTERNAL_ERROR');
   return reply
     .header('Cache-Control', NO_STORE_CACHE_CONTROL)
     .header('Location', location)

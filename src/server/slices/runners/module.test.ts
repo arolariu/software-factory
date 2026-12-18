@@ -17,8 +17,7 @@ import {
 import { openCredentialVault, type CredentialVault, type Tokens } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createSetupStore, type SetupStore } from '../settings/setup.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import type { ChildProcessLike, GatewaySpawnFn } from './gateway-supervisor.js';
 import {
   decodePairingTicket,
@@ -141,8 +140,7 @@ function createHarness(options?: {
   writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
   const dbPath = join(dir, 'factory.sqlite');
-  const db = openDatabase(dbPath);
-  migrate(db);
+  const db = openMigratedFileTestDb(dbPath);
   db.exec(`
     INSERT INTO users (id) VALUES ('u-owner');
     INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
@@ -905,8 +903,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     db.exec(`
       INSERT INTO users (id) VALUES ('u-owner');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
@@ -1198,8 +1195,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     db.exec(`
       INSERT INTO users (id) VALUES ('u-owner');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
@@ -1585,8 +1581,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     db.exec(`
       INSERT INTO users (id) VALUES ('u-owner');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
@@ -1703,8 +1698,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     const vault = openCredentialVault(join(dir, 'credentials.sqlite'), keyMaterial);
     const setup = createSetupStore(db);
     const children: MockChild[] = [];
@@ -2225,8 +2219,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     let clock = 1_700_000_000_000;
     const now = () => clock;
     const advance = (ms: number) => {
@@ -2882,8 +2875,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     let clock = 1_700_000_000_000;
     const now = () => clock;
     const advance = (ms: number) => {
@@ -3330,8 +3322,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     let clock = 1_700_000_000_000;
     const now = () => clock;
     db.exec(`
@@ -3509,8 +3500,7 @@ describe('createByocModule', () => {
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
 
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     let clock = 1_700_000_000_000;
     const now = () => clock;
 
@@ -3796,8 +3786,7 @@ describe('createByocModule', () => {
     mkdirSync(join(artifactDir, 'bin'), { recursive: true });
     const binName = process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway';
     writeFileSync(join(artifactDir, 'bin', binName), 'stub');
-    const db = openDatabase(join(dir, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
     db.exec(`
       INSERT INTO users (id) VALUES ('u-owner');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)

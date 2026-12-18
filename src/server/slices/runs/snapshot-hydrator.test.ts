@@ -1,8 +1,8 @@
 import { createHash } from 'node:crypto';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { RunBranchSnapshot } from '../../../shared/slices/artifacts/branch-metadata.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun } from './store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
@@ -32,10 +32,8 @@ const shaOf = (text: string) => createHash('sha1').update(text).digest('hex');
 const snapshotSha = (snapshot: RunBranchSnapshot) => shaOf(JSON.stringify(snapshot));
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity-local','alice','github','github.com','14');

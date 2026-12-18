@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readdirSync, readFileSync } from 'node:fs';
 import { join, relative, resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildArtifactManifest } from '../../../shared/slices/artifacts/manifest.js';
@@ -11,7 +11,7 @@ import type {
 } from '../../../shared/slices/artifacts/schemas.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import {
@@ -274,10 +274,8 @@ describe('artifacts slice routes, module composition, and architectural invarian
   });
 
   it('composes createArtifactsModule, createArtifactVisualUploader, and atomic SQLite batch/effect transactions (Review Focus #4)', async () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     databases.push(db);
-    db.pragma('foreign_keys = ON');
-    migrate(db);
     db.exec(`
       INSERT INTO users VALUES ('alice');
       INSERT INTO identities (id, user_id, provider, issuer, subject)

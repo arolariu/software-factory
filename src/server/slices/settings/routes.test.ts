@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import Fastify from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { createGitHubDeviceFlow } from '../identity/device-flow.js';
@@ -35,8 +34,7 @@ async function createSettingsHarness(options: {
   initializeArtifactBranch?: (requester: { id: string }, connectionId: string) => void;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-settings-routes-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const vault = openCredentialVault(join(root, 'credentials.sqlite'), Buffer.alloc(32, 7));
 
   const configured = options.configured ?? true;
@@ -380,8 +378,7 @@ describe('registerSettingsRoutes', () => {
 
   it('rolls back portal_sessions mutations atomically when a shared setup transaction fails', () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-settings-tx-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     cleanups.push(() => {
       db.close();
       rmSync(root, { recursive: true, force: true });

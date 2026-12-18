@@ -1,10 +1,10 @@
 import { createHash, createHmac } from 'node:crypto';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { StartRunDto } from '../../../../shared/slices/runs/schemas.js';
 import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../store/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
@@ -42,10 +42,8 @@ const startRun = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
 });
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject)

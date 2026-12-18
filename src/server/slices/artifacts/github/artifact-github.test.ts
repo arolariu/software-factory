@@ -27,7 +27,7 @@ import {
   type JobYamlDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createArtifactBranchStore } from '../branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
 import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
@@ -115,10 +115,8 @@ function createFixture(options?: {
   etag?: string | null;
   onFastForwardCommitted?: (requester: { id: string }, connectionId: string, headSha: string) => void;
 }) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id, user_id, provider, issuer, subject, login) VALUES

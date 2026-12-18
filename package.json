@@ -12,8 +12,8 @@
   },
   "packageManager": "npm@12.2.3",
   "scripts": {
-    "build": "vite build && tsc -p tsconfig.build.json && bash scripts/build-artifacts.sh",
-    "check": "tsc --noEmit && tsc -p tsconfig.test.json && svelte-check --tsconfig ./tsconfig.web.json",
+    "build": "node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs",
+    "check": "node scripts/run-parallel.mjs \"tsc:server=tsc --noEmit\" \"tsc:test=tsc -p tsconfig.test.json\" \"svelte=node scripts/run-svelte-check.mjs --tsconfig ./tsconfig.web.json --tsgo --incremental\"",
     "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
@@ -66,13 +66,14 @@
     "@types/d3-scale": "4.0.9",
     "@types/d3-shape": "3.2.0",
     "@types/node": "24.19.2",
+    "@typescript/native": "npm:typescript@7.0.2",
     "@vitest/browser-playwright": "5.1.1",
     "@vitest/coverage-v8": "5.1.1",
     "dompurify": "3.4.18",
     "svelte": "5.58.0",
-    "svelte-check": "4.7.8",
+    "svelte-check": "4.7.9",
     "type-fest": "4.41.0",
-    "typescript": "6.0.3",
+    "typescript": "npm:@typescript/typescript6@6.0.2",
     "vite": "8.3.8",
     "vitest": "5.1.1"
   }
