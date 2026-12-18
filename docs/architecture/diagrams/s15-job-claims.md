@@ -9,9 +9,12 @@ sequenceDiagram
   participant Branch as Artifact branch
   participant SDK as Local Copilot session
   actor Owner
+  Note over A,B: Croner calculates UTC occurrences, not permission to run
   par Same scheduled slot
+    A->>A: Select latest eligible minute since creation within ten minutes
     A->>Branch: Claim run key at expected head
   and
+    B->>B: Select latest eligible minute using the same calendar
     B->>Branch: Claim same key at expected head
   end
   Branch-->>A: Claim committed

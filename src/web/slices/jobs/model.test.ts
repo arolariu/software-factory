@@ -17,7 +17,7 @@ import {
   nextScheduledRuns,
   olderPendingRunLabel,
   olderPendingRunsFor,
-  parseCron,
+  isValidCron,
   passRate,
   repoBranchLabel,
   repoBranchTone,
@@ -135,7 +135,8 @@ describe('jobs-model', () => {
     expect(describeCron('0 9 * * 1')).toEqual({ valid: true, text: 'Every Mon at 09:00' });
     expect(describeCron('0 */6 * * *')).toEqual({ valid: true, text: 'Every 6 hours at :00' });
     expect(describeCron('invalid cron').valid).toBe(false);
-    expect(parseCron('70 8 * * *')).toBeNull();
+    expect(isValidCron('70 8 * * *')).toBe(false);
+    expect(isValidCron('0 9 1 * +MON')).toBe(true);
     expect(validateTimezone('America/New_York')).toBe(true);
     expect(validateTimezone('Mars/Olympus')).toBe(false);
 

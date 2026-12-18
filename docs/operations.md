@@ -4,6 +4,33 @@ Run one factory process per data directory. The browser can be closed, but the
 server must be running to advance runs and scheduled jobs. Never share a live
 SQLite directory between installations.
 
+## Before upgrading scheduled jobs to Croner
+
+**Review active schedules before starting the new build.** Existing and new
+jobs automatically use the new calendar on the first eligible tick. A job
+can start additional paid work immediately, including within the ten-minute
+catch-up window. Pause affected jobs before the upgrade if necessary.
+
+1. Stop **all** older instances sharing an artifact branch. Upgrade them
+   together. Do not restart an old scheduler alongside an upgraded one.
+2. Reload open portals. Check the next times in the job's timezone before
+   resuming paused jobs. No job file, instruction version or claim is
+   rewritten. Paused and deleted jobs stay inactive.
+3. A restricted day of month and weekday now mean **either**:
+   `0 9 1 * 1` runs every first and every Monday at 09:00, once on a
+   Monday the first. To require both again, save `0 9 1 * +MON`.
+   To avoid even one extra run, pause first and edit after the upgrade.
+4. A fixed time in a spring gap moves to the first valid time that day;
+   during a repeated hour it runs only the first time. An interval skips
+   missing times and can run in both copies of a repeated hour. Claims use
+   distinct UTC minutes. The scheduler still takes only the latest eligible
+   minute since creation within the catch-up window.
+
+**Downgrade:** stop upgraded instances first. Verify the old readers can
+read every job, immutable instruction version and saved skill or plugin.
+New cron syntax or YAML forms can make a downgrade unsafe. In that case
+fix forward; never discard claims, rewrite history or repeat completed work.
+
 ## Local server
 
 Follow the [quick start](../README.md#quick-start). `npm start` runs the compiled

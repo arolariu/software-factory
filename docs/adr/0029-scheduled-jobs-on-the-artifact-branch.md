@@ -74,6 +74,15 @@ Shared diagrams updated for this decision: [C3a · Factory server components](..
 ## Amendments
 
 - 2026-12-10: Proposed alongside the scheduled-jobs implementation and end-to-end verification suite.
+- 2026-12-18 (proposed amendment to point 6): Use [one five-field Croner
+  calculator](../../src/shared/slices/jobs/cron.ts) for scheduled jobs and portal
+  previews. Apply its day-of-month **or** weekday rule (`+MON` requests an
+  intersection) and fixed-time versus interval DST rules to stored and new
+  jobs together. Translate legacy numeric steps in memory, never in immutable
+  versions. This removes the separate calendar search but can add paid slots.
+  [Upgrade all schedulers sharing a branch together](../operations.md#before-upgrading-scheduled-jobs-to-croner).
+  Croner does not run jobs: existing creation-clamped catch-up, UTC keys,
+  Git-CAS claims, leases and recovery remain authoritative.
 
 ## References
 
