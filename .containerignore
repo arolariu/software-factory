@@ -504,6 +504,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/pull-file.test.ts
 !src/server/slices/runs/pull-file.ts
 !src/server/slices/runs/pull-reads.ts
+!src/server/slices/runs/pulse.ts
 !src/server/slices/runs/reads.test.ts
 !src/server/slices/runs/reads.ts
 !src/server/slices/runs/review-policy.test.ts

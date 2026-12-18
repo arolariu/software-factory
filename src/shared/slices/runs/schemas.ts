@@ -457,6 +457,22 @@ export const RunsOverviewResponse = object({
 });
 export type RunsOverviewDto = Static<typeof RunsOverviewResponse>;
 
+/** Global navigation data, without historical run cards or review content. */
+export const RunPulseResponse = object({
+  uncheckedCount: count,
+  summary: object({
+    runsInFlight: count,
+    needsYouRuns: count,
+    needsYouHasDecision: Type.Boolean(),
+    credits: object({ measured: nullable(credits), unmeasuredSessions: count }),
+  }),
+  runs: Type.Array(object({
+    runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, state: runState,
+    pending: nullable(Type.Pick(pendingItem, ['id', 'kind', 'label', 'since'])),
+  })),
+});
+export type RunPulseDto = Static<typeof RunPulseResponse>;
+
 /** Full run detail response schema for `GET /api/runs/:id`. */
 export const RunDetailResponse = object({
   run: RunRowSchema,
@@ -847,6 +863,7 @@ export const RunSchemas = {
   runsOverviewQuery: RunsOverviewQuery,
   runs: RunsResponse,
   runsOverview: RunsOverviewResponse,
+  runPulse: RunPulseResponse,
   runDetail: RunDetailResponse,
   planDecision: PlanDecisionRequest,
   runAction: RunActionRequest,
