@@ -21,6 +21,7 @@ flowchart LR
   Factory --> Plugins["Plugins · /plugins"]
   Factory --> Skills["Skills · /settings/skills"]
   Factory --> MCP["MCP servers · /settings/mcp-servers"]
+  Plugins & MCP --> RemoveSecret["Confirm removal of a named server secret · dialog"]
   Factory --> Runner["Runners · /settings/runners"]
   Factory --> Settings["Settings · /settings"]
   Settings --> Connections["Connections"]

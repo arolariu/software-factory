@@ -1126,6 +1126,7 @@ src/web/slices/mcp-servers/**
 !src/web/slices/mcp-servers/McpServersPage.svelte
 !src/web/slices/mcp-servers/McpServersPage.test.ts
 !src/web/slices/mcp-servers/McpTelemetryRibbon.svelte
+!src/web/slices/mcp-servers/secret-removal.ts
 !src/web/slices/mcp-servers/components/
 src/web/slices/mcp-servers/components/**
 !src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte

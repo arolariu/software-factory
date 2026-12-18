@@ -39,6 +39,12 @@ shared schema does not by itself make a capability available.
   `record` identifier and optional `short=1`, not the text used to find it.
   While online with a connected repository, the shell keeps its existing
   30-second run summary poll active in a background tab for decision badges.
+- **Remove** in MCP servers and **Clear** in Plugins use the same
+  [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
+  It names the reference, server, remote origin or local transport, and known
+  setting keys, never their values. Both paths recheck the selected server and
+  secret metadata after consent and after fetching CSRF. The DELETE takes no
+  revision, so it cannot guard against a change the portal has not observed.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;

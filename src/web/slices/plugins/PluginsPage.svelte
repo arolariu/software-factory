@@ -20,6 +20,7 @@
     PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
+  import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from '../mcp-servers/secret-removal.js';
   import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
@@ -92,6 +93,7 @@
   let alertNotice = $state('');
   let fieldErrors = $state<string[]>([]);
   let loadTicket = 0;
+  let reviewingSecret = false;
 
   async function perform(action: () => Promise<void>): Promise<boolean> {
     busy = true;
@@ -382,6 +384,29 @@
       await loadPlugin(id, inspectedVersionNumber ?? undefined, traceContext);
       statusNotice = message;
     };
+  }
+
+  async function clearSecret(serverId: string, name: string) {
+    if (busy || reviewingSecret || !selectedId) return;
+    const pluginId = selectedId, ticket = loadTicket;
+    const current = () => activeTab === 'mcp' && !intakeMode && selectedId === pluginId
+      && detail?.plugin.id === pluginId && ticket === loadTicket
+      ? detail.mcpServers.find((item) => item.server.id === serverId) : undefined;
+    const valid = secretRemovalGuard(shell, current, name, lifetime.signal)?.valid;
+    reviewingSecret = true;
+    const decision = await confirmSecretRemoval(shell, current, name, lifetime.signal);
+    reviewingSecret = false;
+    if (lifetime.signal.aborted || decision === 'cancel') return;
+    if (decision === 'changed' || busy || !valid?.()) { alertNotice = REVIEW_SERVER; return; }
+    await perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
+    }, async (ctx) => {
+      const removed = await deletePluginServerSecret(serverId, name, lifetime.signal, valid, ctx);
+      if (lifetime.signal.aborted) return;
+      if (!removed) { alertNotice = REVIEW_SERVER; return; }
+      if (selectedId !== pluginId || ticket !== loadTicket) return;
+      await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
+    }));
   }
 
   function toggleBlueprint(kind: Exclude<BlueprintFilter, null>) {
@@ -703,12 +728,7 @@
             await setPluginServerSecret(serverId, name, value, lifetime.signal, ctx);
             await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`, ctx)();
           }))}
-          onDeleteSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
-            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
-          }, async (ctx) => {
-            await deletePluginServerSecret(serverId, name, lifetime.signal, ctx);
-            await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
-          }))}
+          onDeleteSecret={clearSecret}
           onConfirmSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'confirm_secret', 'mcp.id': serverId,
           }, async (ctx) => {

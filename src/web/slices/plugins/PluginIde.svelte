@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { lineDiff, type DiffLine } from '../../../shared/core/line-diff.js';
   import type {
     PluginDetail, PluginFile, PluginPartKind, PluginVersionFiles,
@@ -54,12 +55,13 @@
     onSave: (note: string) => Promise<boolean>;
     onDiscard: () => void;
     onSaveSecret: (serverId: string, name: string, value: string) => void;
-    onDeleteSecret: (serverId: string, name: string) => void;
+    onDeleteSecret: (serverId: string, name: string) => Promise<void>;
     onConfirmSecret: (serverId: string, name: string) => void;
     onListTools: (serverId: string) => void;
     onAcceptListing: (serverId: string, listingId: string) => void;
   } = $props();
 
+  const uid = $props.id();
   let width = $state(0);
   let treeWidth = $state(198);
   const tabs: IdeTab[] = ['edit', 'preview', 'diff', 'mcp', 'loadout'];
@@ -67,6 +69,7 @@
   let newFilePath = $state('');
   let addFileError = $state('');
   let secretInputs = $state<Record<string, string>>({});
+  let mcpHeading = $state<HTMLHeadingElement>();
   let gutterEl = $state<HTMLDivElement>();
 
   function classifyPath(path: string, mode?: '100644' | '100755'): PluginPartKind {
@@ -282,6 +285,14 @@
     return `${serverId}:${name}`;
   }
 
+  async function clearSecret(serverId: string, name: string, trigger: HTMLButtonElement) {
+    await onDeleteSecret(serverId, name);
+    await tick();
+    if (activeTab === 'mcp' && document.activeElement === document.body) {
+      (trigger.isConnected ? trigger : mcpHeading)?.focus();
+    }
+  }
+
   function submitSecret(serverId: string, name: string) {
     const key = secretKey(serverId, name);
     const val = (secretInputs[key] ?? '').trim();
@@ -444,7 +455,7 @@
       {:else if activeTab === 'mcp'}
         <div class="subview wide">
           <div>
-            <h3>Plugin-owned MCP servers</h3>
+            <h3 tabindex="-1" bind:this={mcpHeading}>Plugin-owned MCP servers</h3>
             <p class="muted">Remote HTTPS servers run through the Software Factory MCP gateway on BYOC runs with write-only vault secrets. Local stdio servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.</p>
           </div>
           {#if detail.mcpServers.length === 0}
@@ -454,7 +465,7 @@
               {@const needsSec = mcp.secrets.some((s) => s.referenced && s.state !== 'set')}
               <div class="mcp-panel" class:needs-secret={needsSec}>
                 <div class="mcp-head">
-                  <strong class="mono">{mcp.server.name}</strong>
+                  <strong class="mono" id={`${uid}-${mcp.server.id}`}>{mcp.server.name}</strong>
                   <span class="chip">{mcp.server.transport}</span>
                   <span class="mono muted">{mcp.server.target}</span>
                   {#if needsSec}
@@ -499,10 +510,12 @@
                       {#each mcp.secrets as sec (sec.name)}
                         {@const key = secretKey(mcp.server.id, sec.name)}
                         <div class="secret-row">
-                          <span class="mono secret-name">{sec.name}</span>
+                          <span class="mono secret-name" id={`${uid}-${key}`}>{sec.name}</span>
                           {#if sec.state === 'set'}
                             <span class="chip green-chip">Stored in vault</span>
-                            <button type="button" class="compact-btn" disabled={busy} onclick={() => onDeleteSecret(mcp.server.id, sec.name)}>Clear</button>
+                            <button type="button" class="compact-btn danger-action" disabled={busy}
+                              aria-describedby={`${uid}-${key} ${uid}-${mcp.server.id}`}
+                              onclick={(event) => clearSecret(mcp.server.id, sec.name, event.currentTarget)}>Clear</button>
                           {:else if sec.state === 'unconfirmed'}
                             <span class="chip amber-chip">! Confirm for new target</span>
                             <button type="button" class="compact-btn primary" disabled={busy} onclick={() => onConfirmSecret(mcp.server.id, sec.name)}>Confirm</button>
