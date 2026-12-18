@@ -861,6 +861,132 @@ it('check remaining survives a queue remount', async () => {
   expect(unresolved.elements()).toHaveLength(0);
 });
 
+it.each(['during CSRF', 'after confirmation'])('reconciles a session refresh that finishes %s for a new access batch', async (when) => {
+  const refresh = Promise.withResolvers<Response>(), csrf = Promise.withResolvers<Response>();
+  const refreshingConnections = Promise.withResolvers<void>();
+  const unchecked = { ...catalog, access: 'unchecked' };
+  let refreshing = false, holdCsrf = false;
+  const checks: string[] = [];
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 3, repositoryEnabled: true, copilotEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: null,
+    });
+    if (url === '/api/copilot/accounts/default') {
+      refreshing = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/connections' && refreshing) {
+      refreshing = false;
+      refreshingConnections.resolve();
+      return refresh.promise;
+    }
+    if (url === '/api/auth/csrf') return holdCsrf ? csrf.promise : Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) return Response.json({ items: [unchecked] });
+      checks.push(connectionId);
+      return Response.json({ items: [catalog] });
+    }
+    return connected([unchecked])(url);
+  });
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await refreshingConnections.promise;
+  await railLink('Issues').click();
+  holdCsrf = when === 'during CSRF';
+  await page.getByRole('button', { name: 'Check remaining repositories' }).click();
+  const checked = page.getByText(/catalog-api: access checked/);
+  if (holdCsrf) await expect.element(page.getByText('catalog-api: checking access')).toBeVisible();
+  else await expect.element(checked).toBeVisible();
+
+  refresh.resolve(Response.json({ items: [holdCsrf ? { ...unchecked, accountLabel: 'other' } : unchecked, portal] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/web-portal · GitHub' })).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  const retry = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  if (holdCsrf) {
+    await expect.element(retry).toBeEnabled();
+    await expect.element(page.getByText(/A connection changed/)).toBeVisible();
+  } else {
+    await expect.element(checked).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+  }
+  expect(checks).toEqual(holdCsrf ? [] : [catalog.id]);
+});
+
+it.each(['background', 'manual'])('keeps a newer batch check when an older %s snapshot arrives last', async (source) => {
+  const pending = Promise.withResolvers<Response>();
+  const first = { ...catalog, access: 'unchecked' };
+  const second = source === 'manual' ? { ...portal, access: 'unchecked' } : portal;
+  const added = { ...catalog, id: 'c', repoId: 'rc', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
+  let items = [first, second];
+  const checks: string[] = [];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) return source === 'background' ? pending.promise : Response.json({ items: [first, second] });
+      checks.push(connectionId);
+      if (connectionId === portal.id) return pending.promise;
+      return Response.json({ items: [catalog, second, added] });
+    }
+    return connected(items)(url);
+  });
+  const scope = page.getByRole('banner').getByRole('button', { name: 'All repositories' });
+  const manual = picker().getByRole('button', { name: 'Check access to contoso/web-portal' });
+  if (source === 'manual') {
+    await scope.click();
+    await manual.click();
+    await vi.waitFor(() => expect(checks).toEqual([portal.id]));
+    await userEvent.keyboard('{Escape}');
+  }
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  const progress = page.getByRole('status').filter({ hasText: 'Access checks:' });
+  await expect.element(progress).toHaveTextContent('Access checks: 1 of 1 complete. 1 checked, 0 unconfirmed.');
+  const other = source === 'manual' ? portal : { ...portal, state: 'needs_auth', access: 'denied' };
+  items = [catalog, other, added];
+  pending.resolve(Response.json({ items: [first, other] }));
+  await scope.click();
+  if (source === 'manual') await expect.element(manual).not.toBeInTheDocument();
+  else await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/web-portal' })).toBeVisible();
+  await expect.element(picker().getByRole('button', { name: 'contoso/docs · GitHub' })).toBeVisible();
+  expect(progress.element().textContent).toContain('1 checked, 0 unconfirmed.');
+  await expect.element(picker().getByRole('button', { name: 'Check access to contoso/catalog-api' })).not.toBeInTheDocument();
+  await expect.element(batch).not.toBeInTheDocument();
+});
+
+it('applies a confirmed revocation even if another access check has already confirmed the batch', async () => {
+  const background = Promise.withResolvers<Response>(), batch = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const unchecked = { ...catalog, access: 'unchecked' };
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      if (init?.body === '{}') return background.promise;
+      started.resolve();
+      return batch.promise;
+    }
+    return connected([unchecked])(url);
+  });
+  await page.getByRole('button', { name: 'Check remaining repositories' }).click();
+  await started.promise;
+  background.resolve(Response.json({ items: [catalog] }));
+  await expect.element(page.getByText(/catalog-api: access checked/)).toBeVisible();
+  batch.resolve(Response.json({ items: [{ ...catalog, state: 'needs_auth', access: 'denied' }] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/catalog-api' })).toBeVisible();
+  await expect.element(page.getByText(/catalog-api: access checked/)).not.toBeInTheDocument();
+});
+
 it('revalidates the original access targets and does not mistake a resolved request for checked access', async () => {
   const first = { ...catalog, access: 'unchecked' };
   const denied = { ...first, id: 'c', repoId: 'rc', name: 'docs' };

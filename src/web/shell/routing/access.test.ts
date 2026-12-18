@@ -1,5 +1,5 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { accessCheckInterval, requestAccessCheck, startAccessChecks } from './access.js';
+import { accessCheckInterval, currentAccessTarget, requestAccessCheck, startAccessChecks } from './access.js';
 
 afterEach(() => {
   vi.useRealTimers();
@@ -55,6 +55,16 @@ it.each(['changed target', 'retired session'])('does not dispatch after CSRF for
   csrf.resolve(Response.json({ csrfToken: 'fixture' }));
   await check;
   expect(writes).toEqual([]);
+});
+
+it('rejects a replaced Classic Git repository or target branch under the same connection ID', () => {
+  const local = {
+    id: 'c', repoId: 'r', name: 'tools', provider: 'local_git', host: 'local', accountLabel: 'Classic Git',
+    repositoryUrl: '/issues?repo=r', repositoryId: 'original', targetBranch: 'main', state: 'connected', access: 'unchecked',
+  } as const;
+  expect(currentAccessTarget(local, [{ ...local, repositoryId: 'other' }])).toBeUndefined();
+  expect(currentAccessTarget(local, [{ ...local, targetBranch: 'other' }])).toBeUndefined();
+  expect(currentAccessTarget(local, [{ ...local, access: 'checked' }])?.access).toBe('checked');
 });
 
 it('runs at 0 and every 600,000 ms, skips while a run is pending, and stops after stop()', async () => {

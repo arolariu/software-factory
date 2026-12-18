@@ -31,7 +31,7 @@
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
-  import { canCheckAccess, currentAccessTarget, requestAccessCheck, startAccessChecks } from './routing/access.js';
+  import { canCheckAccess, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
@@ -264,6 +264,7 @@
           creditsLoading = false;
         }
       });
+    const atStart = connections;
     tracedFetch('/api/connections', { signal })
       .then(async (response) => {
         if (!response.ok) {
@@ -278,11 +279,9 @@
         }
         const { items } = await response.json() as Partial<ConnectionsDto>;
         if (!Array.isArray(items) || signal.aborted) return;
-        retireLostConnections(items);
-        connections = items;
         pulse.startRunners(signal);
-        loadShellSummary();
-        if (items.length > 0) {
+        applyConnections(atStart, items, true);
+        if (connections?.length) {
           for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
         }
         stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
@@ -313,7 +312,9 @@
     refreshSession: loadSession,
   });
 
-  function applyConnections(next: readonly Connection[]) {
+  function applyConnections(atStart: readonly Connection[] | null, returned: readonly Connection[], refreshSummary = false) {
+    const previous = connections;
+    const next = reconcileConnections(atStart, previous, returned);
     retireLostConnections(next);
     for (const item of accessBatch) {
       if (!item.target) continue;
@@ -321,30 +322,30 @@
       if (item.target?.state === 'connected' && item.target.access === 'checked') item.state = 'checked';
       else if (!canCheckAccess(item.target) || item.state === 'checked') item.state = 'unconfirmed';
     }
-    const previous = connections;
     const changed = previous !== null && (next.length !== previous.length || next.some((item) => {
       const before = currentAccessTarget(item, previous);
       return before?.access !== item.access || before.state !== item.state;
     }));
     connections = next;
-    if (changed) {
-      accessVersion += 1;
-      loadShellSummary();
-    }
+    if (changed) accessVersion += 1;
+    if (changed || refreshSummary) loadShellSummary();
   }
 
   async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
     const { signal } = sessionController;
     const owner = drafts;
-    const current = () => !signal.aborted && drafts === owner && !accessExpired && (!entry || (accessBatch.includes(entry) &&
-      entry.state === 'checking' && canCheckAccess(entry.target)));
-    if (!current() || (connectionId !== null && checking.has(connectionId))) return;
+    const atStart = connections;
+    const target = entry ? entry.target : atStart?.find((repo) => repo.id === connectionId);
+    const currentSession = () => !signal.aborted && drafts === owner && !accessExpired;
+    const eligible = () => currentSession() && (!entry || (accessBatch.includes(entry) && entry.state === 'checking')) &&
+      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections)));
+    if (!eligible() || (connectionId !== null && checking.has(connectionId))) return;
     if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
-      const answer = await requestAccessCheck(connectionId, signal, undefined, current);
-      if (current() && connections && Array.isArray(answer?.items)) applyConnections(answer.items);
+      const answer = await requestAccessCheck(connectionId, signal, undefined, eligible);
+      if (currentSession() && connections && Array.isArray(answer?.items)) applyConnections(atStart, answer.items);
     } catch (error) {
-      if (signal.aborted || owner !== drafts || accessExpired) return;
+      if (!currentSession()) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
         stopAccessChecks?.();
         stopAccessChecks = null;
