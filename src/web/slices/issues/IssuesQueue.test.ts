@@ -886,9 +886,9 @@ it('aggregates issues across repositories, expands details in place, creates wor
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
   await vi.waitFor(() => expect(synced).toEqual(['/api/connections/c1/sync', '/api/connections/c2/sync']));
 
-  // Create work item flow: cancel, switch repo, error first, success with body/labels, then title-only
+  // Create work item flow: discard, switch repo, error first, success with body/labels, then title-only
   await page.getByRole('button', { name: 'New work item' }).click();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
   await page.getByLabelText('Title').fill('New feature request');
@@ -903,7 +903,7 @@ it('aggregates issues across repositories, expands details in place, creates wor
   ]));
   await expect.element(page.getByText(/Created work item #99/)).toBeVisible();
   await page.getByRole('button', { name: 'New work item' }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Minimize draft', exact: true }).click();
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Quick title only');
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
@@ -1162,7 +1162,7 @@ it('creates a new GitHub work item inline and surfaces creation errors', async (
   await expect.element(page.getByRole('button', { name: 'Add health metrics' })).toBeVisible();
 
   await page.getByRole('button', { name: 'New work item' }).click();
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
   await expect.element(page.getByRole('heading', { name: 'Create work item' })).not.toBeInTheDocument();
 });
 

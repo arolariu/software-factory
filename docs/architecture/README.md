@@ -100,7 +100,13 @@ Sync can record a proven manual merge before refreshing the local issue and PR l
 ### Draft and publish
 
 The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generate or enhance an
-issue before the owner publishes it. The server selects bounded excerpts from `docs/`,
+issue before the owner publishes it. **Minimize draft** cancels pending suggestions
+and keeps the editor available. The [draft store](../../src/web/slices/issues/composer-drafts.svelte.ts)
+parks editable fields and confirmed upload receipts per connection, never pending
+upload bytes. **Discard draft** asks before removing nonempty work and requests
+screenshot cleanup only for the confirmed draft.
+
+The server selects bounded excerpts from `docs/`,
 `adr/` and `adrs/` via [GitHub REST](../../src/server/slices/repositories/documentation/github-documentation.ts)
 or from the [committed local target](../../src/server/slices/repo-connectors/local-git/source.ts).
 It fences these as untrusted input. No checkout is needed.

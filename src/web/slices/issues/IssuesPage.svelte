@@ -7,7 +7,7 @@
 
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
-  import { onMount, untrack } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
   import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type ControlRoomRun } from '../runs/control-room-client.js';
@@ -27,10 +27,11 @@
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
-    abandonAttachmentBatchInBackground, fetchIssueDetail, fetchMoreIssueSnapshotPages,
+    fetchIssueDetail, fetchMoreIssueSnapshotPages,
     fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
+  import { createComposerDrafts } from './composer-drafts.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
@@ -41,15 +42,14 @@
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
     mergeCreatedAndEditedRows, reconcileOpenEditedIssues, shouldPollIssuesPage,
   } from './model.js';
-  import {
-    IssueDraft, type AutomaticSyncFailureEntry, type ComposerDraftState, type ComposerSnapshot,
-    type CreatedIssue, type EditedIssue, type IssueRow, type IssuesData, type IssueStateFilter,
-    type PendingRunStart, type ScopedIssue, type SyncNote, type IssueSortKey,
+  import type {
+    AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssueRow, IssuesData,
+    IssueStateFilter, PendingRunStart, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
-  const shell = useShell(), ownerDrafts = shell.drafts, uid = $props.id(), runReads = requestVersion();
-  let drafts: ReturnType<typeof ownerDrafts.forConnection>;
+  const shell = useShell(), uid = $props.id(), runReads = requestVersion();
   let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
+  let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
 
   const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey }));
   let sort = $state<IssueSortKey>(saved?.sort ?? 'newest');
@@ -148,62 +148,44 @@
   const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
   const selectedCreateConn = $derived(createTargets.find((c) => c.id === composer.targetConnectionId) ?? createTargets[0] ?? null);
   const composerKey = $derived(composerSlotKey(selectedCreateConn));
-  let editingKey = $state<string | null>(null);
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
+  const drafts = createComposerDrafts(shell, untrack(() => composer), () => composerPanel?.resetTransientState(), () => unsafeToLeave);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const duplicateCollisions = $derived(computeDuplicateRunCollisions(overviewRuns, scopeParts.checked));
-
-  function saveComposer() {
-    if (!editingKey) return;
-    if (unsafeToLeave || !(composer.prompt || composer.title || composer.body || composer.labels.length || composer.receipts.length)) {
-      drafts.drop(editingKey); return;
-    }
-    drafts.put(editingKey, new IssueDraft({
-      prompt: composer.prompt, title: composer.title, body: composer.body, labels: [...composer.labels], open: composer.creating,
-      batch: composer.batch, receipts: $state.snapshot(composer.receipts),
-    }));
-  }
-
-  function restoreComposer(snapshot?: ComposerSnapshot) {
-    composerPanel?.resetTransientState();
-    composer.createError = '';
-    if (snapshot) {
-      composer.prompt = snapshot.prompt; composer.title = snapshot.title; composer.body = snapshot.body;
-      composer.labels = snapshot.labels; composer.receipts = snapshot.receipts; composer.batch = snapshot.batch;
-      composer.connectionId = snapshot.receipts.length && selectedCreateConn ? selectedCreateConn.id : '';
-      if (snapshot.open) composer.creating = true;
-    } else {
-      composer.prompt = ''; composer.title = ''; composer.body = ''; composer.labels = []; composer.receipts = [];
-      composer.batch = crypto.randomUUID(); composer.connectionId = '';
-    }
-  }
 
   $effect.pre(() => {
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (loader.signedOut) {
       pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
-      if (editingKey) drafts.drop(editingKey);
-      editingKey = null; untrack(() => restoreComposer()); return;
+      untrack(drafts.clear); return;
     }
-    const key = composerKey, connection = selectedCreateConn;
-    if (!connection || !key || key === editingKey || unsafeToLeave) return;
-    untrack(() => {
-      saveComposer(); editingKey = key;
-      drafts = ownerDrafts.forConnection(connection.id);
-      restoreComposer(drafts.read(key, (value): value is IssueDraft => value instanceof IssueDraft)?.data);
-    });
+    const key = drafts.editingKey;
+    if (key && loader.data && !loader.data.connections.some((c) => c.access === 'checked' && composerSlotKey(c) === key)) {
+      untrack(drafts.clear);
+    }
+    if (selectedCreateConn) drafts.switchTo(selectedCreateConn);
   });
 
-  function discardComposer() {
-    if (editingKey) drafts.drop(editingKey);
-    if (composer.connectionId && (composer.receipts.length > 0 || composer.recoveries.length > 0)) {
-      const connId = composer.connectionId, batch = composer.batch;
-      composer.receipts = []; composer.recoveries = []; composer.batch = crypto.randomUUID(); composer.connectionId = '';
-      abandonAttachmentBatchInBackground(connId, batch, loader.signal, () => shell.notifyToast({
-        kind: 'error', message: 'Draft discarded, but screenshot cleanup was not confirmed. Check the artifact branch for uploaded screenshots.',
-      }));
+  function toggleComposer() {
+    composer.creating = !composer.creating;
+    if (!composer.creating) {
+      drafts.save();
+      composerPanel?.clearAiRequest();
     }
-    restoreComposer(); composer.creating = false;
+    composer.createError = '';
+  }
+
+  async function discardComposer(trigger: HTMLButtonElement) {
+    if (discarding) return;
+    discarding = true;
+    try { await drafts.discard(loader.signal); }
+    finally {
+      discarding = false;
+      await tick();
+      if (!loader.signal.aborted && document.activeElement === document.body) {
+        (composer.creating ? trigger : composerToggle)?.focus();
+      }
+    }
   }
 
   let reopen = initialQueue.expandedKey;
@@ -255,7 +237,7 @@
     created: { connection: Connection; issue: IssueRow; description: IssueDetailDto['description']; requestId: string | null; launch: RunLaunchInput | undefined },
     ctx: Context,
   ) {
-    if (editingKey) drafts.drop(editingKey);
+    drafts.clear();
     createdRows = [{ connection: created.connection, item: created.issue, description: created.description }, ...createdRows];
     syncNote = { connection: created.connection, message: `Created work item #${created.issue.key} in ${created.connection.name}.` };
     if (inCheckedScope(created.connection)) {
@@ -401,7 +383,7 @@
 
   onMount(() => {
     const release = shell.guardLeave?.(() => unsafeToLeave || pendingStarts.size > 0);
-    return () => { release?.(); saveComposer(); composerPanel?.clearAiRequest(); };
+    return () => { release?.(); drafts.save(); composerPanel?.clearAiRequest(); };
   });
 </script>
 
@@ -420,11 +402,11 @@
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
         {#if createTargets.length > 0}
-          <button type="button" class="primary" data-new-issue aria-expanded={composer.creating}
+          <button type="button" class="primary" data-new-issue aria-expanded={composer.creating} bind:this={composerToggle}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
-            onclick={() => { if (composer.creating) composerPanel?.clearAiRequest(); composer.creating = !composer.creating; composer.createError = ''; }}>
+            onclick={toggleComposer}>
             {#if !composer.creating}<svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.plus} /></svg>{/if}
-            {composer.creating ? 'Close' : 'New work item'}
+            {composer.creating ? 'Minimize draft' : 'New work item'}
           </button>
         {/if}
       {/if}
@@ -451,7 +433,7 @@
 
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
     <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
-      {editingKey} {composerKey} {unsafeToLeave} {runStartBusy}
+      editingKey={drafts.editingKey} {composerKey} {unsafeToLeave} {runStartBusy} {discarding}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />

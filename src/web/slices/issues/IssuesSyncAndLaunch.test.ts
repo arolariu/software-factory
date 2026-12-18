@@ -440,7 +440,7 @@ it('creates and starts a run with defaults while disabling every create action',
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Discard draft', exact: true })).toBeVisible();
   await page.getByLabelText('Title').fill('Create and start');
   const button = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).element() as HTMLButtonElement;
   button.click();
@@ -854,7 +854,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await expect.element(page.getByText(/and started a run\./)).toBeVisible();
   await unmount(instance);
 
-  // Two unsynced repos + scopeName null fallback + stale AI draft CSRF & error after closing composer
+  // Two unsynced repos + scopeName null fallback + stale AI draft CSRF & error after minimizing
   const csrfDeferred = Promise.withResolvers<Response>();
   const draftDeferred = Promise.withResolvers<Response>();
   let holdCsrf = true;
@@ -870,16 +870,16 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
   await page.getByRole('button', { name: 'Generate with AI' }).click();
-  // Close composer while /api/auth/csrf is in flight
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  // Minimize while /api/auth/csrf is in flight
+  await page.getByRole('button', { name: 'Minimize draft', exact: true }).click();
   csrfDeferred.resolve(Response.json({ csrfToken: 'tok' }));
   await csrfDeferred.promise;
 
-  // Now hold /issues/draft, close composer, then reject it
+  // Now hold /issues/draft, minimize, then reject it
   holdCsrf = false;
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByRole('button', { name: 'Generate with AI' }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Minimize draft', exact: true }).click();
   draftDeferred.reject(new Error('network fail'));
   await draftDeferred.promise.catch(() => {});
   await unmount(instance);

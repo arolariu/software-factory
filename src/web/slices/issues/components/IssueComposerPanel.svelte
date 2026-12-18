@@ -31,12 +31,13 @@
   let {
     uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
-    onDiscard, onIssueCreated,
+    discarding = false, onDiscard, onIssueCreated,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
-    signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean; onDiscard: () => void;
+    signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
+    discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -100,8 +101,8 @@
     body: composer.body.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
     labels: [...composer.labels],
   });
-  const waiting = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy ||
-    composer.uploadsPending > 0 || composer.recoveries.length > 0);
+  const pending = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0);
+  const waiting = $derived(pending || composer.recoveries.length > 0);
   const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
   const submitDisabled = $derived(waiting || !!blocked);
 
@@ -354,10 +355,6 @@
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
           pendingCreate = undefined;
-          shell.pulse?.dismissAuthRescue();
-          composer.prompt = ''; composer.title = ''; composer.body = ''; composer.receipts = [];
-          composer.batch = crypto.randomUUID(); composer.connectionId = ''; composer.labels = [];
-          wholeEdit = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
           await onIssueCreated(
             { connection: conn, issue: created.issue, description: created.description, requestId, launch },
             ctx,
@@ -494,7 +491,8 @@
       <button type="submit" value="custom" disabled={submitDisabled}>
         Create work item and start custom agentic run
       </button>
-      <button type="button" onclick={onDiscard} disabled={aiBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0}>Cancel</button>
+      <button type="button" class="danger-action" disabled={pending || discarding}
+        onclick={(event) => onDiscard(event.currentTarget)}>Discard draft</button>
     </div>
   </form>
 {/if}

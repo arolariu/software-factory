@@ -1166,6 +1166,45 @@ it('does not let an older account-list refresh replace a newer default selection
   await vi.waitFor(() => expect(footer()?.textContent).not.toContain('8 / 10 AI credits'));
 });
 
+it('keeps an issue draft on Escape, cancel or competing confirmation and returns focus on discard', async () => {
+  show('/issues?new=1', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Suggested', body: 'Details', labels: [] });
+    return connected([catalog])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  const discard = page.getByRole('main').getByRole('button', { name: 'Discard draft', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Discard draft?' });
+  const keep = dialog.getByRole('button', { name: 'Keep editing' });
+  await title.fill('Kept');
+  await discard.click();
+  await expect.element(keep).toHaveFocus();
+  expect(dialog.element().textContent).toContain(catalog.name);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(discard).toHaveFocus();
+  await discard.click();
+  await keep.click();
+  await expect.element(discard).toHaveFocus();
+  await expect.element(title).toHaveValue('Kept');
+
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(title).toHaveValue('Suggested');
+  await title.fill('Edited');
+  const trigger = discard.element() as HTMLButtonElement;
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  trigger.click();
+  await page.getByRole('dialog', { name: 'Undo AI changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(title).toHaveValue('Kept');
+  await discard.click();
+  await dialog.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  const open = page.getByRole('button', { name: 'New work item', exact: true });
+  await expect.element(open).toHaveFocus();
+  await open.click();
+  await expect.element(title).toHaveValue('');
+});
+
 it('restores only the original issue draft, never an enhancement or a signed-out owner’s draft', async () => {
   const response = Promise.withResolvers<Response>();
   let owner = 'owner-a';

@@ -28,15 +28,30 @@ sequenceDiagram
       Portal->>Owner: Ask before replacing the affected fields
     end
   end
-  Owner->>Portal: Create issue or save changes
-  Portal->>Factory: Submit fields
-  Factory->>Repo: Create or update issue
-  Repo-->>Factory: Result
-  Factory-->>Portal: Issue details or problem
+  alt Minimize draft
+    Portal->>Portal: Cancel pending suggestions and keep the draft
+  else Discard draft
+    opt Draft has text, labels or uploads
+      Portal->>Owner: Keep editing or discard this draft?
+      opt Confirmed, unchanged draft with uploads
+        Portal->>Factory: Request cleanup of this attachment batch
+        Factory-->>Portal: Cleanup confirmed or uncertain
+      end
+    end
+  else Create issue or save changes
+    Owner->>Portal: Publish or save
+    Portal->>Factory: Submit fields
+    Factory->>Repo: Create or update issue
+    Repo-->>Factory: Result
+    Factory-->>Portal: Issue details or problem
+  end
 ```
 
 In both issue editors, Enter continues Markdown lists but leaves fenced and
 indented code to the browser's normal text editing.
+An empty draft closes without a prompt. Cancelling discard leaves the composer
+intact. A confirmed discard clears only the reviewed connection's draft and
+reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.
