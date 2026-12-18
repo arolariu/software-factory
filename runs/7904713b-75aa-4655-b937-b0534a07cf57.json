@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:36:34.628Z"
+    "lastHeartbeatAt": "2026-12-18T17:01:59.064Z"
   },
-  "snapshotVersion": 33,
-  "updatedAt": "2026-12-18T13:36:33.579Z",
+  "snapshotVersion": 36,
+  "updatedAt": "2026-12-18T17:01:58.749Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -179,13 +179,112 @@
       },
       "headSha": "7dd0046112ea52cd62539116c52e74b9f40c3560",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-18T17:01:58.748Z",
       "createdAt": "2026-12-18T13:36:33.577Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "repair-byoc-lint",
+      "ordinal": 1,
+      "title": "Repair the BYOC session-manager Clippy failure",
+      "scope": "Rewrite the nested Value::String match guard in truncate_strings_in_value in the idiomatic Clippy-approved form while preserving byte-limited UTF-8 behavior. Add or retain focused tests for oversized, short and non-ASCII strings. Do not allow the lint or edit workflow thresholds.",
+      "acceptanceChecks": [
+        "cargo clippy completes with -D warnings on the BYOC workspace",
+        "Session event string truncation still preserves valid UTF-8 and the existing redaction contract"
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-18T17:01:58.748Z"
+    },
+    {
+      "pieceId": "repair-desktop-density",
+      "ordinal": 2,
+      "title": "Restore the Pull requests laptop row budget",
+      "scope": "Reproduce the current PullRequestsQueue Chromium failure and make the smallest component-local Svelte or CSS correction that shows 18 complete rows at 1080x720 and 24 at 1440x900. Keep the no-horizontal-overflow assertion and the existing 95% UI coverage gate.",
+      "acceptanceChecks": [
+        "The Pull requests table shows at least 18 complete rows at 1080x720 and 24 at 1440x900",
+        "The table region has no horizontal overflow at either desktop viewport",
+        "The browser-backed row-budget test remains enabled and meaningful"
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-18T17:01:58.748Z"
+    },
+    {
+      "pieceId": "verify-workflows",
+      "ordinal": 3,
+      "title": "Verify and record both corrected workflows",
+      "scope": "After the two repairs are combined, run the complete workflow-equivalent local commands and obtain successful Desktop and BYOC Runner runs on the same corrected revision. Record the original first-failing steps, categories and successful run links in the pull request. If a remaining failure is transient, prove it with an unchanged-revision rerun rather than editing the check.",
+      "acceptanceChecks": [
+        "Desktop succeeds through coverage, Rust format, Rust tests and Clippy on the corrected revision",
+        "BYOC Runner succeeds on Linux, Windows and macOS through Clippy and workspace tests",
+        "The pull request records the four original failure categories and links both successful corrected-revision runs"
+      ],
+      "dependsOn": [
+        "repair-byoc-lint",
+        "repair-desktop-density"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-18T17:01:58.748Z"
+    }
+  ],
   "sessions": [
     {
       "id": "643dd11a-459e-41dd-ad99-01a3cc55dad1",
@@ -260,6 +359,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-18T13:36:33.579Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-18T17:01:58.749Z"
     }
   ]
 }
