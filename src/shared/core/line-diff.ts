@@ -30,6 +30,20 @@ function linesOf(text: string): string[] {
   return lines.at(-1) === '' ? lines.slice(0, -1) : lines;
 }
 
+// Lines absent from the other side can never match. Group consecutive ones
+// into a single edit token so even a rewrite with a few shared lines stays cheap.
+function groupUnmatched(lines: string[], other: string[]): (string | string[])[] {
+  const candidates = new Set(other);
+  const tokens: (string | string[])[] = [];
+  for (const line of lines) {
+    const last = tokens.at(-1);
+    if (candidates.has(line)) tokens.push(line);
+    else if (Array.isArray(last)) last.push(line);
+    else tokens.push([line]);
+  }
+  return tokens;
+}
+
 /**
  * Compares lines after normalizing CRLF and LF endings. Returns `null` above the per-side limit.
  */
@@ -41,30 +55,10 @@ export function lineDiff(
   const old = linesOf(before);
   const next = linesOf(after);
   if (old.length > maxLines || next.length > maxLines) return null;
-  // A shared header or footer can hide a complete rewrite. When the middle has
-  // no possible match, avoid searching the entire edit graph for one.
-  const shorter = Math.min(old.length, next.length);
-  let start = 0;
-  let tail = 0;
-  while (start < shorter && old[start] === next[start]) start++;
-  while (start + tail < shorter && old.at(-1 - tail) === next.at(-1 - tail)) tail++;
-  if (start + tail < shorter) {
-    const removed = old.slice(start, old.length - tail);
-    const added = next.slice(start, next.length - tail);
-    const originals = new Set(removed);
-    if (!added.some((line) => originals.has(line))) {
-      const same = (text: string): DiffLine => ({ kind: 'same', text });
-      return [
-        ...old.slice(0, start).map(same),
-        ...removed.map((text): DiffLine => ({ kind: 'removed', text })),
-        ...added.map((text): DiffLine => ({ kind: 'added', text })),
-        ...old.slice(old.length - tail).map(same),
-      ];
-    }
-  }
-  return diffArrays(old, next).flatMap(({ added, removed, value }) => {
+  const changes = diffArrays(groupUnmatched(old, next), groupUnmatched(next, old));
+  return changes.flatMap(({ added, removed, value }) => {
     const kind: DiffLine['kind'] = removed ? 'removed' : added ? 'added' : 'same';
-    return value.map((text) => ({ kind, text }));
+    return value.flat().map((text) => ({ kind, text }));
   });
 }
 
