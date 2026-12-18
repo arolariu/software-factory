@@ -1,0 +1,130 @@
+import { expect, it, onTestFinished } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
+import { createIssueMutations } from '../mutations.js';
+import { createBrainstormPublisher } from './publisher.js';
+import { createBrainstormStore, type BoardBinding, type BrainstormStore } from './store.js';
+
+function consensus(store: BrainstormStore, binding: BoardBinding) {
+  const { id } = store.start(binding, {
+    requestId: 'open', seed: { prompt: 'Export' }, accountId: 'a', agents: 2, primary: { model: 'gpt-5' },
+  });
+  const key = store.beginRound(binding, id)!;
+  store.record(key, {
+    kind: 'candidate', peer: 1, summary: 'Consider ordering',
+    draft: { title: 'Export', body: 'All filtered rows', labels: ['enhancement'] },
+  });
+  for (const peer of [1, 2]) store.record(key, { kind: 'vote', peer, version: 1, verdict: 'agree', explanation: 'Reviewed' });
+  const read = () => store.read(binding, id);
+  return { id, read, approve: { action: 'approve', requestId: 'publish', expectedSequence: read().sequence, version: 1 } as const };
+}
+
+function hosted() {
+  const db = openMigratedTestDb();
+  onTestFinished(() => { db.close(); });
+  const store = createBrainstormStore(db);
+  const binding = { ownerId: 'owner', connectionId: 'c', generation: 1, provider: 'github', repositoryId: '9' } as const;
+  let writes = 0;
+  let issue: Record<string, unknown> | undefined;
+  const control = { lost: false, duplicate: false, refused: false, visual: false, generation: 1 };
+  const mutations = createIssueMutations({
+    identity: {
+      repositoryContext: () => ({
+        id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g', subject: '17',
+        provider: 'github', scope: 'sample', target: { host: 'github.com', scope: 'sample', name: 'app', project: null },
+      }),
+      readGrant: () => 'valid', readTokens: async () => ({ accessToken: 'fixture' }),
+    },
+    repositories: { sync: () => ({ operationId: 'sync' }) },
+    artifactEffects: {
+      get: () => undefined, getAttachmentBatch: () => undefined, isAttachmentBatchPublishable: () => false,
+      beginAttachmentBatchPublish: () => false, revertAttachmentBatchPublish: () => undefined,
+      completeAttachmentBatchPublish: () => undefined,
+    },
+    metadataSync: { recordCreatedWorkItem() {} },
+    fetcher: async (url, init) => {
+      if (String(url).endsWith('/repos/sample/app')) return Response.json({ id: 9 });
+      if (init?.method === 'POST') {
+        writes++;
+        if (control.refused) return new Response(null, { status: 403 });
+        const { title, body } = JSON.parse(String(init.body));
+        issue = { number: 42, title, body, created_at: new Date().toISOString(), user: { id: 17 }, labels: [] };
+        if (control.lost) throw new Error('disconnected');
+        return Response.json(issue);
+      }
+      return Response.json([
+        { ...issue, number: 2, user: { id: 18 } }, { ...issue, number: 3, pull_request: {} },
+        issue, ...(control.duplicate ? [{ ...issue, number: 43 }] : []),
+      ]);
+    },
+  });
+  const publisher = createBrainstormPublisher({
+    store, publishHosted: mutations.publishBrainstorm, localItems: () => undefined,
+    sync() {}, prepareCandidate: draft => control.visual ? { ...draft, body: 'Changed' } : draft,
+  });
+  return { ...consensus(store, binding), binding, publisher, control, store, writes: () => writes, sent: () => issue };
+}
+
+it('reserves once across tabs, reports missing approved labels and never creates a second issue', async () => {
+  const f = hosted();
+  const first = f.publisher.approve(f.binding, f.id, f.approve);
+  const replay = f.publisher.approve(f.binding, f.id, f.approve);
+  await expect(f.publisher.approve(f.binding, f.id, { ...f.approve, requestId: 'other' })).rejects.toThrow('BRAINSTORM_CHANGED');
+  expect(await first).toEqual(await replay);
+  expect(f.writes()).toBe(1);
+  expect(f.read().publication).toMatchObject({ key: '42', missingLabels: ['enhancement'], unverified: [] });
+  expect(f.sent()?.['body']).toMatch(/^All filtered rows\n\n<!-- software-factory:brainstorm:[a-f0-9-]+ -->$/);
+  expect(f.store.prunePublished(Date.now() + 1)).toBe(1);
+  expect(f.read()).toMatchObject({ current: null, posts: [], publication: { key: '42' } });
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.writes()).toBe(1);
+});
+
+it('reconciles a lost acknowledgement only from a unique verified issue, never a PR or another author', async () => {
+  const f = hosted();
+  f.control.lost = true;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.read().state).toBe('uncertain');
+  f.store.recoverInterrupted();
+  const check = (requestId: string) => f.publisher.recheck(f.binding, f.id, {
+    action: 'recheck', requestId, expectedSequence: f.read().sequence,
+  });
+  f.control.duplicate = true;
+  await check('ambiguous');
+  expect(f.read().state).toBe('uncertain');
+  f.control.duplicate = false;
+  await check('unique');
+  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '42' } });
+  expect(f.writes()).toBe(1);
+});
+
+it('rejects stale votes and never dispatches a changed payload or a new connection generation', async () => {
+  const f = hosted();
+  await expect(f.publisher.approve(f.binding, f.id, { ...f.approve, version: 2 })).rejects.toThrow('BRAINSTORM_NO_CONSENSUS');
+  f.control.generation++;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.read().state).toBe('ready');
+  f.control.visual = true;
+  await f.publisher.approve(f.binding, f.id, { ...f.approve, expectedSequence: f.read().sequence, requestId: 'retry' });
+  expect(f.read().state).toBe('paused');
+  expect(f.writes()).toBe(0);
+});
+
+it('creates exactly one Classic Git issue without touching the checkout or publishing the board', async () => {
+  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
+  const store = createBrainstormStore(db);
+  const items = connector.workItems(connectionId, owner);
+  const binding = { ownerId: owner.id, connectionId, generation: local.generation, provider: 'local_git', repositoryId: local.repositoryId } as const;
+  const f = consensus(store, binding);
+  const publisher = createBrainstormPublisher({
+    store, localItems: () => items, sync() {}, prepareCandidate: d => d,
+    publishHosted: async () => { throw new Error('unexpected hosted request'); },
+  });
+  await publisher.approve(binding, f.id, f.approve);
+  await publisher.approve(binding, f.id, f.approve);
+  expect(f.read().publication?.key).toBe('1');
+  expect(await items.issues()).toHaveLength(1);
+  expect(git('rev-parse', 'HEAD')).toBe(initial);
+  expect(git('status', '--porcelain')).toBe('');
+  expect(git('ls-tree', '-r', '--name-only', local.artifactBranch)).not.toMatch(/brainstorm|discussion/);
+});
