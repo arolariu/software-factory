@@ -48,6 +48,11 @@ describe('line-diff', () => {
     expect(formatLineDiff('a\nb\na', 'a')).toBe(' a\n-b\n-a');
   });
 
+  it('aligns an interior blank without collapsing or reordering the surrounding rewrites', () => {
+    expect(formatLineDiff('a\nb\n\nc\nd\n', 'a,b\n\nx\ny\nz\n'))
+      .toBe('-a\n-b\n+a,b\n \n-c\n-d\n+x\n+y\n+z');
+  });
+
   it('formats unified-style line diffs with bounded context and character caps', () => {
     expect(formatLineDiff('a\nb\nc\n', 'a\nb\nc\n')).toBe('');
     expect(formatLineDiff('a\nb\nc\n', 'a\nd\nc\n')).toBe(' a\n-b\n+d\n c');
