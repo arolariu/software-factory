@@ -13,6 +13,7 @@
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
+    RAIL_MIN_WIDTH_PX, RAIL_DEFAULT_WIDTH_PX, RAIL_MAX_WIDTH_PX, RAIL_MAX_VIEWPORT_RATIO, RAIL_WIDTH_KEY,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
@@ -28,6 +29,7 @@
   import Freshness from './layout/Freshness.svelte';
   import PlaceholderPage from './layout/PlaceholderPage.svelte';
   import Rail, { type RailBadge } from './layout/Rail.svelte';
+  import PaneDivider from './layout/PaneDivider.svelte';
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
@@ -110,6 +112,13 @@
   const runsSummary = $derived(pulse.summary);
   let catalogs = $state<Partial<Record<RailId, RailBadge>>>({});
   let railOpen = $state(false);
+  let viewportWidth = $state(window.innerWidth);
+  let railDocked = $state(matchMedia(WIDE_SHELL_MEDIA_QUERY).matches);
+  let railWidth = $state(preferences.getPaneSize(
+    RAIL_WIDTH_KEY, RAIL_DEFAULT_WIDTH_PX, RAIL_MIN_WIDTH_PX, RAIL_MAX_WIDTH_PX, RAIL_MAX_WIDTH_PX,
+  ));
+  const railMaximum = $derived(Math.max(RAIL_MIN_WIDTH_PX, Math.min(RAIL_MAX_WIDTH_PX, viewportWidth * RAIL_MAX_VIEWPORT_RATIO)));
+  const effectiveRailWidth = $derived(Math.min(railWidth, railMaximum));
   let scopeOpen = $state(false);
   let paletteOpen = $state(false);
   let shortcutsOpen = $state(false);
@@ -556,7 +565,7 @@
       if (!event.ctrlKey && !event.metaKey && readKey.awaitingTarget() && goTargets[event.code]) onWindowKeydown(event);
     }, { capture: true, signal: shellController.signal });
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
-    const syncWide = () => { if (wide.matches) railOpen = false; };
+    const syncWide = () => { railDocked = wide.matches; if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
     tracedFetch('/api/build', { signal: shellController.signal })
       .then(async (response) => {
@@ -586,15 +595,24 @@
   });
 </script>
 
-<svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
+<svelte:window bind:innerWidth={viewportWidth} onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
   onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
 <svelte:document onclick={intercept} onfocusin={followFocus} />
 
-<div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}>
+<div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}
+  style:--rail-width={`${effectiveRailWidth}px`}>
   <a class="skip" href="#workspace">Skip to workspace</a>
   <Rail {route} {hrefs} {build} {summary} {badges} {credits} {creditsLoading} open={railOpen} onClose={closeRail}
-    collapsed={preferences.railCollapsed} onToggleCollapse={toggleRail}
+    collapsed={preferences.railCollapsed && railDocked} onToggleCollapse={toggleRail}
     onShortcuts={() => { if (railOpen) closeRail(); shortcutsOpen = true; }} />
+  {#if railDocked && !preferences.railCollapsed}
+    <div class="rail-divider">
+      <PaneDivider label="Navigation width" axis="x" value={effectiveRailWidth}
+        min={RAIL_MIN_WIDTH_PX} max={railMaximum} initial={RAIL_DEFAULT_WIDTH_PX}
+        controlledPane="rail" direction={1} storageKey={RAIL_WIDTH_KEY} strictMax={RAIL_MAX_WIDTH_PX}
+        onResize={(px) => { railWidth = px; }} />
+    </div>
+  {/if}
   <TopBar {railOpen} bind:menu onMenu={() => { railOpen = !railOpen; }}>
     {#snippet start()}
       <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
@@ -673,7 +691,8 @@
 </div>
 
 <style>
-  .shell { display: grid; grid-template: auto 1fr / 208px minmax(0, 1fr); min-block-size: 100dvh; }
+  .shell { display: grid; grid-template: auto 1fr / var(--rail-width) minmax(0, 1fr); min-block-size: 100dvh; }
+  .rail-divider { grid-area: 1 / 1 / -1 / 2; justify-self: end; position: sticky; inset-block-start: 0; z-index: 1; display: grid; inline-size: 8px; block-size: 100dvh; margin-inline-end: -4px; }
   @media (min-width: 768px) { .shell.collapsed { grid-template-columns: 48px minmax(0, 1fr); } }
   .skip { position: absolute; z-index: 4; inset: var(--space-3) auto auto var(--space-3); padding: var(--space-3) var(--space-5); background: var(--surface); transform: translateY(-200%); }
   .skip:focus { transform: none; }

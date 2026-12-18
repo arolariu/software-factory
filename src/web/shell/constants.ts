@@ -33,6 +33,13 @@ export const KEYBOARD_SCROLL_MIN_STEP_PX = 48;
 /** Resize increment in CSS pixels per arrow keypress on a focusable {@link PaneDivider}. */
 export const PANE_DIVIDER_KEYBOARD_STEP_PX = 8;
 
+/** Expanded desktop rail geometry in CSS pixels; viewport clamps never replace the saved preference. */
+export const RAIL_MIN_WIDTH_PX = 192;
+export const RAIL_DEFAULT_WIDTH_PX = 208;
+export const RAIL_MAX_WIDTH_PX = 420;
+export const RAIL_MAX_VIEWPORT_RATIO = 0.5;
+export const RAIL_WIDTH_KEY = 'rail.width';
+
 /** Viewport media query above which the navigation rail docks inline instead of opening as a modal drawer. */
 export const WIDE_SHELL_MEDIA_QUERY = '(min-width: 768px)';
 

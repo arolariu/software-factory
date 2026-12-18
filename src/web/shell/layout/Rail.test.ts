@@ -76,3 +76,29 @@ it('uses default badges when omitted and defaults badge tone to muted when unspe
   expect(badge?.textContent?.trim()).toBe('4');
   expect(badge?.getAttribute('title')).toBeNull();
 });
+
+it.each([192, 208, 420])('keeps labels, icons, badges and the collapse control separate at %spx', async (width) => {
+  target.style.width = `${width}px`;
+  const text = '123456789012345678901234567890';
+  app = mount(Rail, { target, props: {
+    route, hrefs, build: null, open: false, onClose: vi.fn(), onShortcuts: vi.fn(), onToggleCollapse: vi.fn(),
+    badges: { 'pull-requests': { text, label: 'open pull requests', tone: 'decision' } },
+  } });
+  const link = page.getByRole('link', { name: `Pull requests ${text} open pull requests`, exact: true });
+  await expect.element(link).toBeVisible();
+  const parts = ['svg', '.nav-label', '.badge'].map((selector) => link.element().querySelector(selector)!.getBoundingClientRect());
+  const bounds = link.element().getBoundingClientRect();
+  expect(parts.every((part) => part.width > 0 && part.left >= bounds.left && part.right <= bounds.right)).toBe(true);
+  expect(parts[0]!.right).toBeLessThan(parts[1]!.left);
+  expect(parts[1]!.right).toBeLessThan(parts[2]!.left);
+  for (const selector of ['.nav-label', '.badge-text']) {
+    const element = link.element().querySelector<HTMLElement>(selector)!;
+    expect(getComputedStyle(element).textOverflow).toBe('ellipsis');
+    expect(getComputedStyle(element).whiteSpace).toBe('nowrap');
+    if (selector === '.badge-text' || width < 420) expect(element.scrollWidth).toBeGreaterThan(element.clientWidth);
+  }
+  const brand = target.querySelector('.brand > span')!.getBoundingClientRect();
+  const collapse = page.getByRole('button', { name: 'Collapse navigation' }).element().getBoundingClientRect();
+  expect(brand.right).toBeLessThanOrEqual(collapse.left);
+  expect(target.querySelector('#rail')!.scrollWidth).toBeLessThanOrEqual(width);
+});

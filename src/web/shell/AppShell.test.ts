@@ -3,7 +3,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import AppShell from './AppShell.svelte';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
-import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
+import { preferences, shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
+import { RAIL_WIDTH_KEY } from './constants.js';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
@@ -22,6 +23,8 @@ beforeEach(async () => {
   sessionStorage.removeItem('factory.scope');
   shortcuts.set('on');
   localStorage.removeItem(shortcutStorageKey);
+  preferences.setRailCollapsed(false);
+  preferences.resetPaneSize(RAIL_WIDTH_KEY);
   await page.viewport(1080, 720);
   target = document.createElement('div');
   document.body.append(target);
@@ -38,6 +41,8 @@ afterEach(async () => {
   sessionStorage.removeItem('factory.scope');
   shortcuts.set('on');
   localStorage.removeItem(shortcutStorageKey);
+  preferences.setRailCollapsed(false);
+  preferences.resetPaneSize(RAIL_WIDTH_KEY);
   target.remove();
 });
 
@@ -224,6 +229,114 @@ it('collapses the rail behind Menu below 768 CSS px', async () => {
   await page.viewport(768, 720);
   await expect.element(menu).not.toBeVisible();
   await expect.element(overview).toBeVisible();
+});
+
+const railDivider = () => page.getByRole('separator', { name: 'Navigation width' });
+const railWidth = () => target.querySelector('#rail')!.getBoundingClientRect().width;
+const savedRailWidth = () => JSON.parse(localStorage.getItem('sf.panes') ?? '{}')[RAIL_WIDTH_KEY];
+
+it('resizes the desktop grid with bounded keyboard controls and resets the saved width', async () => {
+  show('/settings');
+  await expect.element(railDivider()).toHaveAttribute('aria-valuenow', '208');
+  await expect.element(railDivider()).toHaveAttribute('aria-controls', 'rail');
+  await expect.element(railDivider()).toHaveAttribute('aria-orientation', 'vertical');
+  await expect.element(railDivider()).toHaveAttribute('aria-valuemin', '192');
+  await expect.element(railDivider()).toHaveAttribute('aria-valuemax', '420');
+  const workspace = main()!.getBoundingClientRect();
+  (railDivider().element() as HTMLElement).focus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(railWidth()).toBe(216);
+  expect(main()!.getBoundingClientRect().left).toBe(workspace.left + 8);
+  expect(main()!.getBoundingClientRect().width).toBe(workspace.width - 8);
+  expect(savedRailWidth()).toBe(216);
+  await userEvent.keyboard('{ArrowLeft}{Home}{ArrowLeft}');
+  expect(railWidth()).toBe(192);
+  await userEvent.keyboard('{End}{ArrowRight}');
+  expect(railWidth()).toBe(420);
+  expect(savedRailWidth()).toBe(420);
+  await userEvent.keyboard('{Enter}');
+  expect(railWidth()).toBe(208);
+  expect(savedRailWidth()).toBeUndefined();
+  await userEvent.keyboard('{End}');
+  await railDivider().dblClick();
+  expect(railWidth()).toBe(208);
+  expect(savedRailWidth()).toBeUndefined();
+});
+
+it.each(['pointerup', 'pointercancel', 'lostpointercapture'])('settles bounded rail pointer resizing on %s', async (ending) => {
+  show('/settings');
+  await expect.element(railDivider()).toBeVisible();
+  const bar = railDivider().element();
+  vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+  const pointer = (type: string, clientX: number) => bar.dispatchEvent(new PointerEvent(type, {
+    pointerId: 1, clientX, button: 0, bubbles: true, cancelable: true,
+  }));
+  pointer('pointerdown', 208);
+  pointer('pointermove', 240);
+  await tick();
+  expect(railWidth()).toBe(240);
+  expect(savedRailWidth()).toBeUndefined();
+  pointer('pointermove', 1000);
+  await tick();
+  expect(railWidth()).toBe(420);
+  pointer('pointermove', 0);
+  await tick();
+  expect(railWidth()).toBe(192);
+  pointer(ending, 0);
+  expect(savedRailWidth()).toBe(192);
+  pointer('pointermove', 400);
+  await tick();
+  expect(railWidth()).toBe(192);
+});
+
+it('restores a saved width without persisting viewport-only clamps or losing the preferred width', async () => {
+  preferences.setPaneSize(RAIL_WIDTH_KEY, 420);
+  show('/settings');
+  await expect.poll(railWidth).toBe(420);
+  await page.viewport(768, 720);
+  await expect.poll(railWidth).toBe(384);
+  await expect.element(railDivider()).toHaveAttribute('aria-valuemax', '384');
+  expect(savedRailWidth()).toBe(420);
+  await page.getByRole('button', { name: 'Collapse navigation' }).click();
+  expect(railWidth()).toBe(48);
+  await expect.element(railDivider()).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await expect.poll(railWidth).toBe(384);
+  await page.viewport(1080, 720);
+  await expect.poll(railWidth).toBe(420);
+  await unmount(app!);
+  app = undefined;
+  show('/settings');
+  await expect.poll(railWidth).toBe(420);
+  expect(savedRailWidth()).toBe(420);
+});
+
+it.each([191, 421, NaN, Infinity])('falls back to the default for an invalid saved rail width (%s)', async (width) => {
+  preferences.setPaneSize(RAIL_WIDTH_KEY, width);
+  show('/settings');
+  await expect.element(railDivider()).toHaveAttribute('aria-valuenow', '208');
+  expect(railWidth()).toBe(208);
+});
+
+it('isolates the fixed mobile drawer from saved width and desktop collapse preferences', async () => {
+  preferences.setPaneSize(RAIL_WIDTH_KEY, 420);
+  preferences.setRailCollapsed(true);
+  await page.viewport(390, 844);
+  show('/settings');
+  await expect.element(railDivider()).not.toBeInTheDocument();
+  const menu = page.getByRole('button', { name: 'Menu' });
+  await menu.click();
+  expect(railWidth()).toBe(208);
+  await expect.element(railLink('Overview')).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(menu).toHaveFocus();
+  await expect.element(page.getByRole('navigation', { name: 'Factory', includeHidden: true })).not.toBeVisible();
+  expect(savedRailWidth()).toBe(420);
+  await page.viewport(1080, 720);
+  await expect.poll(railWidth).toBe(48);
+  await page.getByRole('button', { name: 'Expand navigation' }).click();
+  await expect.poll(railWidth).toBe(420);
+  await expect.element(railDivider()).toBeVisible();
 });
 
 it('closes the narrow-window rail on navigation, from its backdrop, and when focus leaves it', async () => {
