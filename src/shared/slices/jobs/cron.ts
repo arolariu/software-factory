@@ -19,7 +19,7 @@ function getFormatter(timezone: string): Intl.DateTimeFormat | null {
   try {
     const formatter = new Intl.DateTimeFormat('en-US', {
       timeZone: timezone, month: 'short', day: 'numeric', weekday: 'short',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZoneName: 'longOffset',
     });
     if (formatterCache.size >= MAX_CRON_FORMATTER_CACHE_SIZE) formatterCache.clear();
     formatterCache.set(timezone, formatter);
@@ -126,12 +126,18 @@ export function formatPreview(instants: readonly number[], zone: string): string
   const formatter = getFormatter(zone);
   if (!formatter) return [];
   const tag = zone === 'UTC' ? '' : ` ${zone.split('/').at(-1)}`;
-  return instants.map((ms) => {
-    const { weekday, month, day, hour, minute } = Object.fromEntries(
+  const seen = new Set<string>();
+  const repeated = new Set<string>();
+  const labels = instants.map((ms) => {
+    const { weekday, month, day, hour, minute, timeZoneName } = Object.fromEntries(
       formatter.formatToParts(ms).map(({ type, value }) => [type, value]),
     );
-    return `${weekday} ${month} ${day} ${hour}:${minute}${tag}`;
+    const label = `${weekday} ${month} ${day} ${hour}:${minute}${tag}`;
+    if (seen.has(label)) repeated.add(label);
+    seen.add(label);
+    return { label, offset: timeZoneName!.replace(/^GMT/, 'UTC') };
   });
+  return labels.map(({ label, offset }) => repeated.has(label) ? `${label} (${offset})` : label);
 }
 
 export function nextScheduledInstants(expr: string, timezone: string, fromDate = new Date(), count = 3): number[] {

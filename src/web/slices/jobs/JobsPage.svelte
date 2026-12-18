@@ -29,7 +29,7 @@
     computeTotalMeasuredCredits, contractChanges, ContractDraft, contractsEqual,
     createInitialNewJobForm, filterJobsList, hasRunningExecution,
     isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
-    loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
+    loadFactoryCatalogs, parkInstructionDraft, parkJobDrafts, previewSchedule,
     pendingDraftCount, readSavedContractDraft, readSavedInstructionDraft,
     starterTemplates, type DriftReviewState, type FilterMode, type JobContract, type JobDraftStore,
     type JobExecution, type JobRepositoryStatus, type JobTemplate, type LedgerFilter,
@@ -83,6 +83,8 @@
   const selectedRun = $derived(selectedJob?.executions.find((run) => run.number === selectedRunNumber) ?? latestRun ?? null);
   const anyRunning = $derived(hasRunningExecution(jobs));
   const docked = $derived(split && !creating && railMode === 'jobs' && !!selectedRun);
+  const preview = $derived(draftContract
+    ? previewSchedule(draftContract.cron, draftContract.timezone, new Date()) : null);
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
   const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
   const reviewNeeded = $derived(contractDirty || instructionsDirty || !!changeNote || inspectedVersion !== selectedJob?.currentVersion);
@@ -431,11 +433,11 @@
           onMarkNewJobEdited={() => { newJobEdited = true; }}
           onCloneTemplate={(tpl, target) => void cloneTemplate(tpl, target)}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
-      {:else if selectedJob && draftContract}
+      {:else if selectedJob && draftContract && preview}
         {@const job = selectedJob}
         {@const contract = draftContract}
         <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo}
-          nextUpcomingRun={nextScheduledRuns(contract.cron, contract.timezone)[0]} bind:confirmingDelete
+          {contract} {preview} bind:confirmingDelete
           onRunNow={() => handleRunNow(job)} onTogglePause={() => void togglePause(job)}
           onConfirmDelete={() => void deleteSelectedJob(job)} />
 
@@ -443,7 +445,7 @@
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <JobContractPane mode="edit" {uid} {busy} split={contractSplit} {catalogsLoaded}
-              {modelCatalog} {skillCatalog} {mcpCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
+              {modelCatalog} {skillCatalog} {mcpCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {preview} {contractDirty} {savedChanges}
               onKeepContract={() => { syncedContract = cloneContract(job.contract); }}
               onRevertContract={() => { syncContractFromJob(job); statusNotice = 'Reverted unsaved contract changes.'; errorNotice = ''; }}
               onSaveContract={() => void saveContract(job, contract)} />
