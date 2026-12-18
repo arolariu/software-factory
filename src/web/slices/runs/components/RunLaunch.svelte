@@ -28,6 +28,10 @@
     ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
   let options = $state<Options>();
+  const supportedModes = $derived(modes.filter(([mode]) => {
+    const status = options?.workModes[mode];
+    return !status || status.available || status.reasonCode !== 'PLATFORM_UNSUPPORTED';
+  }));
   let models = $state<Options['models']['items']>([]);
   let loadFailed = $state(false);
   let configuring = $state(false);
@@ -107,7 +111,7 @@
       (mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc')
       && options?.workModes[mode]?.available === true;
     workMode = availableMode(defaults?.workMode) ? defaults.workMode
-      : modes.find(([mode]) => availableMode(mode))?.[0] ?? 'github_managed';
+      : supportedModes.find(([mode]) => availableMode(mode))?.[0] ?? supportedModes[0]?.[0] ?? 'github_managed';
     runnerId = defaultByocRunnerId(options?.byocRunners) ?? '';
     plannerId = defaults?.planner.model ?? '';
     plannerEffort = defaults?.planner.reasoningEffort ?? '';
@@ -194,7 +198,7 @@
         <fieldset>
           <legend>Work mode</legend>
           <div class="modes">
-            {#each modes as [mode, label] (mode)}
+            {#each supportedModes as [mode, label] (mode)}
               {@const availability = modeAvailability(options, mode)}
               <span class="mode">
                 <label>

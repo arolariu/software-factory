@@ -24,11 +24,11 @@
   import AttachmentStrip from './AttachmentStrip.svelte';
 
   let {
-    uid, composer = $bindable(), githubTargets, selectedCreateConn, editingKey, composerKey,
+    uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
     onDiscard, onIssueCreated,
   }: {
-    uid: string; composer: ComposerDraftState; githubTargets: readonly Connection[];
+    uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean; onDiscard: () => void;
@@ -43,6 +43,7 @@
   } = $props();
 
   let labelOptions = $state<string[] | null>(null);
+  let pendingCreate: { key: string; id: string } | undefined;
   let labelOptionsError = $state(false);
   let labelOptionsLoading = $state(false);
   let labelPage = $state(1);
@@ -268,19 +269,28 @@
     const title = composer.title.trim();
     composer.createBusy = true; composer.createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
+    const local = conn.provider === 'local_git';
+    if (local) {
+      const key = JSON.stringify([conn.id, composer.batch, title, composer.body, composer.labels, referencedReceipts.map((r) => r.id)]);
+      if (key !== pendingCreate?.key) pendingCreate = { key, id: crypto.randomUUID() };
+    }
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
+        ...(local && pendingCreate && { requestId: pendingCreate.id }),
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
         }),
         launch, shouldStart, signal: lifetime,
         onCreateFailed: () => {
-          composer.createError = 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
+          composer.createError = local
+            ? 'Could not confirm the local issue. Check the tracker branch, then retry this draft.'
+            : 'Could not create the work item. Confirm the GitHub App has Issues: write permission on this repository.';
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
+          pendingCreate = undefined;
           composer.prompt = ''; composer.title = ''; composer.body = ''; composer.receipts = [];
           composer.batch = crypto.randomUUID(); composer.connectionId = ''; composer.labels = [];
           previousDraft = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
@@ -316,15 +326,16 @@
   <form class="sheet composer roomy" onsubmit={(e) => void submitWorkItem(e)}>
     <div class="composer-head">
       <h2>Create work item</h2>
-      <p class="muted">Write the issue yourself or send your draft and repository context to Copilot for suggestions. Review the result before publishing to GitHub.</p>
+      <p class="muted">Write the issue yourself or send your draft and repository context to Copilot for suggestions.
+        {selectedCreateConn?.provider === 'local_git' ? 'Creating the issue writes it to the local artifact branch.' : 'Review the result before publishing to GitHub.'}</p>
     </div>
     <div class="composer-fields">
-      {#if githubTargets.length > 1}
+      {#if createTargets.length > 1}
         <div class="field">
           <label for={`${uid}-repo`}>Repository</label>
           <select id={`${uid}-repo`} value={selectedCreateConn.id} disabled={aiBusy || unsafeToLeave || referencedReceipts.length > 0}
             onchange={(e) => { composer.targetConnectionId = e.currentTarget.value; }}>
-            {#each githubTargets as conn (conn.id)}<option value={conn.id}>{conn.name}</option>{/each}
+            {#each createTargets as conn (conn.id)}<option value={conn.id}>{conn.name}</option>{/each}
           </select>
         </div>
       {/if}

@@ -1,5 +1,8 @@
 <script lang="ts">
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
+  import { ISSUE_BODY_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
+  import { problemCode } from '../../../shell/http/client.js';
+  import { changeLocalIssue } from '../api.js';
   import { reasonText } from '../../runs/labels.js';
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
@@ -22,6 +25,7 @@
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onRunStarted: (runId: string) => void;
+    onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
   }
 
   let {
@@ -36,19 +40,51 @@
     lifetime,
     remember,
     onRunStarted,
+    onLocalChange,
   }: Props = $props();
 
   const shell = useShell();
   const issue = $derived(entry.item);
+  const local = $derived(entry.connection.provider === 'local_git');
+  let comment = $state('');
+  let closing = $state(false);
+  let busy = $state(false);
+  let problem = $state('');
+  let pending: { revision: string; body: string | null; id: string } | undefined;
+  $effect(() => shell.guardLeave?.(() => busy || !!comment.trim()));
+
+  async function change(body: string | null) {
+    const revision = detail?.issue.revision;
+    if (!local || !detail || !revision || busy || body === '') return;
+    if (pending?.revision !== revision || pending.body !== body) pending = { revision, body, id: crypto.randomUUID() };
+    busy = true;
+    problem = '';
+    try {
+      const updated = await changeLocalIssue(entry.connection.id, detail, revision, pending.id, body, lifetime);
+      if (lifetime.aborted) return;
+      pending = undefined;
+      comment = '';
+      closing = false;
+      onLocalChange(entry, updated, revision);
+    } catch (error) {
+      problem = problemCode(error) === 'ISSUE_CHANGED'
+        ? 'The issue changed. Reopen the issue to review the latest revision.'
+        : 'The update was not confirmed. Check the local tracker before retrying.';
+    } finally { busy = false; }
+  }
 </script>
 
 <div class="detail-panel roomy" id={`${uid}-detail-${rowKey}`}>
   <div class="detail-bar">
     <strong>Run configuration</strong>
+    {#if local}
+      <span class="muted">Classic Git · Factory-managed runs use a separate clone.</span>
+    {:else}
     <a class="control-link" href={issue.url} target="_blank" rel="noreferrer">
       <span>{`Open on ${entry.connection.provider === 'github' ? 'GitHub' : 'Azure DevOps'}`}</span>
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
+    {/if}
     {#if startedRunId}
       <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
     {:else if issue.run}
@@ -102,6 +138,21 @@
       {:else}
         <p class="muted">No recent comments.</p>
       {/if}
+      {#if local && detail.issue.state === 'open' && detail.issue.revision}
+        <div class="local-actions">
+          {#if closing}
+            <span>Close issue #{issue.key}? This keeps its comments and run history.</span>
+            <button type="button" class="danger" disabled={busy} onclick={() => void change(null)}>Confirm close</button>
+            <button type="button" disabled={busy} onclick={() => { closing = false; }}>Cancel</button>
+          {:else}
+            <label for={`${uid}-discussion`}>Add a comment</label>
+            <textarea id={`${uid}-discussion`} bind:value={comment} rows="2" maxlength={ISSUE_BODY_MAX_LENGTH} disabled={busy}></textarea>
+            <button type="button" disabled={busy || !comment.trim()} onclick={() => void change(comment.trim())}>Post comment</button>
+            <button type="button" class="danger-action" disabled={busy || !!comment.trim()} onclick={() => { closing = true; }}>Close issue</button>
+          {/if}
+          {#if problem}<p role="alert">{problem}</p>{/if}
+        </div>
+      {/if}
     {/if}
   </section>
 </div>
@@ -110,6 +161,9 @@
   .detail-panel { display: grid; grid-template-columns: minmax(0, 1fr) minmax(290px, 34%); align-items: start; }
   .detail-bar { grid-area: 1 / 2; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); background: var(--canvas); padding: var(--space-4); min-width: 0; }
   .detail-bar strong { flex-basis: 100%; }
+  .local-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .local-actions :is(label, textarea, p) { flex-basis: 100%; min-inline-size: 0; }
+  .local-actions p { margin: 0; color: var(--red-ink); }
   .description { min-inline-size: 0; padding: var(--space-4) var(--space-5); display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); }
   .byline { display: flex; align-items: baseline; justify-content: space-between; gap: var(--space-3); }
   .byline span { font-size: var(--text-label); }

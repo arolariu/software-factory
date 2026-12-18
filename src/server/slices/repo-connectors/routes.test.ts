@@ -19,7 +19,10 @@ it('inspects only live owner selections, never client paths or a substituted dir
   const app = Fastify();
   try {
     migrate(db);
-    db.exec("INSERT INTO users VALUES ('owner'),('other')");
+    db.exec(`INSERT INTO users VALUES ('owner'),('other');
+      INSERT INTO identities(id,user_id,provider,issuer,subject,login)
+        VALUES ('actor','owner','github','portal:github.com','42','fixture');
+      INSERT INTO management_owner VALUES(1,'github','github.com','42','fixture');`);
     mkdirSync(dir);
     mkdirSync(data);
     const git = (...args: string[]) => execFileSync('git', ['-C', dir, ...args], { encoding: 'utf8' }).trim();
@@ -43,11 +46,16 @@ it('inspects only live owner selections, never client paths or a substituted dir
     expect(selections.list('other')).toEqual([]);
     const preview = await post({ selectionId });
     expect(preview.statusCode).toBe(200);
-    expect(preview.json()).toMatchObject({ label: 'sample', targetSha: git('rev-parse', 'HEAD'), artifactHead: null });
+    const tracker = 'software-factory-artifacts-fixture';
+    expect(preview.json()).toMatchObject({ label: 'sample', targetSha: git('rev-parse', 'HEAD'),
+      artifactBranch: tracker, artifactHead: null });
     expect(preview.body).not.toContain('local-selection-');
     expect((await app.inject({ method: 'POST', url: '/api/connectors/local/inspect',
       headers: { ...headers, origin: 'https://other.invalid' }, payload: { selectionId } })).statusCode).toBe(403);
     expect(git('branch', '--format=%(refname:short)')).toBe('main');
+    git('branch', tracker);
+    expect((await post({ selectionId })).json().branches).toEqual(['main']);
+    expect((await post({ selectionId, targetBranch: tracker })).statusCode).toBe(400);
     renameSync(dir, join(root, 'old'));
     mkdirSync(dir);
     git('init', '-q', '-b', 'main');

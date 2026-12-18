@@ -6,7 +6,8 @@
   import { RUN_FILES_LINES_PER_PAGE } from '../constants.js';
   import type { LivePull } from '../model.js';
 
-  const { runId, pull, selectedPath, onSelect, onRevisionChanged }: {
+  const { runId, pull, selectedPath, onSelect, onRevisionChanged, local = false }: {
+    local?: boolean;
     runId: string; pull: LivePull | null; selectedPath: string | null; onSelect: (path: string) => void;
     onRevisionChanged: () => void;
   } = $props();
@@ -58,11 +59,12 @@
     {#if pull}
       <code>{pull.headSha.slice(0, 8)}</code>
       {#if !pull.filesComplete}<span class="muted">Partial file list</span>{/if}
-      <a href={pull.url} target="_blank" rel="noreferrer">Open PR #{pull.number} on GitHub</a>
+      {#if !local}<a href={pull.url} target="_blank" rel="noreferrer">Open PR #{pull.number} on GitHub</a>{/if}
     {/if}
   </div>
   {#if !paths.length}
-    <p>{pull?.filesComplete ? 'No changed files.' : 'No file list available. Check GitHub status to refresh the pull request.'}</p>
+    <p>{pull?.filesComplete ? 'No changed files.' : local ? 'Comparison unavailable. Check both refs and refresh the run.'
+      : 'No file list available. Check GitHub status to refresh the pull request.'}</p>
   {:else}
     <div class="split">
       <div class="paths">

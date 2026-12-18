@@ -137,8 +137,8 @@
     !syncingConnections.includes(connection.id) && !loader.data?.syncing.some((active) => active.id === connection.id)));
   const automaticScopeSyncing = $derived(scopeParts.checked.some((c) => automaticSyncConnections.includes(c.id)));
   const automaticScopeTargets = $derived(scopeParts.checked.filter((c) => automaticSyncConnections.includes(c.id)));
-  const githubTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github'));
-  const selectedCreateConn = $derived(githubTargets.find((c) => c.id === composer.targetConnectionId) ?? githubTargets[0] ?? null);
+  const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
+  const selectedCreateConn = $derived(createTargets.find((c) => c.id === composer.targetConnectionId) ?? createTargets[0] ?? null);
   const composerKey = $derived(composerSlotKey(selectedCreateConn));
   let editingKey = $state<string | null>(null);
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
@@ -199,10 +199,14 @@
   }
 
   let reopen = initialQueue.expandedKey;
+  const link = new URLSearchParams(location.search);
+  let linkedIssue = !saved && link.get('repo') ? link.get('issue') : null;
   $effect(() => {
-    if (!reopen || !loader.data) return;
-    const entry = loader.data.rows.find((row) => issueRowId(row.connection.id, row.item.key) === reopen);
+    if ((!reopen && !linkedIssue) || !loader.data) return;
+    const entry = loader.data.rows.find((row) => issueRowId(row.connection.id, row.item.key) === reopen ||
+      (row.connection.provider === 'local_git' && row.connection.repoId === link.get('repo') && row.item.key === linkedIssue));
     reopen = null;
+    if (entry) linkedIssue = null;
     if (entry) untrack(() => void toggleIssue(entry));
   });
 
@@ -354,13 +358,20 @@
     finally { if (generation === snapshotGeneration) loadingMore = false; }
   }
 
-  function handleIssueSaved(issue: IssueRow, baselineRevision: string) {
-    if (!editing) return;
-    const entry = editing;
+  function handleIssueSaved(issue: IssueRow, baselineRevision: string, entry = editing) {
+    if (!entry) return;
     const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
     rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;
-    editing = null; syncNote = { connection: entry.connection, message: `Updated work item #${issue.key} in ${entry.connection.name}.` };
-    void loader.load();
+    editing = null;
+    syncNote = { connection: entry.connection, message: `${issue.state === 'closed' ? 'Closed' : 'Updated'} work item #${issue.key} in ${entry.connection.name}.` };
+    if (issue.state === 'closed') { expandedKey = null; shell.refreshSummary?.(); }
+    else void loader.load();
+  }
+
+  function onLocalChange(entry: ScopedIssue, updated: IssueDetailDto, revision: string) {
+    if (expandedKey !== issueRowId(entry.connection.id, entry.item.key)) return;
+    detail = updated;
+    if (updated.issue.state === 'closed') handleIssueSaved(updated.issue, revision, entry);
   }
 
   function switchState(next: IssueStateFilter) {
@@ -389,7 +400,7 @@
         <button type="button" onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
-        {#if githubTargets.length > 0}
+        {#if createTargets.length > 0}
           <button type="button" class="primary" aria-expanded={composer.creating}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
             onclick={() => { if (composer.creating) composerPanel?.clearAiRequest(); composer.creating = !composer.creating; composer.createError = ''; }}>
@@ -418,7 +429,7 @@
   {/each}
 
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
-    <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {githubTargets} {selectedCreateConn}
+    <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
       {editingKey} {composerKey} {unsafeToLeave} {runStartBusy}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
@@ -463,7 +474,7 @@
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {collisionNotice} {collisionError} {collisionBusy} {duplicateCollisions}
-      lifetime={loader.signal} {remember} onToggleIssue={(entry) => void toggleIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
+      lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void toggleIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
       onRunStarted={(runId) => { startedRunId = runId; }} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
       onSyncScope={() => void syncScope()} onResolveCollision={(kind, localRunId, remoteRunId) => void resolveCollision(kind, localRunId, remoteRunId)} />
   {/if}

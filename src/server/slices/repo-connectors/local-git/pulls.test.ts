@@ -149,6 +149,7 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   await runs.port.refresh(owner, runId);
   await runs.port.refresh(owner, runId);
   expect(checkpoint().status.state).toBe('ready_for_review');
+  expect((await runs.port.pull(owner, runId)).pull).toMatchObject({ baseSha: initial, headSha: finalSha });
   const manual = await adopt(fixture);
   const preview = await manual.runs.port.takeoverPreview!(owner, runId);
   const local = { confirmed: true as const, artifactHead: preview.local!.artifactHead, targetSha: initial, runSha: finalSha };
@@ -241,7 +242,8 @@ it('imports an inert interrupted run, fences stale claims, reconciles one lost c
   expect(launches.map((turn) => turn.passKind)).toEqual(['implement_piece']);
   expect(launches[0]?.workspacePath).not.toBe(planner.workspacePath);
   const retired = await adopt(fixture);
-  await retired.runs.port.takeover!(owner, runId, { ...claim, intent: 'stop', local });
+  await retired.runs.port.takeover!(owner, runId, { requestId: 'retire', expectedEpoch: 1,
+    expectedBlobSha: preview.snapshotBlobSha, intent: 'stop', local });
   expect(retired.store.run(runId)).toMatchObject({ state: 'stopped', syncMode: 'owned', ownershipEpoch: 2 });
   expect(retired.launches).toHaveLength(0);
   expect(retired.git('rev-parse', preview.local!.runRef)).toBe(source.pull!.headSha);

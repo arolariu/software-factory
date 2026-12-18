@@ -452,13 +452,14 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
     async takeover(requester: Requester, runId: string, input: TakeoverRunDto): Promise<void> {
       const intent: 'resume' | 'stop' = input.intent === 'stop' ? 'stop' : 'resume';
       const clearGuidance = input.clearGuidance === true;
+      const copilotAccountId = input.copilotAccountId ?? '';
       if (intent === 'resume' && !input.expectedBlobSha) {
         throw new ApiFailure('INVALID_REQUEST');
       }
       const signed = fingerprint('takeover', runId, {
         expectedEpoch: input.expectedEpoch,
         expectedBlobSha: input.expectedBlobSha ?? null,
-        copilotAccountId: input.copilotAccountId,
+        copilotAccountId,
         intent,
         clearGuidance,
         ...(input.local && { local: input.local }),
@@ -470,13 +471,14 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
       if (initial.syncMode !== 'mirrored' || isTerminal(initial.state) || !takeoverPort || !deps.instance) {
         throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       }
-      if (local ? !input.local?.confirmed || !input.expectedBlobSha : input.local !== undefined) {
+      if ((local ? !input.local?.confirmed || !input.expectedBlobSha : input.local !== undefined) ||
+        (!copilotAccountId && (!local || intent !== 'stop'))) {
         throw new ApiFailure('INVALID_REQUEST');
       }
       const { connectionGeneration } = await takeoverPort.validateAccount(
         requester,
         initial,
-        input.copilotAccountId,
+        copilotAccountId,
         intent,
       );
       if (intent === 'resume') {
@@ -504,7 +506,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
             (input.expectedBlobSha ?? null) === existingIntent.expectedBlobSha &&
             intent === existingIntent.intent &&
             clearGuidance === existingIntent.clearGuidance &&
-            input.copilotAccountId === existingIntent.copilotAccountId;
+            copilotAccountId === existingIntent.copilotAccountId;
           reconcilePendingTakeover(
             takeoverPort,
             requester,
@@ -686,7 +688,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         targetEpoch: nextEpoch,
         expectedBlobSha: input.expectedBlobSha ?? null,
         targetBlobSha,
-        copilotAccountId: input.copilotAccountId,
+        copilotAccountId,
         connectionGeneration,
         intent,
         clearGuidance,
@@ -735,7 +737,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
           expectedEpoch: input.expectedEpoch,
           ownershipEpoch: nextEpoch,
           snapshotVersion: nextSnapshotVersion,
-          copilotAccountId: input.copilotAccountId,
+          copilotAccountId,
           connectionGeneration,
           remoteBlobSha: committed.blobSha,
           intent,

@@ -316,6 +316,17 @@ it('describes live PR mergeability and reflects live checks on the Merge station
   });
   expect(mergeHeadSha(ready, samplePull)).toBe('abc1234');
   expect(mergeHeadSha(ready, null)).toBe('');
+  const local = baseDetail({ ...ready, localGit: { targetRef: 'main', checkpointPending: false },
+    ownership: { syncMode: 'owned', deviceId: 'local', deviceName: 'Factory', epoch: 1 },
+    conflictStage: { outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedHeadSha: 'abc1234', expectedBaseSha: 'base',
+      problemCode: null, startedAt: ready.run.updatedAt, deadlineAt: ready.run.updatedAt } });
+  const reviewed = { ...samplePull, baseSha: 'base' };
+  expect(mergeHeadSha(local, reviewed)).toBe('abc1234');
+  for (const changed of [{ baseRef: 'elsewhere' }, { headSha: 'moved' }, { baseSha: 'moved' }, { filesComplete: false },
+    { mergeable: false }, { state: 'closed' as const, merged: true }]) {
+    expect(mergeHeadSha(local, { ...reviewed, ...changed })).toBe('');
+  }
+  expect(mergeHeadSha({ ...local, localGit: { targetRef: 'main', checkpointPending: true } }, reviewed)).toBe('');
   expect(mergeHeadSha({ ...ready, plan: { revision: 1, summary: 'S', pieces: [], decision: null, feedback: null, documents: { headSha: 'def5678', plan: 'https://example.com/p', adr: 'https://example.com/a' }, outsideFiles: 0 } }, null)).toBe('');
   expect(buildStations(ready, [], [], mixedPull).at(-1)?.fact).toBe('PR #33 · 2/4 checks passed · 2 skipped or neutral');
   expect(buildStations(ready, [], [], samplePull).at(-1)?.fact).toBe('PR #33 · 4/4 checks passed');

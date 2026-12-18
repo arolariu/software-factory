@@ -373,6 +373,7 @@
             <tbody use:listKeys>
               {#each filtered as entry (rowId(entry.connection.id, entry.item.key))}
                 {@const pull = entry.item}
+                {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
                 {@const { run, checks, pieces } = entry}
@@ -380,7 +381,7 @@
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
-                  <td class="mono"><a href={pull.url} target="_blank" rel="noreferrer" title="Review PR">{`#${pull.key}`}</a></td>
+                  <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" title="Review PR">{`#${pull.key}`}</a></td>
                   <td class="title-cell">
                     <button type="button" class="row-toggle" data-row-primary aria-expanded={isOpen}
                       aria-controls={isOpen ? `${uid}-pr-${key}` : undefined} onclick={() => togglePull(entry)}>
@@ -405,7 +406,7 @@
                     {/if}
                   </td>
                   <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
-                  <td data-label="Checks" class:failed={checks === 'Failed'} title="Recorded piece checks">{run ? checks : '—'}</td>
+                  <td data-label="Checks" class:failed={checks === 'Failed'} title="Recorded piece checks">{local ? 'No hosted checks' : run ? checks : '—'}</td>
                   <td data-label="Credits" title={run?.usage?.measured === null ? 'Not yet measured' : undefined}>{run?.usage ? formatCreditsCompact(run.usage) : '—'}</td>
                   <td data-label="Run age" class="muted">{#if run?.updatedAt}<When at={run.updatedAt} />{:else}—{/if}</td>
                 </tr>
@@ -421,7 +422,7 @@
                           {/if}
                         </div>
                         <div class="detail-meta">
-                          <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">Review PR</a>
+                          <a class="control-link" href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer">{local ? 'Review local PR' : 'Review PR'}</a>
                           {#if run}
                             <a class="primary" use:remember={`detail:${key}`} href={`/runs/${encodeURIComponent(run.runId)}`}>Open run</a>
                             <span>Recorded piece checks: {checks}</span>

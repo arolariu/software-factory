@@ -146,7 +146,8 @@
           {#if currentPlan.outsideFiles}
             <p class="outside-warn">
               {`This pull request also changes ${plural(currentPlan.outsideFiles, 'file', 'files')} outside the plan documents.`}
-              {#if detail.pull}<a href={`${detail.pull.url}/files`} target="_blank" rel="noreferrer">Inspect PR files</a>{/if}
+              {#if detail.localGit}Inspect the Files tab before approving.
+              {:else if detail.pull}<a href={`${detail.pull.url}/files`} target="_blank" rel="noreferrer">Inspect PR files</a>{/if}
             </p>
           {/if}
           <p class="consequence muted">
@@ -265,7 +266,7 @@
           </div>
           <div class="pending-action">
             {#if item.externalUrl}
-              <a class={item.kind === 'decision' ? 'primary' : 'control-link'} href={item.externalUrl} target="_blank" rel="noreferrer">
+              <a class={item.kind === 'decision' ? 'primary' : 'control-link'} href={item.externalUrl} target={detail.localGit ? undefined : '_blank'} rel="noreferrer">
                 <span>{item.actionLabel}</span>
                 <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
               </a>

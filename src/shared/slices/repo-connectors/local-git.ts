@@ -16,6 +16,7 @@ export const LocalInspection = strictObject({
   branches: Type.Array(branch),
   suggestedBranch: nullable(branch),
   targetSha: nullable(sha),
+  artifactBranch: nullable(branch),
   artifactHead: nullable(sha),
 });
 export type LocalSelectionsDto = Static<typeof LocalSelections>;

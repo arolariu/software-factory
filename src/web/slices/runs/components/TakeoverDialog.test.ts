@@ -53,6 +53,28 @@ const sampleAccounts: CopilotAccountsDto = {
   ],
 };
 
+it.each(['resume', 'stop'])('requires explicit offline confirmation to %s a Classic Git mirror', async (intent) => {
+  const local = { artifactHead: 'b'.repeat(40), runSha: 'c'.repeat(40), targetSha: 'd'.repeat(40),
+    targetRef: 'main', runRef: 'factory/review', planRevision: 2, issueKey: '43', pendingEffects: 1 };
+  const posts: object[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/takeover-preview')) return Response.json({ ...samplePreview, local });
+    if (url.endsWith('/accounts')) return Response.json(intent === 'resume' ? sampleAccounts : { items: [], defaultAccountId: null });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    posts.push(JSON.parse(String(init?.body)));
+    return Response.json({ run: { state: intent === 'resume' ? 'needs_attention' : 'stopped' } });
+  });
+  instance = mount(TakeoverDialog, { target, props: { open: true, runId: 'run-43',
+    lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
+  const confirm = page.getByRole('button', { name: intent === 'stop' ? 'Retire attempt' : 'Recover run', exact: true });
+  await expect.element(confirm).toBeDisabled();
+  await page.getByRole('checkbox', { name: /previous factory/i }).click();
+  expect(posts).toHaveLength(0);
+  await confirm.click();
+  await vi.waitFor(() => expect(posts).toMatchObject([{ intent, expectedEpoch: 2, expectedBlobSha: samplePreview.snapshotBlobSha,
+    local: { confirmed: true, artifactHead: local.artifactHead, runSha: local.runSha, targetSha: local.targetSha } }]));
+});
+
 it('displays liveDeviceWarning, unverified provenance warning, guidance review, and submits clearGuidance: true when checked', async () => {
   let takeoverBody: Record<string, unknown> | undefined;
   const onTakenOver = vi.fn();

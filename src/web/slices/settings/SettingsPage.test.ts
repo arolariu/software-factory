@@ -133,6 +133,75 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
   return wire;
 }
 
+it('inspects a host selection before confirming Classic Git, then reconnects without sending a path or opening OAuth', async () => {
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const connections: ConnectionsDto['items'] = [];
+  const posts: object[] = [];
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path === '/api/connections') return json({ items: connections });
+    if (path === '/api/connectors/local/selections') return json({ native: false,
+      items: [{ id: 'ticket', label: 'catalog', expiresAt: Date.now() + 600_000 }] });
+    if (path === '/api/connectors/local/inspect') {
+      const request = JSON.parse(String(init?.body));
+      posts.push(request);
+      return json({ label: 'catalog', branches: ['main', 'stable'], suggestedBranch: request.targetBranch ?? 'main',
+        artifactBranch: 'software-factory-artifacts-owner',
+        targetSha: (request.targetBranch ? 'b' : 'a').repeat(40), bare: false, artifactHead: connections.length ? 'c'.repeat(40) : null });
+    }
+    if (path === '/api/connectors/local/connect') {
+      posts.push(JSON.parse(String(init?.body)));
+      connections[0] = { id: 'local', repoId: 'project', name: 'catalog', provider: 'local_git', host: 'local',
+        state: 'connected', access: 'checked', targetBranch: 'stable', repositoryUrl: '/issues?repo=project',
+        accountLabel: 'Classic Git', artifactBranch: null };
+      return json({ connectionId: 'local' });
+    }
+    return other(input, init);
+  });
+  mountSetup();
+  const project = page.getByRole('combobox', { name: 'Registered repository' });
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  await project.selectOptions('ticket');
+  await page.getByRole('combobox', { name: 'Target branch' }).selectOptions('stable');
+  await expect.element(page.getByText('bbbbbbbb', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('software-factory-artifacts-owner', { exact: true })).toBeVisible();
+  expect(posts).toEqual([{ selectionId: 'ticket' }, { selectionId: 'ticket', targetBranch: 'stable' }]);
+  await page.getByRole('button', { name: 'Connect Classic Git' }).click();
+  await page.getByRole('button', { name: 'Reconnect catalog' }).click();
+  await project.selectOptions('ticket');
+  await page.getByRole('button', { name: 'Adopt tracker and reconnect' }).click();
+  await vi.waitFor(() => expect(posts).toHaveLength(5));
+  expect(posts[2]).toEqual({ requestId: expect.any(String), selectionId: 'ticket', targetBranch: 'stable',
+    expectedTargetSha: 'b'.repeat(40), expectedArtifactHead: null, confirmed: true });
+  expect(posts[4]).toMatchObject({ connectionId: 'local', expectedArtifactHead: 'c'.repeat(40), confirmed: true });
+  expect(wire.mock.calls.some(([url, init]) => String(url).includes('authorization') && init?.method === 'POST')).toBe(false);
+});
+
+it('treats native picker cancellation as a no-op and explains an invalid selection', async () => {
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  let picked = false;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: true, items: [] });
+    if (path.endsWith('/local/pick')) {
+      if (picked) return Response.json({ code: 'LOCAL_GIT_NOT_ROOT' }, { status: 422 });
+      picked = true;
+      return noContent();
+    }
+    return other(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  const pick = page.getByRole('button', { name: 'Choose folder' });
+  await pick.click();
+  await expect.element(pick).toBeEnabled();
+  expect(wire.mock.calls.some(([url]) => String(url).endsWith('/local/connect'))).toBe(false);
+  await pick.click();
+  await expect.element(page.getByText(/Choose the root folder/)).toBeVisible();
+});
+
 it('titles the page Settings, and says what it holds', async () => {
   signedInOwner();
   mountSetup();

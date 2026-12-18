@@ -350,6 +350,7 @@ export function createRuns(deps: CreateRunsDeps) {
   const reads = createRunReads({
     store,
     effects,
+    localTarget: (id, owner) => deps.localGit?.resolve(id, owner)?.targetBranch,
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
     ...(byocDeps && { listByocQuestions: (runId) => byocDeps.byoc()?.listOpenQuestions(runId) ?? [] }),

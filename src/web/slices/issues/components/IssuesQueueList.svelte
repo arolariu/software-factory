@@ -53,6 +53,7 @@
     remember,
     onToggleIssue,
     onEditIssue,
+    onLocalChange,
     onRunStarted,
     onLoadMore,
     onSyncScope,
@@ -90,6 +91,7 @@
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onToggleIssue: (entry: ScopedIssue) => void;
     onEditIssue: (entry: ScopedIssue) => void;
+    onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
     onRunStarted: (runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
@@ -217,7 +219,7 @@
                     <StatusChip status={{ family: 'working', label: issue.run.relation === 'parent' ? 'Run in flight' : 'Piece of run' }} />
                   </a>
                 {:else if issue.linkedPr}
-                  <a href={issue.linkedPr.url} target="_blank" rel="noreferrer">{`PR #${issue.linkedPr.key}`}</a>
+                  <a href={issue.linkedPr.url} target={entry.connection.provider === 'local_git' ? undefined : '_blank'} rel="noreferrer">{`PR #${issue.linkedPr.key}`}</a>
                 {:else}
                   <span class="muted">{issue.state === 'open' ? 'No run' : '—'}</span>
                 {/if}
@@ -242,6 +244,7 @@
                     {lifetime}
                     {remember}
                     {onRunStarted}
+                    {onLocalChange}
                   />
                 </td>
               </tr>

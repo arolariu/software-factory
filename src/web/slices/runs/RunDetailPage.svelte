@@ -24,6 +24,7 @@
   import { reasonText } from './labels.js';
   import {
     buildStations,
+    mergeHeadSha,
     revisionsOf,
     runDestination,
     runTabs,
@@ -67,6 +68,7 @@
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
+  let localConfirmation = $state<{ expectedBaseSha: string; expectedEpoch: number }>();
   let takeoverOpen = $state(false);
   const pullReads = requestVersion();
 
@@ -98,7 +100,9 @@
       if (!nextPull) invalidatePull();
       else if (confirming === 'merge') {
         const headChanged = nextPull.headSha !== confirmMergeSha;
-        if (headChanged || nextPull.baseSnapshot !== livePull?.baseSnapshot || nextPull.baseRef !== livePull?.baseRef) {
+        if (headChanged || nextPull.baseSnapshot !== livePull?.baseSnapshot || nextPull.baseRef !== livePull?.baseRef ||
+          (localConfirmation && (localConfirmation.expectedBaseSha !== nextPull.baseSha ||
+            localConfirmation.expectedEpoch !== detail.ownership?.epoch || !mergeHeadSha(detail, nextPull)))) {
           confirming = null;
           confirmMergeSha = '';
           problem = headChanged
@@ -179,18 +183,26 @@
     getConflictPending: () => conflictRetryPending,
     setConflictPending: (next) => { conflictRetryPending = next; },
     setConflictSnapshot: (snapshot) => { conflictRetrySnapshot = snapshot; },
-    getConfirmMerge: () => ({ method: mergeMethod, expectedHeadSha: confirmMergeSha }),
+    getConfirmMerge: () => ({ method: localConfirmation ? 'merge' : mergeMethod, expectedHeadSha: confirmMergeSha,
+      ...localConfirmation }),
     send,
   });
 
-  function handleTakenOver() {
-    notice = 'Run taken over on this device.';
+  function handleTakenOver(detail: RunDetail) {
+    notice = detail.localGit ? (detail.run.state === 'stopped' ? 'Attempt retired.' : 'Run recovered. Recheck or retry to continue.')
+      : 'Run taken over on this device.';
     problem = '';
     void loader.load();
     shell.refreshSummary?.();
   }
 
   function openMergeConfirm(headSha: string) {
+    const detail = loader.data;
+    localConfirmation = undefined;
+    if (detail?.localGit) {
+      if (!livePull?.baseSha || !detail.ownership || headSha !== mergeHeadSha(detail, livePull)) return;
+      localConfirmation = { expectedBaseSha: livePull.baseSha, expectedEpoch: detail.ownership.epoch };
+    }
     confirmMergeSha = headSha;
     confirming = 'merge';
   }
@@ -355,6 +367,7 @@
         {:else if activeTab === 'files'}
           <RunFiles
             {runId}
+            local={!!detail.localGit}
             pull={livePull}
             {selectedPath}
             onSelect={(path) => { selectedPath = path; }}

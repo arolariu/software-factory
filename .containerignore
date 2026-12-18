@@ -1095,6 +1095,10 @@ src/web/slices/plugins/**
 src/web/slices/pull-requests/**
 !src/web/slices/pull-requests/constants.ts
 !src/web/slices/pull-requests/PullRequestsPage.svelte
+!src/web/slices/repo-connectors/
+src/web/slices/repo-connectors/**
+!src/web/slices/repo-connectors/LocalGitConnect.svelte
+!src/web/slices/repo-connectors/local-git.ts
 !src/web/slices/runners/
 src/web/slices/runners/**
 !src/web/slices/runners/api.test.ts

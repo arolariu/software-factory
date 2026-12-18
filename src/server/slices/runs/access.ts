@@ -120,7 +120,7 @@ export function createRunAccess(deps: {
           if (!identity.copilotLaunchAccount(requester, run.copilotAccountId)) throw new RunAccessLost('REAUTH_REQUIRED');
           return token(() => identity.readCopilotToken(run.copilotAccountId, requester));
         };
-        await copilotToken();
+        if (run.state !== 'stopping' && run.state !== 'ready_for_review') await copilotToken();
         return {
           host: toPullRequestHostPort(host), github: host, remoteUrl: null, copilotToken,
           gitAuth: async () => {

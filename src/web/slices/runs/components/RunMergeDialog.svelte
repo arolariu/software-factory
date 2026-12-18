@@ -32,6 +32,7 @@
   } = $props();
 
   const pull = $derived(detail.pull!);
+  const local = $derived(detail.localGit);
   const mergeSha = $derived(mergeHeadSha(detail, livePull));
 </script>
 
@@ -46,18 +47,28 @@
       />
       <p class="plan-summary">{livePull ? livePull.title : `Pull request #${pull.number}`}</p>
     </div>
+    {#if !local}
     <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">
       <span>Open on GitHub</span>
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
+    {/if}
   </div>
   <p class="consequence muted">
-    {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
+    {#if local}
+      No hosted checks. Merge in Git or confirm a merge commit here. The target
+      <code>{local.targetRef}</code> must not be checked out in any worktree.
+      {#if !mergeSha}Refresh and review the complete comparison before merging.{/if}
+    {:else}
+      {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
+    {/if}
   </p>
   {#if !mirrored && detail.actions.merge?.available && mergeSha}
     {#if confirming === 'merge' && confirmMergeSha}
       <div class="inline-confirm">
-        <p>{`Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+        <p>{local
+          ? `Merge ${confirmMergeSha.slice(0, 8)} into ${local.targetRef} at ${livePull?.baseSha?.slice(0, 8)}? The issue stays open.`
+          : `Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
         <div class="inline-actions">
           <button type="button" class="primary" onclick={onConfirmMerge} disabled={busy}>Confirm merge</button>
           <button
@@ -72,12 +83,14 @@
       </div>
     {:else}
       <div class="inline-actions">
-        <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
-        <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
-          <option value="squash">Squash and merge</option>
-          <option value="merge">Create a merge commit</option>
-          <option value="rebase">Rebase and merge</option>
-        </select>
+        {#if !local}
+          <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
+          <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
+            <option value="squash">Squash and merge</option>
+            <option value="merge">Create a merge commit</option>
+            <option value="rebase">Rebase and merge</option>
+          </select>
+        {/if}
         <button
           type="button"
           class="primary"

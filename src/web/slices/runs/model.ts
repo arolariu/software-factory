@@ -91,7 +91,12 @@ export function pullDiffStats(pull: LivePull): string | null {
 }
 
 /** Returns the head SHA verified by `livePull` for head-bound merge confirmation, or `''` when unloaded. */
-export function mergeHeadSha(_detail: RunDetail, livePull: LivePull | null): string {
+export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): string {
+  if (detail.localGit && (!livePull?.filesComplete || livePull.state !== 'open' || livePull.merged ||
+    !livePull.mergeable || !livePull.baseSha ||
+    livePull.baseRef !== detail.localGit.targetRef || detail.localGit.checkpointPending ||
+    !detail.ownership?.epoch || livePull.baseSha !== detail.conflictStage?.expectedBaseSha ||
+    livePull.headSha !== detail.conflictStage.expectedHeadSha)) return '';
   return livePull?.headSha ?? '';
 }
 

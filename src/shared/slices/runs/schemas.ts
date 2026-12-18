@@ -460,6 +460,7 @@ export type RunsOverviewDto = Static<typeof RunsOverviewResponse>;
 /** Full run detail response schema for `GET /api/runs/:id`. */
 export const RunDetailResponse = object({
   run: RunRowSchema,
+  localGit: Type.Optional(object({ targetRef: nonempty, checkpointPending: Type.Boolean() })),
   conflictStage: Type.Optional(nullable(conflictStage)),
   runnerId: Type.Optional(nullable(uuid)),
   byocQuestions: Type.Optional(Type.Array(ByocQuestionSchema)),
@@ -736,6 +737,7 @@ export const RunPullResponse = object({
       mergeableState: nullable(text),
       headRef: nonempty,
       baseRef: nonempty,
+      baseSha: Type.Optional(gitSha),
       baseSnapshot: Type.Optional(pullFileDigest),
       headSha: nonempty,
       additions: nullable(count),
@@ -807,18 +809,21 @@ export const TakeoverPreviewResponse = object({
 });
 export type TakeoverPreviewDto = Static<typeof TakeoverPreviewResponse>;
 
-/** Request body schema for `POST /api/runs/:id/takeover`. */
-export const TakeoverRunRequest = object({
-  requestId: id,
-  local: Type.Optional(object({
-    confirmed: Type.Literal(true), artifactHead: gitSha, targetSha: gitSha, runSha: nullable(gitSha),
-  })),
-  expectedEpoch: Type.Integer({ minimum: 1 }),
-  expectedBlobSha: Type.Optional(gitSha),
-  copilotAccountId: id,
-  intent: Type.Optional(names('resume', 'stop')),
-  clearGuidance: Type.Optional(Type.Boolean()),
+const localClaim = object({
+  confirmed: Type.Literal(true), artifactHead: gitSha, targetSha: gitSha, runSha: nullable(gitSha),
 });
+const takeoverFields = {
+  requestId: id,
+  expectedEpoch: Type.Integer({ minimum: 1 }),
+  clearGuidance: Type.Optional(Type.Boolean()),
+};
+/** Only retiring an explicitly confirmed local mirror needs no inference account. */
+export const TakeoverRunRequest = Type.Union([
+  object({ ...takeoverFields, expectedBlobSha: Type.Optional(gitSha), copilotAccountId: id,
+    intent: Type.Optional(names('resume', 'stop')), local: Type.Optional(localClaim) }),
+  object({ ...takeoverFields, expectedBlobSha: gitSha, local: localClaim, intent: Type.Literal('stop'),
+    copilotAccountId: Type.Optional(id) }),
+]);
 export type TakeoverRunDto = Static<typeof TakeoverRunRequest>;
 
 /** Request and response schema for `PUT /api/run-defaults`. */

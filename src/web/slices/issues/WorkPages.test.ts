@@ -60,6 +60,47 @@ const samplePull = {
   session: { kind: 'github_cloud', url: 'https://github.com/contoso/catalog-api/tasks/1' },
 };
 
+it('creates a Classic Git issue with a receipt, posts discussion and explicitly closes the latest revision', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };
+  const posts: object[] = [];
+  let commented = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: { ...item, revision: commented ? '2' : '1' }, description: { format: 'markdown', content: 'Review here' },
+      comments: { items: commented ? [{ id: '1', createdAt: item.createdAt, author: null,
+        body: { format: 'markdown', content: 'Check the boundary' } }] : [], nextCursor: null },
+    });
+    if (init?.method === 'POST') {
+      posts.push(JSON.parse(String(init.body)));
+      if (url.endsWith('/comments')) { commented = true; return new Response(null, { status: 204 }); }
+      if (url.endsWith('/close')) return Response.json({ issue: { ...item, state: 'closed', revision: '3' } });
+      if (url.endsWith('/issues')) return Response.json({ issue: { ...item, title: 'Add tests', key: '43' },
+        description: { format: 'text', content: '' } });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: item.title }).click();
+  await expect.element(page.getByText('Review here')).toBeVisible();
+  expect(target.textContent).not.toContain('Open on Azure DevOps');
+  await page.getByLabelText('Add a comment').fill('Check the boundary');
+  await page.getByRole('button', { name: 'Post comment' }).click();
+  await expect.element(page.getByText('Check the boundary', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Close issue', exact: true }).click();
+  expect(posts).toEqual([{ body: 'Check the boundary', expectedRevision: '1', requestId: expect.any(String) }]);
+  await page.getByRole('button', { name: 'Confirm close' }).click();
+  await vi.waitFor(() => expect(posts[1]).toMatchObject({ expectedRevision: '2', confirmed: true }));
+  await page.getByRole('button', { name: /New work item/ }).click();
+  await page.getByLabelText('Title', { exact: true }).fill('Add tests');
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  await vi.waitFor(() => expect(posts[2]).toMatchObject({ title: 'Add tests', requestId: expect.any(String) }));
+});
+
 it('keeps repository drafts separate on retarget and forgets a cancelled draft', async () => {
   const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
   vi.stubGlobal('fetch', async (url: string) => {
@@ -4130,7 +4171,7 @@ it('resets stale receipts and rotates batch when selecting files on a new connec
     props: {
       uid: 'reset-batch-test',
       composer,
-      githubTargets: [conn1, conn2],
+      createTargets: [conn1, conn2],
       selectedCreateConn: conn2,
       editingKey: key2,
       composerKey: key2,
@@ -4220,7 +4261,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
     props: {
       uid: 'cross-conn-guard-test',
       composer,
-      githubTargets: [conn1, conn2],
+      createTargets: [conn1, conn2],
       selectedCreateConn: conn2,
       editingKey: key2,
       composerKey: key2,

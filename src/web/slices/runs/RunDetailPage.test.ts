@@ -1118,6 +1118,43 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
 });
 
+it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
+  const headSha = 'a'.repeat(40), baseSha = 'b'.repeat(40);
+  const detail = {
+    ...sampleDetail, localGit: { targetRef: 'main', checkpointPending: false },
+    run: { ...sampleDetail.run, issueUrl: '/issues?repo=r1&issue=43', workMode: 'factory_managed', state: 'ready_for_review' },
+    ownership: { syncMode: 'owned', deviceId: 'device', deviceName: 'Test', epoch: 3 },
+    pull: { number: 1, url: '/runs/run-43', draft: true }, plan: null, previousPlan: null,
+    conflictStage: { outcome: 'skipped', expectedHeadSha: headSha, expectedBaseSha: baseSha },
+    pendingItems: [{ id: 'merge', type: 'merge_ready', kind: 'decision', label: 'Ready', detail: 'PR #1',
+      pieceId: null, pieceOrdinal: null, since: sampleDetail.run.updatedAt, actionLabel: 'Merge', externalUrl: null }],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  const posts: object[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
+      baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
+      filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+      additions: null, deletions: null, documents: { plan: null, adr: null } } });
+    if (url.endsWith('/merge')) {
+      posts.push(JSON.parse(String(init?.body)));
+      return Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409 });
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Merge pull request' }).click();
+  expect(posts).toHaveLength(0);
+  expect(target.textContent).not.toContain('Open on GitHub');
+  expect(target.textContent).toContain('No hosted checks');
+  expect(target.querySelector('a[href="/issues?repo=r1&issue=43"]')?.hasAttribute('target')).toBe(false);
+  await page.getByRole('button', { name: 'Confirm merge' }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
+    expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 3 }]));
+  await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
+});
+
 it('loads live draft PR details, inline plan/ADR markdown, live refresh, degraded PR warning, and in-portal merge', async () => {
   const livePull = {
     pull: {
