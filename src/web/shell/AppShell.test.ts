@@ -1053,12 +1053,15 @@ it('advertises search scopes and resets the palette only on reopening or editing
 });
 
 it('changes the shortcut mode from the signed-out footer and restores focus', async () => {
-  show('/overview');
+  show('/issues');
   const trigger = page.getByRole('button', { name: 'Keyboard shortcuts', exact: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(dialog.getByText('Open the command palette')).toBeVisible();
+  expect(dialog.element().textContent).not.toMatch(/On this page|Choose repositories|New work item|Sync issues|Move between rows/);
   await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
   expect(shortcuts.mode).toBe('modifier');
+  await expect.element(dialog.getByText('Alt ?', { exact: true })).toBeVisible();
   await userEvent.keyboard('{Escape}');
   await expect.element(trigger).toHaveFocus();
 });
@@ -1687,7 +1690,7 @@ it.each([['j', '/jobs'], ['k', '/settings/skills']] as const)('finishes G %s bef
   await expect.poll(() => location.pathname).toBe(destination);
 });
 
-it('opens the newest pull request run with the keyboard', async () => {
+it('opens the newest pull request run with the keyboard and updates shortcut help for Files', async () => {
   const pullUrl = 'https://github.com/contoso/catalog-api/pull/84';
   const connection = {
     id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', provider: 'github', host: 'github.com',
@@ -1706,6 +1709,7 @@ it('opens the newest pull request run with the keyboard', async () => {
     actions: { approve: unavailable, requestChanges: unavailable, reject: unavailable, retryPlanning: unavailable, recheck: unavailable, stop: unavailable },
   };
   const wire = show('/pull-requests', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: [connection] });
     if (url === '/api/runs?range=10y') return Response.json({ runs: [
       { runId: 'old', connectionId: 'c1', pull: { number: 84, url: pullUrl }, createdAt: '2026-12-01', updatedAt: '2026-12-01' },
@@ -1725,6 +1729,16 @@ it('opens the newest pull request run with the keyboard', async () => {
   await expect.element(page.getByRole('heading', { name: /Newest run detail/ })).toBeVisible();
   expect(location.pathname).toBe('/runs/new%3Arun');
   expect(reads(wire, '/api/runs/new%3Arun')).toBe(1);
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await page.getByRole('tab', { name: 'Files' }).click();
+  await userEvent.keyboard('?');
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().textContent).toContain('Previous or next changed file');
+  await userEvent.keyboard('{Escape}');
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await userEvent.keyboard('?');
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().textContent).not.toContain('Previous or next changed file');
 });
 
 it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and dismisses a Settings toast', async () => {

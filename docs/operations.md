@@ -194,6 +194,11 @@ without a known model; it does not turn missing usage into zero.
 
 **Keyboard shortcuts** at the foot of the navigation rail opens the reference
 and the On, Require Alt and Off controls. This works before sign-in, too.
+When signed in, look under **On this page** for shortcuts specific to the
+current view. **Require Alt** applies to both keys in a **Go to a page** sequence.
+**Off** hides single-key commands but keeps the command palette and shortcuts
+inside focused lists and editors.
+
 Back returns to the scoped queue. Unsaved editor buffers are local to this
 signed-in tab, not a backup. When a job contract, agent, plugin or skill
 changes elsewhere, compare the newer values with your draft before saving

@@ -625,7 +625,7 @@
   </TopBar>
   <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
-  {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
+  {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />

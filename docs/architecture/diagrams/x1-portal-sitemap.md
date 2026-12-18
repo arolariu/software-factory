@@ -15,7 +15,7 @@ flowchart LR
   Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
   Shell --> Palette["Command palette · pages, runs, repositories and actions"]
   Palette -->|Select a run| Detail
-  Shell --> Shortcuts["Keyboard shortcuts · dialog"]
+  Shell --> Shortcuts["Keyboard shortcuts dialog · current page, portal and navigation"]
   Shell --> Build["Reload when ready"]
   Build -->|Unsaved work| Drafts["Review drafts · dialog"]
   Drafts -->|Stay| Shell

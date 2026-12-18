@@ -25,6 +25,10 @@ shared schema does not by itself make a capability available.
   Start with `run:` for active runs including Needs You, `repo:` for repository
   scopes or `>` for actions. Refreshes keep the selected command by ID. If it
   disappears, Enter does nothing until the owner chooses again or edits the search.
+- The [shortcut reference](../../src/web/shell/feedback/ShortcutsDialog.svelte)
+  lists commands for the current queue, editor or Files tab first. The dialog
+  uses the current shortcut policy and the shell's [destination map](../../src/web/shell/ui/keys.ts).
+  Help, navigation and the mode selector remain available before sign-in.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
