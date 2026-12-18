@@ -288,6 +288,18 @@ it('renames only the frontmatter name line', () => {
   expect(renameSkill('name: a\n', 'b')).toBe('name: a\n');
 });
 
+it.each([
+  ['? name\n: |-\n  old\n', '? name\n: new\n'],
+  ['? # key\r\n  name\r\n: old # value\r\n', '? # key\r\n  name\r\n: new # value\r\n'],
+])('preserves explicit key syntax and the following field when duplicating %j', (before, after) => {
+  const rest = 'description: Example\n---\nBody';
+  const original = `---\n${before}${rest}`;
+  expect(parseSkill([{ path: 'SKILL.md', text: original }]).name).toBe('old');
+  const copy = renameSkill(original, 'new');
+  expect(copy).toBe(`---\n${after}${rest}`);
+  expect(parseSkill([{ path: 'SKILL.md', text: copy }]).name).toBe('new');
+});
+
 it('renames a block-scalar name with its continuation lines, leaving the rest byte for byte', () => {
   const renamed = renameSkill('---\r\nname: |\r\n  old-name\r\n\r\n# kept\r\ndescription: d\r\n---\r\nBody', 'new-name');
   expect(renamed).toBe('---\r\nname: new-name\r\n\r\n# kept\r\ndescription: d\r\n---\r\nBody');

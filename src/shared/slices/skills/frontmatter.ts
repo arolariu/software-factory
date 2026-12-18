@@ -43,7 +43,7 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   const lineCounter = new LineCounter();
   const doc = parseDocument(header, {
     schema: 'failsafe', version: '1.2', strict: true, uniqueKeys: true,
-    merge: false, resolveKnownTags: false, customTags: [], prettyErrors: false, lineCounter,
+    merge: false, resolveKnownTags: false, customTags: [], prettyErrors: false, lineCounter, keepSourceTokens: true,
   });
   const line = (offset: number) => lineCounter.linePos(offset).line + 1;
   const unsupported = (offset = 0) => invalid('FRONTMATTER_UNSUPPORTED', line(offset));
@@ -54,13 +54,13 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   if (nameEntry && isScalar(nameEntry.value) && nameEntry.value.range && isNode(nameEntry.key) && nameEntry.key.range) {
     const [valueStart, valueEnd] = nameEntry.value.range;
     const keyStart = nameEntry.key.range[0];
-    const tokenOnly = !!root.flow || /\?[ \t]+$/.test(header.slice(0, keyStart));
+    const tokenOnly = !!root.flow || !!nameEntry.srcToken?.start.some((token) => token.type === 'explicit-key-ind');
     // A block entry owns its inline comment and continuations, not subsequent blank or comment lines.
     const end = header.slice(0, valueEnd).trimEnd().length;
     const lineEnd = header.indexOf('\n', end);
     nameSpan = {
       start: start + (tokenOnly ? valueStart : keyStart),
-      end: start + (tokenOnly ? valueEnd : lineEnd - Number(header[lineEnd - 1] === '\r')),
+      end: start + (tokenOnly ? end : lineEnd - Number(header[lineEnd - 1] === '\r')),
       tokenOnly,
     };
   }
