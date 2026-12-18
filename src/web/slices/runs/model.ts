@@ -6,7 +6,6 @@ import {
   type PendingItem,
   type RunDetail,
 } from './control-room-client.js';
-import { pullStatus } from './labels.js';
 import type {
   GroupedCheck,
   LivePull,
@@ -82,17 +81,18 @@ const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {
   reconnect: 'Reconnect your GitHub or Copilot authorization in Settings to resume this run.',
 };
 
-/** Formats live PR mergeability metadata into a short status label. */
-export function mergeabilityText(
-  pull: Pick<LivePull, 'draft' | 'merged' | 'mergeable' | 'mergeableState'>,
-): string {
+/** Live evidence is independent of the run's merge decision and command eligibility. */
+export function liveMergeLabel(pull: LivePull | null): string {
+  if (!pull) return 'Review required';
   if (pull.merged) return 'Merged';
-  if (pull.draft) return 'Draft PR';
+  if (pull.state === 'closed') return 'Closed';
   if (pull.mergeable === false || pull.mergeableState === 'dirty') return 'Merge conflicts';
   if (pull.mergeableState === 'blocked') return 'Blocked by repo rules';
-  if (pull.mergeableState === 'unstable') return 'Checks failing';
-  if (pull.mergeable === true) return 'Ready to merge';
-  return 'Checking mergeability…';
+  if (pull.checks.failed > 0 || pull.mergeableState === 'unstable') return 'Checks failing';
+  if (pull.checks.pending > 0) return 'Checks pending';
+  if (pull.state !== 'open' || !pull.headSha || pull.mergeable !== true ||
+    (pull.mergeableState !== 'clean' && pull.mergeableState !== 'draft')) return 'Checking mergeability…';
+  return pull.draft || pull.mergeableState === 'draft' ? 'Draft PR' : 'Ready to merge';
 }
 
 /** Summarizes live PR check counts (`passed/total checks passed · N skipped or neutral`). */
@@ -110,8 +110,9 @@ export function liveChecksText(
 
 /** Builds the consequence summary copy displayed on the `merge_ready` card. */
 export function mergeSummaryText(pull: LivePull): string {
-  const readyNote = pull.draft ? ' · Will mark ready for review before merging' : '';
-  return `${mergeabilityText(pull)} · ${liveChecksText(pull.checks)}${readyNote}.`;
+  const promotion = pull.draft && pull.state === 'open' && !pull.merged
+    ? ' A merge attempt marks the draft ready for review first.' : '';
+  return `${liveMergeLabel(pull)} · ${liveChecksText(pull.checks)}.${promotion}`;
 }
 
 /** Selects the Markdown text for `active` (`plan` or `adr`) from `pull.documents`. */
@@ -135,6 +136,11 @@ export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): stri
     !detail.ownership?.epoch || livePull.baseSha !== detail.conflictStage?.expectedBaseSha ||
     livePull.headSha !== detail.conflictStage.expectedHeadSha)) return '';
   return livePull?.headSha ?? '';
+}
+
+export function runMergeLabel(detail: RunDetail, pull: LivePull | null): string {
+  if (detail.localGit && pull?.state === 'open' && !pull.merged && !mergeHeadSha(detail, pull)) return 'Review required';
+  return liveMergeLabel(pull);
 }
 
 /** Lists available preview document tabs (`plan`, `adr`) on `pull`. */
@@ -244,11 +250,8 @@ export function buildStations(
     pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
-  const prLabel = pullStatus(
-    run.state,
-    detail.attention?.code ?? null,
-    livePull?.draft ?? pull?.draft,
-  ).toLowerCase();
+  const checkCounts = livePull && livePull.checks.total > 0 && !livePull.merged
+    ? ` · ${liveChecksText(livePull.checks)}` : '';
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
@@ -371,11 +374,7 @@ export function buildStations(
       id: 'merge',
       label: 'Merge',
       state: mergeState,
-      fact: pull
-        ? livePull && livePull.checks.total > 0 && !livePull.merged
-          ? `PR #${pull.number} · ${liveChecksText(livePull.checks)}`
-          : `PR #${pull.number} · ${prLabel}`
-        : 'no PR yet',
+      fact: pull ? `PR #${pull.number} · ${runMergeLabel(detail, livePull)}${checkCounts}` : 'no PR yet',
     },
   ];
 }

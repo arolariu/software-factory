@@ -10,6 +10,11 @@ sequenceDiagram
   participant Store
   Portal->>Factory: Read run and available actions
   Factory-->>Portal: State, revision, blockers and reasons
+  opt Run has a pull request
+    Portal->>Factory: Read live pull request
+    Factory-->>Portal: Revision, mergeability and checks or unavailable
+    Portal->>Portal: Show evidence separately from command availability
+  end
   opt Unsent feedback
     Portal->>Portal: Keep drafts by connection and run, binding plan feedback to its revision
   end
@@ -28,7 +33,8 @@ sequenceDiagram
 ```
 
 The view is advisory; the server checks the current state. A plan decision names
-the revision. A merge uses a separate operation bound to the expected head SHA.
+the revision. A merge uses a separate operation bound to the reviewed head and
+chosen method. Classic Git also binds the reviewed base and ownership epoch.
 Accepting a retry is not proof that work succeeded.
 Changing the plan revision retires the old plan feedback, not answers to open
 questions or guidance for pending retries. Resolving an action or confirming

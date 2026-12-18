@@ -1182,6 +1182,7 @@ src/web/slices/runs/**
 !src/web/slices/runs/model.test.ts
 !src/web/slices/runs/model.ts
 !src/web/slices/runs/page-loader.svelte.ts
+!src/web/slices/runs/reviewed-pull.svelte.ts
 !src/web/slices/runs/RunDetailPage.svelte
 !src/web/slices/runs/RunDetailPage.test.ts
 !src/web/slices/runs/RunsPage.svelte

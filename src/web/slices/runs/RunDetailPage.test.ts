@@ -1395,6 +1395,42 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
 });
 
+it('distinguishes a pending merge decision from blocked or missing live evidence', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pull: { ...sampleDetail.pull!, draft: false },
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready', label: 'Ready to merge' }],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  const blocked = {
+    ...detail.pull, title: 'Import changes', state: 'open', merged: false, mergeable: true, mergeableState: 'blocked',
+    headSha: 'a'.repeat(40), headRef: 'change', baseRef: 'main', filesComplete: true, files: [],
+    additions: 2, deletions: 1, changedFiles: 1, documents: { plan: null, adr: null },
+    checks: { passed: 1, failed: 0, pending: 0, total: 1, items: [] },
+  };
+  let missing = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: missing ? null : blocked });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
+  await expect.element(page.getByText('Blocked by repo rules', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('PR #84 · Blocked by repo rules · 1/1 checks passed')).toBeVisible();
+  await expect.element(page.getByText('Blocked by repo rules · PR #84')).toBeVisible();
+  await expect.element(page.getByText('Blocked by repo rules · 1/1 checks passed.', { exact: true })).toBeVisible();
+  const merge = page.getByRole('button', { name: 'Merge pull request' });
+  await expect.element(merge).toBeEnabled();
+  missing = true;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText('Review required · PR #84')).toBeVisible();
+  await expect.element(merge).not.toBeInTheDocument();
+  await expect.element(page.getByText('PR #84 · Review required')).toBeVisible();
+  await expect.element(page.getByText('Review required', { exact: true })).toBeVisible();
+});
+
 it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
   const headSha = 'a'.repeat(40), baseSha = 'b'.repeat(40);
   const detail = {
@@ -1408,8 +1444,10 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
     actions: { ...sampleDetail.actions, merge: ok },
   };
   const posts: object[] = [];
+  const renewed = Promise.withResolvers<void>();
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    if (url.endsWith('/pull') && detail.ownership.epoch === 4) await renewed.promise;
     if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
       baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
       filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
@@ -1420,7 +1458,19 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await page.getByRole('button', { name: 'Merge pull request' }).click();
+    detail.ownership.epoch = 4;
+    await vi.advanceTimersByTimeAsync(8_500);
+    expect(page.getByRole('button', { name: 'Confirm merge' }).query()).toBeNull();
+    expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
+    await expect.element(page.getByRole('alert')).toMatchTextContent('Run ownership changed');
+  } finally {
+    renewed.resolve();
+    vi.useRealTimers();
+  }
   await page.getByRole('button', { name: 'Merge pull request' }).click();
   expect(posts).toHaveLength(0);
   expect(target.textContent).not.toContain('Open on GitHub');
@@ -1428,11 +1478,14 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   expect(target.querySelector('a[href="/issues?repo=r1&issue=43"]')?.hasAttribute('target')).toBe(false);
   await page.getByRole('button', { name: 'Confirm merge' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
-    expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 3 }]));
+    expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 4 }]));
   await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
   detail.localGit.checkpointPending = true;
+  detail.pull.draft = false;
   await page.getByRole('button', { name: 'Refresh run' }).click();
   await expect.element(page.getByText(/Local history is not yet synced/)).toBeVisible();
+  await expect.element(page.getByText('Review required · PR #1')).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
   await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
   await page.getByRole('tab', { name: /Files/ }).click();
   expect(target.textContent).not.toContain('on GitHub');
@@ -1535,6 +1588,9 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByText('Add plan and ADR for #43')).toBeVisible();
   await expect.element(page.getByText('copilot/issue-43-plan → main')).toBeVisible();
   await expect.element(page.getByText('ci / test')).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
+  await expect.element(page.getByText('Checks pending · PR #84')).toBeVisible();
+  await expect.element(page.getByText(/Checks pending · 1\/2 checks passed\. A merge attempt marks the draft ready/)).toBeVisible();
 
   // Check GitHub status triggers POST /refresh
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
@@ -1557,6 +1613,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByRole('button', { name: 'Copy reviewed head' })).toBeVisible();
   await expect.element(page.getByText(/Mark the draft ready/)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(mergePayload).toBeNull();
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('New commits landed on the pull request. Refresh and review before merging.');
@@ -1823,6 +1880,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
   // 3. Stale GET /pull resolve & reject ignored, non-pull payload ({}), truncated doc without detail.plan.documents, and terminal polling no-op
   const firstPull = Promise.withResolvers<Response>();
   const thirdPull = Promise.withResolvers<Response>();
+  const pullSignals: AbortSignal[] = [];
   let pullCall = 0;
   let detailFetches = 0;
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -1831,6 +1889,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
       if (url === '/api/runs/run-43/refresh' && init?.method === 'POST') return Response.json({ ...sampleDetail, plan: { ...sampleDetail.plan!, documents: null } });
       if (url === '/api/runs/run-43/pull') {
+        pullSignals.push(init!.signal!);
         pullCall += 1;
         if (pullCall === 1) return firstPull.promise;
         if (pullCall === 2) return Response.json({});
@@ -1855,7 +1914,8 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     // Trigger refresh -> starts pullCall 2 which returns {} (no 'pull' key)
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
     await vi.waitFor(() => expect(pullCall).toBe(2));
-    // Resolve stale pullCall 1 -> ignored by !pullReads.current(ticket)
+    expect(pullSignals[0]!.aborted).toBe(true);
+    // The response can still arrive after cancellation.
     firstPull.resolve(Response.json({ pull: (pullResponse as { pull: Record<string, unknown> }).pull }));
     await new Promise<void>((r) => setTimeout(r, 0));
     // Trigger another refresh -> pullCall 3 stays pending, then refresh again -> pullCall 4 succeeds
@@ -1863,7 +1923,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     await vi.waitFor(() => expect(pullCall).toBe(3));
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
     await vi.waitFor(() => expect(pullCall).toBe(4));
-    // Reject stale pullCall 3 -> ignored by !pullReads.current(ticket)
+    // A late failure must not clear the latest evidence.
     thirdPull.reject(new Error('stale failure'));
     await new Promise<void>((r) => setTimeout(r, 0));
     await page.getByRole('tab', { name: /Plan/ }).click();

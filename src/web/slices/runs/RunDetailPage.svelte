@@ -1,12 +1,12 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem, problemCode } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { tabKeys } from '../../shell/ui/keys.js';
   import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
-  import { readRun, readRunPull } from './api.js';
+  import { readRun } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
   import RunActivityTab from './components/RunActivityTab.svelte';
   import RunCostTab from './components/RunCostTab.svelte';
@@ -33,10 +33,10 @@
     runTabUrl,
     runTabs,
     sortSessionsForRun,
-    type LivePull,
     type TabId,
   } from './model.js';
   import { createPageLoader } from './page-loader.svelte.js';
+  import { createReviewedPull } from './reviewed-pull.svelte.js';
   import type { MergeMethod } from './types.js';
 
   const { runId }: { runId: string } = $props();
@@ -53,8 +53,6 @@
   let expandedPieceId = $state<string | null>(null);
   let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
-  let livePull = $state<LivePull | null>(null);
-  let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
   $effect(() => {
     if (selectedPath) queues.put(`${selectionKey}:path`, selectedPath);
@@ -79,59 +77,39 @@
   let confirmMergeSha = $state('');
   let localConfirmation = $state<{ expectedBaseSha: string; expectedEpoch: number }>();
   let takeoverOpen = $state(false);
-  const pullReads = requestVersion();
+  const reviewed = createReviewedPull(untrack(() => runId), (before, after, detail) => {
+    if (confirming === 'merge' && localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch) {
+      problem = 'Run ownership changed. Review the pull request again before merging.';
+      return clearMerge();
+    }
+    if (!after) return clearMerge();
+    if (confirming !== 'merge') return;
+    const headChanged = after.headSha !== confirmMergeSha;
+    if (headChanged || after.baseSnapshot !== before?.baseSnapshot || after.baseRef !== before?.baseRef ||
+      (localConfirmation && (localConfirmation.expectedBaseSha !== after.baseSha || !mergeHeadSha(detail, after)))) {
+      clearMerge();
+      problem = headChanged
+        ? reasonText('PULL_HEAD_CHANGED')
+        : 'The pull request base changed. Review the changes before merging.';
+    }
+  });
+  const livePull = $derived(reviewed.pull);
 
-  function invalidatePull() {
-    pullReads.next();
-    livePull = null;
+  function clearMerge() {
     if (confirming === 'merge') confirming = null;
     confirmMergeSha = '';
+    localConfirmation = undefined;
   }
 
   function fileRevisionChanged() {
-    invalidatePull();
+    reviewed.invalidate();
     notice = '';
     problem = 'The revision changed. Refresh the run and review the pull request before merging.';
-  }
-
-  async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
-    if (!detail.pull) {
-      invalidatePull();
-      pullError = '';
-      return;
-    }
-    const ticket = pullReads.next();
-    try {
-      const result = await readRunPull(runId, signal);
-      if (!pullReads.current(ticket)) return;
-      const candidate = 'pull' in result ? result.pull : null;
-      const nextPull = candidate && 'headSha' in candidate ? candidate : null;
-      if (!nextPull) invalidatePull();
-      else if (confirming === 'merge') {
-        const headChanged = nextPull.headSha !== confirmMergeSha;
-        if (headChanged || nextPull.baseSnapshot !== livePull?.baseSnapshot || nextPull.baseRef !== livePull?.baseRef ||
-          (localConfirmation && (localConfirmation.expectedBaseSha !== nextPull.baseSha ||
-            localConfirmation.expectedEpoch !== detail.ownership?.epoch || !mergeHeadSha(detail, nextPull)))) {
-          confirming = null;
-          confirmMergeSha = '';
-          problem = headChanged
-            ? reasonText('PULL_HEAD_CHANGED')
-            : 'The pull request base changed. Review the changes before merging.';
-        }
-      }
-      livePull = nextPull;
-      pullError = '';
-    } catch {
-      if (signal.aborted || !pullReads.current(ticket)) return;
-      invalidatePull();
-      pullError = 'Live pull request details are temporarily unavailable.';
-    }
   }
 
   const loader = createPageLoader<RunDetail>(
     async (signal) => {
       const next = await readRun(runId, signal);
-      void loadLivePull(next, signal);
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
@@ -170,9 +148,12 @@
   });
   $effect.pre(() => {
     const detail = loader.data;
-    if (!detail) return;
+    if (!detail) return untrack(reviewed.invalidate);
     const pending = detail.pendingItems ?? [];
     untrack(() => {
+      void reviewed.read(detail, loader.signal);
+      if (!detail.actions.merge?.available || !pending.some((item) => item.type === 'merge_ready') ||
+        (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') clearMerge();
       if (feedbackRevision !== revision || !pending.some((item) => item.type === 'plan_approval') ||
           !detail.actions.requestChanges.available) {
         requestingChanges = false;
@@ -218,7 +199,7 @@
       if (!dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
       confirming = null;
-      confirmMergeSha = '';
+      clearMerge();
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
@@ -230,11 +211,8 @@
         return;
       }
       const code = problemCode(error);
-      if (code === 'PULL_HEAD_CHANGED') invalidatePull();
-      else if (confirming === 'merge') {
-        confirming = null;
-        confirmMergeSha = '';
-      }
+      if (code === 'PULL_HEAD_CHANGED') reviewed.invalidate();
+      else if (confirming === 'merge') clearMerge();
       problem = code
         ? describeError(code)
         : "The request wasn't confirmed. Refresh and check the run before retrying.";
@@ -353,7 +331,7 @@
     <RunHeader
       {detail}
       {livePull}
-      {pullError}
+      pullError={reviewed.error}
       {stations}
       {busy}
       {notice}

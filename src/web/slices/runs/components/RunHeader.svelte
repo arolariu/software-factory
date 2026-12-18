@@ -13,10 +13,10 @@
     mirroredDeviceLabel,
     type RunDetail,
   } from '../control-room-client.js';
-  import { pullStatus, workModeText } from '../labels.js';
+  import { workModeText } from '../labels.js';
   import {
-    mergeabilityText,
     pullDiffStats,
+    runMergeLabel,
     type LivePull,
     type Station,
   } from '../model.js';
@@ -61,9 +61,6 @@
   const headerChip = $derived(
     runStatus(run.state, { attention: detail.attention, pieces: detail.pieces }),
   );
-  const prState = $derived(
-    pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft),
-  );
 </script>
 
 <PageHeader breadcrumbs={[{ label: 'Runs', href: '/runs' }, ...(detail.meta ? [{ label: detail.meta.repoName }] : []), { label: `#${run.workItemKey}` }]}>
@@ -103,7 +100,7 @@
           <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
         </a>
         {/if}
-        <span class="chip">{livePull ? mergeabilityText(livePull) : prState}</span>
+        <span class="chip">{runMergeLabel(detail, livePull)}</span>
         {#if livePull}
           {@const diffStats = pullDiffStats(livePull)}
           <span class="mono">{`${livePull.headRef} → ${livePull.baseRef}`}</span>
@@ -225,7 +222,7 @@
         <span class="dot" aria-hidden="true"></span>
         <span class="station-name">{station.label}</span>
       </div>
-      <span class="station-fact muted">{station.fact}</span>
+      <span class="station-fact muted" data-numeric>{station.fact}</span>
     </li>
   {/each}
 </ol>

@@ -20,7 +20,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Use embedded SQLite and a separate credential vault | [Actual schema and backups](../architecture/data-model.md) |
 | [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | Design for three runtimes without automatic fallback | Replaces 0001 and overrides 0005 points 4–5. [Launchable runtimes](../architecture/runtime-capability-matrix.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 |
-| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; [file previews](../architecture/threat-model.md#boundaries) bind the base and head but never authorize a merge |
+| [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; neither [live merge evidence](../architecture/diagrams/s10-needs-you.md) nor [base- and head-bound file previews](../architecture/threat-model.md#boundaries) authorize a merge |
 
 ## Proposed
 

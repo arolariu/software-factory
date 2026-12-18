@@ -152,9 +152,13 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
    (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
    a run for owner action.
-4. `ready_for_review` is a run state, not proof that GitHub has marked the PR ready.
-   The owner may merge on GitHub or explicitly confirm **Merge pull request** in the
-   portal. The server checks the expected head and marks a draft ready when necessary
+4. `ready_for_review` is a run state. A `merge_ready` item is a request for the
+   owner's decision, not proof that the PR can merge. Run detail shows the
+   [live PR status](../../src/web/slices/runs/reviewed-pull.svelte.ts) and checks
+   separately. A known head alone does not mean **Ready to merge**.
+   The owner may merge on GitHub or choose **Merge pull request** in the portal and
+   confirm the reviewed head and method. The server checks the expected head and
+   marks a draft ready when necessary
    ([ADR 0026](../adr/0026-owner-initiated-in-portal-pull-request-merge.md)).
    For a [local pull request](../../src/server/slices/repo-connectors/local-git/pulls.ts),
    the factory publishes from a private clone, never to a configured upstream.
