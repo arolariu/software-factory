@@ -38,14 +38,30 @@ it('keeps usable in-memory controls when storage is corrupt or denied', () => {
   localStorage.setItem('sf.panes', '{');
   localStorage.setItem('sf.runFiles', '{"diff":"no"}');
   localStorage.setItem('sf.mergeMethod', '{"r1":"invalid"}');
-  expect(createPreferences().getMergeMethod('r1')).toBe('squash');
-  expect(createPreferences().runFiles.diff).toBe(true);
+  const corrupt = createPreferences();
+  expect(corrupt.getMergeMethod('r1')).toBe('squash');
+  expect(corrupt.runFiles.diff).toBe(true);
+  expect(corrupt.getPaneSize('rail.width', 208, 192, 300, 420)).toBe(208);
   vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => { throw new DOMException('Denied'); });
   vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => { throw new DOMException('Denied'); });
   const prefs = createPreferences();
   prefs.setListDensity('comfortable');
   expect(prefs.listDensity).toBe('comfortable');
   expect(prefs.getPaneSize('jobs.output', 30, 100, 200)).toBe(100);
+  expect(prefs.getPaneSize('rail.width', 208, 192, 200, 420)).toBe(200);
+});
+
+it('strictly restores panes inside static bounds without persisting viewport clamps', () => {
+  const stored = (rail: unknown) => {
+    localStorage.setItem('sf.panes', JSON.stringify({ 'rail.width': rail }));
+    return createPreferences();
+  };
+  expect(stored(undefined).getPaneSize('rail.width', 208, 192, 300, 420)).toBe(208);
+  expect(stored('260').getPaneSize('rail.width', 208, 192, 300, 420)).toBe(208);
+  expect(stored(191).getPaneSize('rail.width', 208, 192, 300, 420)).toBe(208);
+  expect(stored(421).getPaneSize('rail.width', 208, 192, 300, 420)).toBe(208);
+  expect(stored(360).getPaneSize('rail.width', 208, 192, 300, 420)).toBe(300);
+  expect(JSON.parse(localStorage.getItem('sf.panes')!)).toEqual({ 'rail.width': 360 });
 });
 
 it('defaults to on, reads a stored off, falls back on bogus values, and writes on set', () => {

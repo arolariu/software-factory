@@ -45,7 +45,7 @@
       {#if badge}
         <span class="badge" data-tone={badge.tone ?? 'muted'} data-numeric>
           {#if badge.tone === 'decision' || badge.tone === 'action'}<span aria-hidden="true">! </span>{/if}
-          <span>{badge.text}</span>
+          <span class="badge-text">{badge.text}</span>
           {#if badge.label}<span class="sr-only">{` ${badge.label}`}</span>{/if}
         </span>
       {/if}
@@ -121,11 +121,13 @@
 
 <style>
   .rail {
+    grid-column: 1;
     grid-row: 1 / -1;
     position: sticky;
     inset-block-start: 0;
     display: flex;
     flex-direction: column;
+    min-inline-size: 0;
     block-size: 100dvh;
     overflow-y: auto;
     padding: 10px var(--space-3);
@@ -133,6 +135,7 @@
     border-inline-end: 1px solid var(--line);
   }
   .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
+  .brand > span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .mark { inline-size: 28px; block-size: 28px; color: var(--action); }
   .collapse { display: none; margin-inline-start: auto; padding: 0; min-inline-size: 24px; background: transparent; border: 0; }
   @media (min-width: 768px) {
@@ -151,8 +154,12 @@
   .shortcuts { border-radius: 0; border-block-start: 1px solid var(--line); justify-content: start; padding-inline: 0; color: var(--muted); font-size: var(--text-label); }
   ul { margin: 0; padding: 0; list-style: none; }
   nav a { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; padding-inline: var(--space-3); border-radius: var(--radius); color: var(--ink); text-decoration: none; transition: background-color var(--motion); }
-  .nav-label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .nav-label { flex: 1 1 auto; min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge {
+    display: flex;
+    flex: 0 1 auto;
+    min-inline-size: 0;
+    max-inline-size: 45%;
     margin-inline-start: auto;
     padding: 0 6px;
     border-radius: var(--radius);
@@ -161,6 +168,7 @@
     line-height: 1.4;
     color: var(--muted);
   }
+  .badge-text { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .badge[data-tone='decision'] { background: var(--amber-fill); color: var(--amber-ink); }
   .badge[data-tone='action'] { border: 1px solid var(--stroke); background: var(--surface); color: var(--ink); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }

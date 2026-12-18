@@ -83,9 +83,11 @@ export function createPreferences(storage?: Storage) {
       runFiles = { ...runFiles, ...patch };
       write(storage, keys.files, JSON.stringify(runFiles));
     },
-    getPaneSize(key: string, fallback: number, min: number, max: number) {
+    getPaneSize(key: string, fallback: number, min: number, max: number, strictMax?: number) {
       const px = panes[key];
-      return Math.max(min, Math.min(max, typeof px === 'number' && Number.isFinite(px) ? px : fallback));
+      const valid = typeof px === 'number' && Number.isFinite(px) &&
+        (strictMax === undefined || (px >= min && px <= strictMax));
+      return Math.max(min, Math.min(max, valid ? px : fallback));
     },
     setPaneSize(key: string, px: number) {
       panes[key] = px;
