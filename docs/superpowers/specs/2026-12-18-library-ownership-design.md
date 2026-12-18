@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-18
 
-**Status:** Proposed for owner review. This is a design, not a record of shipped behavior.
+**Status:** Approved by the owner on 2026-12-18. This is a design, not a record of shipped behavior.
 
 **Baseline:** [`origin/main` at `a126fd19`](https://github.com/arolariu/software-factory/tree/a126fd192b6cb1ea49ac8c7e938810fe7f9c619b/src)
 
