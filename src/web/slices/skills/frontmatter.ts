@@ -10,6 +10,7 @@ export function readFrontmatter(text: string, kind: 'skill' | 'agent' = 'skill')
     const header = readSkillFrontmatter(text);
     return {
       body: header.bodyStart === null ? text : header.body,
+      escapedHidden: header.ok ? header.escapedHidden : 0,
       problems: header.problems.map((problem) => `Line ${problem.line}: ${fieldMessage(problem)}`),
     };
   }

@@ -190,7 +190,8 @@
     {#if dirty}<span class="muted dirty">Unsaved changes</span>{/if}
   </div>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
-  <FrontmatterNotice text={skillMd} {problems} strip={(pattern) => (skillMd = skillMd.replace(pattern, ''))} />
+  <FrontmatterNotice text={skillMd} {problems} escapedHidden={header.escapedHidden}
+    strip={(pattern) => (skillMd = skillMd.replace(pattern, ''))} />
   <div>
     <button type="button" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>Preview</button>
   </div>
