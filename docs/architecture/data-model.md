@@ -73,7 +73,8 @@ still checks for pending controls on existing tasks.
 adds Issues-owned, installation-local boards. Each pins the owner, original
 connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
-application records, not SDK history. A vote counts only for the current
+application records, not SDK history. The roster records each peer's measured
+credit sum separately from any gaps in its readings. A vote counts only for the current
 version and guidance sequence. A request receipt binds the owner and request
 ID to a fingerprint; each board has at most one publication record. It stays
 reserved through preflight. GitHub marks it in flight immediately before the

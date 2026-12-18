@@ -45,14 +45,19 @@ export function createBrainstormPublisher(deps: PublisherDeps) {
         const issue = recheck
           ? await local.confirmedCreation(intent.effectId)
           : await local.create({ ...draft, requestId: intent.effectId }, beforeDispatch);
-        result = { key: issue.key, url: issue.url, missingLabels: [], unverified: [] };
+        const unverified: BrainstormPublication['unverified'] = [];
+        if (issue.title !== draft.title) unverified.push('title');
+        // Recheck reads the current tracker row, which omits body and labels.
+        if (recheck) unverified.push('body', 'labels');
+        result = { key: issue.key, url: issue.url, missingLabels: [], unverified };
       } else {
         result = await publishHosted(binding, draft, intent, recheck, beforeDispatch);
       }
     } catch (error) {
       const undispatched = effects.pending(id)?.state === 'reserved';
       const refused = error instanceof ApiFailure && error.effectFailed;
-      if (!recheck && (undispatched || refused)) {
+      const provenAbsent = binding.provider === 'local_git' && error instanceof ApiFailure && error.code === 'ISSUE_NOT_CREATED';
+      if (provenAbsent || (!recheck && (undispatched || refused))) {
         effects.refuse(intent, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
       } else {
         effects.uncertain(intent);

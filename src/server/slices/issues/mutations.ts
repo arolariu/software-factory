@@ -493,7 +493,9 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       if (raw.title !== draft.title) unverified.push('title');
       if (raw.body !== `${draft.body}\n\n${proof.marker}`) unverified.push('body');
       const labels = Array.isArray(raw.labels) ? raw.labels.map(label => typeof label === 'string' ? label : label.name) : null;
-      if (!labels && draft.labels.length) unverified.push('labels');
+      if (labels ? labels.some(name => !name || !draft.labels.includes(name)) : draft.labels.length > 0) {
+        unverified.push('labels');
+      }
       return {
         key: issue.key, url: issue.url, unverified,
         missingLabels: labels ? draft.labels.filter(name => !labels.includes(name)) : [],

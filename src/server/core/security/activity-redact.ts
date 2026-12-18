@@ -127,13 +127,7 @@ function redactRawString(text: string, knownSecrets?: readonly string[]): string
   return redactFreeFormCredentials(redactInlineJsonCredentials(redactUrlQuerySecrets(result)));
 }
 
-function sanitizeJsonEncodedString(
-  text: string,
-  seen: Set<object>,
-  depth: number,
-  knownSecrets?: readonly string[],
-): string | null {
-  if (depth >= MAX_ACTIVITY_SANITIZE_DEPTH) return null;
+function parseJsonContainer(text: string): object | null {
   const trimmed = text.trim();
   if (
     trimmed.length < 2 ||
@@ -143,14 +137,38 @@ function sanitizeJsonEncodedString(
   }
   try {
     const parsed: unknown = JSON.parse(trimmed);
-    if (parsed !== null && typeof parsed === 'object') {
-      const sanitized = sanitizeValue(parsed, seen, depth + 1, knownSecrets);
-      return JSON.stringify(sanitized);
-    }
-  } catch {
-    // Not valid JSON; fall through to inline regex redaction.
+    return typeof parsed === 'object' ? parsed : null;
+  } catch (error) {
+    if (error instanceof SyntaxError) return null;
+    throw error;
   }
-  return null;
+}
+
+function sanitizeJsonEncodedString(
+  text: string,
+  seen: Set<object>,
+  depth: number,
+  knownSecrets?: readonly string[],
+): string | null {
+  if (depth >= MAX_ACTIVITY_SANITIZE_DEPTH) return null;
+  const parsed = parseJsonContainer(text);
+  return parsed && JSON.stringify(sanitizeValue(parsed, seen, depth + 1, knownSecrets));
+}
+
+/** Check JSON data and embedded examples without treating JSON reformatting as redaction. */
+export function containsSecrets(value: unknown, knownSecrets?: readonly string[]): boolean {
+  function check(item: unknown, depth: number): boolean {
+    if (typeof item === 'string') {
+      if (redactRawString(item, knownSecrets) !== item) return true;
+      item = parseJsonContainer(item);
+    }
+    if (item === null || typeof item !== 'object') return false;
+    if (depth >= MAX_ACTIVITY_SANITIZE_DEPTH) return true;
+    return Object.entries(item).some(([key, entry]) =>
+      isDisallowedPayloadKey(key) || isCredentialValueKey(key) ||
+      redactRawString(key, knownSecrets) !== key || check(entry, depth + 1));
+  }
+  return check(value, 0);
 }
 
 /** Redacts secrets, credentials, and JSON-encoded credential fields across structured or free-form `text`. */

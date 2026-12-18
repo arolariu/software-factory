@@ -61,6 +61,7 @@ export const API_PROBLEMS = {
   GRANT_REAUTH_REQUIRED: [409, 'Repository or Copilot reauthorization required'],
   COPILOT_REPO_IDENTITY_MISMATCH: [409, 'Copilot and repository identities differ'],
   ISSUE_CHANGED: [409, 'Issue has changed'],
+  ISSUE_NOT_CREATED: [409, 'The local tracker confirmed that the issue was not created'],
   ISSUE_UPDATE_PENDING: [409, 'The issue update is still pending'],
   ISSUE_UPDATE_UNCERTAIN: [409, 'The issue update outcome is unknown'],
   PULL_HEAD_CHANGED: [409, 'Pull request head commit has changed'],

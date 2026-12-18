@@ -344,6 +344,21 @@ it('retires in-flight board reads on access loss, even if a late page still retu
   await expect.element(page.getByLabelText('Message the agents')).not.toBeInTheDocument();
 });
 
+it('marks partial usage for the board and only the affected peer even when both have measured totals', async () => {
+  const { control, detail } = await open();
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), roster: [
+      { peer: 1, model: 'gpt-5', reasoningEffort: 'high', credits: 1.5, usageIncomplete: true },
+      { peer: 2, model: 'claude', reasoningEffort: null, credits: 0.5, usageIncomplete: false },
+    ],
+  }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText('2 measured credits (partial)')).toBeVisible();
+  await expect.element(page.getByText(/Agent 1.*1\.5 credits \(partial\)/)).toBeVisible();
+  await expect.element(page.getByText(/Agent 2.*0\.5 credits$/)).toBeVisible();
+});
+
 it('distinguishes pausing before a candidate from an exhausted discussion and stops at Archive', async () => {
   const { control, writes, detail, change } = await open();
   let problem: string | null = null;
@@ -400,8 +415,12 @@ it('catches up across pages without scrolling away from older posts or counting 
   await expect.element(page.getByText('Proposal number 20')).toBeVisible();
   const log = page.getByRole('log').element();
   await vi.waitFor(() => expect(log.scrollTop).toBeGreaterThan(0));
-  log.scrollTop = 0;
-  log.dispatchEvent(new Event('scroll'));
+  await tab(/Message board/).click();
+  await userEvent.keyboard('{Tab}');
+  await expect.element(page.getByRole('log')).toHaveFocus();
+  expect(log.getAttribute('tabindex')).toBe('0');
+  await userEvent.keyboard('{Home}');
+  await vi.waitFor(() => expect(log.scrollTop).toBe(0));
   change('discussing');
   const pending = { ...detail(), posts: [posts[20]] };
   change('discussing');
@@ -467,9 +486,10 @@ it('rejects a stale approval and shows the new direction without inventing votes
 
 it.each([
   ['LOCAL_GIT_CHECKED_OUT', /switch.*artifact branch/i],
+  ['ISSUE_NOT_CREATED', /not created.*approve again/i],
   ['PROVIDER_ERROR', /repository.*reachable/i],
 ] as const)('explains how to recover from %s and waits for explicit approval again', async (problem, remedy) => {
-  const local = problem === 'LOCAL_GIT_CHECKED_OUT';
+  const local = problem !== 'PROVIDER_ERROR';
   const { control, detail, writes } = await open(local);
   control.state = 'ready';
   control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), problem }) : undefined;
@@ -506,6 +526,35 @@ it.each(['accepted', 'lost'])('honors live confirmation before the %s approval r
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'approve']);
 });
 
+it.each(['post', 'refine'])('replays the original %s receipt after a lost response even if the board advances', async action => {
+  const { control, writes } = await open();
+  control.state = action === 'refine' ? 'ready' : 'discussing';
+  control.respond = url => {
+    if (!url.endsWith('/commands') || writes.length !== 1) return;
+    control.sequence = 5;
+    control.state = 'discussing';
+    return Promise.reject(new TypeError('Lost response'));
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  if (action === 'refine') await button('Refine').click();
+  const field = page.getByLabelText('Message the agents');
+  await field.fill('Include all results');
+  await button(action === 'refine' ? 'Refine for one round' : 'Post message').click();
+  await expect.element(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  await expect.element(field).toHaveValue('Include all results');
+  await button('Post message').click();
+  await expect.element(field).toHaveValue('');
+  expect(writes[0]?.input).toMatchObject({ action, text: 'Include all results', expectedSequence: 2 });
+  expect(writes[1]).toEqual(writes[0]);
+
+  await field.fill('Include all results');
+  await button('Post message').click();
+  await expect.element(field).toHaveValue('');
+  expect(writes[2]?.input['requestId']).not.toBe(writes[0]?.input['requestId']);
+  expect(writes[2]?.input['expectedSequence']).toBeGreaterThan(2);
+});
+
 it('keeps unsent text on validation failure and when a conflicting owner message wins', async () => {
   const { control, writes } = await open();
   let code = 'DRAFT_INVALID_INPUT';
@@ -522,6 +571,7 @@ it('keeps unsent text on validation failure and when a conflicting owner message
   await expect.element(page.getByText(/Review the latest version/)).toBeVisible();
   await expect.element(field).toHaveValue('Keep the original order');
   expect(writes.map(w => w.input['action'])).toEqual(['post', 'post']);
+  expect(writes[1]?.input['requestId']).not.toBe(writes[0]?.input['requestId']);
 });
 
 it('removes the board rather than showing private confirmation when the detail read loses access', async () => {

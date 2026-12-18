@@ -62,7 +62,24 @@ it('rotates the writer, pauses after three rounds with a dissent, then runs only
   expect(f.read().state).toBe('paused');
 });
 
-it.each(['post', 'pause', 'archive'] as const)('discards a late agreement after %s', async action => {
+it('keeps measured credits and a persistent gap when a middle round omits a reading', async () => {
+  const f = scenario(2, true);
+  f.peers.forEach((peer, index) => {
+    const ask = peer.ask;
+    peer.ask = async (request, signal) => {
+      const reply = await ask(request, signal);
+      const missing = index === 0 && request.round === 2 && request.stage === 'review';
+      return { ...reply, credits: missing ? null : 0.5 };
+    };
+  });
+  await f.run();
+  expect(f.read().roster).toMatchObject([
+    { peer: 1, credits: 3.5, usageIncomplete: true },
+    { peer: 2, credits: 3.5, usageIncomplete: false },
+  ]);
+});
+
+it.each(['post', 'pause', 'archive'] as const)('honors %s across live replies and discards a late agreement', async action => {
   const f = scenario(2);
   const delayed = Promise.withResolvers<PeerReply>();
   const reached = Promise.withResolvers<void>();
@@ -72,13 +89,21 @@ it.each(['post', 'pause', 'archive'] as const)('discards a late agreement after 
     reached.resolve();
     return delayed.promise;
   };
+  const expectedSequence = f.read().sequence;
   const done = f.run();
   await reached.promise;
-  f.store.command(f.binding, f.id, { requestId: 'act', action, expectedSequence: f.read().sequence, text: 'Include all rows' });
+  expect(f.read().sequence).toBeGreaterThan(expectedSequence);
+  const command = action === 'post' ? { action, text: 'Include all rows' } : { action };
+  expect(() => f.store.command(f.binding, f.id, {
+    ...command, requestId: 'future', expectedSequence: f.read().sequence + 1,
+  })).toThrow('BRAINSTORM_CHANGED');
+  f.store.command(f.binding, f.id, { ...command, requestId: 'act', expectedSequence });
   delayed.resolve({ stage: 'review', verdict: 'agree', explanation: 'Obsolete', credits: null });
   await done;
   expect(f.read().posts.some(p => p.text === 'Obsolete')).toBe(false);
   expect(f.read().state).toBe(action === 'post' ? 'ready' : action === 'pause' ? 'paused' : 'archived');
+  expect(() => f.store.command(f.binding, f.id, { action: 'archive', requestId: 'late', expectedSequence }))
+    .toThrow('BRAINSTORM_CHANGED');
   if (action === 'post') {
     expect(f.read().current?.version).toBe(2);
     expect(f.calls.at(-1)?.request.posts.some(p => p.kind === 'guidance')).toBe(true);

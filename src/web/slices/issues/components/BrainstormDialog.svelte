@@ -5,14 +5,14 @@
   } from '../../../../shared/slices/issues/brainstorm.js';
   import { BRAINSTORM_ROUNDS } from '../../../../shared/slices/issues/constants.js';
   import type { DraftIssueDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
-  import { accessProblem, problemCode } from '../../../shell/http/client.js';
+  import { accessProblem, PortalReadError, problemCode } from '../../../shell/http/client.js';
   import DialogShell from '../../../shell/feedback/DialogShell.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import type { Connection } from '../../workbench/scope-sync.js';
   import { fetchIssueDetail } from '../api.js';
   import {
     boardProblem, boardStatuses, brainstormOptions, listBrainstorms, readBoard, sendBrainstormCommand,
-    startBrainstorm, watchBoard,
+    startBrainstorm, watchBoard, type BoardCommandOutcome,
   } from '../brainstorm-api.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
   import BrainstormBoard from './BrainstormBoard.svelte';
@@ -172,21 +172,25 @@
     finally { busy = false; }
   }
 
-  async function command(input: BrainstormCommandDto): Promise<boolean> {
-    if (!board || busy) return false;
+  async function command(input: BrainstormCommandDto): Promise<BoardCommandOutcome> {
+    if (!board || busy) return 'rejected';
     const key = board.id;
+    let accepted = false;
     busy = true;
     error = '';
     publishRequested = input.action === 'approve' || input.action === 'recheck';
     try {
       await sendBrainstormCommand(connection.id, key, input, signal);
+      accepted = true;
       if (!signal.aborted) await refresh(key);
-      return !signal.aborted;
+      return 'accepted';
     } catch (problem) {
-      if (board?.publication && !accessProblem(problem)) return true;
+      if (board?.publication && !accessProblem(problem)) return 'accepted';
       fail(problem);
       if (board && !signal.aborted) await refresh(key).catch(fail);
-      return false;
+      if (accepted) return 'accepted';
+      return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429
+        ? 'rejected' : 'uncertain';
     } finally { busy = false; }
   }
 

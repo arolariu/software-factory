@@ -19,13 +19,16 @@ export interface PeerLease {
 export function createBrainstormPool(factory: WorkerFactory) {
   const idle: Worker[] = [];
   const leases = new Set<PeerLease>();
+  const unconfirmed = new Set<Worker>();
   let size = 0;
   let closed = false;
   let warming: Promise<void> | undefined;
 
   async function retire(worker: Worker) {
     // An unconfirmed stop still consumes capacity. Never replace a possibly live worker.
-    await worker.close();
+    try { await worker.close(); }
+    catch (error) { unconfirmed.add(worker); throw error; }
+    unconfirmed.delete(worker);
     size--;
   }
 
@@ -49,8 +52,10 @@ export function createBrainstormPool(factory: WorkerFactory) {
   async function warm(): Promise<void> {
     if (warming) return warming;
     if (closed || size >= BRAINSTORM_SLOTS) return;
-    warming = Promise.all(Array.from({ length: BRAINSTORM_SLOTS - size }, prepare))
-      .then(() => {}).finally(() => { warming = undefined; });
+    warming = Promise.allSettled(Array.from({ length: BRAINSTORM_SLOTS - size }, prepare))
+      .then(results => {
+        if (results.some(result => result.status === 'rejected')) throw new ApiFailure('DRAFT_UNKNOWN');
+      }).finally(() => { warming = undefined; });
     await warming;
   }
 
@@ -97,7 +102,8 @@ export function createBrainstormPool(factory: WorkerFactory) {
       const results = await Promise.allSettled([
         warming, ...idle.splice(0).map(retire), ...[...leases].map(lease => lease.release()),
       ]);
-      if (results.some(r => r.status === 'rejected')) recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
+      const retries = await Promise.allSettled([...unconfirmed].map(retire));
+      if ([...results, ...retries].some(r => r.status === 'rejected')) recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
     },
   };
 }

@@ -7,12 +7,12 @@
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
-  import { boardProblem, boardStatuses } from '../brainstorm-api.js';
+  import { boardProblem, boardStatuses, type BoardCommandOutcome } from '../brainstorm-api.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
 
   const { board, local, busy, onCommand }: {
     board: BrainstormDetailDto; local: boolean; busy: boolean;
-    onCommand: (input: BrainstormCommandDto) => Promise<boolean>;
+    onCommand: (input: BrainstormCommandDto) => Promise<BoardCommandOutcome>;
   } = $props();
   const uid = $props.id();
   const headings: Record<BrainstormPost['kind'], string> = {
@@ -20,6 +20,7 @@
   };
   let tab = $state(0);
   let text = $state('');
+  let pendingGuidance: Extract<BrainstormCommandDto, { text: string }> | undefined;
   let seen = $state(0);
   let refining = $state(false);
   let editor = $state<HTMLTextAreaElement>();
@@ -33,6 +34,7 @@
   const unread = $derived(board.posts.filter(p => p.sequence > seen).length);
   const spent = $derived(board.roster.reduce((n, p) => n + (p.credits ?? 0), 0));
   const unknown = $derived(board.roster.filter(p => p.credits === null).length);
+  const partial = $derived(unknown > 0 || board.roster.some(p => p.usageIncomplete));
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
   const agentNames = $derived(board.roster.map(agent => `Agent ${agent.peer} · ${agent.model}`));
 
@@ -64,16 +66,22 @@
     editor?.focus();
   }
   type Action = BrainstormCommandDto['action'];
+  const request = () => ({ requestId: crypto.randomUUID(), expectedSequence: board.sequence });
   async function act(action: Action) {
     if (busy) return;
-    const expected = { requestId: crypto.randomUUID(), expectedSequence: board.sequence };
     if (action === 'approve') {
       if (unanimous && board.current && tab === 1 && !text.trim()) {
-        await onCommand({ ...expected, action, version: board.current.version });
+        await onCommand({ ...request(), action, version: board.current.version });
       }
     } else if (action === 'refine' || action === 'post') {
-      if (text.trim() && await onCommand({ ...expected, action, text: text.trim() })) text = '';
-    } else await onCommand({ ...expected, action });
+      const message = text.trim();
+      if (!message) return;
+      // The original action and sequence are part of the receipt, even if consensus changed.
+      const input = pendingGuidance?.text === message ? pendingGuidance : { ...request(), action, text: message };
+      const outcome = await onCommand(input);
+      pendingGuidance = outcome === 'uncertain' ? input : undefined;
+      if (outcome === 'accepted') text = '';
+    } else await onCommand({ ...request(), action });
   }
 </script>
 
@@ -82,12 +90,12 @@
     <StatusChip status={boardStatuses[board.state]} />
     <span data-numeric>{`Round ${board.round} · ${approved} of ${board.roster.length} agree`}</span>
     <span class="muted usage" data-numeric>
-      {unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${unknown ? ' (partial)' : ''}`}
+      {unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${partial ? ' (partial)' : ''}`}
     </span>
   </div>
   <div class="roster" aria-label="Agents">
     {#each board.roster as agent (agent.peer)}
-      {@const usage = agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits`}
+      {@const usage = agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits${agent.usageIncomplete ? ' (partial)' : ''}`}
       <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
     {/each}
   </div>
@@ -119,7 +127,8 @@
   </div>
   <div class="pane" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${tab}`}>
     {#if tab === 0}
-      <div class="posts" role="log" aria-label="Shared messages" aria-live="polite" bind:this={log}
+      <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
+      <div class="posts" role="log" aria-label="Shared messages" aria-live="polite" tabindex="0" bind:this={log}
         onscroll={event => {
           const node = event.currentTarget;
           follow = node.scrollHeight - node.scrollTop - node.clientHeight < 16;
@@ -209,6 +218,7 @@
   h3, p { margin: 0; }
   h3 { font-size: var(--text-section); }
   .posts { max-block-size: 35dvh; overflow: auto; overscroll-behavior: contain; }
+  .posts:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   article { padding: var(--space-2) var(--space-1); }
   article + article, .votes, .actions { border-block-start: 1px solid var(--line); }
   article p { white-space: pre-wrap; margin-block-start: var(--space-1); }

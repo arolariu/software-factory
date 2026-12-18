@@ -10,7 +10,7 @@ import {
 } from '../../../../shared/slices/issues/constants.js';
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
-import { redactSecrets } from '../../../core/security/activity-redact.js';
+import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { createPublicationStore } from './publication-store.js';
 
@@ -44,7 +44,8 @@ const changed = (): never => { throw new ApiFailure('BRAINSTORM_CHANGED'); };
 export function rosterFor(input: StartBrainstormDto): BrainstormMember[] {
   return Array.from({ length: input.agents }, (_, index) => {
     const choice = index === 1 && input.secondary ? input.secondary : input.primary;
-    return { peer: index + 1, model: choice.model, reasoningEffort: choice.reasoningEffort ?? null, credits: null };
+    return { peer: index + 1, model: choice.model, reasoningEffort: choice.reasoningEffort ?? null,
+      credits: null, usageIncomplete: false };
   });
 }
 
@@ -108,7 +109,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       const id = randomUUID();
       const seed = JSON.stringify(input.seed);
       const idea = input.seed.prompt?.trim() || input.seed.title?.trim() || input.seed.body?.trim();
-      if (!idea || redactSecrets(seed) !== seed) throw new ApiFailure('DRAFT_INVALID_INPUT');
+      if (!idea || containsSecrets(input.seed)) throw new ApiFailure('DRAFT_INVALID_INPUT');
       db.prepare(`INSERT INTO issue_brainstorms
         (id,owner_id,connection_id,generation,provider,repository_id,account_id,title,seed,roster,state,sequence,guidance_sequence,updated_at)
         VALUES (@id,@ownerId,@connectionId,@generation,@provider,@repositoryId,@accountId,@title,@seed,@roster,'discussing',1,1,@updatedAt)`)
@@ -121,9 +122,10 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   function command(binding: BoardBinding, id: string, input: BrainstormCommandDto) {
     return execute(binding, id, input, () => {
       const row = requireBoard(binding, id);
-      if (input.expectedSequence !== row.sequence) {
-        if (input.action !== 'post' || input.expectedSequence < row.guidanceSequence ||
-          input.expectedSequence > row.sequence) changed();
+      if (input.expectedSequence > row.sequence) changed();
+      if (input.expectedSequence < row.sequence) {
+        const stopping = row.state === 'discussing' && (input.action === 'pause' || input.action === 'archive');
+        if (!stopping && (input.action !== 'post' || input.expectedSequence < row.guidanceSequence)) changed();
         // A final vote beat an in-flight message. Save it, but don't spend another round.
         if (row.state === 'ready') row.state = 'paused';
       }
@@ -134,7 +136,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
         case 'post':
         case 'refine':
           if (input.action === 'refine' ? state !== 'ready' : state !== 'discussing' && state !== 'paused') changed();
-          if (!input.text.trim() || redactSecrets(input.text) !== input.text) throw new ApiFailure('DRAFT_INVALID_INPUT');
+          if (!input.text.trim() || containsSecrets(input.text)) throw new ApiFailure('DRAFT_INVALID_INPUT');
           row.guidanceSequence = row.sequence;
           post(row, 'guidance', input.text.trim());
           if (input.action === 'refine') { row.remaining = 1; row.state = 'discussing'; }
@@ -193,10 +195,9 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       const roster: BrainstormMember[] = JSON.parse(row.roster);
       const member = roster[change.peer - 1];
       if (!member) return false;
-      if (change.credits != null) {
-        member.credits = (member.credits ?? 0) + change.credits;
-        row.roster = JSON.stringify(roster);
-      }
+      if (change.credits == null) member.usageIncomplete = true;
+      else member.credits = (member.credits ?? 0) + change.credits;
+      row.roster = JSON.stringify(roster);
       switch (change.kind) {
         case 'proposal':
           post(row, 'proposal', change.text, change.peer);

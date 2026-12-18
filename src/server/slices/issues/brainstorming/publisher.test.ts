@@ -2,6 +2,7 @@ import { expect, it, onTestFinished } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
+import { createLocalGitStore } from '../../repo-connectors/local-git/store.js';
 import { createIssueMutations, prepareIssueCandidate } from '../mutations.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormStore, type BoardBinding, type BrainstormStore } from './store.js';
@@ -142,8 +143,9 @@ it('reconciles a lost acknowledgement only from a unique verified issue, never a
   await check('ambiguous');
   expect(f.read().state).toBe('uncertain');
   f.control.duplicate = false;
+  f.sent()!['labels'] = [{ name: 'enhancement' }, 'added-by-automation'];
   await check('unique');
-  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '42' } });
+  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '42', missingLabels: [], unverified: ['labels'] } });
   expect(f.writes()).toBe(1);
 });
 
@@ -158,6 +160,42 @@ it('rejects stale votes and never dispatches a changed payload or a new connecti
   expect(f.read().state).toBe('paused');
   expect(f.writes()).toBe(0);
 });
+
+it('allows fresh approval only after Classic Git proves a prepared create never moved the ref', async () => {
+  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
+  const store = createBrainstormStore(db);
+  const binding = { ownerId: owner.id, connectionId, generation: local.generation, provider: 'local_git', repositoryId: local.repositoryId } as const;
+  const f = consensus(store, binding);
+  store.command(binding, f.id, f.approve);
+  const intent = store.publication.begin(f.id);
+  const operations = createLocalGitStore(db);
+  const pending = {
+    ...binding, requestId: `issue:${intent.effectId}`, fingerprint: 'prepared-create', oldHead: local.head,
+    intendedHead: initial, result: JSON.stringify({ value: '1', refs: [] }), state: 'prepared' as const,
+  };
+  operations.prepare(pending);
+  store.recoverInterrupted();
+  const items = connector.workItems(connectionId, owner);
+  const publisher = createBrainstormPublisher({
+    store, localItems: () => items, sync() {}, prepareCandidate: draft => draft,
+    publishHosted: async () => { throw new Error('Unexpected hosted request'); },
+  });
+  const recheck = { action: 'recheck', expectedSequence: f.read().sequence, requestId: 'recover' } as const;
+  await publisher.recheck(binding, f.id, recheck);
+  expect(f.read()).toMatchObject({ state: 'ready', problem: 'ISSUE_NOT_CREATED', publication: null });
+  await publisher.recheck(binding, f.id, recheck);
+  await publisher.approve(binding, f.id, f.approve);
+  expect(git('rev-parse', local.artifactBranch)).toBe(local.head);
+  expect(await items.issues()).toHaveLength(0);
+
+  const other = { ...pending, generation: local.generation + 1, requestId: 'issue:other' };
+  operations.prepare(other);
+  operations.fail(other);
+  await expect(items.confirmedCreation('other')).rejects.toThrow('ISSUE_UPDATE_UNCERTAIN');
+  await publisher.approve(binding, f.id, { ...f.approve, requestId: 'new-approval', expectedSequence: f.read().sequence });
+  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '1', unverified: [] } });
+  expect(await items.issues()).toHaveLength(1);
+}, 60_000);
 
 it('recovers one Classic Git issue from its tracker receipt without touching the checkout or publishing the board', async () => {
   const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
@@ -187,11 +225,12 @@ it('recovers one Classic Git issue from its tracker receipt without touching the
   const approved = { ...f.approve, expectedSequence: f.read().sequence, requestId: 'retry' };
   await publisher.approve(binding, f.id, approved);
   expect(f.read().state).toBe('uncertain');
+  await items.update('1', { requestId: 'rename', expectedRevision: '1', changes: { title: 'Edited after creation' } });
   const head = git('rev-parse', local.artifactBranch);
   store.recoverInterrupted();
   await publisher.recheck(binding, f.id, { action: 'recheck', requestId: 'recover', expectedSequence: f.read().sequence });
   await publisher.approve(binding, f.id, approved);
-  expect(f.read().publication?.key).toBe('1');
+  expect(f.read().publication).toMatchObject({ key: '1', missingLabels: [], unverified: ['title', 'body', 'labels'] });
   expect(git('rev-parse', local.artifactBranch)).toBe(head);
   expect(JSON.parse(git('show', `${head}:local/counters.json`)).nextIssue).toBe(2);
   expect(await items.issues()).toHaveLength(1);

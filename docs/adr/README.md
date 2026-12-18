@@ -50,7 +50,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
 | [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Issue creation retries](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) reuse request IDs for equivalent submissions across navigation; [factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
-| [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Private, multi-agent work-item brainstorming | [Issues MVP](../operations.md#brainstorm-a-work-item) implemented; [live proofs](../live-proofs.md#work-item-brainstorming) outstanding. Proposed amendment to 0004 and 0014 |
+| [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Private, multi-agent work-item brainstorming | [Issues MVP](../operations.md#brainstorm-a-work-item) and [publication recovery](../architecture/diagrams/m3-draft-states.md) implemented; [live proofs](../live-proofs.md#work-item-brainstorming) outstanding. Proposed amendment to 0004 and 0014 |
 
 ## Superseded
 
