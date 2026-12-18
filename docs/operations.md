@@ -132,6 +132,11 @@ push to your upstream. The clone protects Git state, **not** the host from
 commands run by the project. The run branch includes the plan, ADR and
 review documents. No hosted checks means no CI evidence, not a passing build.
 
+Use **New label** when creating or editing a local issue to add a label that
+doesn't exist yet. The issue shows the most recent comments first. A run
+uses the issue revision saved at start. Editing or closing the issue later
+does not change the planner's instructions or stop that run.
+
 To merge in the portal, review both tips and switch **every** worktree away
 from the target first. `git worktree list` shows which branches are checked
 out. Even a clean checkout blocks the update. Alternatively, merge the

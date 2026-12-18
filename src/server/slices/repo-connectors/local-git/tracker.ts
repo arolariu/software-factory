@@ -183,7 +183,7 @@ export function createTracker(
         try {
           await commitRefs(target, [{ ref: artifactBranch, expected: current, next: op.intendedHead }, ...result.refs]);
         } catch (error) {
-          // Occupancy and old-value refusals happen before update-ref is issued, not after a lost acknowledgement.
+          // Occupancy and old-value refusals precede commit, unlike a lost acknowledgement.
           if (error instanceof ApiFailure && (error.code === 'LOCAL_GIT_CHECKED_OUT' || error.code === 'LOCAL_GIT_DRIFT')) {
             release(op, result);
           }
@@ -226,6 +226,7 @@ export function createTracker(
         intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
       // A restart must settle the image batch with the same receipt as the issue.
       db.transaction(() => {
+        if (old !== null && bound().head !== old) throw new ApiFailure('LOCAL_GIT_CHANGED');
         if (batch && !effects.beginAttachmentBatchPublish(ownerId, connectionId, batch.id)) {
           throw new ApiFailure('ATTACHMENT_CONFLICT');
         }
@@ -237,6 +238,19 @@ export function createTracker(
 
   return {
     currentHead, readTracker,
+    async recordCommits(head: string, path: string, filters: readonly string[]) {
+      checkRepository(target);
+      if (!objectId.test(head)) throw new ApiFailure('INVALID_REQUEST');
+      const matches = await gitText(target.root, ['log', '--format=%H', '--no-renames', '--no-ext-diff',
+        '--no-textconv', '--no-show-signature', ...filters, head, '--', assertLocalPath(path)]);
+      return matches.split('\n').filter(Boolean);
+    },
+    confirmedValue(requestId: string) {
+      const op = store.operation(ownerId, requestId);
+      if (op?.state !== 'confirmed' || op.repositoryId !== repositoryId || op.generation !== generation) return undefined;
+      const receipt: Receipt = JSON.parse(op.result);
+      return receipt.value;
+    },
     reconcile() {
       return serialized(target.identity, async () => {
         const id = store.pending(ownerId, repositoryId);

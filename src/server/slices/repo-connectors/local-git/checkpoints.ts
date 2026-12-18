@@ -18,11 +18,14 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
     summary: LocalCheckpoint; history: LocalEntry[];
   }) {
     const path = `runs/${run.id}.json`;
-    const operationId = `checkpoint:${run.id}:${run.ownershipEpoch}:${run.snapshotVersion}`;
-    const result = await tracker.write(operationId, [run.id, run.ownershipEpoch, run.snapshotVersion], async (head) => {
+    const operationId = (version: number) => `checkpoint:${run.id}:${run.ownershipEpoch}:${version}`;
+    const result = await tracker.write(operationId(run.snapshotVersion), [run.id, run.ownershipEpoch, run.snapshotVersion], async (head) => {
       const paths = await trackerPaths(binding, head);
-      if ((paths.get(path) ?? null) !== run.remoteBlobSha) throw new ApiFailure('RUN_STATE_CHANGED');
-      const previous = run.remoteBlobSha ? await readRecord(binding, head, path, LocalCheckpoint) : null;
+      const published = paths.get(path) ?? null;
+      const previous = published ? await readRecord(binding, head, path, LocalCheckpoint) : null;
+      // Recovery may bump the version before the run store acknowledges the last Git receipt.
+      if (published !== run.remoteBlobSha && (!previous || previous.snapshotVersion <= run.syncedSnapshotVersion ||
+        tracker.confirmedValue(operationId(previous.snapshotVersion)) !== published)) throw new ApiFailure('RUN_STATE_CHANGED');
       if (previous && (previous.ownership.epoch !== run.ownershipEpoch || previous.runId !== run.id ||
         previous.repositoryId !== binding.repositoryId || previous.ownership.deviceId !== run.ownerDeviceId ||
         previous.snapshotVersion >= run.snapshotVersion)) throw new ApiFailure('RUN_STATE_CHANGED');
@@ -151,6 +154,18 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
     async read(runId: string) {
       const head = await tracker.currentHead();
       return read(head, runId, await trackerPaths(binding, head));
+    },
+    async hadPullMarker(head: string, pull: LocalPull, tag: string) {
+      const path = `pull-requests/${pull.key}.json`;
+      // Replacing evidence removes its old marker. Git pickaxe finds both additions
+      // and removals, so verify the actual record in each matching commit.
+      const commits = await tracker.recordCommits(head, path, ['--diff-filter=AM', `-S${tag}`]);
+      for (const commit of commits) {
+        const old = await readRecord(binding, commit, path, LocalPull);
+        if (old.key === pull.key && old.runId === pull.runId && old.issueKey === pull.issueKey &&
+          old.headRef === pull.headRef && old.baseRef === pull.baseRef && old.body.includes(tag)) return true;
+      }
+      return false;
     },
     async claim(runId: string, expectedHead: string, bytes: Buffer, targetSha: string, runRef: string, runSha: string | null) {
       const value = blobId(bytes);

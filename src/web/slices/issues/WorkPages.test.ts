@@ -97,8 +97,48 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
   await vi.waitFor(() => expect(posts[1]).toMatchObject({ expectedRevision: '2', confirmed: true }));
   await page.getByRole('button', { name: /New work item/ }).click();
   await page.getByLabelText('Title', { exact: true }).fill('Add tests');
+  const label = page.getByRole('textbox', { name: 'New label' });
+  const add = page.getByRole('button', { name: 'Add label' });
+  await label.fill('   ');
+  await expect.element(add).toBeDisabled();
+  await label.fill('  testing  ');
+  await add.click();
+  await expect.element(page.getByRole('checkbox', { name: 'testing', exact: true })).toBeChecked();
+  await label.fill('testing');
+  await expect.element(add).toBeDisabled();
+  await label.fill('regression');
+  await userEvent.keyboard('{Enter}');
+  expect(posts).toHaveLength(2);
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
-  await vi.waitFor(() => expect(posts[2]).toMatchObject({ title: 'Add tests', requestId: expect.any(String) }));
+  await vi.waitFor(() => expect(posts[2]).toMatchObject({
+    title: 'Add tests', labels: ['testing', 'regression'], requestId: expect.any(String),
+  }));
+});
+
+it('adds the first label to a Classic Git issue with no existing choices', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };
+  let saved: object | undefined;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'guard' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
+    if (init?.method === 'PATCH') {
+      saved = JSON.parse(String(init.body));
+      return Response.json({ issue: { ...item, revision: '2' } });
+    }
+    if (url.includes('/issues/42?')) return Response.json({
+      issue: item, description: { format: 'markdown', content: '' },
+      edit: { available: true, revision: '1', fields: [{ name: 'labels', required: false, value: [], options: [] }] },
+    });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  await page.getByRole('textbox', { name: 'New label' }).fill('frontend');
+  await page.getByRole('button', { name: 'Add label' }).click();
+  await page.getByRole('button', { name: 'Save changes' }).click();
+  await vi.waitFor(() => expect(saved).toMatchObject({ expectedRevision: '1', changes: { labels: ['frontend'] } }));
 });
 
 it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {

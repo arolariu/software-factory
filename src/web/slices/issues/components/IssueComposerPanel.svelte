@@ -56,7 +56,7 @@
   const knownLabels = $derived([
     ...new Set([...firstLabelOptions, ...(labelOptions ?? []), ...rememberedLabels]),
   ]);
-  const validLabels = $derived(composer.labels.every((label) => knownLabels.includes(label)));
+  const validLabels = $derived(selectedCreateConn?.provider === 'local_git' || composer.labels.every((label) => knownLabels.includes(label)));
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
   let aiStage = $state(0);
@@ -398,7 +398,10 @@
       </div>
       <div class="field">
         <span class="draft-field">
-          <ChoicePicker label="Labels (optional)" options={knownLabels} bind:value={composer.labels} disabled={aiBusy || composer.createBusy || fieldBusy.labels} />
+          {#key selectedCreateConn.id}
+            <ChoicePicker label="Labels (optional)" options={knownLabels} bind:value={composer.labels}
+              allowNew={selectedCreateConn.provider === 'local_git'} disabled={aiBusy || composer.createBusy || fieldBusy.labels} />
+          {/key}
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-labels" aria-hidden="true"></span>{/if}
         </span>
         {#if labelOptionsLoading}<p role="status">Loading labels…</p>{/if}

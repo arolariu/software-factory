@@ -85,6 +85,22 @@ it('reconciles a prepared branch publication only when every written ref agrees 
   expect(store.operation(owner.id, 'push')?.state).toBe('confirmed');
 }, 90_000);
 
+it('cannot reserve a write after its owner disconnects during preparation', async () => {
+  const { db, connector, owner, connectionId, binding, root, git, initial } = await connectedFixture();
+  const tracker = connector.tracker(binding);
+  await expect(tracker.write('late', 'issue', async () => {
+    connector.disconnect(connectionId, owner);
+    return { entries: [jsonEntry('local/counters.json', { nextIssue: 2, nextPull: 1 })], value: '1' };
+  })).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+  expect(createLocalGitStore(db).pending(owner.id, binding.repositoryId)).toBeUndefined();
+  expect(git('rev-parse', binding.artifactBranch)).toBe(binding.head);
+  const result = await connector.connectLocal(owner, { requestId: 'restore', targetBranch: 'main',
+    expectedArtifactHead: binding.head, expectedTargetSha: initial, confirmed: true,
+    selectionId: await connector.selections.stageLocalSelection(owner.id, root) });
+  expect(result.connectionId).toBe(connectionId);
+  expect((await connector.workItems(connectionId, owner).create({ title: 'After reconnect', requestId: 'new' })).key).toBe('1');
+}, 60_000);
+
 it('refuses destructive record rewrites and malformed trees, and deduplicates identical bytes', async () => {
   const { git, binding, connector, db, initial } = await connectedFixture();
   const tracker = connector.tracker(binding);

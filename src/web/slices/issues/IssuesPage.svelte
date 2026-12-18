@@ -469,6 +469,7 @@
     })}
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
+        allowNewLabels={editing.connection.provider === 'local_git'}
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />

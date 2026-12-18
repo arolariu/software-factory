@@ -88,10 +88,20 @@ test('connects a registered Classic Git project, publishes a discussion and leav
       await page.getByRole('button', { name: 'New work item' }).click();
       await page.getByLabel('Title', { exact: true }).fill('Document the output');
       await page.getByLabel('Description (Markdown)').fill('Include a short example.');
+      await page.getByRole('textbox', { name: 'New label' }).fill('docs');
+      await page.getByRole('button', { name: 'Add label' }).click();
+      const labels = page.getByRole('group', { name: 'Labels (optional)' });
+      await expect(labels.getByRole('checkbox', { name: 'docs', exact: true })).toBeChecked();
+      for (const width of [390, 1080]) {
+        await page.setViewportSize({ width, height: 720 });
+        await expect(labels.getByRole('button', { name: 'Add label' })).toBeVisible();
+        expect(await labels.evaluate((node) => node.getBoundingClientRect().right <= innerWidth)).toBe(true);
+        await labels.screenshot({ path: testInfo.outputPath(`labels-${width}.png`) });
+      }
       await page.getByRole('button', { name: 'Create work item', exact: true }).click();
       await expect(page.getByText('Include a short example.', { exact: true })).toBeVisible({ timeout: 15_000 });
       const issue = JSON.parse(git('show', `${tracker}:work-items/1.json`));
-      expect(issue).toMatchObject({ key: '1', revision: 1, body: 'Include a short example.' });
+      expect(issue).toMatchObject({ key: '1', revision: 1, body: 'Include a short example.', labels: ['docs'] });
       await page.getByLabel('Add a comment').fill('Cover the empty case too.');
       const comment = page.waitForResponse((response) => response.url().endsWith('/issues/1/comments'));
       await page.getByRole('button', { name: 'Post comment' }).click();

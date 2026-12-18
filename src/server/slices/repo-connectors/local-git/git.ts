@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createInterface } from 'node:readline';
 import { ApiFailure } from '../../../core/http/problems.js';
 
 const nullFile = process.platform === 'win32' ? 'NUL' : '/dev/null';
@@ -14,6 +15,7 @@ export class LocalGitFailure extends ApiFailure {
 
 interface GitOptions {
   input?: Uint8Array | string;
+  verifyPrepared?: () => void;
   index?: string;
   limit?: number;
   signal?: AbortSignal;
@@ -39,6 +41,8 @@ export function gitBytes(cwd: string, args: readonly string[], options: GitOptio
     if (process.env[key]) env[key] = process.env[key];
   }
   return new Promise((resolve, reject) => {
+    const { verifyPrepared } = options;
+    let refusal: unknown;
     const child = execFile('git', [
       '--no-pager', '-c', `core.hooksPath=${nullFile}`, '-c', 'core.fsmonitor=false',
       '-c', 'submodule.recurse=false', '-c', 'maintenance.auto=false', '-c', 'gc.auto=0', ...args,
@@ -47,11 +51,25 @@ export function gitBytes(cwd: string, args: readonly string[], options: GitOptio
       maxBuffer: options.limit ?? 4 * 1024 * 1024,
       ...(options.signal && { signal: options.signal }),
     }, (err, bytes) => {
-      if (err) reject(new LocalGitFailure(err.code));
+      if (refusal) reject(refusal);
+      else if (err || (verifyPrepared && !bytes.toString('ascii').includes('commit: ok'))) reject(new LocalGitFailure(err?.code));
       else resolve(bytes);
     });
     child.stdin?.on('error', () => reject(new LocalGitFailure(undefined)));
-    child.stdin?.end(options.input);
+    if (verifyPrepared && child.stdout && child.stdin) {
+      const input = child.stdin;
+      createInterface({ input: child.stdout }).on('line', (line) => {
+        if (line !== 'prepare: ok') return;
+        try {
+          verifyPrepared();
+          input.end('commit\0');
+        } catch (error) {
+          refusal = error;
+          input.end('abort\0');
+        }
+      });
+      input.write(options.input);
+    } else child.stdin?.end(options.input);
   });
 }
 

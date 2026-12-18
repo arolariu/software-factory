@@ -45,7 +45,7 @@ it('persists comments and closing and rejects stale or unsupported edits', async
   expect(final.edit.available).toBe(false);
 }, 60_000);
 
-it('pages discussion by issue and refuses malformed, misplaced or recycled records', async () => {
+it('pages recent discussion newest first and refuses malformed, misplaced or recycled records', async () => {
   const { connector, owner, connectionId, binding } = await connectedFixture();
   const items = connector.workItems(connectionId, owner);
   const tracker = connector.tracker(binding);
@@ -59,9 +59,9 @@ it('pages discussion by issue and refuses malformed, misplaced or recycled recor
   await items.comment(key, { requestId: 'note', body: 'One', expectedRevision: '1' });
   await items.comment(key, { requestId: 'reply', body: 'Two', expectedRevision: '2' });
   const page = await items.issue(key, 1, null);
-  expect(page.comments).toMatchObject({ items: [{ body: { content: 'One' } }], nextCursor: '2' });
+  expect(page.comments).toMatchObject({ items: [{ body: { content: 'Two' } }], nextCursor: '1' });
   expect((await items.issue(key, 1, page.comments.nextCursor)).comments)
-    .toMatchObject({ items: [{ body: { content: 'Two' } }], nextCursor: null });
+    .toMatchObject({ items: [{ body: { content: 'One' } }], nextCursor: null });
   await expect(items.issue(key, 1, '-1')).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
   const head = await tracker.currentHead();
   const original = await items.read(head, key);
@@ -74,6 +74,18 @@ it('pages discussion by issue and refuses malformed, misplaced or recycled recor
   await expect(items.issue(key, 1, '3')).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
   await expect(connector.checkpoints(binding).readAll(await tracker.currentHead())).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
 }, 100_000);
+
+it('lets the owner seed a new tracker with labels but never records an empty label', async () => {
+  const { connector, connectionId, owner } = await connectedFixture();
+  const items = connector.workItems(connectionId, owner);
+  await expect(items.create({ requestId: 'empty', title: 'Test', labels: ['   '] }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  const item = await items.create({ requestId: 'first', title: 'Test', labels: ['documentation'] });
+  await expect(items.update(item.key, { requestId: 'edit', expectedRevision: '1', changes: { labels: [' '] } }))
+    .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(await items.labels()).toEqual(['documentation']);
+  expect((await items.issue(item.key, 5, null)).issue.revision).toBe('1');
+}, 45_000);
 
 it('requires every comment number to be present on import, not just the expected count', async () => {
   const { connector, owner, connectionId, binding } = await connectedFixture();

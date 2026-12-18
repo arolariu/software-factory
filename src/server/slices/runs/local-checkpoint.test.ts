@@ -37,7 +37,7 @@ function fixture() {
 it('retains every decision and superseded verdict across coalescing and a writer restart', () => {
   const { store, plan, headSha, runId, input } = fixture();
   store.appendRevision(runId, plan, { headSha, outsideFiles: 0 });
-  store.decideRevision(runId, 1, 'request_changes', 'Explain the error case.');
+  store.decideRevision(runId, 1, 'request_changes', 'Explain the @scope/cli error case.');
   store.appendRevision(runId, { ...plan, summary: 'Revised' }, { headSha, outsideFiles: 0 });
   store.decideRevision(runId, 2, 'approve', null);
   store.createPieces(runId, plan);
@@ -183,7 +183,9 @@ it('refuses missing or contradictory history even when Git can store the bytes',
 function reviewFixture() {
   const { input, store, headSha, runId } = fixture();
   const plan = planV2Example(42);
+  plan.summary = 'Migrate @scope/stream.';
   const piece = plan.pieces[0]!;
+  piece.title = 'Update @scope/stream';
   const documentSha = 'c'.repeat(40);
   store.appendRevision(runId, plan, { headSha, outsideFiles: 0 });
   store.decideRevision(runId, 1, 'approve', null);
@@ -193,7 +195,7 @@ function reviewFixture() {
   store.setPull(runId, { number: 1, url: `/runs/${runId}`, headSha: documentSha });
   store.addRound({ runId, pieceId: piece.id, headSha, reviewerSession: reviewer.id });
   const verdict: Verdict = { schemaVersion: 2, pieceId: piece.id, headSha, round: 1, verdict: 'approve',
-    criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Memory stayed flat.' },
+    criteriaChecks: [{ index: 1, status: 'pass', evidence: '@scope/stream memory stayed flat.' },
       { index: 2, status: 'pass', evidence: 'Empty file passed.' }], findings: [] };
   store.updateRound(runId, piece.id, 1, { state: 'posted', verdict });
   store.updateSession(reviewer.id, { active: false });
@@ -221,6 +223,23 @@ function reviewFixture() {
   };
   return { archive, host, runId, files, reviewPath, headSha, documentSha };
 }
+
+it('can checkpoint an imported plan and verdict without rewriting package names as GitHub mentions', () => {
+  const { archive, runId } = reviewFixture();
+  const { store, input } = fixture();
+  const { snapshot } = archive;
+  hydrateLocalRun(archive, {
+    id: 'conn', repoId: 'repo', generation: 1, grantId: null, provider: 'local_git',
+    identityId: 'identity', repositoryId: snapshot.repositoryId, scope: 'project', subject: '14',
+    target: { host: 'local', scope: 'org', project: null, name: 'repo' }, targetBranch: 'main', runModes: ['factory_managed'],
+  }, 'alice', 'second', store);
+  const rebuilt = buildLocalCheckpoint({ ...input(), run: store.run(runId)!, revisions: store.revisions(runId),
+    sessions: store.sessions(runId), pieces: store.pieces(runId), rounds: store.rounds(runId, 'stream-rows'),
+    history: store.localHistory(runId) });
+  expect(rebuilt.summary.historyDigest).toBe(snapshot.historyDigest);
+  expect(rebuilt.summary.pieces[0]?.title).toBe('Update @scope/stream');
+  expect(rebuilt.history).toEqual(archive.history);
+});
 
 it('rejects a posted review with no verdict even when the remaining archive was checksummed again', () => {
   const { archive } = reviewFixture();

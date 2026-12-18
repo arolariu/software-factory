@@ -73,8 +73,9 @@ adds a filesystem grant from the host to the server, not from the portal to
 the filesystem. A native selection or interactive registration authorizes one
 repository. The portal submits an expiring selection ID, not a path. The server
 checks the Git root, common directory, filesystem identity and expected refs.
-It does not use the project's upstream. It guards worktree indexes before
-advancing a branch and refuses an occupied target, even on a clean checkout.
+It does not use the project's upstream. It guards worktree indexes, then
+rechecks worktree registration under Git's prepared ref locks before commit.
+It refuses an occupied target, even on a clean checkout.
 Separate clones protect Git state but do not sandbox builds running as the factory OS user.
 
 An unsigned tracker is not proof of authorship. The repository-scoped owner

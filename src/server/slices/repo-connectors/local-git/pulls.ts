@@ -1,7 +1,7 @@
 import { access, constants } from 'node:fs/promises';
 import { join } from 'node:path';
 import Value from 'typebox/value';
-import { LocalBranch, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
+import { LocalBranch, LocalCheckpoint, LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { runBranchName } from '../../runs/module.js';
@@ -110,7 +110,19 @@ export function createLocalRunHost(
       const key = String(number);
       const head = await tracker.currentHead();
       if (number >= (await tracker.readTracker(head)).counters.nextIssue) return null;
-      const item = await items.read(head, key);
+      let item = await items.read(head, key);
+      if (run?.remoteBlobSha && run.workItemKey === key) {
+        const path = `runs/${run.id}.json`;
+        const checkpoint = await readRecord(binding, head, path, LocalCheckpoint);
+        if (checkpoint.runId !== run.id || checkpoint.issueKey !== key) throw new ApiFailure('LOCAL_GIT_DRIFT');
+        if (item.revision !== checkpoint.issueRevision) {
+          // The commit adding the run captured its exact issue, including edits before Start.
+          const [start] = await tracker.recordCommits(head, path, ['-1', '--diff-filter=A']);
+          if (!start) throw new ApiFailure('LOCAL_GIT_DRIFT');
+          item = await items.read(start, key);
+          if (item.revision !== checkpoint.issueRevision) throw new ApiFailure('LOCAL_GIT_DRIFT');
+        }
+      }
       return { number, id: key, url: items.row(item).url, title: item.title, body: item.body,
         state: item.closedAt ? 'closed' : 'open', labels: item.labels, assigneeLogins: [] };
     },

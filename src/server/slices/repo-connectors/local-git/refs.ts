@@ -105,7 +105,17 @@ export async function commitRefs(repo: GitRoot, changes: readonly RefChange[]): 
       }
     }
     await assertUnoccupied(repo, changes.filter((c) => c.next).map((c) => c.ref), dirs);
-    await gitText(repo.root, ['update-ref', '--no-deref', '--stdin', '-z'], { input: commands.join('') });
+    await gitText(repo.root, ['update-ref', '--no-deref', '--stdin', '-z'], {
+      input: `start\0${commands.join('')}prepare\0`,
+      // A new worktree has no reservation in our index list. Check again while Git
+      // holds the target ref locks, before allowing the transaction to commit.
+      verifyPrepared() {
+        checkRepository(repo);
+        const current = worktreeDirs(repo);
+        if (current.length !== dirs.length || current.some((dir, i) => dirs[i] !== dir) ||
+          locks.some((lock) => !existsSync(lock))) throw new ApiFailure('LOCAL_GIT_CHECKED_OUT');
+      },
+    });
   } finally {
     for (const path of locks) unlinkSync(path);
   }

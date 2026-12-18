@@ -23,7 +23,8 @@ function editFields(item: LocalIssue): IssueEdit {
 }
 
 function issueEntry(item: LocalIssue) {
-  if (!Value.Check(LocalIssue, item) || !item.title.trim() || new Set(item.labels).size !== item.labels.length) {
+  if (!Value.Check(LocalIssue, item) || !item.title.trim() || item.labels.some((label) => !label.trim()) ||
+    new Set(item.labels).size !== item.labels.length) {
     throw new ApiFailure('INVALID_REQUEST');
   }
   return jsonEntry(issuePath(item.key), item);
@@ -138,11 +139,13 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       const head = await tracker.currentHead();
       const item = await read(head, key);
       const pull = (await pulls(head)).find((pr) => pr.issueKey === key);
-      let next = cursor === null ? 1 : Number(cursor);
-      if (!Number.isSafeInteger(next) || next < 1) throw new ApiFailure('INVALID_REQUEST');
+      let next = cursor === null ? item.nextComment - 1 : Number(cursor);
+      if (cursor !== null && (!Number.isSafeInteger(next) || next < 1 || next >= item.nextComment)) {
+        throw new ApiFailure('INVALID_REQUEST');
+      }
       const comments: IssueDetailDto['comments']['items'] = [];
-      while (next < item.nextComment && comments.length < limit) {
-        const number = String(next++);
+      while (next > 0 && comments.length < limit) {
+        const number = String(next--);
         const comment = await readRecord(binding, head, commentPath(key, number), LocalComment);
         if (comment.issueKey !== key || comment.key !== number) throw new ApiFailure('LOCAL_GIT_DRIFT');
         comments.push({ id: number, author: null, createdAt: comment.createdAt, body: markdown(comment.body) });
@@ -150,7 +153,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       return {
         issue: row(item, pull), description: markdown(item.body), edit: editFields(item),
         fields: item.labels.map((value) => ({ label: 'Label', value })), related: [],
-        comments: { items: comments, nextCursor: next < item.nextComment ? String(next) : null },
+        comments: { items: comments, nextCursor: next > 0 ? String(next) : null },
       };
     },
   };

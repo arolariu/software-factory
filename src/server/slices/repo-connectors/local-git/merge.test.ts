@@ -92,6 +92,26 @@ it('holds off a competing git checkout during the last ref update', async () => 
   } finally { spy.mockRestore(); }
 }, 60_000);
 
+it('aborts publication if a new linked checkout registers after the initial occupancy check', async () => {
+  const { git, merger, candidate, initial, base, binding } = await ready();
+  git('checkout', '-qb', 'idle');
+  const linked = join(base, 'arriving');
+  const tracker = git('rev-parse', binding.artifactBranch);
+  const original = commands.gitText;
+  const spy = vi.spyOn(commands, 'gitText').mockImplementation(async (cwd, args, options) => {
+    if (args[0] === 'update-ref') git('worktree', 'add', '-q', linked, 'main');
+    return original(cwd, args, options);
+  });
+  try {
+    await expect(merger.merge(candidate, 'register')).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  } finally { spy.mockRestore(); }
+  expect(git('-C', linked, 'status', '--porcelain')).toBe('');
+  expect(git('rev-parse', 'main')).toBe(initial);
+  expect(git('rev-parse', binding.artifactBranch)).toBe(tracker);
+  git('worktree', 'remove', linked);
+  expect((await merger.merge(candidate, 'register')).sha).toBe(git('rev-parse', 'main'));
+}, 75_000);
+
 it('rejects a conflict without writing a merge or altering the index', async () => {
   const { git, root, candidate, merger } = await ready(true);
   git('checkout', '-qb', 'idle');

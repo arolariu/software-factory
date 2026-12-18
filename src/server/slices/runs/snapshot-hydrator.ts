@@ -194,7 +194,8 @@ function sanitizePlan(plan: RunBranchSnapshot['revisions'][number]['plan']): Pla
   };
 }
 
-function sanitizeVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>): Verdict {
+function hydrateVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][number]['verdict']>, localHistory: boolean): Verdict {
+  const text = localHistory ? (value: string) => value : sanitizeText;
   return {
     ...(verdict.schemaVersion !== undefined && { schemaVersion: verdict.schemaVersion }),
     ...(verdict.pieceId !== undefined && { pieceId: verdict.pieceId }),
@@ -205,16 +206,16 @@ function sanitizeVerdict(verdict: NonNullable<RunBranchSnapshot['reviewRounds'][
       criteriaChecks: verdict.criteriaChecks.slice(0, 50).map(({ index, status, evidence }) => ({
         index,
         status: status as 'pass' | 'fail',
-        evidence: sanitizeText(evidence, 2_000),
+        evidence: text(evidence, 2_000),
       })),
     }),
     findings: verdict.findings.slice(0, 50).map((finding) => ({
       severity: finding.severity as Finding['severity'],
       ...(finding.criterionIndex !== undefined && { criterionIndex: finding.criterionIndex }),
-      path: sanitizeText(finding.path, 1_024),
+      path: text(finding.path, 1_024),
       ...(finding.line !== undefined && { line: finding.line }),
-      summary: sanitizeText(finding.summary, 2_000),
-      suggestion: sanitizeText(finding.suggestion, 2_000),
+      summary: text(finding.summary, 2_000),
+      suggestion: text(finding.suggestion, 2_000),
     })),
   };
 }
@@ -233,6 +234,9 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   if (!SHA_PATTERN.test(blobSha)) return null;
   if (connection.provider !== snapshot.provider) return null;
   if (connection.repositoryId !== snapshot.repository.repositoryId) return null;
+  // Local history is checksummed against the committed documents. Keep canonical values
+  // here; the instruction renderer fences them, and hosted projections still neutralize mentions.
+  const localHistory = connection.grantId === null;
   const repoOwner = connection.target.scope;
   const repoName = connection.target.name;
   if (!connection.target.host || !repoOwner || !repoName) return null;
@@ -265,10 +269,10 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     const revCreatedAt = parseTimestamp(rev.createdAt);
     const revDecidedAt = parseNullableTimestamp(rev.decidedAt);
     if (revCreatedAt === null || revDecidedAt === 'invalid') return null;
-    const plan = sanitizePlan(rev.plan);
+    const plan = localHistory ? rev.plan : sanitizePlan(rev.plan);
     if (JSON.stringify(plan).length > MAX_PLAN_JSON_LENGTH) return null;
     const feedback = rev.decision === 'request_changes'
-      ? sanitizeNullableNonEmpty(rev.feedback, 4_000)
+      ? localHistory ? rev.feedback : sanitizeNullableNonEmpty(rev.feedback, 4_000)
       : null;
     revisions.push({
       runId,
@@ -310,9 +314,9 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       runId,
       pieceId: piece.pieceId,
       ordinal: piece.ordinal,
-      title,
-      scope,
-      acceptanceChecks: piece.acceptanceChecks.map((check) => sanitizeText(check, 2_000)),
+      title: localHistory ? piece.title : title,
+      scope: localHistory ? piece.scope : scope,
+      acceptanceChecks: localHistory ? piece.acceptanceChecks : piece.acceptanceChecks.map((check) => sanitizeText(check, 2_000)),
       dependsOn: [...piece.dependsOn],
       state: piece.state as PieceState,
       blocker: piece.blocker as PieceBlocker | null,
@@ -420,7 +424,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     ) {
       return null;
     }
-    const verdict = round.verdict === null ? null : sanitizeVerdict(round.verdict);
+    const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory);
     if (verdict !== null && JSON.stringify(verdict).length > MAX_VERDICT_JSON_LENGTH) return null;
     reviewRounds.push({
       runId,

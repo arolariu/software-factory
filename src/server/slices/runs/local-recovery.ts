@@ -1,6 +1,6 @@
 import { isDeepStrictEqual } from 'node:util';
 import type { Requester } from '../../../shared/core/types.js';
-import type { LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
+import type { LocalPull, LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
@@ -23,6 +23,7 @@ function unavailable(): never {
 export async function verifyLocalRecovery(
   host: Pick<GitHubPort, 'branch' | 'hasCommit' | 'compareAncestry' | 'compare' | 'fileAt'>,
   archive: LocalRunArchive,
+  hadPullMarker?: (head: string, pull: LocalPull, tag: string) => Promise<boolean>,
 ) {
   const { snapshot, history, pull } = archive;
   const { revisions, reviews } = restoreLocalHistory(snapshot, history);
@@ -93,8 +94,11 @@ export async function verifyLocalRecovery(
     if (effect.kind === 'create_pull' && kind === 'pull' && key === runRef && pull) proof = pull.key;
     if (effect.kind === 'merge_pull' && kind === 'merge' && pull?.state === 'merged' && pull.key === key &&
       pull.mergedSha && sha === pull.reviewedHead) proof = pull.mergedSha;
-    if (effect.kind === 'update_pull_body' && kind === 'pull-body' && pull?.key === key &&
-      pull?.body.includes(marker(snapshot.runId, effect.subject))) proof = sha;
+    if (effect.kind === 'update_pull_body' && pull && key === pull.key && sha &&
+      effect.subject === `pull-body:${key}:${sha}` && /^[a-f0-9]{16,64}$/.test(sha)) {
+      const tag = marker(snapshot.runId, effect.subject);
+      if (pull.body.includes(tag) || await hadPullMarker?.(archive.headSha, pull, tag)) proof = sha;
+    }
     if (!proof) unavailable();
     if (effect.state !== 'confirmed') {
       pendingEffects++;
@@ -121,9 +125,10 @@ export function createLocalRecovery(
   const port: RunTakeoverPort = {
     async readRemoteSnapshot(owner, run) {
       const binding = await connector.verify(run.connectionId, owner);
-      const archive = await connector.checkpoints(binding).read(run.id);
+      const checkpoints = connector.checkpoints(binding);
+      const archive = await checkpoints.read(run.id);
       const { host } = await connector.runHost(owner, run.connectionId, run);
-      return { ...archive, local: await verifyLocalRecovery(host, archive) };
+      return { ...archive, local: await verifyLocalRecovery(host, archive, checkpoints.hadPullMarker) };
     },
     async validateAccount(owner, run, accountId, intent) {
       const binding = connector.requireBinding(run.connectionId, owner);

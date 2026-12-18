@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileS
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { createRuns } from '../../runs/module.js';
+import { marker } from '../../runs/instructions/shared-instructions.js';
 import { createRunStore } from '../../runs/store/store.js';
 import type { LocalTurnLaunch } from '../../runs/runtimes/factory-managed/sessions/types.js';
 import { connectedFixture, localFixture } from './fixtures.js';
@@ -121,6 +122,115 @@ it('fences stale checkpoint writers and refuses to replace, drop or replay earli
   expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
   expect((await checkpoints.read(runId)).history).toEqual(history);
 }, 90_000);
+
+it('reconciles an acknowledged Git checkpoint when startup has already advanced the local version', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, db, git } = fixture;
+  const { runs, store, launches } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Interrupted' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  const first = store.run(runId)!;
+  await runs.port.refresh!(owner, runId);
+  const checkpoints = connector.checkpoints(binding);
+  const published = await checkpoints.read(runId);
+  expect(published.snapshot.snapshotVersion).toBeGreaterThan(first.syncedSnapshotVersion);
+  db.prepare('UPDATE runs SET remote_blob_sha=?,synced_snapshot_version=? WHERE id=?')
+    .run(first.remoteBlobSha, first.syncedSnapshotVersion, runId);
+  runs.recoverInterrupted();
+  const interrupted = store.run(runId)!;
+  expect(interrupted.state).toBe('needs_attention');
+  const write = runs.localCheckpointWriter(owner, connectionId)!;
+  await write(runId, interrupted.snapshotVersion);
+  const recovered = await checkpoints.read(runId);
+  expect(recovered.snapshot.status.state).toBe('needs_attention');
+  expect(store.run(runId)?.remoteBlobSha).toBe(recovered.blobSha);
+  expect(git('rev-parse', `${binding.artifactBranch}^`)).toBe(published.headSha);
+  expect(launches).toHaveLength(1);
+
+  const version = recovered.snapshot.snapshotVersion;
+  const newer = { ...recovered.snapshot, snapshotVersion: version + 1 };
+  const foreign = await connector.tracker(binding).publish(recovered.headSha, 'other-write', [jsonEntry(`runs/${runId}.json`, newer)]);
+  await expect(checkpoints.write({ ...store.run(runId)!, snapshotVersion: version + 2 }, () => ({
+    summary: { ...newer, snapshotVersion: version + 2 }, history: [],
+  }))).rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(git('rev-parse', binding.artifactBranch)).toBe(foreign);
+}, 90_000);
+
+it('retries the initial planner from the base when the private checkout has never published a branch', async () => {
+  const fixture = await connectedFixture();
+  const { owner, connectionId, connector, initial } = fixture;
+  const { runs, store, launches } = runService(fixture);
+  const items = connector.workItems(connectionId, owner);
+  await items.create({ requestId: 'create', title: 'Planning retry' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  await runs.port.refresh!(owner, runId);
+  expect(store.workspace(runId)).toMatchObject({ headSha: initial, pushedSha: null });
+  await runs.port.refresh!(owner, runId);
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+  await runs.port.act(owner, runId, { requestId: 'retry', action: 'retry_planning' });
+  await runs.port.refresh!(owner, runId);
+  expect(launches.map((turn) => turn.passKind)).toEqual(['planner_initial', 'planner_initial']);
+  expect(store.run(runId)).toMatchObject({ state: 'planning', pull: null });
+  expect(await items.pullRequests()).toEqual([]);
+}, 90_000);
+
+it('plans from the issue revision in the first checkpoint rather than a later edit or closure', async () => {
+  const fixture = await connectedFixture();
+  const { connector, connectionId, owner, binding } = fixture;
+  const { runs, launches } = runService(fixture);
+  const items = connector.workItems(connectionId, owner);
+  await items.create({ requestId: 'create', title: 'First title', body: 'First body' });
+  await items.update('1', { requestId: 'before', expectedRevision: '1', changes: { title: 'Approved scope', body: 'Add CLI help' } });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  await items.update('1', { requestId: 'after', expectedRevision: '2', changes: { title: 'Different scope', body: 'Change the output' } });
+  await items.close('1', '3', 'close');
+  await runs.port.refresh!(owner, runId);
+  expect(launches[0]?.toolContext?.issueTitle).toBe('Approved scope');
+  expect(launches[0]?.prompt.includes('Add CLI help')).toBe(true);
+  expect(launches[0]?.prompt.includes('Change the output')).toBe(false);
+  expect((await connector.checkpoints(binding).read(runId)).snapshot.issueRevision).toBe(2);
+  expect((await items.issue('1', 1, null)).issue).toMatchObject({ title: 'Different scope', state: 'closed' });
+}, 75_000);
+
+it('verifies superseded evidence publications in Git before permitting retirement', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, db } = fixture;
+  const { runs, store, launches } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Refresh images' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  await runs.port.refresh!(owner, runId);
+  writePlan(launches[0]!);
+  store.updateLocalTurn(launches[0]!.sessionRowId, { status: 'completed', endedAt: Date.now() });
+  await runs.port.refresh!(owner, runId);
+  const run = store.run(runId)!;
+  const { host } = await connector.runHost(owner, connectionId, run);
+  const effects = createRunEffects(db);
+  for (const digest of ['a'.repeat(16), 'b'.repeat(16)]) {
+    const subject = `pull-body:1:${digest}`;
+    const effect = effects.reserve({ runId, pieceId: null, kind: 'update_pull_body', subject, generation: 1 });
+    effects.begin(effect.id);
+    await host.updatePull(1, { body: `Current evidence\n\n${marker(runId, subject)}` });
+    effects.confirm(effect.id, digest);
+  }
+  await runs.port.decide(owner, runId, { requestId: 'approve', decision: 'approve', revision: 1 });
+  const copy = await adopt(fixture);
+  expect(copy.git('show', `${fixture.binding.artifactBranch}:pull-requests/1.json`)).not.toContain('pull-body:1:aaaaaaaaaaaaaaaa');
+  expect(createRunEffects(copy.db).all(runId).filter((effect) => effect.kind === 'update_pull_body')).toHaveLength(2);
+  const preview = await copy.runs.port.takeoverPreview!(owner, runId);
+  const { targetSha, runSha, artifactHead } = preview.local!;
+  await copy.runs.port.takeover!(owner, runId, { intent: 'stop', requestId: 'retire', expectedEpoch: preview.epoch,
+    expectedBlobSha: preview.snapshotBlobSha, local: { confirmed: true, targetSha, runSha, artifactHead } });
+  expect(copy.store.run(runId)?.state).toBe('stopped');
+  expect(copy.launches).toHaveLength(0);
+}, 150_000);
 
 it('rejects imported snapshots that point outside their issue, pull, branch or history', async () => {
   const fixture = await connectedFixture();

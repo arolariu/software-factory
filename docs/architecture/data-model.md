@@ -112,6 +112,10 @@ and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
 writer publishes a new checkpoint and its new records in one commit. Coalescing
 outbox rows does not coalesce decisions or review attempts. The code, plan
 documents and reviews live on the run branch, not in the tracker tree.
+The commit adding a run pins its starting issue revision. Older pull-request
+bodies in the same history can prove a superseded screenshot publication.
+After an interrupted acknowledgement, a later checkpoint can build on the
+earlier blob only when its confirmed receipt matches the binding and epoch.
 An object ID in JSON does not keep a Git object alive. Preserve the
 [target and run refs](../operations.md#move-or-recover-a-classic-git-repository)
 when copying a tracker.
