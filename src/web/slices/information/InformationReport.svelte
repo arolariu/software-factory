@@ -267,7 +267,7 @@
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
     <span>
-      All three runtimes support GitHub.com issue runs under one contract.
+      All three runtimes support GitHub.com issue runs. Classic Git supports Factory-managed only.
       {#if tableCanScrollLeft || tableCanScrollRight}
         · Scroll table horizontally for all criteria
       {/if}

@@ -78,7 +78,7 @@
 <div class="information-page">
   <PageHeader
     title="Information"
-    context="How Software Factory turns a GitHub issue into a reviewed pull request."
+    context="How Software Factory turns an issue into a reviewed pull request."
   >
     {#snippet controls()}
       <input type="search" aria-label="Search information" placeholder="Search information" bind:value={query} />
@@ -107,8 +107,9 @@
     <div class="thesis-copy">
       <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        Start with an open GitHub.com issue. Copilot can work on GitHub, on your factory host or on a paired BYOC runner.
-        Follow the plan, commits and reviews on one pull request.
+        For GitHub.com issues, choose GitHub-managed, Factory-managed or BYOC.
+        Choose Classic Git for a trusted repository on the factory host. It supports Factory-managed only.
+        Each Classic Git run uses a separate clone. You review a local pull request with no hosted checks.
       </p>
     </div>
     <ol class="evidence-chain" aria-label="Software Factory evidence chain">

@@ -57,6 +57,22 @@ it('opens an exact record, searches local evidence and copies only the chosen re
   await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
 });
 
+it('explains Classic Git on a short work item link and in the matching runtime record', async () => {
+  history.replaceState(null, '', '/information?record=scope&short=1#information-report');
+  app = mount(InformationPage, { target });
+  const thesis = page.getByRole('region', { name: 'You approve the plan and decide when to merge.' });
+  expect(thesis.element().textContent).toMatch(/GitHub\.com.*Classic Git.*factory host/is);
+  expect(page.getByRole('article').element().textContent).toMatch(/Classic Git.*Factory-managed only/i);
+
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('Classic Git');
+  const matches = page.getByRole('list', { name: 'Matching records' });
+  await matches.getByRole('button', { name: /^Factory-managed/ }).click();
+  expect(location.search).toBe('?record=factory-managed&short=1');
+  const record = page.getByRole('article').element().textContent;
+  expect(record).toMatch(/Classic Git.*separate clone.*local pull request.*no hosted checks/i);
+  expect(record).toMatch(/trusted.*factory host/i);
+});
+
 it('renders the field report from local data without changing product state', async () => {
   const fetchMock = vi.fn();
   const href = location.href;
@@ -141,7 +157,7 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   await factoryHeader.click();
   await factoryHeader.click();
   await expect.element(page.getByRole('heading', {
-    name: 'You control the change. GitHub keeps the record.',
+    name: 'You control the change. Your repository keeps the record.',
   })).toBeVisible();
   expect(factoryHeader.element().getAttribute('aria-expanded')).toBe('true');
 
@@ -249,7 +265,7 @@ it('syncs the thesis evidence chain, stage rail and comparison table with the sw
   app = mount(InformationPage, { target });
 
   await page.getByRole('button', { name: 'Step 1: Intent — open work item record' }).click();
-  await expect.element(page.getByRole('heading', { name: 'Start with one open GitHub issue.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Start with one open issue.' })).toBeVisible();
   expect(target.textContent).toContain('Uploading screenshots can write to the artifact branch before you publish.');
 
   await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();
