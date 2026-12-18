@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:31:43.565Z"
+    "lastHeartbeatAt": "2026-12-18T13:35:16.332Z"
   },
-  "snapshotVersion": 33,
-  "updatedAt": "2026-12-18T13:31:42.987Z",
+  "snapshotVersion": 36,
+  "updatedAt": "2026-12-18T13:35:15.690Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "awaiting_approval",
+    "state": "working",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -170,13 +170,85 @@
       },
       "headSha": "1f3a50897fb7d14b4eae28a4f7e37c7eafa43c31",
       "outsideFiles": 0,
-      "decision": null,
+      "decision": "approve",
       "feedback": null,
-      "decidedAt": null,
+      "decidedAt": "2026-12-18T13:35:15.689Z",
       "createdAt": "2026-12-18T13:31:42.985Z"
     }
   ],
-  "pieces": [],
+  "pieces": [
+    {
+      "pieceId": "divider-contract",
+      "ordinal": 1,
+      "title": "Extend the reusable divider and preference contract",
+      "scope": "Adapt src/web/shell/layout/PaneDivider.svelte for an explicitly controlled leading pane while preserving all existing previous-pane and end-pane behavior. Settle pointer writes on end, handle pointer-up/cancel/lost capture safely, and extend preferences so the rail can use strict fallback for invalid or static-out-of-range saved values without changing existing pane clamping.",
+      "acceptanceChecks": [
+        "Existing pane dividers keep their direction, bounds, arrow/Home/End keys and reset behavior",
+        "A leading controlled pane grows when dragged right and exposes correct ARIA values",
+        "Pointer-up, pointer-cancel and lost capture finish dragging and release capture",
+        "Missing, corrupt, denied and static-out-of-range rail preferences resolve to a valid in-memory width without errors",
+        "Drag persistence occurs after a settled gesture while keyboard changes and reset persist immediately"
+      ],
+      "dependsOn": [],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-18T13:35:15.689Z"
+    },
+    {
+      "pieceId": "rail-integration",
+      "ordinal": 2,
+      "title": "Wire and verify the resizable desktop rail",
+      "scope": "Define named rail bounds in shell constants, make AppShell own the restored and effective rail width through a CSS custom property, place the reusable divider on the expanded desktop rail edge, and add graceful ellipsis to rail labels and badges. Keep the 48px collapsed rail and 208px sub-768px drawer unchanged, then extend component tests and capture real matching before/after evidence in light and dark themes at min, default and max widths plus mobile behavior.",
+      "acceptanceChecks": [
+        "Desktop pointer and keyboard resizing stay within 192px and min(420px, 50vw), and the main workspace reflows",
+        "Reload restores a valid saved width; invalid values fall back and a viewport-only clamp is not persisted",
+        "Double-click or reset restores 208px, and the focused separator exposes orientation, label, controls and current/min/max values",
+        "Nav labels and badges truncate independently with no clipping or overlap at minimum, default and maximum widths",
+        "Collapsed mode remains 48px and mobile Menu, Escape, focus return and the 208px drawer remain unchanged",
+        "The PR includes a ## Before and after section with matching real screenshots for light/dark min/default/max rail states and mobile layout"
+      ],
+      "dependsOn": [
+        "divider-contract"
+      ],
+      "state": "pending",
+      "blocker": null,
+      "issueNumber": null,
+      "issueId": null,
+      "issueUrl": null,
+      "prNumber": null,
+      "prUrl": null,
+      "headSha": null,
+      "headRef": null,
+      "roundsUsed": 0,
+      "openFindings": null,
+      "checks": null,
+      "checksPassed": null,
+      "checksTotal": null,
+      "checksWaitStartedAt": null,
+      "assignedAt": null,
+      "attempts": 0,
+      "retryGuidance": null,
+      "closedPrs": [],
+      "updatedAt": "2026-12-18T13:35:15.689Z"
+    }
+  ],
   "sessions": [
     {
       "id": "e99d9f3d-b436-4c54-b67f-1d90c8194447",
@@ -251,6 +323,12 @@
       "kind": "state",
       "label": "Awaiting approval",
       "occurredAt": "2026-12-18T13:31:42.987Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Working",
+      "occurredAt": "2026-12-18T13:35:15.691Z"
     }
   ]
 }
