@@ -111,6 +111,12 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
 
   return {
     create,
+    async confirmedCreation(requestId: string) {
+      await tracker.reconcile();
+      const key = tracker.confirmedValue(`issue:${requestId}`);
+      if (!key) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+      return row(await read(await tracker.currentHead(), key));
+    },
     read,
     row,
     update: (key: string, input: UpdateIssueDto) =>

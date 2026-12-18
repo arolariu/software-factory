@@ -1,4 +1,5 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import type { BrainstormPublication } from '../../../shared/slices/issues/brainstorm.js';
 import type {
   CloseIssueDto,
   CreateIssueDto,
@@ -13,6 +14,8 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
+import type { PublicationIntent } from './brainstorming/publication-store.js';
+import type { BoardBinding } from './brainstorming/store.js';
 import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/module.js';
 import {
   validateIssueAttachments,
@@ -120,6 +123,9 @@ export interface IssueMutationsDeps {
 
 /** Mutation command surface returned by {@link createIssueMutations}. */
 export interface IssueMutations {
+  publishBrainstorm(
+    binding: BoardBinding, draft: DraftedIssueDto, intent: PublicationIntent, recheck: boolean,
+  ): Promise<BrainstormPublication>;
   createIssue(
     requester: Requester,
     connectionId: string,
@@ -150,6 +156,15 @@ interface RawGitHubIssue {
   pull_request?: unknown;
   user?: { id?: number | string; login?: string } | null;
   assignees?: { id?: number | string; login?: string }[];
+  labels?: (string | { name: string })[];
+}
+
+interface HostedPublication {
+  binding: BoardBinding;
+  marker: string;
+  recheck: boolean;
+  since: number;
+  confirmed?: RawGitHubIssue;
 }
 
 /**
@@ -171,11 +186,16 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     requester: Requester,
     connectionId: string,
     input: CreateIssueDto,
+    publication?: HostedPublication,
   ): Promise<IssueCreatedDto> {
     const run = async (): Promise<IssueCreatedDto> => {
       const connection = identity.repositoryContext(connectionId, requester);
       if (!connection) throw new ApiFailure('NOT_FOUND');
       if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      if (publication && (connection.generation !== publication.binding.generation ||
+        connection.repositoryId !== publication.binding.repositoryId || connection.target.host !== 'github.com')) {
+        throw new ApiFailure('ACCESS_UNVERIFIED');
+      }
       const access = identity.readGrant(connectionId, requester);
       if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
       if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
@@ -183,9 +203,13 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         ...connection,
         target: { ...connection.target },
       };
-      const { title, body, neutralizedBody } = prepareHostedFields(
+      const { title, body: preparedBody, neutralizedBody } = prepareHostedFields(
         input, deps.isVisualEvidenceEnabled?.() === true, appendVisualEvidenceBonus,
       );
+      if (publication && !publication.recheck && (title !== input.title || preparedBody !== input.body)) {
+        throw new ApiFailure('BRAINSTORM_CHANGED');
+      }
+      const body = publication ? `${preparedBody}\n\n${publication.marker}` : preparedBody;
       const batchId = input.attachmentBatchId;
       const existingBatch =
         batchId !== undefined
@@ -267,6 +291,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           throw new ApiFailure('PROVIDER_ERROR');
         }
         const key = String(raw.number);
+        if (publication) publication.confirmed = raw;
         const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
         let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
         if (batchId !== undefined) {
@@ -338,6 +363,17 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         const description = raw.body === undefined ? (body ?? '') : (raw.body ?? '');
         return { issue, description: { format: 'markdown', content: description } };
       };
+
+      if (publication?.recheck) {
+        const { items, complete } = await rest.paginate<RawGitHubIssue>(`/repos/${owner}/${repo}/issues`, {
+          query: { state: 'all', since: new Date(publication.since - 300_000).toISOString(), sort: 'created', direction: 'desc' },
+          maxPages: 3,
+        });
+        const matches = items.filter(item => !item.pull_request && capturedConnection.subject &&
+          String(item.user?.id) === capturedConnection.subject && item.body?.endsWith(`\n\n${publication.marker}`));
+        if (!complete || matches.length !== 1) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        return toIssueResult(matches[0]!);
+      }
 
       if (batchId !== undefined && existingBatch?.state === 'publishing') {
         const expectedBody = body ?? '';
@@ -448,6 +484,22 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
 
   return {
     createIssue,
+    async publishBrainstorm(binding, draft, intent, recheck) {
+      const proof: HostedPublication = {
+        binding, recheck, since: intent.createdAt, marker: `<!-- software-factory:brainstorm:${intent.effectId} -->`,
+      };
+      const { issue } = await createIssue({ id: binding.ownerId }, binding.connectionId, draft, proof);
+      const raw = proof.confirmed!;
+      const unverified: BrainstormPublication['unverified'] = [];
+      if (raw.title !== draft.title) unverified.push('title');
+      if (raw.body !== `${draft.body}\n\n${proof.marker}`) unverified.push('body');
+      const labels = Array.isArray(raw.labels) ? raw.labels.map(label => typeof label === 'string' ? label : label.name) : null;
+      if (!labels && draft.labels.length) unverified.push('labels');
+      return {
+        key: issue.key, url: issue.url, unverified,
+        missingLabels: labels ? draft.labels.filter(name => !labels.includes(name)) : [],
+      };
+    },
     updateIssue,
     closeIssue,
     withBatchPublishLock,
