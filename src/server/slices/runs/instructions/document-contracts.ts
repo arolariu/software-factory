@@ -7,9 +7,17 @@ type OutputContract = NonNullable<InstructionBlueprint['outputContract']>;
 const heading = (name: string) => `\`## ${name.charAt(0).toUpperCase()}${name.slice(1)}\``;
 const count = (value: number) => value.toLocaleString('en-US');
 
+/** Workspace-only staging area, never part of a published branch diff. */
+export const visualEvidenceStagingDir = '.software-factory/visual-evidence';
+
 export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
   const directory = `docs/plans/issue-${issueNumber}`;
   return { directory, plan: `${directory}/plan.md`, adr: `${directory}/adr.md` };
+}
+
+/** Returns the canonical repository path for piece `pieceId` review round `round`. */
+export function reviewPath(issueNumber: number, pieceId: string, round: number): string {
+  return `${documentPaths(issueNumber).directory}/reviews/piece-${pieceId}-round-${round}.md`;
 }
 
 export function planContract(

@@ -10,12 +10,7 @@ import {
 import type { PhaseContext } from '../../phase.js';
 import type { PullFile, RunRecord } from '../../types.js';
 
-export { documentPaths };
-
-/** Returns the canonical repository path for piece `pieceId` review round `round`. */
-export function reviewPath(issueNumber: number, pieceId: string, round: number): string {
-  return `${documentPaths(issueNumber).directory}/reviews/piece-${pieceId}-round-${round}.md`;
-}
+export { documentPaths, reviewPath } from '../../instructions/document-contracts.js';
 
 /** Builds the GitHub blob URL for `path` at `headSha`. */
 export function documentUrl(run: Pick<RunRecord, 'repoOwner' | 'repoName'>, headSha: string, path: string): string {

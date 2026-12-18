@@ -574,6 +574,8 @@ src/server/slices/runs/instructions/**
 !src/server/slices/runs/instructions/pass-facts.ts
 !src/server/slices/runs/instructions/pass-sections.generated.ts
 !src/server/slices/runs/instructions/pass-sections.test.ts
+!src/server/slices/runs/instructions/phase-contract.test.ts
+!src/server/slices/runs/instructions/phase-contract.ts
 !src/server/slices/runs/instructions/plan-v2.test.ts
 !src/server/slices/runs/instructions/plan-v2.ts
 !src/server/slices/runs/instructions/primitives.test.ts
