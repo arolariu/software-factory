@@ -571,6 +571,16 @@ it('protects instructions typed before a new job has a name, including when swit
   expect(unsafe()).toBe(false);
 });
 
+it('shows an unavailable comparison rather than a blank instruction diff', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.versions[0]!.instructions = 'x\n'.repeat(2001);
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await page.getByRole('tab', { name: /Diff v1 → v2/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Instruction line diff' }))
+    .toHaveTextContent('Too large to compare');
+});
+
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));

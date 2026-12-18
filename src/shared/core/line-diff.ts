@@ -1,3 +1,4 @@
+import { diffArrays } from 'diff';
 import {
   DEFAULT_DIFF_CONTEXT_LINES,
   DEFAULT_DIFF_MAX_CHARS,
@@ -30,8 +31,7 @@ function linesOf(text: string): string[] {
 }
 
 /**
- * Computes a longest-common-subsequence line diff between `before` and `after`, normalizing CRLF and LF endings.
- * Returns `null` when either input exceeds `maxLines` so quadratic LCS memory stays bounded.
+ * Compares lines after normalizing CRLF and LF endings. Returns `null` above the per-side limit.
  */
 export function lineDiff(
   before: string,
@@ -41,29 +41,20 @@ export function lineDiff(
   const old = linesOf(before);
   const next = linesOf(after);
   if (old.length > maxLines || next.length > maxLines) return null;
-  const width = next.length + 1;
-  const common = new Uint32Array((old.length + 1) * width);
-  for (let i = old.length - 1; i >= 0; i--) {
-    for (let j = next.length - 1; j >= 0; j--) {
-      common[i * width + j] = old[i] === next[j]
-        ? common[(i + 1) * width + j + 1]! + 1
-        : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
+  // With no possible match the entire edit is known; avoid a quadratic search on full rewrites.
+  if (old[0] !== next[0]) {
+    const originals = new Set(old);
+    if (!next.some((line) => originals.has(line))) {
+      return [
+        ...old.map((text): DiffLine => ({ kind: 'removed', text })),
+        ...next.map((text): DiffLine => ({ kind: 'added', text })),
+      ];
     }
   }
-  const lines: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < old.length || j < next.length) {
-    if (i < old.length && j < next.length && old[i] === next[j]) {
-      lines.push({ kind: 'same', text: old[i++]! });
-      j++;
-    } else if (j === next.length || (i < old.length && common[(i + 1) * width + j]! >= common[i * width + j + 1]!)) {
-      lines.push({ kind: 'removed', text: old[i++]! });
-    } else {
-      lines.push({ kind: 'added', text: next[j++]! });
-    }
-  }
-  return lines;
+  return diffArrays(old, next).flatMap(({ added, removed, value }) => {
+    const kind: DiffLine['kind'] = removed ? 'removed' : added ? 'added' : 'same';
+    return value.map((text) => ({ kind, text }));
+  });
 }
 
 const prefixOf = (kind: DiffLine['kind']): string => (kind === 'added' ? '+' : kind === 'removed' ? '-' : ' ');
