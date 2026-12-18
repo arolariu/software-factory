@@ -47,13 +47,11 @@ const child = spawn(process.execPath, nodeArgs, {
   env: process.env,
 });
 
-const forwardSignal = (sig) => {
-  if (child.exitCode === null) {
-    child.kill(sig);
-  }
-};
-process.on('SIGINT', () => forwardSignal('SIGINT'));
-process.on('SIGTERM', () => forwardSignal('SIGTERM'));
+// Ctrl+C reaches the child through the same terminal. Stay alive for its cleanup.
+process.on('SIGINT', () => {});
+process.on('SIGTERM', () => {
+  if (child.exitCode === null && child.signalCode === null) child.kill('SIGTERM');
+});
 
 child.on('error', (err) => {
   process.stderr.write(`${err.message}\n`);

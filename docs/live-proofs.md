@@ -57,8 +57,8 @@ Set up a trusted local TLS proxy for `https://factory-trial.localhost:3444`,
 bound only to loopback, preserving `Host` and forwarding to the printed backend.
 Visit `/setup`, pair, sign in, connect the repository and link Copilot. The
 trial can launch a task from an open issue. Reading GitHub task status requires
-Agent tasks read permission. Ctrl+C closes the temporary portal; it does not
-stop upstream sessions.
+Agent tasks read permission. Press Ctrl+C once and wait for the trial to close
+the server and remove its temporary data. This does not stop upstream sessions.
 
 ### Team run proofs
 

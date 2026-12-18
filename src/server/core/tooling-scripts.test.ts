@@ -1,4 +1,4 @@
-import { execFileSync, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -240,18 +240,7 @@ describe('tooling scripts', () => {
       ) => Promise<{ exitCode: number }>;
     };
     const fakeSpawn = () => {
-      const ee = new EventEmitter() as EventEmitter & {
-        exitCode: number | null;
-        pid: number;
-        stdout: EventEmitter & { setEncoding: () => void; destroy: () => void };
-        stderr: EventEmitter & { setEncoding: () => void; destroy: () => void };
-        kill: () => void;
-      };
-      ee.exitCode = null;
-      ee.pid = 999999;
-      ee.stdout = Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} });
-      ee.stderr = Object.assign(new EventEmitter(), { setEncoding() {}, destroy() {} });
-      ee.kill = () => {};
+      const ee = new EventEmitter();
       setImmediate(() => ee.emit('close', null, 'SIGKILL'));
       return ee;
     };
@@ -307,6 +296,76 @@ describe('tooling scripts', () => {
     expect(stillAlive).toBe(false);
   });
 
+  it.skipIf(process.platform === 'win32').each(['before', 'during'])('reaps a worker whose shell exits %s cancellation', async (when) => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-parallel-group-'));
+    tempDirs.push(root);
+    const worker = join(root, 'worker.mjs');
+    const ready = join(root, 'ready');
+    const terminated = join(root, 'term');
+    writeFileSync(worker, `
+      import { writeFileSync } from 'node:fs';
+      import { createServer } from 'node:net';
+      process.on('SIGTERM', () => writeFileSync(${JSON.stringify(terminated)}, 'received'));
+      const server = createServer().listen(0, '127.0.0.1', () => {
+        writeFileSync(${JSON.stringify(ready)}, String(server.address().port));
+      });
+      setTimeout(() => server.close(), 10_000).unref();
+    `);
+    // Close the worker's pipes so the shell can finish independently of its descendant.
+    const command = `${JSON.stringify(process.execPath)} ${JSON.stringify(worker)} >/dev/null 2>&1 &`;
+    const runner = spawn(process.execPath, [
+      runParallelPath, `worker=${command}${when === 'during' ? ' wait' : ''}`, 'peer=sleep 10',
+    ]);
+    const closed = once(runner, 'close');
+    const { readFileSync } = await import('node:fs');
+    try {
+      if (when === 'before') {
+        const [output] = await once(runner.stdout, 'data');
+        expect(output.toString()).toContain('[worker]');
+      }
+      const port = await vi.waitFor(() => {
+        const value = Number(readFileSync(ready, 'utf8'));
+        expect(value).toBeGreaterThan(0);
+        return value;
+      }, { timeout: 5_000 });
+      runner.kill('SIGTERM');
+      expect(await closed).toEqual([143, null]);
+      expect(existsSync(terminated)).toBe(true);
+      // Rebinding checks that the worker is gone, even if init has not yet reaped its PID.
+      const probe = createServer().listen(port, '127.0.0.1');
+      await once(probe, 'listening');
+      probe.close();
+    } finally {
+      if (runner.exitCode === null && runner.signalCode === null) runner.kill('SIGTERM');
+      await closed;
+    }
+  });
+
+  it.skipIf(process.platform === 'win32')('lets the trial finish its one-shot Ctrl+C cleanup without a second SIGINT', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-entry-int-'));
+    tempDirs.push(root);
+    mkdirSync(join(root, 'dist'));
+    writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
+    writeFileSync(join(root, 'dist', 'trial.js'), `
+      import { writeFileSync } from 'node:fs';
+      process.once('SIGINT', () => {
+        console.log('stopping');
+        setTimeout(() => writeFileSync('cleanup.done', 'stopped'), 250);
+      });
+      process.emit('SIGINT');
+    `);
+    const wrapper = spawn(process.execPath, [runTsEntryPath, '--dist', 'trial'], {
+      cwd: root, env: { ...process.env, FACTORY_REPO_ROOT: root },
+    });
+    const closed = once(wrapper, 'close');
+    // Deliver the same terminal interrupt to the wrapper after the child handled its copy.
+    const [started] = await once(wrapper.stdout, 'data');
+    expect(started.toString()).toContain('stopping');
+    wrapper.kill('SIGINT');
+    expect(await closed).toEqual([0, null]);
+    expect(existsSync(join(root, 'cleanup.done'))).toBe(true);
+  });
+
   it('strips trailing --dist on all platforms and forwards SIGTERM on POSIX', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-entry-sig-'));
     tempDirs.push(root);
@@ -334,7 +393,6 @@ console.log('daemon-ready');
 setTimeout(() => process.exit(1), 10000);
 `,
     );
-    const { spawn } = await import('node:child_process');
     const wrapper = spawn(process.execPath, [runTsEntryPath, 'daemon'], {
       cwd: root,
       env: { ...process.env, FACTORY_REPO_ROOT: root },

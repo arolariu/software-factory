@@ -3,7 +3,10 @@ import { spawn, spawnSync } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import { delimiter, resolve } from 'node:path';
 import process from 'node:process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+
+const groupGraceMs = 1_000;
 
 function withLocalBinPath(baseEnv, cwd) {
   const env = { ...baseEnv };
@@ -14,22 +17,45 @@ function withLocalBinPath(baseEnv, cwd) {
   return env;
 }
 
-function terminateChildTree(child) {
-  if (child.exitCode !== null || child.pid === undefined) return;
-  if (process.platform === 'win32') {
-    spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], {
-      stdio: 'ignore',
-      windowsHide: true,
-    });
-  } else {
-    try {
-      process.kill(-child.pid, 'SIGTERM');
-    } catch {
-      child.kill('SIGTERM');
-    }
+function signalGroup(pid, signal) {
+  if (!Number.isInteger(pid) || pid <= 1) return false;
+  try {
+    return process.kill(-pid, signal);
+  } catch (error) {
+    if (error.code === 'ESRCH') return false;
+    if (signal === 0 && error.code === 'EPERM') return true;
+    throw error;
   }
-  child.stdout?.destroy();
-  child.stderr?.destroy();
+}
+
+async function waitForGroupExit(pid) {
+  const deadline = performance.now() + groupGraceMs;
+  while (signalGroup(pid, 0)) {
+    if (performance.now() >= deadline) return false;
+    await delay(25);
+  }
+  return true;
+}
+
+async function terminateChildTree(child) {
+  const { pid } = child;
+  try {
+    if (process.platform === 'win32') {
+      if (child.exitCode !== null || pid === undefined) return;
+      spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], {
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+    } else if (signalGroup(pid, 'SIGTERM') && !(await waitForGroupExit(pid))) {
+      // The detached shell can exit before the rest of its process group.
+      if (signalGroup(pid, 'SIGKILL') && !(await waitForGroupExit(pid))) {
+        throw new Error(`Process group ${pid} still present after SIGKILL.`);
+      }
+    }
+  } finally {
+    child.stdout?.destroy();
+    child.stderr?.destroy();
+  }
 }
 
 export function parseTaskSpecs(argv) {
@@ -60,12 +86,12 @@ export async function runParallelTasks(tasks, options = {}) {
   const children = new Set();
   let firstFailureCode = 0;
   let aborted = false;
+  let cleanup = Promise.resolve([]);
 
   const stopAll = () => {
+    if (aborted) return;
     aborted = true;
-    for (const child of children) {
-      terminateChildTree(child);
-    }
+    cleanup = Promise.allSettled(Array.from(children, terminateChildTree));
   };
 
   const onAbort = () => {
@@ -104,7 +130,10 @@ export async function runParallelTasks(tasks, options = {}) {
           const finish = (code) => {
             if (settled) return;
             settled = true;
-            children.delete(child);
+            // A background command can outlive both its shell and the shell's pipes.
+            if (aborted || process.platform === 'win32' || !signalGroup(child.pid, 0)) {
+              children.delete(child);
+            }
             const elapsedSec = ((performance.now() - startedAt) / 1_000).toFixed(2);
             const body = chunks.join('');
             const suffix = body.length === 0 ? '' : body.endsWith('\n') ? body : `${body}\n`;
@@ -132,6 +161,9 @@ export async function runParallelTasks(tasks, options = {}) {
     );
 
     await Promise.all(runs);
+    for (const result of await cleanup) {
+      if (result.status === 'rejected') write(`Task cleanup failed: ${result.reason.message}\n`);
+    }
     return { exitCode: firstFailureCode };
   } finally {
     signal?.removeEventListener('abort', onAbort);

@@ -105,7 +105,8 @@ The goal of this design is to deliver **5×–30× faster typechecking, builds, 
 - Create `scripts/run-parallel.mjs` (~80–100 LOC, Node 24 built-ins only) accepting named commands (e.g., `node scripts/run-parallel.mjs "tsc:server=tsc --noEmit" "tsc:test=tsc -p tsconfig.test.json" "svelte=svelte-check --tsconfig ./tsconfig.web.json --tsgo --incremental"`):
   - Spawns all child commands concurrently using local `node_modules/.bin` prepended to `PATH` (resolving `.cmd` cleanly on Windows or invoking JS/native entrypoints cross-platform without extra npm wrapper overhead).
   - Buffers each task's `stdout`/`stderr` and prints complete, non-interleaved output blocks as tasks finish (always printing any failing task's output clearly with its label and duration).
-  - Propagates `SIGINT`/`SIGTERM` to all active children and exits non-zero if any child exits non-zero.
+  - On failure or cancellation, stop each detached POSIX process group with `SIGTERM`, allow one second for shutdown, and escalate surviving groups to `SIGKILL`. Wait for bounded cleanup even if the shell exits first. Windows uses tree termination.
+  - The source entry wrapper shares the terminal with its child, so it waits on Ctrl+C instead of sending a second `SIGINT`. It still forwards a directed `SIGTERM`.
   - Allowlist `!scripts/run-parallel.mjs` in `.containerignore` because `Containerfile` runs `npm run check` and `npm run build`.
 
 ### 5.2 Fast Typechecking (`npm run check`)
