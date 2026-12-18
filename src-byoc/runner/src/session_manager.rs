@@ -3154,10 +3154,8 @@ fn scrub_auth_scheme(input: &str, scheme_lower: &str) -> String {
 
 fn truncate_strings_in_value(value: &mut Value, max_bytes: usize) {
     match value {
-        Value::String(s) => {
-            if s.len() > max_bytes {
-                *s = truncate_utf8(s, max_bytes);
-            }
+        Value::String(s) if s.len() > max_bytes => {
+            *s = truncate_utf8(s, max_bytes);
         }
         Value::Array(items) => {
             for item in items {

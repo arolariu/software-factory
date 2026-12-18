@@ -23,8 +23,8 @@ use super::{
     MAX_EVENT_PAYLOAD_BYTES, PrepareWorkspaceRequest, PreparedWorkspace, PushBranchRequest,
     RawSessionEvent, RunSessionOutcome, RunSessionRequest, SessionBackend, SessionManager,
     SessionOutbox, copy_and_diff_branch_blocking, diff_push_repo_blocking,
-    merge_default_branch_isolated, validate_checkout_paths, validate_checkout_paths_with_inherited,
-    validate_loadout_manifest_paths,
+    merge_default_branch_isolated, truncate_strings_in_value, validate_checkout_paths,
+    validate_checkout_paths_with_inherited, validate_loadout_manifest_paths,
 };
 use crate::{
     canonical::tool_definition_hash,
@@ -53,6 +53,21 @@ use zeroize::Zeroizing;
 
 fn sha256_hex(bytes: &[u8]) -> String {
     hex::encode(Sha256::digest(bytes))
+}
+
+#[test]
+fn truncates_oversized_strings_recursively_without_splitting_utf8() {
+    let mut value = json!({
+        "short": "unchanged",
+        "nested": ["ééééééééééé", {"message": "abcdefghijklmnopqrstuvwxyz"}],
+    });
+
+    truncate_strings_in_value(&mut value, 20);
+
+    assert_eq!(value["short"], "unchanged");
+    assert_eq!(value["nested"][0], "éé… (truncated)");
+    assert_eq!(value["nested"][1]["message"], "abcde… (truncated)");
+    assert!(serde_json::to_string(&value).is_ok());
 }
 
 fn seed_paired(dir: &Path, state: PairingState) {
