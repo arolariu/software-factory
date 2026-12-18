@@ -2,6 +2,8 @@ export type Read<T> = (signal: AbortSignal) => Promise<T>;
 export type Outcome<T> = { ok: true; value: T } | { ok: false; error: unknown };
 export interface Pending<T> {
   result: Promise<Outcome<T>>;
+  readonly signal: AbortSignal;
+  readonly read: Read<T>;
   cancel(): void;
 }
 
@@ -17,5 +19,5 @@ export function beginRead<T>(read: Read<T>): Pending<T> {
       return { ok: false, error };
     }
   }
-  return { result: run(), cancel: () => controller.abort() };
+  return { result: run(), read, signal: controller.signal, cancel: () => controller.abort() };
 }

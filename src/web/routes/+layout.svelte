@@ -27,4 +27,4 @@
   };
 </script>
 
-<AppShell {router} {children} session={data.session} refreshSession={() => invalidate('factory:session', true)} />
+<AppShell {router} {children} session={data.session} invalidate={(key) => invalidate(key, true)} />

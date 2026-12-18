@@ -1,3 +1,4 @@
+import { readRunsPage } from './page-reads.js';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -75,7 +76,7 @@ it('shares only safe facets, removes individual empty-result filters and highlig
   history.replaceState(null, '', '/runs?sort=credits&needs=1');
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   vi.stubGlobal('fetch', async () => Response.json(overview));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByLabelText('Sort')).toHaveValue('credits');
   const search = page.getByLabelText('Search runs');
   await search.fill('manifest');
@@ -97,7 +98,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
   let undo: (() => void) | undefined;
   const fetch = vi.fn(async () => Response.json(overview));
   vi.stubGlobal('fetch', fetch);
-  instance = mount(RunsPage, { target, context: shellContext({
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({
     scope: 'r1', scopeName: 'contoso/catalog-api', pushToast: ({ action }) => { undo = action?.onAction; return 1; },
   }) });
   const search = page.getByLabelText('Search runs');
@@ -120,7 +121,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
 it('selects a visible range, toggles the focused row with X and clears with Escape', async () => {
   const runs = ['42', '43', '44'].map((key) => ({ ...overview.runs[0]!, runId: key, workItemKey: key }));
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await page.getByLabelText('Select run #42').click();
   const end = target.querySelector<HTMLInputElement>('[aria-label="Select run #44"]')!;
   end.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
@@ -148,7 +149,7 @@ it('selects the focused run with Option+X in Require Alt mode even when the type
   try {
     shortcuts.set('modifier');
     vi.stubGlobal('fetch', async () => Response.json(overview));
-    instance = mount(RunsPage, { target, context: shellContext({}) });
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
     const selection = page.getByLabelText('Select run #42');
     await expect.element(selection).toBeVisible();
     const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
@@ -174,7 +175,7 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
     })) };
   let failed = false;
   vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json({ ...overview, runs: [...overview.runs, run] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await page.getByRole('button', { name: /^BYOC/ }).click();
   await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
   const checks = page.getByText(/^Checks /).first();
@@ -195,7 +196,7 @@ it('holds polling updates as keyboard focus crosses run groups until focus leave
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [overview.runs[0],
     { ...overview.runs[0]!, runId: 'second', workItemKey: '43', pendingItems: [], state: 'working', stage: 'build', title },
   ] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('In progress')).toBeVisible();
   await userEvent.keyboard('{Tab}');
   const [first, second] = target.querySelectorAll<HTMLAnchorElement>('[data-row-primary]');
@@ -215,7 +216,7 @@ it('keeps a hovered group stable when another group unmounts and releases update
   let title = 'Original';
   const other = { ...overview.runs[0]!, runId: 'other', workItemKey: '43', state: 'working', stage: 'build', pendingItems: [] };
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }, other] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Original')).toBeVisible();
   expect(target.querySelectorAll('.group-sheet')).toHaveLength(2);
   const sheet = target.querySelector('.group-sheet')!;
@@ -238,7 +239,7 @@ it('keeps the action and aligned stages in a laptop workspace without assigning 
     { ...current, title: 'Inspect ' + 'long-title-'.repeat(12) },
     { ...current, runId: 'held', workItemKey: '99', stage: 'held', pendingItems: [] },
   ] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   const action = page.getByRole('link', { name: 'Review plan' });
   await expect.element(action).toBeVisible();
   expect(action.element().getBoundingClientRect().right).toBeLessThanOrEqual(target.getBoundingClientRect().right);
@@ -252,14 +253,14 @@ it('restores the queue through its shell entry key without writing the search to
   vi.stubGlobal('fetch', async () => Response.json(overview));
   const entry = { queue: 'opaque' };
   const context = shellContext({ entry });
-  instance = mount(RunsPage, { target, context });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
   const search = page.getByLabelText('Search runs');
   await search.fill('manifest');
   target.addEventListener('click', (event) => event.preventDefault(), { once: true });
   await page.getByRole('link', { name: /Validate manifest schema/ }).click();
   await unmount(instance);
   history.replaceState(null, '', '/runs');
-  instance = mount(RunsPage, { target, context });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
   await expect.element(search).toHaveValue('manifest');
   expect(JSON.stringify([entry, history.state])).not.toContain('manifest');
 });
@@ -317,7 +318,7 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
     return Response.json(overview);
   }));
   const refreshSummary = vi.fn();
-  instance = mount(RunsPage, { target, context: shellContext({ refreshSummary }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ refreshSummary }) });
 
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Review plan' })).toHaveAttribute('href', '/runs/run-1#pending-plan');
@@ -373,7 +374,7 @@ it('groups automatic conflict resolution with working runs', async () => {
     },
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [resolving] })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
   const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
@@ -435,7 +436,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   }));
   // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering + null credits sort + coverage check
   const checkAccess = vi.fn(async () => {});
-  instance = mount(RunsPage, { target, context: shellContext({ checkAccess }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ checkAccess }) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
   await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
@@ -455,7 +456,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await expect.element(page.getByText(/could not be stopped/)).toBeVisible();
   await unmount(instance);
 
-  instance = mount(RunsPage, { target, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });
   await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Ready for review' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Working' })).toBeVisible();
@@ -467,7 +468,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await unmount(instance);
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [] })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('No runs yet')).toBeVisible();
   // Trigger refresh failure while data is already rendered to verify stale alert and its Retry button
   let failOnce = true;
@@ -500,7 +501,7 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(completed)));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Merge needed · Conflicts skipped', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Recently finished/ }).click();
@@ -530,7 +531,7 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(mirroredOverview)));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
@@ -579,7 +580,7 @@ it('prunes selectedIds when a selected run becomes mirrored or terminal on reloa
     }
     return Response.json(refreshed ? afterRefresh : twoOwned);
   }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
@@ -598,13 +599,13 @@ it('prunes selectedIds when a selected run becomes mirrored or terminal on reloa
 
 it('shows signed-out panel on 401 and retry panel on load error', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to supervise your runs')).toBeVisible();
   await unmount(instance);
 
   const failFetch = vi.fn(async () => new Response(null, { status: 503 }));
   vi.stubGlobal('fetch', failFetch);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Runs are unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));

@@ -6,7 +6,7 @@
   import { tabKeys } from '../../shell/ui/keys.js';
   import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
-  import { readRun, readRunPull } from './api.js';
+  import { readRunPull } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
   import RunActivityTab from './components/RunActivityTab.svelte';
   import RunCostTab from './components/RunCostTab.svelte';
@@ -36,10 +36,10 @@
     type LivePull,
     type TabId,
   } from './model.js';
-  import { createPageLoader } from './page-loader.svelte.js';
+  import { createPageLoader, type PageSource } from './page-loader.svelte.js';
   import type { MergeMethod } from './types.js';
 
-  const { runId }: { runId: string } = $props();
+  const { runId, read }: { runId: string; read: PageSource<RunDetail> } = $props();
 
   const shell = useShell();
   const uid = $props.id();
@@ -129,12 +129,9 @@
   }
 
   const loader = createPageLoader<RunDetail>(
-    async (signal) => {
-      const next = await readRun(runId, signal);
-      void loadLivePull(next, signal);
-      return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
-    },
+    { key: 'factory:run', source: () => read },
     'This run could not be loaded. It may have been removed or access may have changed.',
+    { pollMs: RUN_DETAIL_POLL_MS, pollWhile: (detail) => !TERMINAL_RUN_STATE_SET.has(detail.run.state), onData: loadLivePull },
   );
 
   const connectionId = $derived(loader.data?.meta?.connectionId);
@@ -315,12 +312,7 @@
       if (tab) { activeTab = tab; followAnchor(location.hash); }
     };
     window.addEventListener('hashchange', follow);
-    const timer = setInterval(() => {
-      if (document.visibilityState === 'visible' && loader.data && !TERMINAL_RUN_STATE_SET.has(loader.data.run.state)) {
-        void loader.load();
-      }
-    }, RUN_DETAIL_POLL_MS);
-    return () => { clearInterval(timer); window.removeEventListener('hashchange', follow); };
+    return () => window.removeEventListener('hashchange', follow);
   });
 </script>
 

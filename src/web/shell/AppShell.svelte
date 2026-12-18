@@ -45,8 +45,8 @@
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
-  const { router, children, session, refreshSession }: {
-    router: PortalRouter; children: Snippet; session: SessionReads; refreshSession: () => Promise<void>;
+  const { router, children, session, invalidate }: {
+    router: PortalRouter; children: Snippet; session: SessionReads; invalidate: (key: `factory:${string}`) => Promise<void>;
   } = $props();
   const confirmation = createConfirmController();
   const navigation = createNavigation(untrack(() => router), (reasons) => confirmation.ask({
@@ -203,7 +203,7 @@
   function loadSession() {
     retireReads();
     sessionController.abort();
-    void refreshSession();
+    void invalidate('factory:session');
   }
 
   function bindSession(reads: SessionReads) {
@@ -278,6 +278,7 @@
     get connectionsCount() { return connections?.length ?? null; },
     get copilotCount() { return copilot?.items.length ?? null; },
     signOut: () => signOut('Management'),
+    invalidate: (key) => invalidate(key),
     replaceView(href) { void navigation.go(href, { replace: true, remount: false, shallow: true, state: entry }); },
     get scope() { return scope; },
     get scopeName() { return scopeName; },

@@ -1,15 +1,19 @@
 <script lang="ts">
-  import type { Component } from 'svelte';
+  import { tick, untrack, type Component } from 'svelte';
   import AppShell from '../shell/AppShell.svelte';
   import { startSessionReads } from '../shell/session.js';
   import { testRouter } from '../shell/routing/navigation.test-helper.js';
   import { portalPath, type Route } from '../shell/routing/routes.js';
 
-  const pages = import.meta.glob<Component<{ params: Record<string, string | null> }>>(
+  type Params = { runId: string | null; connectionId: string | null; view: string | null };
+  type LoadEvent = { params: Params; url: URL; depends(): void; parent(): Promise<{ session: typeof session }> };
+  const pages = import.meta.glob<Component<{ params: Params; data: object }>>(
     './**/+page.svelte', { eager: true, import: 'default' },
   );
+  const loads = import.meta.glob<(event: LoadEvent) => object>('./**/+page.ts', { eager: true, import: 'load' });
   const { router } = testRouter();
   let session = $state.raw(startSessionReads());
+  let revision = $state(0);
   const route = $derived(router.route);
 
   function pagePath(current: Route) {
@@ -18,9 +22,25 @@
     if (current.page === 'workbench') return '/connections';
     return portalPath(router.url.pathname);
   }
-  const View = $derived(pages[`.${pagePath(route)}/+page.svelte`]);
+  const path = $derived(pagePath(route));
+  const View = $derived(pages[`.${path}/+page.svelte`]);
+  const runId = $derived(route.runId);
+  const connectionId = $derived(route.connectionId);
+  const view = $derived(route.view);
+  const params = $derived({ runId, connectionId, view });
+  const data = $derived.by(() => {
+    void revision;
+    const load = loads[`.${path}/+page.ts`];
+    const values = params;
+    return untrack(() => load?.({ params: values, url: router.url, depends() {}, parent: async () => ({ session }) }) ?? {});
+  });
+  async function invalidate(key: string) {
+    if (key === 'factory:session') session = startSessionReads();
+    else revision++;
+    await tick();
+  }
 </script>
 
-<AppShell {router} {session} refreshSession={async () => { session = startSessionReads(); }}>
-  {#if View}<View params={{ runId: route.runId, connectionId: route.connectionId, view: route.view }} />{/if}
+<AppShell {router} {session} {invalidate}>
+  {#if View}<View {params} {data} />{/if}
 </AppShell>

@@ -896,6 +896,7 @@ src/web/routes/**
 !src/web/routes/+layout.svelte
 !src/web/routes/+layout.ts
 !src/web/routes/Portal.test-helper.svelte
+!src/web/routes/route-loads.test.ts
 !src/web/routes/[[]...missing=portal]/
 src/web/routes/[[]...missing=portal]/**
 !src/web/routes/[[]...missing=portal]/+page.svelte
@@ -935,9 +936,11 @@ src/web/routes/pull-requests/**
 !src/web/routes/runs/
 src/web/routes/runs/**
 !src/web/routes/runs/+page.svelte
+!src/web/routes/runs/+page.ts
 !src/web/routes/runs/[[]runId=opaque]/
 src/web/routes/runs/[[]runId=opaque]/**
 !src/web/routes/runs/[[]runId=opaque]/+page.svelte
+!src/web/routes/runs/[[]runId=opaque]/+page.ts
 !src/web/routes/settings/
 src/web/routes/settings/**
 !src/web/routes/settings/+page.svelte
@@ -983,6 +986,8 @@ src/web/shell/http/**
 !src/web/shell/http/client.test.ts
 !src/web/shell/http/client.ts
 !src/web/shell/http/pending.ts
+!src/web/shell/http/route-read.svelte.ts
+!src/web/shell/http/route-read.test.ts
 !src/web/shell/http/shared-get.test.ts
 !src/web/shell/http/shared-get.ts
 !src/web/shell/layout/
@@ -1253,6 +1258,7 @@ src/web/slices/runs/**
 !src/web/slices/runs/model.test.ts
 !src/web/slices/runs/model.ts
 !src/web/slices/runs/page-loader.svelte.ts
+!src/web/slices/runs/page-reads.ts
 !src/web/slices/runs/RunDetailPage.svelte
 !src/web/slices/runs/RunDetailPage.test.ts
 !src/web/slices/runs/RunsPage.svelte

@@ -247,6 +247,36 @@ test('cancels and replays a dirty multi-entry traversal without losing the forwa
   await expect(page).toHaveURL(/\/information$/);
 });
 
+test('switches runs without retaining a pending pull or reloading the new detail', async ({ page }) => {
+  await reviewedQueue(page);
+  const opened = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requested: string[] = [];
+  await page.route('**/api/runs/run-42/pull', async (route) => {
+    opened.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (/^\/api\/runs\/(?:run-43|[^/]+\/merge)$/.test(url.pathname)) requested.push(url.pathname);
+  });
+  await page.goto('/runs/run-42');
+  await opened.promise;
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/runs/run-43';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  });
+  await expect(page.getByRole('heading', { name: 'Sign in to open this run' })).toBeVisible();
+  release.resolve();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('First revision')).toHaveCount(0);
+  expect(requested).toEqual(['/api/runs/run-43']);
+});
+
 test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
   const fixture = await reviewedQueue(page);
   await page.goto('/runs?repo=r1');

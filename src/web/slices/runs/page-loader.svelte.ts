@@ -1,6 +1,7 @@
-import { onMount } from 'svelte';
+import { onMount, untrack } from 'svelte';
 import { useShell } from '../../shell/context.js';
-import { accessProblem, requestVersion } from '../../shell/http/client.js';
+import { accessProblem } from '../../shell/http/client.js';
+import { bindRouteRead, type ReadKey, type Source } from '../../shell/http/route-read.svelte.js';
 import type { Freshness } from '../../shell/layout/freshness.js';
 
 /** Result envelope returned by a `createPageLoader` fetcher callback. */
@@ -13,61 +14,59 @@ export interface LoadResult<T> {
 export interface PageLoaderOptions<T> {
   watchScope?: boolean;
   onBeforeLoad?: () => void;
+  onData?: (data: T, signal: AbortSignal) => void;
   pollMs?: number;
   pollWhile?: (current: T) => boolean;
 }
+
+type Result<T> = LoadResult<T> | { deferred: true };
+export type PageSource<T> = Source<Result<T>>;
 
 /**
  * Shared reactive loader for Control Room pages: handles cancellation, stale-response ignoring,
  * `401` signed-out transitions, shell freshness reporting, and access-check refreshes.
  */
 export function createPageLoader<T>(
-  fetcher: (signal: AbortSignal) => Promise<LoadResult<T> | { deferred: true }>,
+  input: { key: ReadKey; source: () => PageSource<T> } | ((signal: AbortSignal) => Promise<Result<T>>),
   unavailableText: string,
   options: PageLoaderOptions<T> = {},
 ) {
   const shell = useShell();
-  const lifetime = new AbortController();
-  const reads = requestVersion();
   let data = $state<T | null>(null);
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
-  let inFlight = 0;
-
-  async function load(clearData = false) {
-    const ticket = reads.next();
-    inFlight += 1;
-    if (clearData) data = null;
-    loading = data === null;
-    errorText = '';
-    options.onBeforeLoad?.();
-    try {
-      const result = await fetcher(lifetime.signal);
-      if (!reads.current(ticket) || 'deferred' in result) return;
+  const route = typeof input === 'function' ? { key: null, source: () => input } : input;
+  const binding = bindRouteRead<Result<T>>(route.key, route.source, (outcome) => {
+    loading = false;
+    if (outcome.ok) {
+      const result = outcome.value;
+      if ('deferred' in result) return;
       data = result.data;
+      options.onData?.(result.data, binding.signal);
       signedOut = false;
+      errorText = '';
       shell.reportFreshness(
         result.freshness === undefined
           ? { kind: 'synced', at: new Date().toISOString() }
           : result.freshness,
       );
-    } catch (error) {
-      if (lifetime.signal.aborted || !reads.current(ticket)) return;
-      if (accessProblem(error) === 'AUTH_REQUIRED') {
-        signedOut = true;
-        data = null;
-        shell.reportFreshness(null);
-      } else {
-        errorText = unavailableText;
-        shell.reportFreshness(
-          data ? { kind: 'stale', since: new Date().toISOString() } : { kind: 'unavailable' },
-        );
-      }
-    } finally {
-      inFlight -= 1;
-      if (reads.current(ticket)) loading = false;
+    } else if (accessProblem(outcome.error) === 'AUTH_REQUIRED') {
+      signedOut = true;
+      data = null;
+      shell.reportFreshness(null);
+    } else {
+      errorText = unavailableText;
+      shell.reportFreshness(data ? { kind: 'stale', since: new Date().toISOString() } : { kind: 'unavailable' });
     }
+  });
+
+  async function load(clearData = false) {
+    if (clearData) data = null;
+    loading = data === null;
+    errorText = '';
+    options.onBeforeLoad?.();
+    await binding.refresh();
   }
 
   let seenVersion: number | undefined;
@@ -77,25 +76,22 @@ export function createPageLoader<T>(
     const scope = options.watchScope ? shell.scope : undefined;
     if (seenVersion !== undefined && (version !== seenVersion || scope !== seenScope)) {
       if (scope !== seenScope) data = null;
-      void load();
+      untrack(() => void load());
     }
     seenVersion = version;
     seenScope = scope;
   });
 
   onMount(() => {
-    void load();
     const timer = options.pollMs
       ? setInterval(() => {
-          if (document.visibilityState !== 'visible' || signedOut || inFlight > 0) return;
+          if (document.visibilityState !== 'visible' || signedOut || binding.pending) return;
           if (options.pollWhile && (!data || !options.pollWhile(data))) return;
           void load();
         }, options.pollMs)
       : undefined;
     return () => {
       if (timer !== undefined) clearInterval(timer);
-      reads.next();
-      lifetime.abort();
       shell.reportFreshness(null);
     };
   });
@@ -113,9 +109,10 @@ export function createPageLoader<T>(
     get errorText() {
       return errorText;
     },
-    signal: lifetime.signal,
+    signal: binding.signal,
     load,
     markSignedOut() {
+      binding.cancel();
       signedOut = true;
       data = null;
       shell.reportFreshness(null);

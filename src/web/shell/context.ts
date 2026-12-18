@@ -3,6 +3,7 @@ import type { ToastInput, ToastNotification } from './feedback/toasts.svelte.js'
 import type { ConfirmRequest } from './feedback/confirm.svelte.js';
 import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
+import type { ReadKey } from './http/route-read.svelte.js';
 
 function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
@@ -79,6 +80,7 @@ export interface ShellPorts {
   readonly connectionsCount: number | null;
   readonly copilotCount: number | null;
   signOut(): Promise<void>;
+  invalidate?(key: ReadKey): Promise<void>;
   /** Update display state without leaving the current editor. */
   replaceView(href: string): void;
   /** Active repository `repoId` filter, or `null` when viewing all repositories. */
