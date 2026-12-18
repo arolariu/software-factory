@@ -7,7 +7,7 @@ import {
 import { formatTypeBoxDiagnostics } from '../../../instructions/primitives.js';
 import { bindPassFacts, guidance } from '../../../instructions/pass-facts.js';
 import { conditionalSections as copy, localSections, type PassSections } from '../../../instructions/pass-sections.generated.js';
-import { documentPaths } from '../../github-managed/documents.js';
+import { documentPaths } from '../../../instructions/document-contracts.js';
 import {
   canAutolink,
   code,
@@ -158,7 +158,7 @@ export function renderLocalInstruction(spec: LocalInstructionSpec): RenderInstru
   const wsPath = spec.workspacePath?.trim();
   if (wsPath) {
     blueprint.context.unshift({ label: 'Workspace root', value: safeCode(wsPath) });
-    blueprint.rules.unshift(copy['delivery/local-paths']);
+    blueprint.opening.push(copy['delivery/local-paths']);
   }
   if (spec.bundledScripts && spec.bundledScripts.length > 0) {
     const applicableScripts = spec.bundledScripts

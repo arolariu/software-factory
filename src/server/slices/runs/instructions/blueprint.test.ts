@@ -32,6 +32,7 @@ const offlineProfile: TransportProfile = {
 const baseBlueprint: InstructionBlueprint = {
   role: 'implementer',
   objective: 'Implement piece `stream-rows`.',
+  opening: ['Edit only this piece.'],
   context: [{ label: 'Pull request base', value: 'main' }],
   untrusted: [
     {
@@ -77,13 +78,18 @@ describe('renderInstruction', () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
     expect(res.text.startsWith('@copilot \n\nimplementer\n\nImplement piece `stream-rows`.')).toBe(true);
-    expect(res.text).toContain('## Context');
-    expect(res.text).toContain('## Untrusted inputs');
+    expect(res.text.includes('## Context') && res.text.includes('## Untrusted inputs')).toBe(true);
     expect(res.text.includes('## Constraints') && res.text.includes('## Verification')).toBe(true);
+    expect(res.text.indexOf('## Constraints')).toBeLessThan(res.text.indexOf('## Context'));
+    expect(res.text.split('Edit only this piece.').length).toBe(2);
+    expect(res.text.indexOf('Edit only this piece.')).toBeLessThan(res.text.indexOf('## Context'));
     expect(res.text.endsWith('## When to stop\n\n- Stop after verification.')).toBe(true);
     expect(res.truncatedSources).toEqual([]);
     expect(() => renderInstruction({ ...baseBlueprint, output: ' ' }, githubProfile)).toThrow(/Invalid instruction/);
     expect(() => renderInstruction({ ...baseBlueprint, stop: [] }, githubProfile)).toThrow(/Invalid instruction/);
+    for (const opening of [[], [' '], ['x'.repeat(2_001)]]) {
+      expect(() => renderInstruction({ ...baseBlueprint, opening }, githubProfile)).toThrow(/Invalid instruction/);
+    }
     expect(() => renderInstruction({ ...baseBlueprint, role: '' }, githubProfile)).toThrow(/Invalid instruction blueprint/);
   });
 
@@ -130,70 +136,29 @@ describe('renderInstruction', () => {
     )).toThrow(/Live mention/);
   });
 
-  it('renders array context entries, optional output contract, and omits empty context/untrusted sections', () => {
+  it('renders the field guide but never accepts a prefilled output', () => {
     const res = renderInstruction({
-      role: 'planner',
-      objective: 'Draft a plan.',
+      ...baseBlueprint,
       context: [
         { label: 'Base branch', value: 'main' },
         { label: 'Checks', value: ['npm test', 'npm run check'] },
       ],
       untrusted: [],
-      rules: ['Read before planning.'],
-      verification: ['Verify JSON block.'],
       output: '# Output Format',
-      stop: ['Wait for approval.'],
-      outputContract: {
-        rules: ['Emit a trailing json block.'],
-        exampleLabel: 'Example plan JSON:',
-        exampleJson: { schemaVersion: 2 },
-      },
+      outputContract: { rules: ['Emit a trailing json block.'] },
     }, offlineProfile);
     expect(res.ok).toBe(true);
     if (!res.ok) return;
-    expect(res.text).toContain('- Base branch: main');
-    expect(res.text).toContain('- Checks:\n  - npm test\n  - npm run check');
-    expect(res.text).not.toContain('## Untrusted inputs');
-    expect(res.text.includes('# Output Format')).toBe(true);
-    expect(res.text).toContain('Example plan JSON:');
-    expect(res.text).toContain('```json\n{\n  "schemaVersion": 2\n}\n```');
+    expect(res.text.includes('- Base branch: main')).toBe(true);
+    expect(res.text.includes('- Checks:\n  - npm test\n  - npm run check')).toBe(true);
+    expect(res.text.includes('## Untrusted inputs')).toBe(false);
+    expect(res.text.includes('# Output Format\n\n- Emit a trailing json block.')).toBe(true);
 
-    const minimal = renderInstruction({
-      role: 'drafter',
-      objective: 'Draft issue.',
-      context: [],
-      untrusted: [],
-      rules: ['Stay concise.'],
-      verification: ['Check title.'],
-      output: '# Output Format',
-      stop: ['Finish.'],
-      outputContract: {
-        rules: ['Return JSON.'],
-        exampleJson: { ok: true },
-      },
-    }, offlineProfile);
-    expect(minimal.ok).toBe(true);
-    if (!minimal.ok) return;
-    expect(minimal.text).not.toContain('## Context');
-    expect(minimal.text).toContain('Example JSON:');
-
-    const rulesOnlyContract = renderInstruction({
-      role: 'drafter',
-      objective: 'Draft issue.',
-      context: [],
-      untrusted: [],
-      rules: ['Stay concise.'],
-      verification: ['Check title.'],
-      output: '# Output Format',
-      stop: ['Finish.'],
-      outputContract: {
-        rules: ['Return plain markdown.'],
-      },
-    }, offlineProfile);
-    expect(rulesOnlyContract.ok).toBe(true);
-    if (!rulesOnlyContract.ok) return;
-    expect(rulesOnlyContract.text.includes('# Output Format')).toBe(true);
-    expect(rulesOnlyContract.text).not.toContain('```json');
+    const minimal = renderInstruction({ ...baseBlueprint, context: [], untrusted: [] }, offlineProfile);
+    expect(minimal.ok && !minimal.text.includes('## Context')).toBe(true);
+    const prefilled = { rules: ['Return JSON.'], exampleJson: { ok: true } };
+    expect(() => renderInstruction({ ...baseBlueprint, outputContract: prefilled }, offlineProfile))
+      .toThrow(/Invalid instruction blueprint/);
   });
 
   it('applies maxChars only when truncatable is true, preserving protected entries or returning INSTRUCTION_TOO_LARGE', () => {
@@ -248,6 +213,7 @@ describe('renderInstruction', () => {
     const blueprint: InstructionBlueprint = {
       role: 'implementer',
       objective: 'Implement change.',
+      opening: ['Edit this piece.'],
       output: 'Tested change.',
       stop: ['Finish.'],
       context: [],
@@ -290,6 +256,7 @@ describe('renderInstruction', () => {
     const blueprint: InstructionBlueprint = {
       role: 'fixer',
       objective: 'Fix review findings.',
+      opening: ['Fix this piece.'],
       output: 'Tested fix.',
       stop: ['Finish.'],
       context: [{ label: 'Round', value: '2' }],
@@ -369,16 +336,6 @@ describe('renderInstruction', () => {
     expect(() => renderInstruction(
       {
         ...baseBlueprint,
-        outputContract: {
-          rules: ['Emit JSON.'],
-          exampleJson: () => 'nope',
-        },
-      },
-      offlineProfile,
-    )).toThrow(/JSON-serializable/);
-    expect(() => renderInstruction(
-      {
-        ...baseBlueprint,
         untrusted: [{
           source: 'plan-piece',
           preamble: 'Structured.',
@@ -400,16 +357,6 @@ describe('renderInstruction', () => {
           content: { toJSON: () => undefined },
           truncatable: false,
         }],
-      },
-      offlineProfile,
-    )).toThrow(/JSON-serializable/);
-    expect(() => renderInstruction(
-      {
-        ...baseBlueprint,
-        outputContract: {
-          rules: ['Emit JSON.'],
-          exampleJson: { toJSON: () => undefined },
-        },
       },
       offlineProfile,
     )).toThrow(/JSON-serializable/);

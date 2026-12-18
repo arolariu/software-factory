@@ -11,21 +11,21 @@ For an initial plan, replacement, correction or owner-requested revision.
 
 ## Steps
 
-1. Inspect the issue, current plan, repository guidance, code and test commands.
+1. Trace the issue through repository guidance, decisions, code and tests. Identify what must change and what must not.
 
-2. Write only `plan.md` and `adr.md` under the assigned issue directory. Keep the plan diagram and trailing v2 JSON consistent with the prose.
+2. Explain the choice and alternatives in `adr.md`. Align the `plan.md` diagram, prose and final v2 JSON.
 
-3. Run `node <skill-dir>/scripts/validate-plan.mjs --plan <plan> --adr <adr> --issue <N>`. Fix the documents until exit 0.
+3. Run `validate-plan.mjs` with the assigned `--plan`, `--adr` and `--issue` arguments. Correct diagnostics and recheck.
 
 - Complete only when `submit_plan` accepts both documents.
 - Stop when required context is missing or the validator cannot run. Call `ask_requester`.
 
 ## Format
 
-- Input: parent issue, feedback and repository facts.
-- Output: ADR and plan with `summary` and ordered `pieces`.
+- Input: assigned issue, repository facts and any requested changes.
+- Output: ADR and plan with `summary` and `pieces` (`id`, `title`, `scope`, `targetPaths`, `acceptanceChecks`, `verification`, `dependsOn`, `visualEvidenceRequired`).
 
-Order the `pieces` by dependency. Give each a unique `id`, `title`, narrow `scope`, `targetPaths`, testable `acceptanceChecks`, concrete `verification`, acyclic `dependsOn` and a `visualEvidenceRequired` flag.
+Write only the assigned plan and ADR for owner approval. Do not implement the issue. Order independently testable pieces by dependency. Name likely code and test paths, observable acceptance checks, verification steps and required evidence. Record uncertainties.
 
 ## Tools
 

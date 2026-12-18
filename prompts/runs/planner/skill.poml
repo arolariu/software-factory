@@ -3,16 +3,16 @@
   <p>## When to use</p>
   <p>For an initial plan, replacement, correction or owner-requested revision.</p>
   <p>## Steps</p>
-  <p>1. Inspect the issue, current plan, repository guidance, code and test commands.</p>
-  <p>2. Write only `plan.md` and `adr.md` under the assigned issue directory. Keep the plan diagram and trailing v2 JSON consistent with the prose.</p>
-  <p>3. Run `node #lt;skill-dir#gt;/scripts/validate-plan.mjs --plan #lt;plan#gt; --adr #lt;adr#gt; --issue #lt;N#gt;`. Fix the documents until exit 0.</p>
+  <p>1. Trace the issue through repository guidance, decisions, code and tests. Identify what must change and what must not.</p>
+  <p>2. Explain the choice and alternatives in `adr.md`. Align the `plan.md` diagram, prose and final v2 JSON.</p>
+  <p>3. Run `validate-plan.mjs` with the assigned `--plan`, `--adr` and `--issue` arguments. Correct diagnostics and recheck.</p>
   <list>
     <item>Complete only when `submit_plan` accepts both documents.</item>
     <item>Stop when required context is missing or the validator cannot run. Call `ask_requester`.</item>
   </list>
   <p>## Format</p>
   <list>
-    <item>Input: parent issue, feedback and repository facts.</item>
-    <item>Output: ADR and plan with `summary` and ordered `pieces`.</item>
+    <item>Input: assigned issue, repository facts and any requested changes.</item>
+    <item>Output: ADR and plan with `summary` and `pieces` (`id`, `title`, `scope`, `targetPaths`, `acceptanceChecks`, `verification`, `dependsOn`, `visualEvidenceRequired`).</item>
   </list>
 </poml>

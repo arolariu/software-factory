@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import { planV2Example, validatePlanDocuments } from '../../../instructions/plan-v2.js';
-import { validateReviewDocument } from '../../../instructions/verdict-v2.js';
 import {
   localSdkProfile,
   renderLocalInstruction,
@@ -40,35 +39,6 @@ const progress = [
   { id: 'stream-rows', title: 'Stream rows from parser', status: 'current' as const, dependsOn: [] },
   { id: 'page-results', title: 'Page results', status: 'upcoming' as const, dependsOn: ['stream-rows'] },
 ];
-
-function assertPlanExampleValid(renderedText: string, expectedIssueNumber: number): void {
-  const match = renderedText.match(/```json\n([\s\S]*?)\n```/);
-  expect(match).not.toBeNull();
-  const check = validatePlanDocuments({
-    planText: [
-      '## Problem', 'P', '## Goals', 'G', '## Non-goals', 'N',
-      '## Approach', '```mermaid\ngraph LR\n  A-->B\n```',
-      '## Risks', 'R', '## Pieces', 'P', `\`\`\`json\n${match![1]}\n\`\`\``,
-    ].join('\n\n'),
-    adrText: '## Context\nC\n## Decision\nD\n## Alternatives\nA\n## Consequences\nC',
-    expectedIssueNumber,
-    planDirectory: `docs/plans/issue-${expectedIssueNumber}`,
-  });
-  expect(check.ok).toBe(true);
-}
-
-function assertVerdictExampleValid(
-  renderedText: string,
-  expected: { pieceId: string; round: number; headSha: string; acceptanceCheckCount: number },
-): void {
-  const match = renderedText.match(/```json\n([\s\S]*?)\n```/);
-  expect(match).not.toBeNull();
-  const check = validateReviewDocument({
-    text: `## Review\n\nDetailed review prose.\n\n\`\`\`json\n${match![1]}\n\`\`\``,
-    expected,
-  });
-  expect(check.ok).toBe(true);
-}
 
 describe('localSdkProfile', () => {
   it('configures the 256 KiB local SDK transport profile with empty prefix and identity neutralizer', () => {
@@ -116,7 +86,7 @@ describe('renderLocalInstruction', () => {
     expect(result.text.includes(`${'🚀'.repeat(20_000)}… [truncated]`)).toBe(true);
   });
 
-  it('renders planner_initial with fenced issue data, zero @copilot mentions, workspace rules, and valid plan-v2 example', () => {
+  it('renders planner_initial with fenced issue data, zero @copilot mentions and workspace rules', () => {
     const res = renderLocalInstruction({
       pass: 'planner_initial',
       issueNumber: 42,
@@ -149,7 +119,7 @@ describe('renderLocalInstruction', () => {
     expect(res.text).toContain('.git/');
     expect(res.text).toContain('.github/workflows/**');
     expect(res.text).toContain('Before and after');
-    assertPlanExampleValid(res.text, 42);
+    expect(res.text.includes('```json')).toBe(false);
   });
 
   it('renders planner_initial omitting optional labels/visual-evidence and capping requester comments at 20', () => {
@@ -171,10 +141,10 @@ describe('renderLocalInstruction', () => {
     expect(res.text).not.toContain('Before and after');
     expect(res.text).toContain('Comment number 20');
     expect(res.text).not.toContain('Comment number 21');
-    assertPlanExampleValid(res.text, 7);
+    expect(res.text.includes('`issueNumber` (literal `7`)')).toBe(true);
   });
 
-  it('renders planner_revise with fenced feedback and valid plan-v2 example', () => {
+  it('renders planner_revise with fenced feedback and the assigned issue', () => {
     const res = renderLocalInstruction({
       pass: 'planner_revise',
       issueNumber: 42,
@@ -190,10 +160,10 @@ describe('renderLocalInstruction', () => {
     expect(res.text).toContain('Split parser and API into two separate pieces.');
     expect(res.text).toContain('<untrusted-data source="owner-instructions">');
     expect(res.text).toContain('git push');
-    assertPlanExampleValid(res.text, 42);
+    expect(res.text.includes('`issueNumber` (literal `42`)')).toBe(true);
   });
 
-  it('renders planner_fix with problem note, bounded diagnostics, and valid plan-v2 example', () => {
+  it('renders planner_fix with problem note, bounded diagnostics and the assigned issue', () => {
     const longPath = `docs/${'a'.repeat(290)}`;
     const longMsg = 'M'.repeat(235);
     const res = renderLocalInstruction({
@@ -213,7 +183,7 @@ describe('renderLocalInstruction', () => {
     expect(res.text).toContain('PLAN_SECTIONS_MISSING');
     expect(res.text).toContain('Missing required heading "## Risks".');
     expect(res.text).not.toContain('Before and after');
-    assertPlanExampleValid(res.text, 42);
+    expect(res.text.includes('`issueNumber` (literal `42`)')).toBe(true);
 
     const emptyDiag = renderLocalInstruction({
       pass: 'planner_fix',
@@ -229,7 +199,7 @@ describe('renderLocalInstruction', () => {
     expect(emptyDiag.text).toContain('Before and after');
   });
 
-  it('renders planner_replan with zero @copilot, workspace rules, and valid plan-v2 example', () => {
+  it('renders planner_replan with zero @copilot, workspace rules and the assigned issue', () => {
     const res = renderLocalInstruction({
       pass: 'planner_replan',
       issueNumber: 42,
@@ -243,7 +213,7 @@ describe('renderLocalInstruction', () => {
     expect(res.text).toContain('git commit');
     expect(res.text).toContain('Before and after');
     expect(res.text).toContain('<untrusted-data source="owner-instructions">');
-    assertPlanExampleValid(res.text, 42);
+    expect(res.text.includes('`issueNumber` (literal `42`)')).toBe(true);
   });
 
   it('renders implement_piece with workspace rules, fenced context, and visual-evidence staging instructions', () => {
@@ -342,7 +312,7 @@ describe('renderLocalInstruction', () => {
     expect(noVisual.text).not.toContain('.software-factory/visual-evidence');
   });
 
-  it('renders review_piece restricting writes strictly to reviewPath with valid verdict-v2 example', () => {
+  it('restricts review_piece to the assigned file and binds the verdict fields to its code head', () => {
     const path = 'docs/plans/issue-42/reviews/piece-render-banner-round-2.md';
     const prevPath = 'docs/plans/issue-42/reviews/piece-render-banner-round-1.md';
     const res = renderLocalInstruction({
@@ -367,14 +337,11 @@ describe('renderLocalInstruction', () => {
     expect(res.text).not.toContain('@copilot');
     expect(res.text).toContain(`\`${path}\``);
     expect(res.text).toContain(`\`${prevPath}\``);
-    expect(res.text).toContain('modify NO other files');
+    expect(/write only the assigned review/i.test(res.text)).toBe(true);
     expect(res.text).toContain('Before and after');
-    assertVerdictExampleValid(res.text, {
-      pieceId: uiPiece.id,
-      round: 2,
-      headSha: sha,
-      acceptanceCheckCount: uiPiece.acceptanceChecks.length,
-    });
+    expect(res.text.includes('`pieceId` (literal `"render-banner"`)')).toBe(true);
+    expect(res.text.includes(`\`headSha\` (literal \`"${sha}"\`)`)).toBe(true);
+    expect(res.text.includes('```json')).toBe(false);
 
     const nonUiReview = renderLocalInstruction({
       pass: 'review_piece',

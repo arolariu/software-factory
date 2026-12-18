@@ -1,7 +1,6 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
-import { conditionalSections } from './pass-sections.generated.js';
 import {
   fenceUntrusted,
   formatTypeBoxDiagnostics,
@@ -42,14 +41,13 @@ const untrustedJsonEntrySchema = strictObject({
 
 const outputContractSchema = strictObject({
   rules: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
-  exampleLabel: Type.Optional(nonBlankString(200)),
-  exampleJson: Type.Optional(Type.Unknown()),
 });
 
 /** TypeBox schema validating structured `InstructionBlueprint` definitions before rendering. */
 export const InstructionBlueprintSchema = strictObject({
   role: instructionTextSchemas.role,
   objective: instructionTextSchemas.directive,
+  opening: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
   context: Type.Array(Type.Union([contextEntrySchema, scriptEntrySchema])),
   untrusted: Type.Array(Type.Union([untrustedTextEntrySchema, untrustedJsonEntrySchema])),
   rules: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
@@ -119,21 +117,14 @@ function serializeJsonUntrusted(value: unknown, path: string): string {
   return serialized.replace(/[<@&]/g, (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`);
 }
 
-function serializeExampleJson(value: unknown): string {
-  const serialized = JSON.stringify(value, null, 2);
-  if (typeof serialized !== 'string') {
-    throw new Error('Invalid instruction blueprint: $.outputContract.exampleJson must be JSON-serializable');
-  }
-  return serialized;
-}
-
 function renderSections(
   blueprint: InstructionBlueprint,
   profile: TransportProfile,
   entries: readonly PreparedEntry[],
 ): string {
   const sections = profile.prefix ? [profile.prefix] : [];
-  sections.push(blueprint.role, blueprint.objective);
+  sections.push(blueprint.role, blueprint.objective, formatBullets(blueprint.opening));
+  sections.push(`## Constraints\n\n${formatBullets(blueprint.rules)}`);
 
   if (blueprint.context.length > 0) {
     sections.push(`## Context\n\n${blueprint.context.map(formatContextEntry).join('\n')}`);
@@ -143,20 +134,13 @@ function renderSections(
     const blocks = entries
       .map((entry) => `${entry.preamble}\n${fenceUntrusted(entry.source, entry.payload)}`)
       .join('\n\n');
-    sections.push(`## Untrusted inputs\n\n${conditionalSections['shared/inputs']}\n\n${blocks}`);
+    sections.push(`## Untrusted inputs\n\n${blocks}`);
   }
 
-  sections.push(`## Constraints\n\n${formatBullets(blueprint.rules)}`);
   sections.push(`## Verification\n\n${formatBullets(blueprint.verification)}`);
   sections.push(blueprint.output);
 
-  if (blueprint.outputContract) {
-    sections.push(formatBullets(blueprint.outputContract.rules));
-    if (blueprint.outputContract.exampleJson !== undefined) {
-      const label = blueprint.outputContract.exampleLabel ?? 'Example JSON:';
-      sections.push(`${label}\n\n\`\`\`json\n${serializeExampleJson(blueprint.outputContract.exampleJson)}\n\`\`\``);
-    }
-  }
+  if (blueprint.outputContract) sections.push(formatBullets(blueprint.outputContract.rules));
   sections.push(`## When to stop\n\n${formatBullets(blueprint.stop)}`);
 
   return sections.join('\n\n');

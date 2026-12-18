@@ -384,7 +384,7 @@ export function renderGitHubInstruction(spec: GitHubInstructionSpec): RenderInst
     brief.context.push({ label: 'Closing reference', value: `Closes #${spec.issueNumber}` });
     return renderInstruction(brief, githubIssueAssignmentProfile);
   }
-  if (spec.keepDraft) brief.rules.push(copy['delivery/keep-draft']);
+  if (spec.keepDraft) brief.opening.push(copy['delivery/keep-draft']);
   if (spec.pass === 'resolve_conflicts') {
     if (spec.previousFailure) {
       brief.context.push({

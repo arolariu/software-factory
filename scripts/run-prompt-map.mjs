@@ -49,7 +49,7 @@ for (const { packageName, agentName: role, phase, skillNames } of CANONICAL_BUIL
   nativeDocuments.push({
     path: `${base}/com.github.copilot/agents/${role}.agent.md`,
     metadata: { name: role, description, phase, skills: skillNames },
-    ids: [`${role}/agent`, `${role}/role`, ...policy, ...localTools],
+    ids: [`${role}/agent`, ...localTools],
   }, {
     path: `${base}/com.github.copilot/rules/trust-boundaries.md`,
     ids: ['shared/workspace', 'delivery/local-workspace', ...rules],
@@ -121,9 +121,10 @@ function bind(profile, kind) {
   const fields = {
     role: `${role}/${evidence ? 'evidence-role' : 'role'}`,
     ...tasks[group](`${role}/${task}`),
+    opening: ['shared/inputs'],
     stop: review ? ['reviewer/missing-evidence'] : [],
   };
-  const optional = ['shared/inputs', 'shared/owner'];
+  const optional = ['shared/owner'];
   if (review) optional.push('reviewer/prior');
   if (piece) optional.push('shared/verification');
   if (merge || task === 'implement' || (profile === 'local' && (task === 'initial' || review || evidence))) {
@@ -143,8 +144,14 @@ function bind(profile, kind) {
   }
   if (profile === 'github') {
     const delivery = { review: 'pr-review', merge: 'pr-merge', evidence: 'pr-evidence' };
-    fields.rules.push(`delivery/${pass === 'planner_assignment' ? 'assignment' : delivery[group] ?? 'pr-edit'}`);
-    fields.stop.push('delivery/github-question');
+    const publication = `delivery/${pass === 'planner_assignment' ? 'assignment' : delivery[group] ?? 'pr-edit'}`;
+    if (merge) {
+      fields.rules.push(publication);
+      fields.verification.unshift('delivery/pr-merge-checks');
+    } else {
+      fields.opening.push(publication);
+    }
+    fields.opening.push('delivery/github-question');
     if (pass !== 'planner_assignment') optional.push('delivery/keep-draft');
   } else {
     if (merge) {
@@ -153,18 +160,18 @@ function bind(profile, kind) {
       optional.push('shared/previous-failure');
     }
     if (profile === 'local') {
-      fields.rules.push('delivery/local-workspace');
+      fields.opening.push('delivery/local-workspace', 'delivery/local-stop');
       if (evidence) fields.rules.push('delivery/local-evidence');
       if (plan || review) fields.stop.push(plan ? 'delivery/local-plan' : 'delivery/local-review');
-      fields.stop.push('delivery/local-stop');
       optional.push('delivery/local-scripts', 'delivery/local-paths');
     } else {
-      fields.rules.push('delivery/runner-workspace', 'delivery/runner-tools');
+      fields.opening.push('delivery/runner-workspace', 'delivery/runner-files');
+      fields.rules.push('delivery/runner-tools');
       if (plan || review) fields.rules.push('delivery/runner-inspect');
-      fields.stop.push('delivery/runner-files');
       optional.push(...Object.values(questions));
     }
   }
+  fields.stop.push('shared/handoff');
   return { profile, pass, fields, optional };
 }
 

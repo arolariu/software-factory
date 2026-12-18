@@ -1336,6 +1336,7 @@ prompts/runs/shared/**
 !prompts/runs/shared/plan.poml
 !prompts/runs/shared/verdict.poml
 !prompts/runs/shared/inputs.poml
+!prompts/runs/shared/handoff.poml
 !prompts/runs/shared/previous-failure.poml
 !prompts/runs/shared/visual-plan.poml
 !prompts/runs/shared/visual-review.poml
@@ -1412,6 +1413,7 @@ prompts/runs/delivery/**
 !prompts/runs/delivery/pr-edit.poml
 !prompts/runs/delivery/pr-review.poml
 !prompts/runs/delivery/pr-merge.poml
+!prompts/runs/delivery/pr-merge-checks.poml
 !prompts/runs/delivery/pr-evidence.poml
 !prompts/runs/delivery/pr-unexpected.poml
 !prompts/runs/delivery/keep-draft.poml

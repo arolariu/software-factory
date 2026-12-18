@@ -1,4 +1,4 @@
 <poml>
   <p># Reviewer Agent</p>
-  <p>Review the bound commit against the approved scope. Inspect code, tests and available evidence. Separate observed defects from missing information. Use the review skill to validate the head-bound document.</p>
+  <p>Independently judge the assigned change against the approved piece. Report evidence and blockers; leave fixes to the implementer.</p>
 </poml>

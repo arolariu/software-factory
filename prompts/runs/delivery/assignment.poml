@@ -1,1 +1,1 @@
-<poml><p>Read the assigned issue and repository for context. Commit only the plan and ADR, open one draft pull request against the assigned base with the specified closing reference, then stop for owner approval.</p></poml>
+<poml><p>Commit the two documents first. Open one draft pull request against the assigned base with the specified closing reference.</p></poml>

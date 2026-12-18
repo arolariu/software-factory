@@ -23,7 +23,7 @@ For a review or re-review of one piece at a specified head.
 - Input: piece `id`, `title`, `scope`, `acceptanceChecks`, `dependsOn`, head and round.
 - Output: prose then v2 verdict JSON. Findings carry `severity`, `path`, optional `line`, `summary` and `suggestion`.
 
-Record evidence for every criterion exactly once. Use `approve` only when all pass and `findings` is empty. Any failure requires `changes_requested` with at least one concrete finding. Put non-blocking notes in the prose.
+Give evidence for each check once. Use `approve` only when all pass and `findings` is empty. Otherwise use `changes_requested` with at least one blocking finding. Link each failed check via `criterionIndex`. Keep non-blocking notes in prose.
 
 ## Tools
 

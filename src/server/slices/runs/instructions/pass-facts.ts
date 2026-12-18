@@ -44,14 +44,7 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
   const position = 'piecePosition' in spec ? ` (${spec.piecePosition.index} of ${spec.piecePosition.total})` : '';
   brief.context.push({ label: 'Piece', value: `${safeCode(piece.id)}${position}` });
   if ('pieceProgress' in spec) {
-    brief.context.push({
-      label: 'Piece progress',
-      value: spec.pieceProgress.map(({ status, id, dependsOn }) => {
-        const deps = dependsOn.length ? ` (depends on: ${dependsOn.map(safeCode).join(', ')})` : '';
-        return `[${status}] ${safeCode(id)}${deps}`;
-      }),
-    });
-    brief.untrusted.push(json('plan-progress', 'Ordered pieces and titles:', spec.pieceProgress));
+    brief.untrusted.push(json('plan-progress', 'Ordered piece progress:', spec.pieceProgress));
   }
 
   const acceptanceCheckCount = piece.acceptanceChecks.length;
@@ -96,7 +89,8 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
 export function bindPassFacts(spec: Pass, sections: PassSections, format: Formatting): InstructionBlueprint {
   const { safeCode, oneLine } = format;
   const brief: InstructionBlueprint = {
-    ...sections, rules: [...sections.rules], verification: [...sections.verification], stop: [...sections.stop],
+    ...sections, opening: [...sections.opening], rules: [...sections.rules],
+    verification: [...sections.verification], stop: [...sections.stop],
     context: [], untrusted: [],
   };
   if ('issueNumber' in spec) {

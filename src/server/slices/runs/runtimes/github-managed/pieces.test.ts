@@ -1829,10 +1829,8 @@ it('includes customInstructions, pieceProgress, targetPaths, verification, and d
   expect(implBody).toContain(customInstructions);
   expect(implBody).toContain('src/a.ts');
   expect(implBody).toContain('npx vitest run src/a.test.ts');
-  expect(implBody).toContain('- [current] `a`');
-  expect(implBody).toContain('- [upcoming] `b` (depends on: `a`)');
-  expect(implBody).toContain('<untrusted-data source="plan-progress">');
-  expect(implBody).toContain('"title": "Page results"');
+  const progress = `<untrusted-data source="plan-progress">\n${JSON.stringify(initialProgressA, null, 2)}\n</untrusted-data>`;
+  expect(implBody.includes(progress)).toBe(true);
   expect(implBody).not.toContain('Keep the pull request a draft.');
 
   // Complete implement, request review
@@ -1842,8 +1840,7 @@ it('includes customInstructions, pieceProgress, targetPaths, verification, and d
   const reviewBody = world.posted('mention:review:a:1')[0]!;
   expect(reviewBody).toContain(customInstructions);
   expect(reviewBody).toContain(reviewedHead);
-  expect(reviewBody).toContain('- [current] `a`');
-  expect(reviewBody).toContain('<untrusted-data source="plan-progress">');
+  expect(reviewBody.includes(progress)).toBe(true);
   expect(reviewBody).not.toContain('Keep the pull request a draft.');
 
   // Return changes_requested and request fix
@@ -2060,8 +2057,8 @@ it('continues runs approved with a valid legacy v1 plan across implement, review
   expect(run.piece('a').state).toBe('in_review');
   await run.tick();
   const revBodyA = run.posted('mention:review:a:1')[0]!;
-  expect(revBodyA).toContain('"schemaVersion": 2');
-  expect(revBodyA).not.toContain('<untrusted-data source="plan-context">');
+  expect(revBodyA.includes('`schemaVersion` (literal `2`)')).toBe(true);
+  expect(revBodyA.includes('```json') || revBodyA.includes('<untrusted-data source="plan-context">')).toBe(false);
 
   await run.reviewed(changes, 1, 'a');
   await run.tick();

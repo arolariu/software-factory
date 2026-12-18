@@ -1,7 +1,7 @@
 import type { InstructionBlueprint } from './blueprint.js';
-import { adrRequiredHeadingGroups, planRequiredHeadings, planV2Example, planV2Limits } from './plan-v2.js';
+import { adrRequiredHeadingGroups, planRequiredHeadings, planV2Limits } from './plan-v2.js';
 import { maxRepoRelativePathChars, pieceIdPattern } from './primitives.js';
-import { verdictV2Example, verdictV2Limits, type ExpectedReview } from './verdict-v2.js';
+import { verdictV2Limits, type ExpectedReview } from './verdict-v2.js';
 
 type OutputContract = NonNullable<InstructionBlueprint['outputContract']>;
 const heading = (name: string) => `\`## ${name.charAt(0).toUpperCase()}${name.slice(1)}\``;
@@ -43,8 +43,6 @@ export function planContract(
         `\`verification\` (${p.minVerificationSteps}..${p.maxVerificationSteps} concrete test/check steps, each 1..${p.maxVerificationChars} chars), ` +
         `\`dependsOn\` (0..${p.maxDependsOn} unique sibling IDs, no cycles), \`visualEvidenceRequired\` (boolean).`,
     ],
-    exampleLabel: `Example trailing JSON block for \`${paths.plan}\`:`,
-    exampleJson: planV2Example(issueNumber),
   };
 }
 
@@ -62,7 +60,5 @@ export function reviewContract(expected: ExpectedReview, formattedReviewPath: st
         `\`path\` (safe repo-relative path, 1..${v.maxPathChars} chars), optional \`line\` (integer >= 1), ` +
         `\`summary\` (1..${count(v.maxSummaryChars)} chars), and \`suggestion\` (1..${count(v.maxSuggestionChars)} chars).`,
     ],
-    exampleLabel: `Example trailing JSON block for ${formattedReviewPath}:`,
-    exampleJson: verdictV2Example(expected),
   };
 }

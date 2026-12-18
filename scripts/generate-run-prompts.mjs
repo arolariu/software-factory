@@ -78,7 +78,7 @@ function passModule(sections) {
   const lines = [
     generatedHeader,
     'export interface PassSections {',
-    '  role: string;', '  objective: string;', '  rules: readonly string[];',
+    '  role: string;', '  objective: string;', '  opening: readonly string[];', '  rules: readonly string[];',
     '  verification: readonly string[];', '  output: string;', '  stop: readonly string[];',
     '}', '', 'const text = {',
   ];

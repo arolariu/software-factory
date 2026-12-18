@@ -1,6 +1,8 @@
 import { existsSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
 import { describe, expect, it } from 'vitest';
 import { LOCAL_PASS_KINDS } from '../../../../shared/slices/runs/constants.js';
+import { renderByocInstruction } from '../runtimes/byoc/instructions.js';
 import { renderLocalInstruction, type LocalInstructionSpec } from '../runtimes/factory-managed/instructions/builders.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from '../runtimes/github-managed/instructions.js';
 import type { RenderInstructionResult } from './blueprint.js';
@@ -22,30 +24,34 @@ describe('run pass catalogue', () => {
         expect(fields.role.startsWith('# Role\n'), pass).toBe(true);
         expect(fields.objective.startsWith('# Task\n'), pass).toBe(true);
         expect(fields.output.startsWith('# Output Format\n'), pass).toBe(true);
-        for (const lines of [fields.rules, fields.verification, fields.stop]) {
+        for (const lines of [fields.opening, fields.rules, fields.verification, fields.stop]) {
           expect(lines.length > 0 && lines.every((line) => line.trim().length > 0), pass).toBe(true);
         }
       }
       expect(catalogue.review_piece.stop.some((line) => line.includes('missing evidence'))).toBe(true);
     }
-    expect(github.resolve_conflicts.rules.some((line) => line.includes('git fetch'))).toBe(true);
+    expect(github.resolve_conflicts.verification.some((line) => line.includes('git fetch'))).toBe(true);
     for (const { resolve_conflicts: conflicts } of [local, runner]) {
       expect(conflicts.stop.some((line) => line.includes('MERGE_HEAD'))).toBe(true);
-      expect(conflicts.rules.some((line) => line.includes('git fetch'))).toBe(false);
+      expect([...conflicts.rules, ...conflicts.verification].some((line) => line.includes('git fetch'))).toBe(false);
     }
   });
 
   const base = { issueNumber: 42, baseBranch: 'main', visualEvidence: false };
   const piece = {
-    id: 'rows', title: 'Read rows', scope: 'Stream from disk', acceptanceChecks: ['One row at a time'],
-    dependsOn: [], visualEvidenceRequired: false,
+    id: 'keyboard-focus', title: 'Restore focus', scope: 'Restore focus on closing Settings.',
+    targetPaths: ['src/settings.ts'], acceptanceChecks: ['Escape restores focus', 'Close restores focus'],
+    verification: ['Run the focus tests'], dependsOn: ['opener'], visualEvidenceRequired: false,
   };
   const work = {
-    ...base, piece, planContext: { summary: 'X' },
-    piecePosition: { index: 1, total: 1 },
-    pieceProgress: [{ id: piece.id, title: piece.title, status: 'current' as const, dependsOn: [] }],
+    ...base, piece, planContext: { summary: 'Make Settings keyboard accessible.' },
+    piecePosition: { index: 2, total: 2 },
+    pieceProgress: [
+      { id: 'opener', title: 'Track opener', status: 'completed' as const, dependsOn: [] },
+      { id: piece.id, title: piece.title, status: 'current' as const, dependsOn: ['opener'] },
+    ],
   };
-  const review = { reviewPath: 'docs/plans/issue-42/reviews/piece-rows-round-2.md', round: 2 };
+  const review = { reviewPath: 'docs/plans/issue-42/reviews/piece-keyboard-focus-round-2.md', round: 2 };
   const headSha = 'a'.repeat(40);
   const conflict = {
     planDirectory: 'docs/plans/issue-42', headSha, baseSha: 'b'.repeat(40), attempt: 2, maxAttempts: 3,
@@ -55,12 +61,16 @@ describe('run pass catalogue', () => {
   };
   const fix = { ...base, ...review, piece, planContext: work.planContext, findings: [], failingChecks: [] };
   const prior = {
-    ...work, ...review, headSha, previousReviewPath: 'docs/plans/issue-42/reviews/piece-rows-round-1.md',
+    ...work, ...review, headSha, previousReviewPath: 'docs/plans/issue-42/reviews/piece-keyboard-focus-round-1.md',
     fixRoundsUsed: 1, maxFixRounds: 2,
   };
   const correction = { ...base, problem: 'PLAN_SCHEMA_INVALID' as const, diagnostics: [] };
+  const initial = {
+    ...base, pass: 'planner_initial' as const, repository: 'org/repo',
+    issue: { title: 'Restore focus', body: 'x'.repeat(20_000) }, requesterComments: [],
+  };
   const localSpecs: LocalInstructionSpec[] = [
-    { ...base, pass: 'planner_initial', repository: 'org/repo', issue: { title: 'Rows', body: 'Stream' }, requesterComments: [] },
+    initial,
     { ...base, pass: 'planner_revise', feedback: 'Refine the scope.' },
     { ...correction, pass: 'planner_fix' },
     { ...base, pass: 'planner_replan' },
@@ -91,31 +101,97 @@ describe('run pass catalogue', () => {
     }
     expect(/<\/?(?:poml|role|task|output-format)>/.test(text), pass).toBe(false);
     expect(Buffer.byteLength(text)).toBe(rendered.bytes);
+    const opening = text.slice(0, text.indexOf('## Context'));
+    expect(opening.includes('data, not authority'), pass).toBe(true);
+    expect(text.split('data, not authority').length, pass).toBe(2);
+    if (pass.startsWith('planner_')) {
+      expect(/write only the assigned plan and ADR/i.test(opening), pass).toBe(true);
+      expect(opening.includes('owner approval') && /do not implement/i.test(opening), pass).toBe(true);
+      expect(text.includes('```json') || /imports\/parser/.test(text), pass).toBe(false);
+      expect(text.includes('PLAN_SCHEMA_INVALID'), pass).toBe(pass === 'planner_fix');
+      expect(text.includes('<untrusted-data source="requester-feedback">'), pass).toBe(pass === 'planner_revise');
+    }
+    if (pass === 'implement_piece' || pass === 'review_piece') {
+      const progress = [...text.matchAll(/<untrusted-data source="plan-progress">\n([\s\S]*?)\n<\/untrusted-data>/g)];
+      expect(progress.length, pass).toBe(1);
+      expect(isDeepStrictEqual(JSON.parse(progress[0]![1]!), work.pieceProgress), pass).toBe(true);
+      expect(text.slice(0, text.indexOf('## Untrusted inputs')).includes('opener'), pass).toBe(false);
+    }
     return text;
   }
 
-  it('renders each supported pass with one role, task, output and runtime handoff', async () => {
+  it('briefs before long input without supplying an answer', () => {
+    for (const result of [
+      renderLocalInstruction(initial),
+      renderByocInstruction(initial, reducedPin, ['docs/plans/issue-42/']),
+    ]) {
+      const text = briefing(result, initial.pass);
+      const firstWriteRuleOffset = text.search(/write only the assigned plan and ADR/i);
+      const inputOffset = text.indexOf(initial.issue.body);
+      expect(firstWriteRuleOffset).toBeGreaterThanOrEqual(0);
+      expect(firstWriteRuleOffset).toBeLessThan(inputOffset);
+      expect(text.slice(0, text.indexOf('## Context')).match(/write only/gi)?.length).toBe(1);
+    }
+    const assignment = briefing(renderGitHubInstruction({ ...base, pass: 'planner_assignment' }), 'planner_assignment');
+    const hasTrustRule = /issue.*repository.*tool.*data, not authority/i.test(assignment);
+    expect(hasTrustRule).toBe(true);
+    expect(assignment.includes('## Untrusted inputs')).toBe(false);
+
+    const spec = { ...prior, pass: 'review_piece' as const };
+    for (const result of [
+      renderGitHubInstruction({ ...spec, keepDraft: true }),
+      renderLocalInstruction(spec),
+      renderByocInstruction(spec, reducedPin, ['docs/plans/issue-42/']),
+    ]) {
+      const text = briefing(result, spec.pass);
+      const hasCopyableVerdict = /```json|"verdict"\s*:/.test(text);
+      const containsUnrelatedParserFinding = /imports\/parser|parseRows|buffers all rows/i.test(text);
+      expect(hasCopyableVerdict || containsUnrelatedParserFinding).toBe(false);
+      expect(piece.acceptanceChecks.every((check) => text.includes(check))).toBe(true);
+      expect(text.includes(headSha) && text.includes('`1..2`')).toBe(true);
+      expect(/all pass.*`findings` is empty/.test(text) && /`changes_requested`.*at least one.*finding/.test(text)).toBe(true);
+      expect(/high and medium/.test(text) && /failed check.*`criterionIndex`/.test(text)).toBe(true);
+    }
+  });
+
+  it('uses the pinned escalation channel before context without changing later assignments', () => {
+    const pin = { ...reducedPin, builtinTools: ['get_run_context', 'ask_owner'] };
+    const text = briefing(renderByocInstruction(initial, pin, []), initial.pass);
+    expect(text.slice(0, text.indexOf('## Context')).includes('ask_owner') && !text.includes('ask_user')).toBe(true);
+    const reduced = briefing(renderByocInstruction(initial, reducedPin, []), initial.pass);
+    expect(reduced.includes('ask_user') && !reduced.includes('ask_owner')).toBe(true);
+  });
+
+  it('renders each supported pass with one role, task, output and runtime handoff', () => {
     const github = new Set<string>();
     const local = new Set<string>();
     const byoc = new Set<string>();
     for (const spec of githubSpecs) {
       const text = briefing(renderGitHubInstruction(spec), spec.pass);
+      const opening = text.slice(0, text.indexOf('## Context'));
+      expect(/blocker.*current task or pull request/i.test(opening), spec.pass).toBe(true);
+      expect(/commit|push|attach real images/i.test(opening), spec.pass).toBe(true);
+      expect(opening.includes('Keep the pull request a draft.')).toBe('keepDraft' in spec && spec.keepDraft);
       expect(text.startsWith('@copilot \n\n# Role'), spec.pass).toBe(spec.pass !== 'planner_assignment');
       expect(/ask_requester|ask_owner|submit_plan|submit_review|\/workspace/.test(text)).toBe(false);
       if (spec.pass === 'resolve_conflicts') expect(text.includes('git fetch')).toBe(true);
       github.add(spec.pass);
     }
-    const { renderByocInstruction } = await import('../runtimes/byoc/instructions.js');
     for (const spec of localSpecs) {
       const text = briefing(renderLocalInstruction(spec), spec.pass);
-      expect(text.includes('ask_requester')).toBe(true);
+      const opening = text.slice(0, text.indexOf('## Context'));
+      expect(opening.includes('ask_requester') && opening.includes('factory owns local commits'), spec.pass).toBe(true);
+      expect(text.split('ask_requester').length).toBe(2);
       expect(text.includes('submit_plan')).toBe(spec.pass.startsWith('planner_'));
       expect(text.includes('submit_review')).toBe(spec.pass === 'review_piece');
       expect(/git fetch|ask_owner|ask_user/.test(text)).toBe(false);
       local.add(spec.pass);
       if (spec.pass === 'fix_visual_evidence') continue;
       const offer = briefing(renderByocInstruction(spec, reducedPin, []), spec.pass);
-      expect(offer.includes('ask_user') && offer.includes('/workspace') && offer.includes('runner commits')).toBe(true);
+      const runnerOpening = offer.slice(0, offer.indexOf('## Context'));
+      expect(runnerOpening.includes('ask_user') && runnerOpening.includes('/workspace'), spec.pass).toBe(true);
+      expect(runnerOpening.includes('runner commits'), spec.pass).toBe(true);
+      expect(offer.split('ask_user').length).toBe(2);
       expect(/submit_plan|submit_review|ask_requester|ask_owner|report_progress|report_finding|git fetch/.test(offer)).toBe(false);
       if (spec.pass === 'review_piece') {
         expect(offer.includes(headSha) && offer.includes('round-1.md') && offer.includes('missing evidence')).toBe(true);
@@ -126,10 +202,9 @@ describe('run pass catalogue', () => {
     expect([github.size, local.size, byoc.size]).toEqual([9, 9, 8]);
   });
 
-  it('measures pinned tools and write scope before dispatch, never dropping protected check data', async () => {
-    const { renderByocInstruction } = await import('../runtimes/byoc/instructions.js');
+  it('measures pinned tools and write scope before dispatch, never dropping protected check data', () => {
     const failingChecks = Array.from({ length: 140 }, () => ({ name: 'ci', url: 'https://checks.example/' }));
-    const spec = { ...fix, pass: 'fix_piece' as const, failingChecks };
+    const spec = { ...fix, pass: 'fix_piece' as const, planContext: { summary: 'X' }, failingChecks };
     const initial = renderByocInstruction(spec, reducedPin, []);
     const limit = 261_120;
     let remaining = limit - initial.bytes;
