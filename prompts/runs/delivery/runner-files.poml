@@ -1,1 +1,1 @@
-<poml><p>Use `get_run_context` and obey its write scope. Leave edits in the workspace; the runner commits and pushes.</p></poml>
+<poml><p>Follow the write scope bound to this assignment. Use `get_run_context` for run facts. Leave edits in the workspace; the runner commits and pushes.</p></poml>

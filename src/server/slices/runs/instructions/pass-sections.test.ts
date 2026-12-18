@@ -162,6 +162,26 @@ describe('run pass catalogue', () => {
     expect(reduced.includes('ask_user') && !reduced.includes('ask_owner')).toBe(true);
   });
 
+  it('bases BYOC review on files and available evidence without assuming diff access', () => {
+    const spec = { ...prior, pass: 'review_piece' as const };
+    const text = briefing(renderByocInstruction(spec, reducedPin, ['docs/plans/issue-42/']), spec.pass);
+    const verification = text.slice(text.indexOf('## Verification'), text.indexOf('# Output Format'));
+    expect(/inspect [^.]*files[^.]*tests/i.test(verification)).toBe(true);
+    expect(verification.includes('available evidence')).toBe(true);
+    expect(/review the diff (?:when|if) available/i.test(verification)).toBe(true);
+    expect(/request missing evidence before writing a verdict/i.test(text)).toBe(true);
+  });
+
+  it('takes BYOC write scope from the assignment, not get_run_context', () => {
+    const directory = 'docs/plans/issue-42/';
+    const text = briefing(renderByocInstruction(initial, reducedPin, [directory]), initial.pass);
+    const opening = text.slice(0, text.indexOf('## Context'));
+    expect(opening.includes('get_run_context')).toBe(true);
+    expect(/get_run_context[^.]*write scope/i.test(opening)).toBe(false);
+    expect(/write scope[^.]*assignment/i.test(opening)).toBe(true);
+    expect(text.includes(`Write only inside:\n  - \`${directory}\``)).toBe(true);
+  });
+
   it('renders each supported pass with one role, task, output and runtime handoff', () => {
     const github = new Set<string>();
     const local = new Set<string>();
