@@ -11,6 +11,7 @@ sequenceDiagram
   participant Runtime
   participant GitHub
   alt Owner stops eligible runs
+    Portal->>Portal: Require successful reads for current access and scope
     alt From the Runs queue
       Owner->>Portal: Review selected attempts
       Portal-->>Owner: List visible and filtered attempts

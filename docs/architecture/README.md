@@ -191,6 +191,11 @@ the engine looks for evidence instead of assuming failure and repeating the writ
 Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
+After a scope change, access change or failed read, the portal requires a
+[successful refresh](../../src/web/slices/runs/page-loader.svelte.ts) before
+offering bulk or duplicate-run stops. Retained rows alone are not enough.
+**Issues** needs both its issue list and its separate run overview for the current scope and access.
+
 On **Runs**, **Stop runs** lists the repository, issue and attempt for each
 [eligible selection](../../src/web/slices/runs/stop-review.ts), including those
 hidden by filters. **Keep visible only** narrows the selection without sending a stop.

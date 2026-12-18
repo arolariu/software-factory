@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
@@ -150,6 +151,7 @@ function stopQueue(...keys: string[]) {
     runs: keys.map((workItemKey) => ({ ...overview.runs[0]!, runId: `run-${workItemKey}`, workItemKey })),
   });
   const writes: string[] = [];
+  const read = vi.fn(async () => Response.json(data));
   const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
   const submit = vi.fn(async () => Response.json({ operationId: 'op-1' }, { status: 202 }));
   vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
@@ -158,15 +160,46 @@ function stopQueue(...keys: string[]) {
       writes.push(`${init.method} ${path}`);
       return submit();
     }
-    return Response.json(data);
+    return read();
   });
-  return { data, writes, csrf, submit };
+  return { data, writes, read, csrf, submit };
 }
 
 async function reviewSelection(...keys: string[]) {
   for (const key of keys) await page.getByLabelText(`Select run #${key}`).click();
   await button('Stop runs').click();
 }
+
+it.each(['access', 'scope'])('requires a successful overview read before bulk review after %s changes', async (change) => {
+  const { data, read, writes, csrf } = stopQueue('42');
+  const access = fromStore(writable(0));
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(RunsPage, { target, context });
+  await page.getByLabelText('Select run #42').click();
+  const stop = button('Stop runs');
+  const confirm = button('Confirm stop (1)');
+  const refresh = Promise.withResolvers<Response>();
+  read.mockReturnValueOnce(refresh.promise);
+  if (change === 'access') access.current++;
+  else scope.current = 'r1';
+  await new Promise(requestAnimationFrame);
+  (stop.element() as HTMLButtonElement).click();
+  await new Promise(requestAnimationFrame);
+  if (confirm.query()) await confirm.click();
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(2);
+  await expect.element(stop).toBeDisabled();
+  await expect.element(confirm).not.toBeInTheDocument();
+
+  refresh.resolve(Response.json(data));
+  await stop.click();
+  await confirm.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-42/stop']);
+});
 
 it('hidden selections are named and mirrored targets invalidate consent', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });

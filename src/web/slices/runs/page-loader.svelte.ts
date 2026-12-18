@@ -11,7 +11,8 @@ export interface LoadResult<T> {
 
 /** Options configuring scope watching and background polling for {@link createPageLoader}. */
 export interface PageLoaderOptions<T> {
-  watchScope?: boolean;
+  /** Retain a scope-independent display while revalidating actions for the new scope. */
+  watchScope?: boolean | 'retain';
   onBeforeLoad?: () => void;
   pollMs?: number;
   pollWhile?: (current: T) => boolean;
@@ -29,6 +30,8 @@ export function createPageLoader<T>(
   const shell = useShell();
   const lifetime = new AbortController();
   const reads = requestVersion();
+  const access = $derived({ version: shell.accessVersion, scope: options.watchScope ? shell.scope : undefined });
+  let loadedFor = $state.raw<typeof access>();
   let data = $state<T | null>(null);
   let loading = $state(true);
   let signedOut = $state(false);
@@ -37,6 +40,7 @@ export function createPageLoader<T>(
 
   async function load(clearData = false) {
     const ticket = reads.next();
+    const requestedFor = access;
     inFlight += 1;
     if (clearData) data = null;
     loading = data === null;
@@ -44,8 +48,9 @@ export function createPageLoader<T>(
     options.onBeforeLoad?.();
     try {
       const result = await fetcher(lifetime.signal);
-      if (!reads.current(ticket) || 'deferred' in result) return;
+      if (!reads.current(ticket) || requestedFor !== access || 'deferred' in result) return;
       data = result.data;
+      loadedFor = requestedFor;
       signedOut = false;
       shell.reportFreshness(
         result.freshness === undefined
@@ -53,7 +58,8 @@ export function createPageLoader<T>(
           : result.freshness,
       );
     } catch (error) {
-      if (lifetime.signal.aborted || !reads.current(ticket)) return;
+      if (lifetime.signal.aborted || !reads.current(ticket) || requestedFor !== access) return;
+      loadedFor = undefined;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
         signedOut = true;
         data = null;
@@ -70,17 +76,10 @@ export function createPageLoader<T>(
     }
   }
 
-  let seenVersion: number | undefined;
-  let seenScope: string | null | undefined;
+  let seen: typeof access | undefined;
   $effect(() => {
-    const version = shell.accessVersion;
-    const scope = options.watchScope ? shell.scope : undefined;
-    if (seenVersion !== undefined && (version !== seenVersion || scope !== seenScope)) {
-      if (scope !== seenScope) data = null;
-      void load();
-    }
-    seenVersion = version;
-    seenScope = scope;
+    if (seen && seen !== access) void load(options.watchScope === true && seen.scope !== access.scope);
+    seen = access;
   });
 
   onMount(() => {
@@ -103,6 +102,10 @@ export function createPageLoader<T>(
   return {
     get data() {
       return data;
+    },
+    // A retained page can be displayed without being evidence for a new decision.
+    get currentAccess() {
+      return data !== null && loadedFor === access ? loadedFor : undefined;
     },
     get loading() {
       return loading;

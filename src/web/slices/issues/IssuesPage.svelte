@@ -79,7 +79,7 @@
   let expandedKey = $state<string | null>(null), detail = $state<IssueDetailDto | null>(null);
   let localExpansion: { episode: string; access: number } | undefined;
   let detailLoading = $state(false), detailError = $state(''), startedRunId = $state<string | null>(null);
-  let editing = $state<ScopedIssue | null>(null), overview = $state.raw<RunsOverview | null>(null);
+  let editing = $state<ScopedIssue | null>(null);
 
   async function resolveCollision(kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) {
     const message = await stopCollidingIssueRun(kind, runId, loader.signal, beforeDispatch);
@@ -135,14 +135,17 @@
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
   const drafts = createComposerDrafts(shell, untrack(() => composer), () => composerPanel?.resetTransientState(), () => unsafeToLeave);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
+  let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
+  const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
   $effect(() => {
-    if (loader.errorText || !loader.data?.rows.some(({ item }) => item.run)) { overview = null; return; }
+    const access = loader.data?.episode === currentEpisode ? loader.currentAccess : undefined;
+    if (!access || !loader.data?.rows.some(({ item }) => item.run)) { runSnapshot = undefined; return; }
     const read = new AbortController();
     void readRunsOverview(OVERVIEW_RUNS_WINDOW, read.signal).then(
-      (next) => { if (!read.signal.aborted) overview = Array.isArray(next?.runs) ? next : null; },
+      (next) => { if (!read.signal.aborted) runSnapshot = Array.isArray(next?.runs) ? { access, data: next } : undefined; },
       (error) => {
-        if (read.signal.aborted) return;
-        overview = null;
+        if (read.signal.aborted || access !== loader.currentAccess) return;
+        runSnapshot = undefined;
         if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut();
       },
     );

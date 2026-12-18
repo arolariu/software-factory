@@ -2203,6 +2203,41 @@ it('stop only the reviewed duplicate', async () => {
   expect(writes[0]).toBe('POST /api/runs/run-remote-1/takeover');
 });
 
+it.each(['access change', 'scope change', 'failed read'])('requires a successful detail read to review a duplicate: %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, read, writes, csrf } = detailCollision();
+  const access = fromStore(writable(0));
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({ confirm: async () => true });
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const stop = page.getByRole('button', { name: 'Stop other remote run' });
+  await expect.element(stop).toBeEnabled();
+  if (change === 'failed read') {
+    read.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(stop).not.toBeInTheDocument();
+  }
+  const refresh = Promise.withResolvers<Response>();
+  read.mockReturnValueOnce(refresh.promise);
+  if (change === 'access change') access.current++;
+  else if (change === 'scope change') scope.current = 'r1';
+  else await vi.advanceTimersByTimeAsync(8_000);
+  await new Promise(requestAnimationFrame);
+  if (stop.query()) await stop.click();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(change === 'failed read' ? 3 : 2);
+  await expect.element(stop).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
+
+  refresh.resolve(Response.json(detail));
+  await stop.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-remote-1/takeover']);
+});
+
 it.each([
   ['Stop local run', 'other ID'],
   ['Stop remote run', 'current ID'],

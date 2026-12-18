@@ -979,9 +979,12 @@ function issueCollision() {
   };
   const writes: string[] = [];
   const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
-  const issues = vi.fn(async () => Response.json({
+  const issueData = {
     freshness: 'current', fetchedAt: '2026-12-10T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
-  }));
+  };
+  const runData = { runs, repositories, unchecked: [] };
+  const issues = vi.fn(async () => Response.json(issueData));
+  const overview = vi.fn(async () => Response.json(runData));
   const submit = vi.fn(async (remote: boolean) => remote
     ? Response.json({ run: { runId: second.runId, state: 'stopping' } })
     : Response.json({ operationId: 'op-1' }, { status: 202 }));
@@ -997,7 +1000,7 @@ function issueCollision() {
     });
     if (path.includes('/c2/issues?')) return Response.json({ freshness: 'syncing', items: null });
     if (path.includes('/issues?')) return issues();
-    if (path.startsWith('/api/runs?')) return Response.json({ runs, repositories, unchecked: [] });
+    if (path.startsWith('/api/runs?')) return overview();
     if (path.endsWith('/takeover-preview')) return Response.json(preview);
     if (init?.method === 'POST') {
       writes.push(`${init.method} ${path}`);
@@ -1007,7 +1010,7 @@ function issueCollision() {
     }
     return new Response(null, { status: 404 });
   });
-  return { first, second, runs, repositories, preview, writes, csrf, issues, submit };
+  return { first, second, runs, repositories, preview, writes, csrf, issues, overview, issueData, runData, submit };
 }
 
 it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
@@ -1080,6 +1083,31 @@ it('stop only the reviewed duplicate', async () => {
   expect(writes).toHaveLength(1);
   expect(writes[0]).toContain('run-remote-1');
   expect(writes[0]).toBe('POST /api/runs/run-remote-1/takeover');
+});
+
+it.each(['issues', 'overview'])('requires a successful %s read after access changes to review an issue duplicate', async (source) => {
+  const { issues, overview, issueData, runData, writes, csrf } = issueCollision();
+  const access = new SvelteMap([['version', 0]]);
+  const context = shellContext({ confirm: async () => true });
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.get('version') });
+  instance = mount(IssuesPage, { target, context });
+  const stop = page.getByRole('button', { name: 'Stop local run' });
+  await expect.element(stop).toBeEnabled();
+
+  const refresh = Promise.withResolvers<Response>();
+  const read = source === 'issues' ? issues : overview;
+  read.mockReturnValueOnce(refresh.promise);
+  access.set('version', 1);
+  await expect.poll(() => read.mock.calls.length).toBe(2);
+  if (stop.query()) await stop.click();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  await expect.element(stop).not.toBeInTheDocument();
+
+  refresh.resolve(Response.json(source === 'issues' ? issueData : runData));
+  await stop.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-local-2/stop']);
 });
 
 it.each([

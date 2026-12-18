@@ -114,6 +114,7 @@
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
+    { watchScope: 'retain' },
   );
 
   const connectionId = $derived(loader.data?.meta?.connectionId);
@@ -332,7 +333,7 @@
 
     <RunHeader
       {detail}
-      currentDetail={!loader.errorText && detail.run.runId === runId}
+      currentDetail={!!loader.currentAccess && detail.run.runId === runId}
       {livePull}
       pullError={reviewed.error}
       {stations}

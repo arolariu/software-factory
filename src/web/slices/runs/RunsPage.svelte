@@ -93,7 +93,7 @@
   type StopReview = {
     targets: readonly StopTarget[];
     sent: SvelteSet<string>;
-    scope: string | null;
+    access: NonNullable<typeof loader.currentAccess>;
     hasAccess: () => boolean;
   };
   const changedNote = 'Stop targets or access changed. Review the selection again.';
@@ -122,7 +122,7 @@
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview('30d', signal) }),
     'Runs could not be loaded. Try again.',
-    { pollMs: RUNS_PAGE_POLL_MS },
+    { watchScope: 'retain', pollMs: RUNS_PAGE_POLL_MS },
   );
   const buffered = createBufferedData(() => loader.data, () => !!review || stopping);
   const eligible = $derived.by(() => {
@@ -135,8 +135,7 @@
 
   function isCurrent(request: StopReview) {
     const outstanding = (target: StopTarget) => !request.sent.has(target.runId);
-    return review === request && !loader.signal.aborted && !!loader.data && !loader.errorText &&
-      request.hasAccess() && shell.scope === request.scope &&
+    return review === request && !loader.signal.aborted && request.access === loader.currentAccess && request.hasAccess() &&
       sameTargets(request.targets.filter(outstanding), liveTargets.filter(outstanding));
   }
 
@@ -256,14 +255,15 @@
   }
 
   async function reviewStops() {
-    if (stopping || review || !liveTargets.length || liveTargets.length !== selectedIds.size || loader.errorText) return;
+    const access = loader.currentAccess;
+    if (stopping || review || !liveTargets.length || liveTargets.length !== selectedIds.size || !access) return;
     bulkNote = '';
-    const { drafts, scope, accessVersion } = shell;
+    const { drafts } = shell;
     const connections = new Map(liveTargets.map(({ connectionId, repoId }) => [connectionId, repoId]));
     const stores = Array.from(connections, ([id, repoId]) => ({ id, repoId, store: drafts.forConnection(id) }));
     review = {
-      targets: liveTargets, sent: new SvelteSet(), scope,
-      hasAccess: () => shell.drafts === drafts && shell.accessVersion === accessVersion &&
+      targets: liveTargets, sent: new SvelteSet(), access,
+      hasAccess: () => shell.drafts === drafts && shell.accessVersion === access.version &&
         stores.every(({ id, repoId, store }) => drafts.forConnection(id) === store &&
           loader.data?.repositories.some((repo) => repo.connectionId === id && repo.id === repoId)),
     };
@@ -518,7 +518,7 @@
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
             <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
-            <button type="button" class="danger-action" bind:this={stopTrigger} disabled={!!loader.errorText} onclick={() => void reviewStops()}>Stop runs</button>
+            <button type="button" class="danger-action" bind:this={stopTrigger} disabled={!loader.currentAccess} onclick={() => void reviewStops()}>Stop runs</button>
           </div>
         {/if}
       </div>
