@@ -3053,7 +3053,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   store.transition(runId, ['stopping'], 'stopped');
   store.transition(nonByocId, ['planning'], 'stopped');
 
-  // Fresh sole active BYOC run exercises loadoutDigest throw, enqueueLease throw, and getActiveLeaseForSession fallback when byoc() is undefined
+  // A missing immutable pin cannot recover by polling or consulting the latest defaults.
   const noDigestRunId = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -3065,8 +3065,15 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   });
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
   digestValue = null;
-  await runs.runNext(); // hits loadoutDigest missing throw (CAPABILITY_UNAVAILABLE)
+  await runs.runNext();
+  expect(store.run(noDigestRunId)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID',
+    attentionNote: expect.stringContaining('start a new run'),
+  });
+  expect(store.nextDue(clock.now + 60_000)?.id).not.toBe(noDigestRunId);
+  expect(store.sessions(noDigestRunId)).toHaveLength(0);
   digestValue = 'digest-plan-v1';
+  store.transition(noDigestRunId, ['needs_attention'], 'planning');
   store.schedule(noDigestRunId, clock.now);
   await runs.runNext(); // hits enqueueLease when byoc() is undefined (throws CAPABILITY_UNAVAILABLE)
   // With an existing active session + local turn, byoc() undefined hits getActiveLeaseForSession ?? null

@@ -532,7 +532,6 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
       ? {
           byoc: byocRuntimeAdapter,
           instructionPin(runId, role) {
-            if (!byocDeps.runLoadouts) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
             return resolveInstructionPin(byocDeps.runLoadouts, runId, role);
           },
           onTerminal(runId) {

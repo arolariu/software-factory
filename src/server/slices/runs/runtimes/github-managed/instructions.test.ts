@@ -79,6 +79,23 @@ describe('conflictFailureGuidance', () => {
 });
 
 describe('renderGitHubInstruction', () => {
+  it.each(['CONFLICT_CHECKS_FAILED', 'CONFLICT_MARKERS_PRESENT'])(
+    'requires an ancestry check before creating a merge on a %s retry',
+    (failure) => {
+      const result = renderGitHubInstruction({
+        pass: 'resolve_conflicts', baseRef: 'main', baseSha, headSha: sha, keepDraft: true,
+        planDirectory: 'docs/plans/issue-42', attempt: 2, maxAttempts: 3,
+        previousFailure: conflictFailureGuidance(failure),
+      });
+      expect(result.ok).toBe(true);
+      if (!result.ok) return;
+      const ancestry = result.text.indexOf('git merge-base --is-ancestor');
+      expect(ancestry).toBeGreaterThan(-1);
+      expect(result.text.indexOf('create a true merge commit')).toBeGreaterThan(ancestry);
+      expect(/already an ancestor[^.]*stop without pushing[^.]*owner/i.test(result.text)).toBe(true);
+    },
+  );
+
   it('renders planner_assignment whose embedded example passes validatePlanDocuments', () => {
     const res = renderGitHubInstruction({
       pass: 'planner_assignment', issueNumber: 42, baseBranch: 'main',

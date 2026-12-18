@@ -44,11 +44,24 @@ describe('run instruction generation', () => {
 
   it('static POML rejects active or malformed input before rendering', () => {
     const result = probe(`
+      import { registerHooks } from 'node:module';
+      let attempted = false;
+      registerHooks({
+        resolve(name, context, next) {
+          if (name === 'pomljs') {
+            attempted = true;
+            throw new Error('Unexpected renderer import');
+          }
+          return next(name, context);
+        },
+      });
       const { renderSection } = await import('./scripts/poml-render.mjs');
       const invalid = [
         '<task><include src="missing"/></task>', '<p src="x">a</p>', '<p if="true">a</p>',
         '<role typo="1">a</role>', '<task>x</p>', '<task> </task>', '<p>{{1+1}}</p>',
         '<p>#lbrace;#lbrace;x}}</p>', '<p>&#123;&#123;x</p>', '<list><p>x</p></list>',
+        '<p>#hash;lbrace;#hash;lbrace;name#hash;rbrace;#hash;rbrace;</p>',
+        '<p>#hash;hash;lbrace;</p>',
         '<!DOCTYPE poml>', '<item>unlisted</item>', '<p>x</p></poml><poml><task>y</task>'
       ];
       let rejected = 0;
@@ -59,7 +72,7 @@ describe('run instruction generation', () => {
           if (error.code === 'INVALID_POML' && error.message.includes('probe')) rejected++;
         }
       }
-      process.stdout.write(String(rejected === invalid.length));
+      process.stdout.write(String(rejected === invalid.length && !attempted));
     `);
     expect(result.status).toBe(0);
     expect(result.stdout).toBe('true');
@@ -130,6 +143,27 @@ describe('run instruction generation', () => {
     renameSync(shared, join(dir, 'elsewhere'));
     symlinkSync(join(dir, 'elsewhere'), shared, 'junction');
     await expect(generate('write')).rejects.toThrow(/link/i);
+  });
+
+  it('keeps absolute paths out of missing-input diagnostics', async () => {
+    const { dir, generate } = await fixture();
+    renameSync(join(dir, 'prompts'), join(dir, 'missing'));
+    const message = await generate('check').then(() => '', (error: Error) => error.message);
+    expect(message.includes('ENOENT') && message.includes('prompts')).toBe(true);
+    expect(message.includes(dir)).toBe(false);
+  });
+
+  it('reports all conflict handoffs affected by owner retry guidance', async () => {
+    const { dir, generate } = await fixture();
+    await generate('write');
+    const retry = join(dir, 'prompts/runs/shared/retry.poml');
+    writeFileSync(retry, '<poml><p>Changed retry policy.</p></poml>');
+    const diagnostics: string[] = [];
+    await generate('check', (message) => diagnostics.push(message));
+    const affected = diagnostics.find((line) => line.includes('shared/retry -> '));
+    for (const profile of ['github', 'local', 'runner']) {
+      expect(affected?.includes(`${profile}:resolve_conflicts`), profile).toBe(true);
+    }
   });
 
   it('changing shared/verdict affects only the review passes and their package consumers', async () => {

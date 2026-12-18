@@ -7,7 +7,7 @@ import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
-import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
+import { byocBranchName, resolveInstructionPin, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocConflicts, enterByocConflictStage } from './conflicts.js';
 
 const databases: SQLite.Database[] = [];
@@ -167,6 +167,19 @@ describe('byocConflicts', () => {
 
     expect(store.run(run.id)!.state).toBe('ready_for_review');
     expect(store.conflictStage(run.id)!.outcome).toBe('skipped');
+  });
+
+  it('closes the conflict deadline instead of retrying an invalid pin', async () => {
+    const { store, ports, byoc, run, makeCtx } = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    const ctx = makeCtx();
+    ctx.instructionPin = (id, role) => resolveInstructionPin({
+      getDigest: () => 'missing', getManifest: () => null,
+    }, id, role);
+    await byocConflicts(ctx);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID' });
+    expect(store.conflictStage(run.id)?.outcome).toBe('failed');
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
   });
 
   it('enqueues resolve_conflicts lease with role=implementer and implementer loadoutDigest (Preflight Ruling 4), validates via GitHub API, and reaches ready_for_review', async () => {

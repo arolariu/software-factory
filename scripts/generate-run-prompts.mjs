@@ -1,5 +1,5 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { stringify } from 'yaml';
 import { parseAgentMd } from '../src/shared/slices/agents/format.ts';
 import { parseSkill } from '../src/server/slices/skills/format.ts';
@@ -126,7 +126,7 @@ function existingModule(root, path) {
   return !!stat;
 }
 
-export async function generateRunPrompts(root, mode, report) {
+async function generate(root, mode, report) {
   if (mode !== 'write' && mode !== 'check') throw new Error('Expected --check or --write');
   const expected = new Set([...sources].map((id) => `${sourceDir}/${id}.poml`));
   const inputs = checkTree(root, 'prompts', expected);
@@ -172,6 +172,17 @@ export async function generateRunPrompts(root, mode, report) {
     }
   }
   return changed;
+}
+
+export async function generateRunPrompts(root, mode, report) {
+  try {
+    return await generate(root, mode, report);
+  } catch (error) {
+    if (!error?.syscall || typeof error.path !== 'string') throw error;
+    const file = relative(root, error.path);
+    const location = isAbsolute(file) || file.startsWith('..') ? 'build input' : file.replaceAll('\\', '/');
+    throw new Error(`${error.code}: ${location}`);
+  }
 }
 
 if (import.meta.main) {

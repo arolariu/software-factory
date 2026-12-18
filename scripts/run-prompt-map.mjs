@@ -123,7 +123,7 @@ function bind(profile, kind) {
   const optional = ['shared/inputs', 'shared/owner'];
   if (review) optional.push('reviewer/prior');
   if (kind === 'implement_piece' || kind === 'fix_piece') optional.push('shared/verification');
-  if (kind === 'implement_piece' || (profile === 'local' && (kind === 'planner_initial' || review || evidence))) {
+  if (merge || kind === 'implement_piece' || (profile === 'local' && (kind === 'planner_initial' || review || evidence))) {
     optional.push('shared/retry');
   }
   if (merge) {

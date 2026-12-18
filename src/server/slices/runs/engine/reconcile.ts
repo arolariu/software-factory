@@ -14,7 +14,7 @@ import {
 } from '../effects-runner.js';
 import type { FiledPieceIssue, PhaseContext, WorkModeStrategy } from '../phase.js';
 import { visualEvidenceAttention } from '../pull-checks.js';
-import type { ByocPhaseContext } from '../runtimes/byoc/context.js';
+import { InvalidInstructionPin, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import {
   workspaceRetentionMs,
   type LocalPhaseContext,
@@ -356,7 +356,7 @@ export function createReconcileHelpers(
 
   function hold(
     runId: string,
-    to: 'needs_auth' | 'needs_recovery',
+    to: 'needs_auth' | 'needs_recovery' | 'needs_attention',
     code: string,
     note: string | null = null,
   ): boolean {
@@ -587,6 +587,10 @@ export function createReconcileHelpers(
       return schedule(runId, now() + retryAfterSeconds(error) * 1_000);
     }
     if (signal?.aborted) return;
+    if (error instanceof InvalidInstructionPin) {
+      hold(runId, 'needs_attention', error.attentionCode, error.note);
+      return;
+    }
     markActiveDomainFailure();
     recordSafeFailure('TEAM_RUN_WORKER_FAILED');
 

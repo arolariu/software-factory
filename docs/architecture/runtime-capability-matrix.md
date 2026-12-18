@@ -52,6 +52,10 @@ is a separate request, not another prompt.
 Local and BYOC resolvers inspect a prepared merge. They escalate a missing
 or unexpected merge state instead of starting another merge. The BYOC
 resolver uses the implementer pin. No pass authorizes final integration.
+If the pin is missing, inconsistent or lacks the required context tool, the
+factory holds the run with `BYOC_LOADOUT_INVALID` before dispatch. Polling
+cannot repair a pin: stop that run, check the defaults and start a new one.
+This is distinct from an agent reporting a blocker during a running turn.
 
 ## Admission and defaults
 

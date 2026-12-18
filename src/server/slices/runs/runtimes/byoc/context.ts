@@ -26,16 +26,25 @@ export interface InstructionPin {
   readonly builtinTools: readonly string[];
 }
 
+export class InvalidInstructionPin extends ApiFailure {
+  readonly attentionCode = 'BYOC_LOADOUT_INVALID';
+  readonly note = 'The pinned loadout is unavailable. Stop this run, check the default loadout in Settings and start a new run.';
+
+  constructor() {
+    super('CAPABILITY_UNAVAILABLE');
+  }
+}
+
 export function resolveInstructionPin(
-  loadouts: Pick<RunLoadoutStore, 'getDigest' | 'getManifest'>,
+  loadouts: Pick<RunLoadoutStore, 'getDigest' | 'getManifest'> | undefined,
   runId: string,
   role: RunLoadoutRole,
 ): InstructionPin {
-  const digest = loadouts.getDigest(runId, role);
-  if (!digest) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  const digest = loadouts?.getDigest(runId, role);
+  if (!loadouts || !digest) throw new InvalidInstructionPin();
   const manifest = loadouts.getManifest(runId, role, digest);
   if (!manifest || manifest.digest !== digest || !manifest.builtinTools.includes('get_run_context')) {
-    throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    throw new InvalidInstructionPin();
   }
   // Mirror factory_tools.rs: the catalogue also declares submission tools which no runner role can use.
   const builtinTools = manifest.builtinTools.filter((name) =>

@@ -15,6 +15,12 @@ const contextEntrySchema = strictObject({
   value: Type.Union([nonBlankString(4_000), Type.Array(nonBlankString(1_000), { minItems: 1 })]),
 });
 
+// A scope command can include twenty 300-character paths, workspace and script paths, and code fences.
+const scriptEntrySchema = strictObject({
+  label: Type.Literal('Bundled verification scripts'),
+  value: Type.Array(nonBlankString(12_288), { minItems: 1, maxItems: 16 }),
+});
+
 const untrustedTextEntrySchema = strictObject({
   source: sourceSchema,
   preamble: nonBlankString(500),
@@ -43,7 +49,7 @@ const outputContractSchema = strictObject({
 export const InstructionBlueprintSchema = strictObject({
   role: nonBlankString(64),
   objective: nonBlankString(2_000),
-  context: Type.Array(contextEntrySchema),
+  context: Type.Array(Type.Union([contextEntrySchema, scriptEntrySchema])),
   untrusted: Type.Array(Type.Union([untrustedTextEntrySchema, untrustedJsonEntrySchema])),
   rules: Type.Array(nonBlankString(2_000), { minItems: 1 }),
   verification: Type.Array(nonBlankString(2_000), { minItems: 1 }),

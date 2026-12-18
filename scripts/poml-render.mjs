@@ -1,5 +1,6 @@
 const elements = new Set(['role', 'task', 'output-format', 'p', 'list']);
-const forbiddenText = /[{}&\u0000-\u0008\u000b\u000c\u000e-\u001f]|#(?!(?:quot|apos|amp|lt|gt|hash);)[\w-]+;/u;
+// pomljs decodes #hash; before its brace escapes, so a second escape must not follow it.
+const forbiddenText = /[{}&\u0000-\u0008\u000b\u000c\u000e-\u001f]|#hash;[\w-]+;|#(?!(?:quot|apos|amp|lt|gt|hash);)[\w-]+;/u;
 
 function invalid(id, line) {
   return Object.assign(new Error(`Invalid POML: ${id}:${line}`), { code: 'INVALID_POML' });

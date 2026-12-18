@@ -16,10 +16,12 @@ import {
   clipNote,
   effectiveByocPhaseCtx,
   formatForbiddenPathsNote,
+  InvalidInstructionPin,
   recordByocHead,
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
+  type InstructionPin,
 } from './context.js';
 import {
   createConflictMarkerScanner,
@@ -538,7 +540,14 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
   const failureGuidance = workspaceConflictGuidance(latestFailed?.problemCode ?? null);
 
   // Conflict resolution uses the implementer's lease and its exact pinned loadout.
-  const pin = ctx.instructionPin(currentRun.id, 'implementer');
+  let pin: InstructionPin;
+  try {
+    pin = ctx.instructionPin(currentRun.id, 'implementer');
+  } catch (error) {
+    if (!(error instanceof InvalidInstructionPin)) throw error;
+    failConflict(ctx, pull, error.attentionCode, error.note);
+    return;
+  }
   const rendered = renderByocInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
