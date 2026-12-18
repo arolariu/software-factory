@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:30:41.397Z"
+    "lastHeartbeatAt": "2026-12-18T13:31:43.565Z"
   },
-  "snapshotVersion": 25,
-  "updatedAt": "2026-12-18T13:24:33.996Z",
+  "snapshotVersion": 33,
+  "updatedAt": "2026-12-18T13:31:42.987Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -55,7 +55,7 @@
     }
   },
   "status": {
-    "state": "planning",
+    "state": "awaiting_approval",
     "resumeState": null,
     "attentionCode": null,
     "attentionNote": null,
@@ -64,11 +64,118 @@
     "pull": {
       "number": 162,
       "url": "https://github.com/arolariu/software-factory/pull/162",
-      "headSha": "da8a21954e62edfb5f798a8aa83703f8404d229f",
+      "headSha": "1f3a50897fb7d14b4eae28a4f7e37c7eafa43c31",
       "draft": true
     }
   },
-  "revisions": [],
+  "revisions": [
+    {
+      "revision": 1,
+      "plan": {
+        "schemaVersion": 2,
+        "issueNumber": 161,
+        "summary": "Make the docked Software Factory navigation rail resizable by reusing and narrowly extending the existing PaneDivider and guarded display preferences. Preserve the 48px collapsed rail, the 208px mobile drawer, navigation behavior, named routes and badges while adding bounded pointer and keyboard control, settled local persistence, strict fallback, graceful text truncation and visual evidence.",
+        "goal": "Let the owner resize the expanded desktop navigation rail between safe bounds, persist the choice locally, operate the handle accessibly, and leave collapsed and mobile behavior unchanged.",
+        "nonGoals": [
+          "Do not add server or SQLite persistence, new navigation entries, or a new collapse/drawer mode.",
+          "Do not resize Jobs panels or redesign existing page content.",
+          "Do not store document, input, repository, prompt, transcript or credential data in browser storage.",
+          "Do not change routing, active state, badge semantics, or any external API."
+        ],
+        "constraints": [
+          "Keep the implementation in the web shell and follow Svelte 5, ADR 0002 and ADR 0032.",
+          "Reuse PaneDivider and the guarded sf.panes preference object; add no dependencies.",
+          "Keep the rail at 48px when collapsed and 208px in the modal drawer below 768px.",
+          "Use a 192px minimum, 208px default and effective maximum of min(420px, 50vw).",
+          "Keep server/shared and UI coverage at or above the existing 95% gates."
+        ],
+        "risks": [
+          {
+            "risk": "A divider change could reverse existing page panes or end drawers.",
+            "mitigation": "Preserve existing defaults and add focused component coverage for previous-pane, end-pane and controlled-rail directions."
+          },
+          {
+            "risk": "A viewport clamp could overwrite the owner's larger saved preference.",
+            "mitigation": "Keep the saved width separate from the effective width and persist only explicit keyboard or settled pointer gestures."
+          },
+          {
+            "risk": "Narrow rail content could overlap icons, labels, badges or collapse controls.",
+            "mitigation": "Test a 192px floor and add independent min-width and ellipsis rules before/after visual checks."
+          },
+          {
+            "risk": "The rail handle could interfere with collapse or mobile drawer behavior.",
+            "mitigation": "Do not apply or expose resizing while collapsed or below 768px and retain existing Menu, Escape and focus behavior tests."
+          },
+          {
+            "risk": "Pointer cancellation or denied storage could leave stale drag state or break startup.",
+            "mitigation": "Centralize finalization for all end events and retain guarded storage reads and writes with in-memory fallback."
+          }
+        ],
+        "pieces": [
+          {
+            "id": "divider-contract",
+            "title": "Extend the reusable divider and preference contract",
+            "scope": "Adapt src/web/shell/layout/PaneDivider.svelte for an explicitly controlled leading pane while preserving all existing previous-pane and end-pane behavior. Settle pointer writes on end, handle pointer-up/cancel/lost capture safely, and extend preferences so the rail can use strict fallback for invalid or static-out-of-range saved values without changing existing pane clamping.",
+            "targetPaths": [
+              "src/web/shell/layout/PaneDivider.svelte",
+              "src/web/shell/layout/PaneDivider.test.ts",
+              "src/web/shell/ui/preferences.svelte.ts",
+              "src/web/shell/ui/preferences.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Existing pane dividers keep their direction, bounds, arrow/Home/End keys and reset behavior",
+              "A leading controlled pane grows when dragged right and exposes correct ARIA values",
+              "Pointer-up, pointer-cancel and lost capture finish dragging and release capture",
+              "Missing, corrupt, denied and static-out-of-range rail preferences resolve to a valid in-memory width without errors",
+              "Drag persistence occurs after a settled gesture while keyboard changes and reset persist immediately"
+            ],
+            "verification": [
+              "npm exec -- vitest run --config vitest.ui.config.ts src/web/shell/layout/PaneDivider.test.ts src/web/shell/ui/preferences.test.ts",
+              "npm run check"
+            ],
+            "dependsOn": [],
+            "visualEvidenceRequired": false
+          },
+          {
+            "id": "rail-integration",
+            "title": "Wire and verify the resizable desktop rail",
+            "scope": "Define named rail bounds in shell constants, make AppShell own the restored and effective rail width through a CSS custom property, place the reusable divider on the expanded desktop rail edge, and add graceful ellipsis to rail labels and badges. Keep the 48px collapsed rail and 208px sub-768px drawer unchanged, then extend component tests and capture real matching before/after evidence in light and dark themes at min, default and max widths plus mobile behavior.",
+            "targetPaths": [
+              "src/web/shell/constants.ts",
+              "src/web/shell/AppShell.svelte",
+              "src/web/shell/AppShell.test.ts",
+              "src/web/shell/layout/Rail.svelte",
+              "src/web/shell/layout/Rail.test.ts"
+            ],
+            "acceptanceChecks": [
+              "Desktop pointer and keyboard resizing stay within 192px and min(420px, 50vw), and the main workspace reflows",
+              "Reload restores a valid saved width; invalid values fall back and a viewport-only clamp is not persisted",
+              "Double-click or reset restores 208px, and the focused separator exposes orientation, label, controls and current/min/max values",
+              "Nav labels and badges truncate independently with no clipping or overlap at minimum, default and maximum widths",
+              "Collapsed mode remains 48px and mobile Menu, Escape, focus return and the 208px drawer remain unchanged",
+              "The PR includes a ## Before and after section with matching real screenshots for light/dark min/default/max rail states and mobile layout"
+            ],
+            "verification": [
+              "npm exec -- vitest run --config vitest.ui.config.ts src/web/shell/layout/Rail.test.ts src/web/shell/AppShell.test.ts src/web/shell/layout/PaneDivider.test.ts",
+              "npm run check",
+              "npm run build",
+              "npm run coverage"
+            ],
+            "dependsOn": [
+              "divider-contract"
+            ],
+            "visualEvidenceRequired": true
+          }
+        ]
+      },
+      "headSha": "1f3a50897fb7d14b4eae28a4f7e37c7eafa43c31",
+      "outsideFiles": 0,
+      "decision": null,
+      "feedback": null,
+      "decidedAt": null,
+      "createdAt": "2026-12-18T13:31:42.985Z"
+    }
+  ],
   "pieces": [],
   "sessions": [
     {
@@ -81,19 +188,19 @@
       "sessionId": "0e53f065-e253-40ee-be5d-2a08c02bec90",
       "sessionUrl": null,
       "headSha": null,
-      "pendingTurnId": "assign:plan:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-18T13:30:40.244Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-18T13:31:42.353Z",
       "readMarker": 1797600307465,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-18T13:31:42.352Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 12.177578,
+        "aiCredits": 22.893198,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T13:24:01.544Z",
-      "updatedAt": "2026-12-18T13:30:40.245Z"
+      "updatedAt": "2026-12-18T13:31:42.987Z"
     }
   ],
   "reviewRounds": [],
@@ -104,16 +211,16 @@
       "source": "tasks_api",
       "sourceId": "0e53f065-e253-40ee-be5d-2a08c02bec90",
       "usage": {
-        "aiCredits": 12.177578,
+        "aiCredits": 22.893198,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 12.177578,
+        "aiCredits": 22.893198,
         "premiumRequests": null
       },
-      "observationMarker": 1797600637750,
+      "observationMarker": 1797600698469,
       "createdAt": "2026-12-18T13:26:06.439Z",
-      "updatedAt": "2026-12-18T13:30:40.245Z"
+      "updatedAt": "2026-12-18T13:31:42.353Z"
     }
   ],
   "conflictStage": null,
@@ -138,6 +245,12 @@
       "kind": "effect",
       "label": "Assigned Copilot",
       "occurredAt": "2026-12-18T13:24:03.436Z"
+    },
+    {
+      "pieceId": null,
+      "kind": "state",
+      "label": "Awaiting approval",
+      "occurredAt": "2026-12-18T13:31:42.987Z"
     }
   ]
 }
