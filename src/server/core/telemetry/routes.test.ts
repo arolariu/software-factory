@@ -20,8 +20,9 @@ import { SESSION_COOKIE_NAME } from '../http/constants.js';
 import { readSessionId } from '../http/guards.js';
 import { sendProblem } from '../http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../http/sse-registry.js';
-import { hasCurrentSchema, migrate } from '../persistence/migrations.js';
+import { hasCurrentSchema } from '../persistence/migrations.js';
 import { openDatabase } from '../persistence/open.js';
+import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { sha256Hex } from '../security/digest.js';
 import { parseBackendTelemetryConfig } from './config.js';
 import { registerFastifyTelemetry } from './fastify.js';
@@ -260,8 +261,7 @@ async function createClaimedFixture(env: NodeJS.ProcessEnv = { NODE_ENV: 'produc
   const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-routes-'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   seedClaimedOwner(db);
 
   const sseRegistry = createSseSessionRegistry();
@@ -282,8 +282,7 @@ async function createUnclaimedFixture(): Promise<Fixture> {
   const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-unclaimed-'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const sseRegistry = createSseSessionRegistry();
   const telemetry = createFakeTelemetry();
   const app = await buildTelemetryTestServer({ db, telemetry, claimed: false, sseRegistry });
@@ -477,8 +476,7 @@ describe('POST /api/telemetry/ingest', () => {
   it('enforces a 600 records/min sliding-window rate limit returning 429 without error-log spam', async () => {
     let now = 1_700_000_000_000;
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ratelimit-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
@@ -952,8 +950,7 @@ describe('GET /api/telemetry/stream', () => {
 
   it('sends SSE keepalives, replays by limit/filters, and closes stream when owner session is revoked', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-keepalive-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
@@ -1027,8 +1024,7 @@ describe('GET /api/telemetry/stream', () => {
 
   it('closes stream on keepalive when session is revoked and handles socket write backpressure drain', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-drain-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
@@ -1159,8 +1155,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-self-excl-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
 
     const app = await buildTelemetryTestServer({ db, telemetry, claimed: true });
@@ -1233,8 +1228,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
     });
 
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-no-loop-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
 
     const app = await buildTelemetryTestServer({ db, telemetry, claimed: true });
@@ -1293,8 +1287,7 @@ describe('Review Focus #2: Self-exclusion of /api/telemetry/* and /healthz', () 
 
   it('closes SSE stream cleanly without unhandled rejection when raw.write throws', async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-sse-throw-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
@@ -1518,8 +1511,7 @@ describe('PR #147 review thread regressions', () => {
 
   it('revalidates authorization before each replayed SSE record so revocation mid-stalled-replay drops remaining buffered records', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-replay-revoke-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry();
@@ -1637,8 +1629,7 @@ describe('PR #147 review thread regressions', () => {
 
   it('closes a genuinely stalled SSE client cleanly once ring eviction overtakes lastSentSeq', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-ring-lag-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 4);
@@ -1848,8 +1839,7 @@ describe('PR #147 review thread regressions', () => {
 
   it('detects lag and closes cleanly when a live stream on an empty ring receives an initial synchronous burst exceeding ring capacity', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-empty-ring-lag-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 5);
@@ -1908,8 +1898,7 @@ describe('PR #147 review thread regressions', () => {
 
   it('keeps a filtered live stream (?signal=log) open and delivers new matching logs after more than ringCapacity unrelated trace records', { timeout: 15_000 }, async () => {
     const root = mkdtempSync(join(tmpdir(), 'factory-telemetry-filtered-ring-'));
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
     seedClaimedOwner(db);
     const ports = createSqliteAuthPorts(db, ORIGIN);
     const telemetry = createFakeTelemetry({ NODE_ENV: 'production' }, 10);

@@ -9,8 +9,7 @@ import { openCredentialVault } from '../identity/credentials.js';
 import type { createGitHubDeviceFlow } from '../identity/device-flow.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { RepositoryAuthorizationDenied } from '../identity/oauth.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createAuthorizationService } from './authorization.js';
 import { createSetupStore, sessionHash } from './setup.js';
@@ -33,8 +32,7 @@ function fixture(options: {
   requesterId?: string | null;
 } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'factory-authz-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const vault = openCredentialVault(join(root, 'credentials.sqlite'), Buffer.alloc(32, 3));
   let now = 1_000_000;
   const clock = () => now;

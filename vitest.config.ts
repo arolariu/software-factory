@@ -3,9 +3,16 @@ import { defineConfig } from 'vitest/config';
 export default defineConfig({
   test: {
     pool: 'threads',
+    isolate: true,
     maxWorkers: 8,
     testTimeout: 15_000,
     maxConcurrency: 4,
+    setupFiles: ['./src/server/core/test-timers.test-helper.ts'],
+    deps: {
+      optimizer: {
+        ssr: { enabled: true, include: ['typebox', 'typebox/value', 'typebox/schema', 'typebox/compile'] },
+      },
+    },
     include: ['src/{server,shared}/**/*.test.ts'],
     exclude: ['**/*.image.test.ts'],
     coverage: {

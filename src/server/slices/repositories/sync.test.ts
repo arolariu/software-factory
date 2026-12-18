@@ -7,7 +7,7 @@ import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetric
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 import { createIssueUpdates } from '../issues/module.js';
@@ -47,8 +47,7 @@ const findUpdatedWorkItem = vi.fn<NonNullable<RepositoryProvider['findUpdatedWor
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'factory-sync-'));
-  db = openDatabase(join(root, 'db.sqlite'));
-  migrate(db);
+  db = openMigratedFileTestDb(join(root, 'db.sqlite'));
   db.exec(`INSERT INTO users VALUES ('user');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','user','github','github.com','42');
     INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES ('repo','github','github.com','16','17','https://github.com/org/repo');

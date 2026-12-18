@@ -24,11 +24,13 @@ afterEach(async () => {
   instance = undefined;
   const activeTelemetry = getBrowserTelemetry();
   if (activeTelemetry) await activeTelemetry.shutdown();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   target.remove();
 });
 
-it('shows automatic Sync progress and re-reads until the repository becomes current', { timeout: 15_000 }, async () => {
+it('shows automatic Sync progress and re-reads until the repository becomes current', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let snapshotReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -42,10 +44,14 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(1), { timeout: 6_000 });
+  await vi.advanceTimersByTimeAsync(4_000);
   await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
-  await vi.waitFor(() => expect(snapshotReads).toBeGreaterThan(2), { timeout: 6_000 });
+  expect(snapshotReads).toBe(2);
+  await vi.advanceTimersByTimeAsync(4_000);
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
+  expect(snapshotReads).toBe(3);
+  await vi.advanceTimersByTimeAsync(4_000);
+  expect(snapshotReads).toBe(3);
 });
 
 it('automatically syncs an unavailable repository once and displays recovered issues', async () => {
@@ -88,7 +94,9 @@ it('automatically syncs an unavailable repository once and displays recovered is
   expect(target.querySelector('[role="alert"]')).toBeNull();
 });
 
-it('shows one safe start-failure reason and does not retry automatic Sync', { timeout: 10_000 }, async () => {
+it('shows one safe start-failure reason and does not retry automatic Sync', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let snapshotReads = 0;
   let syncRequests = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -97,21 +105,26 @@ it('shows one safe start-failure reason and does not retry automatic Sync', { ti
       syncRequests += 1;
       return Response.json({ code: 'SYNC_REJECTED' }, { status: 503 });
     }
-    if (url.includes('/issues?')) return Response.json({
-      freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null,
-    });
+    if (url.includes('/issues?')) {
+      snapshotReads += 1;
+      return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
+    }
     return new Response(null, { status: 404 });
   }));
   instance = mount(IssuesPage, { target, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync could not be started\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
-  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  const beforePoll = snapshotReads;
+  await vi.advanceTimersByTimeAsync(4_000);
+  await vi.waitFor(() => expect(snapshotReads).toBe(beforePoll + 1));
   expect(syncRequests).toBe(1);
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
 });
 
-it('shows one terminal operation error and exhausts retry for the failure episode', { timeout: 12_000 }, async () => {
+it('shows one terminal operation error and exhausts retry for the failure episode', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let snapshotReads = 0;
   let syncRequests = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -124,6 +137,7 @@ it('shows one terminal operation error and exhausts retry for the failure episod
       id: 'op-partial', kind: 'sync_connection', state: 'partial', problemCode: 'PROVIDER_ERROR',
     });
     if (url.includes('/issues?')) {
+      snapshotReads += 1;
       return Response.json({ freshness: 'unavailable', fetchedAt: null, items: null, nextCursor: null });
     }
     return new Response(null, { status: 404 });
@@ -132,7 +146,9 @@ it('shows one terminal operation error and exhausts retry for the failure episod
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
-  await new Promise((resolve) => setTimeout(resolve, 4_200));
+  const beforePoll = snapshotReads;
+  await vi.advanceTimersByTimeAsync(4_000);
+  await vi.waitFor(() => expect(snapshotReads).toBe(beforePoll + 1));
   expect(syncRequests).toBe(1);
   expect(target.querySelectorAll('[role="alert"]')).toHaveLength(1);
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();

@@ -1,10 +1,10 @@
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { SkillDetail, SkillPage, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInSkills } from './builtins.js';
 import { parseSkill, SkillInvalid } from './format.js';
@@ -28,9 +28,7 @@ const makeStore = (deps: Omit<SkillStoreDeps, 'assertOwner'> = {}) =>
   createSkillStore(db, { assertOwner: (requester) => assertInstanceOwner(db, requester), ...deps });
 
 beforeEach(() => {
-  db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  db = openMigratedTestDb();
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

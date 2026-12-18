@@ -1,8 +1,8 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { createHash } from 'node:crypto';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../core/http/problems.js';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
@@ -132,10 +132,8 @@ const capabilities: RunCapabilities = { options: unused, admit: unused, offered:
 // A GitHub-managed run of issue #42 whose plan, revision 1, the requester approved in Copilot's draft pull request #43. The
 // planner's session has ended, and the run is working on its pieces, none started yet.
 function fixture(options: { customInstructions?: string | null; visualEvidenceEnabled?: boolean; approvedPlan?: Plan } = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);

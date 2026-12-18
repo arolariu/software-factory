@@ -1,6 +1,5 @@
-import SQLite from 'better-sqlite3';
 import { describe, expect, it } from 'vitest';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunStore } from '../../runs/store/store.js';
 import { createActivityEventBus } from '../../runs/activity/bus.js';
 import { createActivityIngest } from '../../runs/activity/ingest.js';
@@ -1046,10 +1045,8 @@ describe('session.activity_batch wire contract and ingest handler', () => {
   });
 
   it('normalizes BYOC SDK events with deterministic byoc:<sessionRowId>:<event.id> sourceVersion and reports { accepted, deduped }', () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     try {
-      db.pragma('foreign_keys=ON');
-      migrate(db);
       db.exec(`
         INSERT INTO users VALUES ('alice');
         INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','alice','github','github.com','14');

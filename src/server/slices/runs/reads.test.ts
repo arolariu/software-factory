@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { OperationResponse } from '../../../shared/slices/repositories/schemas.js';
 import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, RunsResponse, type RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 import { ActiveSessionsResponse, StatisticsResponse, type ActiveSessionSummary } from '../../../shared/slices/tasks/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
 import { createCursorCodec } from '../repositories/cursors.js';
@@ -54,10 +54,8 @@ const emptyStatistics = {
 };
 
 function fixture(file = ':memory:') {
-  const db = new SQLite(file);
+  const db = file === ':memory:' ? openMigratedTestDb() : openMigratedFileTestDb(file);
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject)

@@ -1,9 +1,9 @@
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { AggregationTemporality, InMemoryMetricExporter, PeriodicExportingMetricReader } from '@opentelemetry/sdk-metrics';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunStore, type NewRun } from '../store/store.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { startBackendTelemetry } from '../../../core/telemetry/sdk.js';
@@ -45,10 +45,8 @@ function makeNewRun(issue = 42): NewRun {
 }
 
 function createFixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id, user_id, provider, issuer, subject)

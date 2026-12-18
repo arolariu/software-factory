@@ -23,6 +23,7 @@ src/server/core/**
 !src/server/core/architecture-rules.ts
 !src/server/core/bootstrap.ts
 !src/server/core/constants.ts
+!src/server/core/test-timers.test-helper.ts
 !src/server/core/tooling-scripts.test.ts
 !src/server/core/composition/
 src/server/core/composition/**
@@ -1131,8 +1132,10 @@ src/web/slices/skills/**
 !src/web/slices/skills/inspection.ts
 !src/web/slices/skills/SkillDetail.svelte
 !src/web/slices/skills/SkillEditor.svelte
+!src/web/slices/skills/SkillsCatalogAndCreate.test.ts
 !src/web/slices/skills/SkillsPage.svelte
-!src/web/slices/skills/SkillsPage.test.ts
+!src/web/slices/skills/SkillsVersionsAndBundle.test.ts
+!src/web/slices/skills/skills-page.test-helper.ts
 !src/web/slices/skills/components/
 src/web/slices/skills/components/**
 !src/web/slices/skills/components/SkillFileBrowser.svelte
@@ -1168,6 +1171,7 @@ src-byoc/**
 !src-byoc/launcher/**
 !scripts/
 scripts/**
+!scripts/build-artifacts.mjs
 !scripts/build-artifacts.sh
 !scripts/desktop-targets.json
 !scripts/healthcheck.sh

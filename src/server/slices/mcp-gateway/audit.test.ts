@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createToolAuditStore } from '../runners/store/audit-store.js';
 import {
   buildToolAuditEntry,
@@ -129,9 +129,7 @@ describe('mcp-gateway audit helpers & SQL-free ToolAuditSink seam', () => {
     let db: SQLite.Database;
 
     beforeEach(() => {
-      db = new SQLite(':memory:');
-      db.pragma('foreign_keys = ON');
-      migrate(db);
+      db = openMigratedTestDb();
       db.exec(`
         INSERT INTO users (id) VALUES ('owner');
         INSERT INTO identities (id, user_id, provider, issuer, subject)

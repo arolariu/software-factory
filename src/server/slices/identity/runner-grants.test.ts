@@ -3,7 +3,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openCredentialVault, type CredentialVault, type Tokens } from './credentials.js';
 import { createRunnerCopilotGrantStore, type RunnerCopilotGrantStore } from './runner-grants.js';
@@ -26,8 +26,7 @@ function createHarness(): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'factory-runner-grants-'));
   const dbPath = join(dir, 'factory.sqlite');
   const vaultPath = join(dir, 'credentials.sqlite');
-  const db = openDatabase(dbPath);
-  migrate(db);
+  const db = openMigratedFileTestDb(dbPath);
   db.exec(`
     INSERT INTO users (id) VALUES ('u1'), ('u2');
     INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
