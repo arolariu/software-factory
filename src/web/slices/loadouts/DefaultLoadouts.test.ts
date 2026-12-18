@@ -558,6 +558,7 @@ const troubled: Required<Stores> = {
     ],
     problems: [
       { code: 'SKILL_ARCHIVED', subject: 'release-notes' }, { code: 'SKILL_MISSING', subject: 'gone-id' },
+      { code: 'SKILL_NEEDS_REPAIR', subject: 'guide' }, { code: 'PLUGIN_SKILL_NEEDS_REPAIR', subject: 'team-kit' },
       { code: 'TOOL_MISSING', subject: 'sentry.resolve_issue' }, { code: 'SERVER_ARCHIVED', subject: 'legacy' },
       { code: 'LISTING_NEEDED', subject: 'moved' }, { code: 'TOOL_MISSING', subject: 'gone-id.lookup' },
       { code: 'SECRET_UNSET', subject: 'legacy.API_KEY' }, { code: 'SECRET_UNCONFIRMED', subject: 'moved.TOKEN' },
@@ -637,6 +638,8 @@ it('writes each problem of the preview as a sentence', async () => {
   expect(texts(reviewer, '.problems li')).toEqual([
     'Skill release-notes is archived.',
     'Skill gone-id no longer exists.',
+    'Skill guide needs repair. Save a corrected version in Skills.',
+    'Plugin team-kit contains invalid skill YAML. Save a corrected version in Plugins.',
     'Tool sentry.resolve_issue is no longer offered.',
     'Server legacy is archived.',
     'Server moved needs its tools listed and accepted.',
@@ -1039,6 +1042,7 @@ it('explains refused plugin loadout field errors for PLUGIN_ARCHIVED and PLUGIN_
 });
 
 const loadoutCodes = [
+  'SKILL_NEEDS_REPAIR', 'PLUGIN_SKILL_NEEDS_REPAIR',
   'SKILL_UNKNOWN', 'SKILL_ARCHIVED', 'PLUGIN_MISSING', 'PLUGIN_ARCHIVED', 'SERVER_UNKNOWN', 'SERVER_ARCHIVED',
   'TOOL_UNKNOWN', 'TOOL_ROLE_MISMATCH', 'SERVER_INCOMPLETE', 'TOOL_REVIEW_PENDING', 'LISTING_NEEDED',
 ];

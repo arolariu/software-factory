@@ -3,6 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
 import type { PluginFileMode, PluginPartKind } from '../../../shared/slices/plugins/schemas.js';
+import { adaptSkillBody, InvalidSkillHeader, readSkillFrontmatter } from '../../../shared/slices/skills/frontmatter.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import {
   builtInServer,
@@ -188,22 +189,29 @@ function adaptMarkdownForByoc(text: string): string {
     );
 }
 
-function adaptSkillFileForByoc(skillName: string, relPath: string, bytes: Buffer): Buffer {
-  if (relPath === 'SKILL.md') {
-    if (skillName === 'factory-planner') return Buffer.from(BYOC_BUILT_IN_PLANNER_SKILL_MD, 'utf8');
-    if (skillName === 'factory-reviewer') return Buffer.from(BYOC_BUILT_IN_REVIEWER_SKILL_MD, 'utf8');
-  }
-  if (relPath.toLowerCase().endsWith('.md')) {
-    const adapted = adaptMarkdownForByoc(bytes.toString('utf8'));
-    return Buffer.from(adapted, 'utf8');
-  }
-  return bytes;
+function repairRequired(field: string, code: 'SKILL_NEEDS_REPAIR' | 'PLUGIN_SKILL_NEEDS_REPAIR'): ApiFailure {
+  return new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field, code }]);
 }
 
-function adaptPluginFileForByoc(deliveredPath: string, bytes: Buffer): Buffer {
-  if (!deliveredPath.toLowerCase().endsWith('.md')) return bytes;
-  const adapted = adaptMarkdownForByoc(bytes.toString('utf8'));
-  return Buffer.from(adapted, 'utf8');
+function skillDocument(text: string | undefined, field: string, standaloneName?: string): Buffer {
+  const replacement = standaloneName === 'factory-planner' ? BYOC_BUILT_IN_PLANNER_SKILL_MD
+    : standaloneName === 'factory-reviewer' ? BYOC_BUILT_IN_REVIEWER_SKILL_MD : undefined;
+  if (text !== undefined) {
+    if (replacement !== undefined) {
+      if (readSkillFrontmatter(text).ok && readSkillFrontmatter(replacement).ok) return Buffer.from(replacement);
+    } else {
+      try {
+        return Buffer.from(adaptSkillBody(text, adaptMarkdownForByoc));
+      } catch (error) {
+        if (!(error instanceof InvalidSkillHeader)) throw error;
+      }
+    }
+  }
+  throw repairRequired(field, standaloneName === undefined ? 'PLUGIN_SKILL_NEEDS_REPAIR' : 'SKILL_NEEDS_REPAIR');
+}
+
+function adaptCompanion(path: string, bytes: Buffer): Buffer {
+  return path.toLowerCase().endsWith('.md') ? Buffer.from(adaptMarkdownForByoc(bytes.toString('utf8'))) : bytes;
 }
 
 function generatedPluginManifest(role: Role): Buffer {
@@ -312,10 +320,19 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
             for (const skill of rolePreview.skills) {
               const version = skill.version!;
               const skillName = assertSafeRelativePath(skill.name);
-              const versionData = skills.readVersion(requester, skill.skillId, version);
+              const field = `roles.${role}.${skillName}`;
+              let versionData: ReturnType<RunLoadoutSkillsPort['readVersion']>;
+              try {
+                versionData = skills.readVersion(requester, skill.skillId, version);
+              } catch (error) {
+                if (error instanceof ApiFailure && error.code === 'INVALID_SKILL') throw repairRequired(field, 'SKILL_NEEDS_REPAIR');
+                throw error;
+              }
               for (const file of versionData.files) {
                 const rel = assertSafeRelativePath(file.path);
-                const bytes = adaptSkillFileForByoc(skillName, rel, fileBytes(file));
+                const bytes = rel === 'SKILL.md'
+                  ? skillDocument(file.text, field, skillName)
+                  : adaptCompanion(rel, fileBytes(file));
                 const mode: PluginFileMode = rel.endsWith('.sh') ? '100755' : '100644';
                 pushFile({
                   path: `skills/${skillName}/${rel}`,
@@ -326,6 +343,7 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
                   sourceVersion: version,
                 });
               }
+              if (!versionData.files.some((file) => file.path === 'SKILL.md')) throw repairRequired(field, 'SKILL_NEEDS_REPAIR');
             }
 
             for (const plugin of rolePreview.plugins ?? []) {
@@ -336,7 +354,9 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
                 const safeSource = assertSafeRelativePath(file.path);
                 const deliveredPath = mapPluginFilePath(pluginName, safeSource, file.partKind);
                 if (deliveredPath === null) continue;
-                const bytes = adaptPluginFileForByoc(deliveredPath, fileBytes(file));
+                const bytes = /^skills\/[^/]+\/SKILL\.md$/.test(safeSource)
+                  ? skillDocument(file.text, `roles.${role}.${pluginName}`)
+                  : adaptCompanion(deliveredPath, fileBytes(file));
                 pushFile({
                   path: deliveredPath,
                   sha256: sha256Hex(bytes),

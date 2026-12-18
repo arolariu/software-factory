@@ -21,12 +21,14 @@ import { builtInSkills, type BuiltInSkill } from './builtins.js';
 import { DEFAULT_SKILL_PAGE_LIMIT, MAX_SKILL_PAGE_LIMIT } from './constants.js';
 import {
   inspectSkillBundle,
+  invalidSkillHeaders,
   parseSkill,
   renameSkill,
   SkillInvalid,
   skillNamePattern,
   type ParsedSkill,
   type SkillFileInput,
+  type StoredSkillHeader,
 } from './format.js';
 
 type Origin = 'builtin' | 'owner';
@@ -145,6 +147,10 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
   );
   const versionHash = db.prepare<[string, number], { content_hash: string }>(
     'SELECT content_hash FROM skill_versions WHERE skill_id = ? AND version = ?',
+  );
+  const selectedHeaders = db.prepare<[string], StoredSkillHeader>(
+    `SELECT selected.key AS id, f.encoding, f.content FROM json_each(?) selected
+     LEFT JOIN skill_files f ON f.skill_id = selected.key AND f.version = selected.value AND f.path = 'SKILL.md'`,
   );
   const insertSkill = db.prepare<[string, string, Origin, number]>(
     'INSERT INTO skills (id, name, origin, created_at) VALUES (?, ?, ?, ?)',
@@ -408,6 +414,10 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
           );
         }
       }).immediate();
+    },
+
+    needsSkillRepair(selected: ReadonlyMap<string, number>) {
+      return invalidSkillHeaders(selectedHeaders.iterate(JSON.stringify(Object.fromEntries(selected))));
     },
 
     latestVersions(): Map<string, LatestSkillVersion> {

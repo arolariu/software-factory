@@ -13,6 +13,7 @@ export {
   type BuiltInSkill,
 } from './builtins.js';
 export {
+  invalidSkillHeaders,
   parseSkill,
   renameSkill,
   skillContentHash,
@@ -23,6 +24,7 @@ export {
   type SkillFileInput,
   type SkillFrontmatter,
   type StoredFile,
+  type StoredSkillHeader,
 } from './format.js';
 export {
   buildSkillGenerationPrompt,
