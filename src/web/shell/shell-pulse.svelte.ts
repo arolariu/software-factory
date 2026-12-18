@@ -33,6 +33,8 @@ export function createShellPulse() {
   let dismissed = $state<string | null>(null);
   let authRescue = $state.raw<{ unsavedText?: string } | null>(null);
   let runnersOnline = $state<number | null>(null);
+  let runnerRead: AbortController | undefined;
+  let pulseRead: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const needsYouQueue = $derived(activeRuns.filter((run) => run.since).sort((a, b) =>
     Number(!!b.decisionLabel) - Number(!!a.decisionLabel) || a.since!.localeCompare(b.since!)));
@@ -96,10 +98,13 @@ export function createShellPulse() {
     }
   }, { signal });
 
-  async function loadSummary(session: AbortSignal) {
+  async function loadSummary(session: AbortSignal, poll = false) {
+    if (poll && pulseRead) return;
+    pulseRead?.abort();
+    pulseRead = new AbortController();
     const ticket = reads.next();
     try {
-      const response = await tracedFetch('/api/run-pulse', { signal: session });
+      const response = await tracedFetch('/api/run-pulse', { signal: AbortSignal.any([session, pulseRead.signal]) });
       if (session.aborted || !reads.current(ticket)) return;
       if (!response.ok) {
         if (response.status === 401) recordPulse(null);
@@ -113,19 +118,25 @@ export function createShellPulse() {
       }
     } catch {
       if (!session.aborted && reads.current(ticket) && !offline) void checkHealth();
+    } finally {
+      if (reads.current(ticket)) pulseRead = undefined;
     }
   }
 
   function stopRunners() {
+    runnerRead?.abort();
+    runnerRead = undefined;
     clearInterval(timer);
     timer = undefined;
     runnersOnline = null;
     runners.next();
   }
   async function loadRunners(session: AbortSignal) {
+    runnerRead?.abort();
+    runnerRead = new AbortController();
     const ticket = runners.next();
     try {
-      const response = await tracedFetch('/api/runners', { signal: session });
+      const response = await tracedFetch('/api/runners', { signal: AbortSignal.any([session, runnerRead.signal]) });
       if (session.aborted || !runners.current(ticket)) return;
       if (response.status === 401) return stopRunners();
       if (!response.ok) return;
@@ -134,11 +145,15 @@ export function createShellPulse() {
         runnersOnline = data.runners.filter((runner) => runner.online === true).length;
       }
     } catch {
-      if (!session.aborted && !offline) void checkHealth();
+      if (!session.aborted && runners.current(ticket) && !offline) void checkHealth();
+    } finally {
+      if (runners.current(ticket)) runnerRead = undefined;
     }
   }
   function clearSession() {
     stopRunners();
+    pulseRead?.abort();
+    pulseRead = undefined;
     reads.next();
     recordPulse(null);
     authRescue = null;
@@ -162,7 +177,7 @@ export function createShellPulse() {
     recordPulse, loadSummary, loadRunners, checkHealth, checkBuildNow, clearSession,
     startRunners(session: AbortSignal) {
       clearInterval(timer);
-      timer = setInterval(() => { if (!document.hidden && !session.aborted) void loadRunners(session); }, RUNNERS_POLL_MS);
+      timer = setInterval(() => { if (!document.hidden && !session.aborted && !runnerRead) void loadRunners(session); }, RUNNERS_POLL_MS);
     },
     recordInitialBuild(value: string | null) { revision = value; },
     dismissUpdate() { dismissed = update; },

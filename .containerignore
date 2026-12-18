@@ -960,6 +960,7 @@ src/web/shell/**
 !src/web/shell/AppShell.test.ts
 !src/web/shell/constants.ts
 !src/web/shell/context.ts
+!src/web/shell/session.ts
 !src/web/shell/shell-pulse.svelte.ts
 !src/web/shell/shell-pulse.test.ts
 !src/web/shell/feedback/
@@ -981,6 +982,9 @@ src/web/shell/feedback/**
 src/web/shell/http/**
 !src/web/shell/http/client.test.ts
 !src/web/shell/http/client.ts
+!src/web/shell/http/pending.ts
+!src/web/shell/http/shared-get.test.ts
+!src/web/shell/http/shared-get.ts
 !src/web/shell/layout/
 src/web/shell/layout/**
 !src/web/shell/layout/AccountMenu.svelte

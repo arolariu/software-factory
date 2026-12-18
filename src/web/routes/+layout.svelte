@@ -1,12 +1,12 @@
 <script lang="ts">
-  import { afterNavigate, beforeNavigate, goto } from '$app/navigation';
+  import { afterNavigate, beforeNavigate, goto, invalidate } from '$app/navigation';
   import { navigating, page } from '$app/state';
   import AppShell from '../shell/AppShell.svelte';
   import type { PortalRouter } from '../shell/routing/navigation.svelte.js';
   import { describeRoute } from '../shell/routing/routes.js';
   import type { LayoutProps } from './$types';
 
-  const { children }: LayoutProps = $props();
+  const { children, data }: LayoutProps = $props();
   const router: PortalRouter = {
     get url() { return new URL((page.shallow?.url ?? page.url).href); },
     get state() { return page.state; },
@@ -27,4 +27,4 @@
   };
 </script>
 
-<AppShell {router} {children} />
+<AppShell {router} {children} session={data.session} refreshSession={() => invalidate('factory:session', true)} />

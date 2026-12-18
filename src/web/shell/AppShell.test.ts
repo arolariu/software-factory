@@ -720,6 +720,19 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it('shares the pending owner read between layout and Settings, even if the account list fails', async () => {
+  const owner = Promise.withResolvers<Response>();
+  const wire = show('/settings', undefined, (url) => {
+    if (url === '/api/me') return owner.promise;
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    return new Response(null, { status: 503 });
+  });
+  await expect.element(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  owner.resolve(new Response(null, { status: 401 }));
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(reads(wire, '/api/me')).toBe(1);
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];

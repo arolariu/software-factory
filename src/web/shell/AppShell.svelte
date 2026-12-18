@@ -2,7 +2,6 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
-  import type { ConnectionsDto } from '../../shared/slices/repositories/schemas.js';
   import type { AgentPage } from '../../shared/slices/agents/schemas.js';
   import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
   import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
@@ -19,7 +18,9 @@
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
   import { createToastQueue } from './feedback/toasts.svelte.js';
-  import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './http/client.js';
+  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './http/client.js';
+  import { retireReads } from './http/shared-get.js';
+  import type { SessionReads } from './session.js';
   import AccountMenu from './layout/AccountMenu.svelte';
   import type { Freshness as FreshnessState } from './layout/freshness.js';
   import Freshness from './layout/Freshness.svelte';
@@ -44,7 +45,9 @@
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
-  const { router, children }: { router: PortalRouter; children: Snippet } = $props();
+  const { router, children, session, refreshSession }: {
+    router: PortalRouter; children: Snippet; session: SessionReads; refreshSession: () => Promise<void>;
+  } = $props();
   const confirmation = createConfirmController();
   const navigation = createNavigation(untrack(() => router), (reasons) => confirmation.ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
@@ -91,6 +94,7 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
+    retireReads();
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
@@ -163,7 +167,7 @@
     creditsLoading = !!account && account.state !== 'needs_auth';
     if (shellController.signal.aborted || !account || account.state === 'needs_auth') return;
     try {
-      const { signal } = shellController;
+      const { signal } = sessionController;
       const catalog = await readCopilotCatalog(account.id, signal);
       if (!signal.aborted && creditLoads.current(ticket)) credits = catalog.credits;
     } catch {
@@ -197,6 +201,12 @@
   }
 
   function loadSession() {
+    retireReads();
+    sessionController.abort();
+    void refreshSession();
+  }
+
+  function bindSession(reads: SessionReads) {
     sessionController.abort();
     sessionController = new AbortController();
     const { signal } = sessionController;
@@ -205,57 +215,58 @@
     const accountTicket = creditLoads.next();
     credits = null;
     creditsLoading = true;
-    void readOwner(signal).then((owner) => {
+    void reads.build.result.then((result) => {
       if (signal.aborted) return;
-      if (me && me.user.id !== owner?.user.id) retireDrafts();
-      me = owner;
-    }, () => {
-      if (!signal.aborted) toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
+      if (!result.ok) { void pulse.checkHealth(); return; }
+      build = result.value;
+      pulse.recordInitialBuild(result.value.revision);
     });
-    tracedFetch('/api/copilot/accounts', { signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<CopilotAccountsDto> : null;
-        if (!signal.aborted && creditLoads.current(accountTicket)) {
-          copilot = Array.isArray(body?.items) ? body as CopilotAccountsDto : null;
-          if (copilot) void loadCredits(copilot);
-          else {
-            creditLoads.next();
-            creditsLoading = false;
-          }
+    void reads.owner.result.then((result) => {
+      if (signal.aborted) return;
+      if (!result.ok) {
+        toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
+        return;
+      }
+      if (me && me.user.id !== result.value?.user.id) retireDrafts();
+      me = result.value;
+    });
+    void reads.accounts.result.then((result) => {
+      if (signal.aborted || !creditLoads.current(accountTicket)) return;
+      copilot = result.ok && Array.isArray(result.value?.items) ? result.value : null;
+      if (copilot) void loadCredits(copilot);
+      else creditsLoading = false;
+    });
+    void reads.connections.result.then((result) => {
+      if (signal.aborted) return;
+      if (!result.ok || !Array.isArray(result.value?.items)) {
+        if (!result.ok && accessProblem(result.error) === 'AUTH_REQUIRED') {
+          if (connections) retireDrafts();
+          connections = null;
+          pulse.clearSession();
+          stopAccessChecks?.();
+          stopAccessChecks = null;
+        } else {
+          toasts.push({ tone: 'error', message: 'Could not refresh repositories. Try again.' });
         }
-      })
-      .catch(() => {
-        if (!signal.aborted && creditLoads.current(accountTicket)) {
-          creditLoads.next();
-          credits = null;
-          creditsLoading = false;
-        }
-      });
-    tracedFetch('/api/connections', { signal })
-      .then(async (response) => {
-        if (!response.ok) {
-          if (!signal.aborted && response.status === 401) {
-            if (connections) retireDrafts();
-            connections = null;
-            pulse.clearSession();
-            stopAccessChecks?.();
-            stopAccessChecks = null;
-          }
-          return;
-        }
-        const { items } = await response.json() as Partial<ConnectionsDto>;
-        if (!Array.isArray(items) || signal.aborted) return;
-        retireLostConnections(items);
-        connections = items;
-        pulse.startRunners(signal);
-        loadShellSummary();
-        if (items.length > 0) {
-          for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
-        }
-        stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
-      })
-      .catch(() => {});
+        return;
+      }
+      const { items } = result.value;
+      retireLostConnections(items);
+      connections = items;
+      pulse.startRunners(signal);
+      loadShellSummary();
+      if (items.length > 0) {
+        for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
+      }
+      stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
+    });
   }
+
+  $effect(() => {
+    const reads = session;
+    untrack(() => bindSession(reads));
+    return reads.cancel;
+  });
 
   provideShell({
     pulse,
@@ -337,6 +348,8 @@
         }, ctx);
         if (!response.ok) throw new Error('Sign out failed');
       });
+      retireReads();
+      session.cancel();
       retireDrafts();
       me = null;
       connections = null;
@@ -512,18 +525,8 @@
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
-    tracedFetch('/api/build', { signal: shellController.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const loaded: BuildDto = await response.json();
-        if (shellController.signal.aborted) return;
-        build = loaded;
-        pulse.recordInitialBuild(loaded.revision);
-      })
-      .catch(() => { if (!shellController.signal.aborted) void pulse.checkHealth(); });
-    loadSession();
     const summaryTimer = setInterval(() => {
-      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal);
+      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
     return () => {
       clearInterval(summaryTimer);
@@ -534,6 +537,7 @@
       confirmation.dispose();
       sessionController.abort();
       shellController.abort();
+      retireReads();
       navigation.dispose();
       toasts.dispose();
     };
