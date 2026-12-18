@@ -357,6 +357,7 @@ function launchPieceTurn(
       sessionId: null,
       headSha: input.snapshot.headSha,
       pendingTurnId: input.passKind,
+      startsPiece: input.passKind === 'implement_piece',
     });
     const promptSummary = piecePromptSummary(input.passKind, input.piece);
     ctx.store.addLocalTurn({

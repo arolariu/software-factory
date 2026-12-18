@@ -240,6 +240,7 @@ function launchPieceLease(
       sessionId: null,
       headSha: input.headSha,
       pendingTurnId: input.passKind,
+      startsPiece: input.passKind === 'implement_piece',
     });
     const promptSummary = piecePromptSummary(input.passKind, input.piece);
     ctx.store.addLocalTurn({

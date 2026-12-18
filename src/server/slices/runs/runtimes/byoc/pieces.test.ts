@@ -229,7 +229,7 @@ async function makeFixture() {
 
 describe('byocPieces', () => {
   it('drives implement_piece -> review_piece (changes_requested) -> fix_piece -> review_piece (approve) -> onAllPiecesReady', async () => {
-    const { store, byoc, leases, run, makeCtx, setPullHead } = await makeFixture();
+    const { store, byoc, leases, run, makeCtx, setPullHead, planSha } = await makeFixture();
     const onAllReady = vi.fn(async (_ctx: ByocPhaseContext, _pull: PullInfo) => {});
 
     // 1. Enqueue implement_piece
@@ -240,6 +240,7 @@ describe('byocPieces', () => {
       offer: expect.objectContaining({ headMustExist: true, pushBranch: true, loadoutDigest: 'digest-implementer' }),
     });
     const implSession = store.activeSession(run.id, 'implementer', 'p1')!;
+    expect(store.reviewControl(run.id, 'p1')?.pieceStartSha).toBe(planSha);
 
     // 2. Implementer pushes src/cursor.ts
     const sha1 = '1'.repeat(40);

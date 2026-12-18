@@ -56,7 +56,7 @@ function noteWait(ctx: PhaseContext, pieceId: string | null, session: AgentTask)
  * it reserved earlier, so it repeats under the same subject; a new request retires the role's earlier row for the piece.
  */
 export function reserve(ctx: PhaseContext,
-  input: { role: SessionRole; pieceId: string | null; subject: string; model: string; headSha: string | null }): SessionRecord {
+  input: { role: SessionRole; pieceId: string | null; subject: string; model: string; headSha: string | null; startsPiece?: boolean }): SessionRecord {
   const { run, store } = ctx;
   const { subject, ...session } = input;
   let created = false;
@@ -96,7 +96,8 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
  */
 export async function mention(ctx: PhaseContext, pull: PullInfo,
   request: {
-    role: SessionRole; pieceId: string | null; subject: string; body: string; canWrite?: () => boolean | Promise<boolean>;
+    role: SessionRole; pieceId: string | null; subject: string; body: string; startsPiece?: boolean;
+    canWrite?: () => boolean | Promise<boolean>;
   }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
   const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
@@ -110,7 +111,7 @@ export async function mention(ctx: PhaseContext, pull: PullInfo,
   }
   if (request.canWrite && !await request.canWrite()) return { status: 'pending' };
   const model = role === 'resolver' && !subject.startsWith(visualEvidencePrefix) ? ctx.run.merger.model : autoModel;
-  const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha });
+  const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha, startsPiece: request.startsPiece ?? false });
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {
     retire(ctx, row);

@@ -250,7 +250,9 @@ it('notes the approval on the pull request before the first request', async () =
 
 it('asks Copilot to implement the pieces in dependency order', async () => {
   const { clock, run, store, tick, piece, row, head, posted } = fixture();
+  const start = head();
   await tick();
+  expect(store.reviewControl(run.id, 'a')?.pieceStartSha).toBe(start);
   const subject = 'mention:implement:a:1';
   expect(posted(subject)).toHaveLength(1);
   const message = posted(subject)[0]!;

@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v50`**) and registered SQL are the source of truth for columns, constraints and
+**`v51`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -25,6 +25,7 @@ directly.
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
+| [Phase handoffs](../../src/server/slices/runs/store/handoff-queries.ts) | `run_phase_holds`, `run_piece_review_controls`, `run_piece_decisions` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
 | Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
@@ -71,6 +72,20 @@ still checks for pending controls on existing tasks.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
+- [Migration v51](../../src/server/core/persistence/migrations/20261218210000-runs-phase-handoffs.sql)
+  adds three runs-owned tables without backfilling a starting commit or owner consent.
+  `run_phase_holds` keeps one hold per run: the original pass, session and attempt,
+  comparison endpoints, observed head, branch or PR, cause and up to 20 offending paths.
+- `run_piece_review_controls` records the starting SHA with the first implementation
+  session, never from a later retry. A version check protects the current decision,
+  claimed session, automatic-fix closure, owner cycle count and last unchanged fix.
+  The `run_pieces.rounds_used` limit stays at two. Failed checks keep bounded evidence
+  and comparison references; native reviews keep a provider reference and head, not a body.
+- `run_piece_decisions` is the append-only choice history. Both decision and request IDs
+  are unique within a run. Each choice records the control version, ownership epoch,
+  review attempt, reviewed code and branch commits, evidence digest, reason, action and
+  time. Guidance belongs to the current decision only, not history or activity.
+  Handoff changes dirty the owned snapshot in the same transaction.
 - `run_requests` records command receipts. [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
   deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`

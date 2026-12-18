@@ -539,6 +539,7 @@ describe('factoryPieces — pending -> implement_piece', () => {
     expect(session.model).toBe(f.run.implementer.model);
     expect(session.headSha).toBe(planHeadSha);
     expect(session.pendingTurnId).toBe('implement_piece');
+    expect(f.store.reviewControl(f.run.id, 'stream-rows')?.pieceStartSha).toBe(planHeadSha);
 
     const turn = f.store.localTurn(session.id)!;
     expect(turn.passKind).toBe('implement_piece');

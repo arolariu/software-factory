@@ -94,6 +94,12 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     `SELECT * FROM run_sessions
     WHERE run_id=? AND role=? AND piece_id IS ? AND active=1 ORDER BY created_at DESC,rowid DESC LIMIT 1`,
   );
+  // Record the launch head before the first session. Never infer a baseline from a retry or an upgraded review.
+  const startPiece = db.prepare(`INSERT INTO run_piece_review_controls (run_id,piece_id,version,piece_start_sha)
+    SELECT run_id,piece_id,1,@headSha FROM run_pieces
+    WHERE run_id=@runId AND piece_id=@pieceId AND state='pending' AND attempts=0 AND assigned_at IS NULL AND rounds_used=0
+      AND NOT EXISTS (SELECT 1 FROM run_sessions WHERE run_id=@runId AND piece_id=@pieceId)
+    ON CONFLICT(run_id,piece_id) DO NOTHING`);
   const insertSession = db.prepare<unknown[], SessionRow>(
     `INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,
     reasoning_effort,session_id,head_sha,pending_turn_id,model_source,active,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,1,?,?)
@@ -301,6 +307,10 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   });
   const addSessionTxn = db.transaction((session: NewSession): SessionRecord => {
     const at = now();
+    if (session.startsPiece) {
+      if (session.role !== 'implementer' || !session.pieceId || !session.headSha) throw new TypeError('INVALID_PIECE_START');
+      startPiece.run(session);
+    }
     const row = insertSession.get(
       randomUUID(),
       session.runId,

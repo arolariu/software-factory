@@ -13,6 +13,7 @@ import {
   TERMINAL_RUN_STATES,
   WORKSPACE_STATES,
 } from './constants.js';
+import type { PassKind } from './instructions/phase-contract.js';
 import type { LocalAuthor } from './runtimes/factory-managed/context.js';
 import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './runtimes/factory-managed/host-port.js';
@@ -356,6 +357,75 @@ export interface RoundRecord {
   apiReviewCompletedAt: number | null;
   apiReviewReason: string | null;
   apiReviewFindingCount: number | null;
+}
+
+/** The original pass and comparison endpoints survive retirement of the session. */
+export interface ScopeHold {
+  id: string;
+  pass: PassKind;
+  sessionRowId: string | null;
+  pieceId: string | null;
+  attempt: number | null;
+  baseSha: string | null;
+  startSha: string | null;
+  observedHeadSha: string;
+  branchName: string | null;
+  pullNumber: number | null;
+  cause: string;
+  paths: readonly string[];
+}
+
+export interface ReviewCheckEvidence {
+  name: string;
+  outcome: string;
+  url: string | null;
+  unrelated?: { beforeRef: string; afterRef: string };
+}
+
+export interface NativeReviewRef {
+  pullNumber: number;
+  headSha: string;
+  providerRef: string;
+  findingCount: number;
+}
+
+export interface PieceDecisionBinding {
+  id: string;
+  ownershipEpoch: number;
+  reviewAttempt: number;
+  reviewedSha: string;
+  branchHeadSha: string;
+  evidenceDigest: string;
+  reason: string;
+}
+
+export interface PieceDecision extends PieceDecisionBinding {
+  disposition: 'pending' | 'requested' | 'claimed' | 'accepted';
+  /** The run session row, not the provider's session ID. */
+  claimedSessionId: string | null;
+  guidance: string | null;
+  failingChecks: readonly ReviewCheckEvidence[];
+  nativeReview: NativeReviewRef | null;
+}
+
+export interface ReviewControl {
+  version: number;
+  /** Unknown for work already in progress when recording began. */
+  pieceStartSha: string | null;
+  automaticClosed: boolean;
+  ownerCycles: number;
+  lastUnchangedFixAttempt: number | null;
+  decision: PieceDecision | null;
+}
+
+export interface PieceDecisionRecord extends PieceDecisionBinding {
+  runId: string;
+  pieceId: string;
+  /** Version of the control disclosed to the owner before the choice. */
+  version: number;
+  requestId: string;
+  action: 'request_fix' | 'accept' | 'recheck';
+  decidedAt: number;
 }
 
 export interface EffectRecord {

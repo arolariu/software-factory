@@ -75,7 +75,14 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
+const dropPhaseHandoffs = `
+  DROP TABLE IF EXISTS run_phase_holds;
+  DROP TABLE IF EXISTS run_piece_decisions;
+  DROP TABLE IF EXISTS run_piece_review_controls;
+`;
+
 function rollbackMigrations43To45(db: SQLite.Database) {
+  db.exec(dropPhaseHandoffs);
   db.exec('DROP TABLE run_local_history');
   db.exec('DROP TABLE local_git_operations; DROP TABLE local_git_bindings; DROP TABLE local_git_selections;');
   const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
@@ -264,9 +271,27 @@ const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_arti
 
 const readSql = (name: string) => readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8');
 
+it.each([
+  ['TABLE', 'run_phase_holds'],
+  ['TABLE', 'run_piece_review_controls'],
+  ['TABLE', 'run_piece_decisions'],
+  ['INDEX', 'run_piece_decisions_by_request'],
+])('requires the phase handoff %s %s on a fresh database', (kind, name) => {
+  const db = migrated();
+  try {
+    expect(hasCurrentSchema(db)).toBe(true);
+    if (kind === 'TABLE') {
+      expect(db.prepare('SELECT strict FROM pragma_table_list WHERE name=?').get(name)).toEqual({ strict: 1 });
+    }
+    db.exec(`DROP ${kind} IF EXISTS ${name}`);
+    expect(hasCurrentSchema(db)).toBe(false);
+  } finally { db.close(); }
+});
+
 it.each([45, 46, 48, 49])('upgrades v%s without guessing hosted connector authorization', (version) => {
   const db = migrated();
   try {
+    db.exec(dropPhaseHandoffs);
     db.exec('DROP TABLE run_local_history');
     if (version < 49) db.exec('DROP TABLE identity_linked_flows');
     if (version < 48) {
@@ -815,7 +840,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
 });
 
 it('migration 36 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(51);
   const db = migrated();
   try {
     db.exec(`
@@ -874,7 +899,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
 });
 
 it('migration 37 adds local session telemetry columns and run_local_session_events table with indexes', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(51);
   const db = migrated();
   try {
     db.exec(`
@@ -1049,7 +1074,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
 });
 
 it('migration 42 adds agent attribution columns to run_local_turns and backfills pre-v42 rows', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(51);
   const db = migrated();
   try {
     db.exec(`
@@ -1631,7 +1656,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 
     migrate(db);
 
-    expect(schemaVersion).toBe(50);
+    expect(schemaVersion).toBe(51);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
 
@@ -1811,7 +1836,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 });
 
 it('migrations 43-45 add BYOC work mode, run loadouts, and BYOC lease/question/audit tables with strict checks and FKs', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(51);
   const db = migrated();
   try {
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);

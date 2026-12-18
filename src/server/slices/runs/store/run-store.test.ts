@@ -4,7 +4,8 @@ import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
 import {
   ACTIVITY_LEVEL_NAMES, levelToNumber, numberToLevel,
-  type ActivityCategory, type Plan, type Verdict, type WorkMode,
+  type ActivityCategory, type PieceDecision, type PieceDecisionRecord, type Plan,
+  type ReviewControl, type ScopeHold, type Verdict, type WorkMode,
 } from '../types.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { migrate } from '../../../core/persistence/migrations.js';
@@ -762,6 +763,253 @@ it('numbers review attempts per piece', () => {
   expect(store.rounds(runId, 'p1')).toEqual([
     { ...first, ...posted, ...apiReview, updatedAt: 2_000 }, { ...second, attempt: 2, state: 'discarded' },
   ]);
+});
+
+it('upgrades a live v50 review without inventing consent', () => {
+  const { db, store: legacy } = fixture();
+  db.exec(`
+    DROP TABLE IF EXISTS run_phase_holds;
+    DROP TABLE IF EXISTS run_piece_decisions;
+    DROP TABLE IF EXISTS run_piece_review_controls;
+    PRAGMA user_version = 50;
+  `);
+  const id = legacy.createRun(newRun(42, { workMode: 'github_managed' }));
+  const pieceId = 'p1';
+  legacy.transition(id, ['planning'], 'working');
+  legacy.createPieces(id, plan);
+  legacy.updatePiece(id, pieceId, { state: 'in_review', attempts: 1, roundsUsed: 2 });
+  const headSha = 'b'.repeat(40);
+  for (const attempt of [1, 2, 3]) {
+    const reviewer = legacy.addSession({
+      ...implementer(id, pieceId, `review-${attempt}`), role: 'reviewer', workMode: 'github_managed', headSha,
+    });
+    legacy.addRound({ runId: id, pieceId, headSha, reviewerSession: reviewer.id });
+    if (attempt < 3) legacy.updateRound(id, pieceId, attempt, { state: 'followed_up', counted: true });
+    legacy.updateSession(reviewer.id, { active: false, pendingTurnId: null });
+  }
+  legacy.updateRound(id, pieceId, 3, {
+    state: 'posted', verdict: { verdict: 'approve', findings: [] },
+    apiReviewStatus: 'completed', apiReviewHeadSha: 'c'.repeat(40), apiReviewProviderRef: 'RR_1', apiReviewFindingCount: 1,
+  });
+  const receipt = legacy.recordRequest('alice', 'action-1', 'action', 'fp', id);
+  const effects = createRunEffects(db);
+  const effect = effects.reserve({ runId: id, pieceId, kind: 'request_copilot_review', subject: 'review:1', generation: 1 });
+  effects.begin(effect.id);
+  effects.confirm(effect.id, 'RR_1');
+  const rounds = legacy.rounds(id, pieceId);
+  const snapshotVersion = legacy.run(id)!.snapshotVersion;
+
+  migrate(db);
+  const store = createRunStore(db);
+  expect(db.pragma('user_version', { simple: true })).toBe(51);
+  expect(db.pragma('foreign_key_check')).toEqual([]);
+  expect(store.run(id)).toMatchObject({ state: 'working', snapshotVersion });
+  expect(store.reviewControl(id, pieceId)).toBeNull();
+  expect(store.scopeHold(id)).toBeNull();
+  expect(store.pieceDecisions(id)).toEqual([]);
+  expect(store.pieces(id)[0]).toMatchObject({ state: 'in_review', roundsUsed: 2 });
+  expect(store.rounds(id, pieceId)).toEqual(rounds);
+  expect(store.receipt('alice', 'action-1', 'action', 'fp')).toEqual(receipt);
+  expect(createRunEffects(db).find(id, 'request_copilot_review', 'review:1'))
+    .toMatchObject({ id: effect.id, state: 'confirmed', providerRef: 'RR_1' });
+  store.addSession({ ...implementer(id, pieceId, 'retry'), workMode: 'github_managed', startsPiece: true, headSha: 'd'.repeat(40) });
+  expect(store.reviewControl(id, pieceId)).toBeNull();
+  const control: ReviewControl = {
+    version: 1, pieceStartSha: null, automaticClosed: true, ownerCycles: 0, lastUnchangedFixAttempt: null, decision: null,
+  };
+  expect(store.saveReviewControl(id, pieceId, null, control)).toBe(true);
+  expect(store.saveReviewControl(id, pieceId, 1, { ...control, version: 2, pieceStartSha: headSha })).toBe(false);
+  expect(store.reviewControl(id, pieceId)).toEqual(control);
+});
+
+it('binds the piece start once, at the first implementation, never a fix or a later head', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const headSha = 'a'.repeat(40);
+  const session = store.addSession({ ...implementer(runId, 'p1', 'first'), startsPiece: true, headSha });
+  store.updateSession(session.id, { active: false, pendingTurnId: null });
+  store.addSession({ ...implementer(runId, 'p1', 'again'), startsPiece: true, headSha: 'b'.repeat(40) });
+  store.addSession({ ...implementer(runId, 'p2', 'fix'), pendingTurnId: 'fix_piece', headSha });
+  const restarted = createRunStore(db);
+  expect(restarted.reviewControl(runId, 'p1')).toEqual({
+    version: 1, pieceStartSha: headSha, automaticClosed: false, ownerCycles: 0, lastUnchangedFixAttempt: null, decision: null,
+  });
+  expect(restarted.reviewControl(runId, 'p2')).toBeNull();
+  expect(() => restarted.updatePiece(runId, 'p1', { roundsUsed: 3 })).toThrow();
+});
+
+it('does not start a piece from an unbound or non-implementation session', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const input = { ...implementer(runId, 'p1', 'first'), startsPiece: true };
+  expect(() => store.addSession(input)).toThrow();
+  expect(() => store.addSession({ ...input, role: 'reviewer', headSha: 'a'.repeat(40) })).toThrow();
+  expect(store.sessions(runId)).toEqual([]);
+  expect(store.reviewControl(runId, 'p1')).toBeNull();
+});
+
+it('keeps the original pass and comparison endpoints after retirement and only dirties changed holds', () => {
+  const { db, store } = fixture();
+  const runId = store.createRun(newRun());
+  store.createPieces(runId, plan);
+  const startSha = 'a'.repeat(40);
+  const reviewer = store.addSession({ ...implementer(runId, 'p1', 'review'), role: 'reviewer', headSha: startSha });
+  const hold: ScopeHold = {
+    id: 'hold-1', pass: 'review_piece', sessionRowId: reviewer.id, pieceId: 'p1', attempt: 2,
+    baseSha: 'b'.repeat(40), startSha, observedHeadSha: 'c'.repeat(40), branchName: null, pullNumber: 42,
+    cause: 'outside', paths: ['src/old.ts', 'src/new.ts'],
+  };
+  store.updateSession(reviewer.id, { active: false, pendingTurnId: null });
+  const version = store.run(runId)!.snapshotVersion;
+  store.setScopeHold(runId, hold);
+  store.setScopeHold(runId, { ...hold });
+  expect(createRunStore(db).scopeHold(runId)).toEqual(hold);
+  expect(store.run(runId)!.snapshotVersion).toBe(version + 1);
+  const rechecked = { ...hold, observedHeadSha: 'd'.repeat(40), cause: 'incomplete', paths: [] };
+  store.setScopeHold(runId, rechecked);
+  expect(store.scopeHold(runId)).toEqual(rechecked);
+  store.setScopeHold(runId, null);
+  store.setScopeHold(runId, null);
+  expect(store.scopeHold(runId)).toBeNull();
+  expect(store.run(runId)!.snapshotVersion).toBe(version + 3);
+  const planning: ScopeHold = {
+    ...hold, id: 'hold-2', pass: 'planner_assignment', pieceId: null, sessionRowId: null, attempt: null,
+    branchName: 'draft', pullNumber: null, startSha: null,
+  };
+  store.setScopeHold(runId, planning);
+  expect(() => store.setScopeHold(runId, { ...planning, branchName: null })).toThrow();
+  expect(() => store.setScopeHold(runId, { ...hold, paths: ['x'.repeat(301)] })).toThrow();
+  expect(() => store.setScopeHold(runId, { ...hold, paths: Array.from({ length: 21 }, () => 'a') })).toThrow();
+  expect(() => store.setScopeHold(runId, { ...hold, pieceId: 'missing' })).toThrow();
+  expect(() => store.setScopeHold(runId, { ...hold, pieceId: 'p2' })).toThrow();
+  expect(store.scopeHold(runId)).toEqual(planning);
+  db.prepare('UPDATE run_phase_holds SET paths_json=? WHERE run_id=?').run('[1]', runId);
+  expect(() => store.scopeHold(runId)).toThrow('INVALID_SCOPE_HOLD');
+});
+
+function pendingReview() {
+  const { db, store, clock } = fixture();
+  const runId = store.createRun(newRun());
+  const pieceId = 'p1';
+  store.createPieces(runId, plan);
+  store.updatePiece(runId, pieceId, { state: 'in_review', roundsUsed: 2 });
+  const binding = {
+    id: 'decision-1', ownershipEpoch: 1, reviewAttempt: 1, reviewedSha: 'b'.repeat(40),
+    branchHeadSha: 'c'.repeat(40), evidenceDigest: 'd'.repeat(64), reason: 'fix_limit',
+  };
+  const reviewer = store.addSession({ ...implementer(runId, pieceId, 'review'), role: 'reviewer', headSha: binding.reviewedSha });
+  store.addRound({ runId, pieceId, reviewerSession: reviewer.id, headSha: binding.reviewedSha });
+  const decision: PieceDecision = {
+    ...binding, disposition: 'pending', guidance: null, claimedSessionId: null,
+    failingChecks: [{ name: 'lint', outcome: 'failure', url: 'https://github.com/org/repo/actions/runs/8',
+      unrelated: { beforeRef: 'check-7', afterRef: 'check-8' } }],
+    nativeReview: { providerRef: 'RR_1', headSha: binding.branchHeadSha, pullNumber: 42, findingCount: 1 },
+  };
+  const control: ReviewControl = {
+    version: 3, pieceStartSha: 'a'.repeat(40), automaticClosed: true, ownerCycles: 4, lastUnchangedFixAttempt: 1, decision,
+  };
+  const choice: PieceDecisionRecord = {
+    ...binding, runId, pieceId, version: 3, requestId: 'owner-1', action: 'request_fix', decidedAt: clock.now,
+  };
+  expect(store.saveReviewControl(runId, pieceId, null, control)).toBe(true);
+  return { db, store, runId, pieceId, control, decision, choice };
+}
+
+it('one writer replaces a decision', () => {
+  const { db, store, runId, pieceId, control, decision, choice } = pendingReview();
+  const next: ReviewControl = {
+    ...control, version: 4, ownerCycles: 5, decision: { ...decision, disposition: 'requested', guidance: 'focus' },
+  };
+  const version = store.run(runId)!.snapshotVersion;
+  const competing = createRunStore(db);
+  expect(store.saveReviewControl(runId, pieceId, null, control)).toBe(false);
+  expect(store.saveReviewControl(runId, 'p2', 3, next)).toBe(false);
+  expect([
+    store.atomic(() => {
+      const saved = store.saveReviewControl(runId, pieceId, 3, next);
+      if (saved) store.recordPieceDecision(choice);
+      return saved;
+    }),
+    competing.saveReviewControl(runId, pieceId, 3, { ...control, version: 4, decision: { ...decision, disposition: 'accepted' } }),
+  ]).toEqual([true, false]);
+  expect(store.run(runId)!.snapshotVersion).toBe(version + 2);
+  expect(competing.reviewControl(runId, pieceId)).toEqual(next);
+  expect(competing.pieceDecisions(runId)).toEqual([choice]);
+  expect(store.pieces(runId)[0]!.roundsUsed).toBe(2);
+  expect(store.activityEvents(runId, {})).toEqual([]);
+  const fix = store.addSession({ ...implementer(runId, pieceId, 'fix'), headSha: decision.branchHeadSha });
+  const claimed: ReviewControl = {
+    ...next, version: 5, decision: { ...decision, disposition: 'claimed', claimedSessionId: fix.id },
+  };
+  expect(store.saveReviewControl(runId, pieceId, 4, claimed)).toBe(true);
+  expect(createRunStore(db).reviewControl(runId, pieceId)).toEqual(claimed);
+  expect(store.saveReviewControl(runId, pieceId, 5, { ...claimed, version: 6, decision: null })).toBe(true);
+  expect(store.reviewControl(runId, pieceId)?.decision).toBeNull();
+  expect(store.pieceDecisions(runId)).toEqual([choice]);
+});
+
+it('rolls back the choice, receipt, version and notification together', () => {
+  const { store, runId, pieceId, control, decision, choice } = pendingReview();
+  const version = store.run(runId)!.snapshotVersion;
+  const published: string[] = [];
+  store.setActivityBus({ publish(event) { published.push(event.title); }, notifyFinalized() {} });
+  store.atomic(() => {
+    store.afterCommit(() => published.push('outer commit'));
+    expect(() => store.atomic(() => {
+      store.saveReviewControl(runId, pieceId, 3, { ...control, version: 4, decision: { ...decision, disposition: 'accepted' } });
+      store.recordPieceDecision({ ...choice, action: 'accept' });
+      store.recordRequest('alice', choice.requestId, 'action', 'fp', runId);
+      store.addActivity(runId, 'note', 'Accepted findings', pieceId);
+      throw new Error('abort');
+    })).toThrow('abort');
+    expect(published).toEqual([]);
+  });
+  expect(store.reviewControl(runId, pieceId)).toEqual(control);
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  expect(store.receipt('alice', choice.requestId, 'action', 'fp')).toBeUndefined();
+  expect(store.run(runId)!.snapshotVersion).toBe(version);
+  expect(store.activityEvents(runId, {})).toEqual([]);
+  expect(published).toEqual(['outer commit']);
+});
+
+it('keeps an immutable choice per decision and request, without retaining guidance', () => {
+  const { db, store, runId, choice } = pendingReview();
+  expect(() => store.recordPieceDecision({ ...choice, requestId: 'not an id' })).toThrow();
+  const input = { ...choice, guidance: 'focus' };
+  store.recordPieceDecision(input);
+  const version = store.run(runId)!.snapshotVersion;
+  expect(() => store.recordPieceDecision({ ...choice, id: 'another' })).toThrow();
+  expect(() => store.recordPieceDecision({ ...choice, requestId: 'another' })).toThrow();
+  expect(() => db.exec("UPDATE run_piece_decisions SET action='accept'")).toThrow();
+  expect(() => db.exec('DELETE FROM run_piece_decisions')).toThrow();
+  expect(JSON.stringify(db.prepare('SELECT * FROM run_piece_decisions').all())).not.toContain('focus');
+  expect(store.run(runId)!.snapshotVersion).toBe(version);
+  expect(store.pieceDecisions(runId)).toEqual([choice]);
+  db.prepare('DELETE FROM runs WHERE id=?').run(runId);
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  expect(store.reviewControl(runId, 'p1')).toBeNull();
+});
+
+it('refuses malformed or unbound evidence without clearing the current decision', () => {
+  const { store, runId, pieceId, control, decision } = pendingReview();
+  const save = (patch: Partial<ReviewControl>) =>
+    store.saveReviewControl(runId, pieceId, 3, { ...control, version: 4, ...patch });
+  expect(save({ version: 3 })).toBe(false);
+  expect(save({ pieceStartSha: 'f'.repeat(40) })).toBe(false);
+  expect(save({ automaticClosed: false, decision: null, ownerCycles: 0 })).toBe(false);
+  expect(() => save({ decision: { ...decision, disposition: 'claimed' } })).toThrow();
+  const other = store.addSession({ ...implementer(runId, 'p2', 'other'), headSha: decision.branchHeadSha });
+  expect(() => save({ decision: { ...decision, disposition: 'claimed', claimedSessionId: other.id } })).toThrow();
+  const stale = store.addSession({ ...implementer(runId, pieceId, 'stale'), headSha: decision.reviewedSha });
+  expect(() => save({ decision: { ...decision, disposition: 'claimed', claimedSessionId: stale.id } })).toThrow();
+  expect(() => save({ decision: { ...decision, guidance: 'focus' } })).toThrow();
+  expect(() => save({ decision: { ...decision, evidenceDigest: 'missing' } })).toThrow();
+  expect(() => save({ decision: { ...decision, nativeReview: { ...decision.nativeReview!, providerRef: '' } } })).toThrow();
+  expect(() => save({ decision: { ...decision, failingChecks: [{ name: 'ci', outcome: 'failure', url: 'file:local' }] } })).toThrow();
+  expect(() => save({ decision: { ...decision, disposition: 'requested', guidance: 'x'.repeat(4001) } })).toThrow();
+  expect(store.reviewControl(runId, pieceId)).toEqual(control);
 });
 
 it('clips activity labels to 200 characters', () => {

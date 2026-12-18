@@ -249,7 +249,7 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
   }
   const posted = await mention(ctx, pull, {
     role: 'implementer', pieceId: piece.pieceId, subject: `mention:implement:${piece.pieceId}:${attempts}`,
-    body: rendered.text,
+    body: rendered.text, startsPiece: true,
   });
   if (posted.status === 'sent') {
     store.updatePiece(run.id, piece.pieceId, { state: 'implementing', attempts, assignedAt: ctx.now(), blocker: null, retryGuidance: null });
