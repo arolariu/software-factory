@@ -4,8 +4,10 @@
     "lib": ["ES2024"],
     "module": "NodeNext",
     "noEmit": true,
+    "incremental": true,
+    "tsBuildInfoFile": "./.tsbuildinfo/server.tsbuildinfo",
     "types": ["node"]
   },
   "include": ["src/server/**/*.ts", "src/shared/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"]
+  "exclude": ["src/**/*.test.ts", "src/**/*.test-helper.ts"]
 }

@@ -1,6 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises';
 import type { Static, TSchema } from 'typebox';
-import Value from 'typebox/value';
+import Compile from 'typebox/compile';
 import { ApiFailure } from '../http/problems.js';
 import { sha256Hex } from '../security/digest.js';
 import { domainOperation } from '../telemetry/domain.js';
@@ -74,11 +74,17 @@ type Method = Parameters<GitHubRest['request']>[0];
 const lastWrites = new Map<string, number>();
 
 const invalid = () => new ApiFailure('PROVIDER_ERROR');
+const compiledPayloads = new WeakMap<TSchema, { Check(value: unknown): boolean }>();
 
 /** Validates an upstream JSON `value` against `schema` or throws `ApiFailure('PROVIDER_ERROR')`. */
 export function payload<T extends TSchema>(schema: T, value: unknown): Static<T> {
-  if (!Value.Check(schema, value)) throw invalid();
-  return value;
+  let validator = compiledPayloads.get(schema);
+  if (validator === undefined) {
+    validator = Compile(schema);
+    compiledPayloads.set(schema, validator);
+  }
+  if (!validator.Check(value)) throw invalid();
+  return value as Static<T>;
 }
 
 /** Resolves `pending`, converting `ApiFailure('NOT_FOUND')` into `null` while rethrowing all other errors. */

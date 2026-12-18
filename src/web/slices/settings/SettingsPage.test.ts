@@ -1301,6 +1301,7 @@ it('displays artifact branch status and contextual initialize/recheck/acknowledg
 });
 
 it('reloads artifact branch state even when an action fails and auto-refreshes transient provisioning rows', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   type ConnectionItem = ConnectionsDto['items'][number];
   const makeConn = (
     id: string,
@@ -1362,10 +1363,15 @@ it('reloads artifact branch state even when an action fails and auto-refreshes t
   });
 
   // Transient provisioning row retries past a failed GET (503) and settles to Ready.
-  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'), { timeout: 6000 });
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(postActionReads).toBe(2);
+  expect(rowFor('prov-repo').textContent).toContain('Provisioning');
+  await vi.advanceTimersByTimeAsync(1_500);
+  await vi.waitFor(() => expect(rowFor('prov-repo').textContent).toContain('Ready'));
 });
 
 it('polls post-connect null artifact branch rows until settled and skips polling idle pending rows', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   type ConnectionItem = ConnectionsDto['items'][number];
   const makeConn = (id: string, name: string, branch: NonNullable<ConnectionItem['artifactBranch']> | null): ConnectionItem => ({
     id, repoId: `repo-${id}`, name, provider: 'github', host: 'github.com',
@@ -1417,7 +1423,7 @@ it('polls post-connect null artifact branch rows until settled and skips polling
   await vi.waitFor(() => expect(rowFor('idle-pending')).toBeDefined());
   // Idle pending row waits for Initialize without firing background polls.
   const readsAfterInitialLoad = reads;
-  await new Promise((resolve) => setTimeout(resolve, 1700));
+  await vi.advanceTimersByTimeAsync(1_700);
   expect(reads).toBe(readsAfterInitialLoad);
 
   // Completing device-flow connect triggers bounded polling even when initial artifactBranch is null.
@@ -1425,7 +1431,12 @@ it('polls post-connect null artifact branch rows until settled and skips polling
   await page.getByRole('button', { name: 'Connect repository' }).click();
   await expect.element(page.getByText('ABCD-1234')).toBeVisible();
   await page.getByRole('button', { name: 'Check approval' }).click();
-  await vi.waitFor(() => expect(rowFor('new-repo')?.textContent).toContain('Ready'), { timeout: 6000 });
+  await vi.waitFor(() => expect(rowFor('new-repo')).toBeDefined());
+  await vi.advanceTimersByTimeAsync(1_500);
+  await vi.waitFor(() => expect(rowFor('new-repo').textContent).toContain('Ready'));
+  const settledReads = reads;
+  await vi.advanceTimersByTimeAsync(1_500);
+  expect(reads).toBe(settledReads);
 });
 
 it('displays and saves the editable Device name and shows pending metadata count on GitHub connections', async () => {

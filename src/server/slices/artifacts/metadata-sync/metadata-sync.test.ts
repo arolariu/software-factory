@@ -11,7 +11,7 @@ import { getBranchMetadataSchemaArtifacts, parseWorkItemBranchMetadata, WORK_ITE
 import * as branchMetadata from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../../settings/instance.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../../core/persistence/open.js';
 import { createArtifactBranchStore } from '../branch-store.js';
 import type { ArtifactGitHubService, PutMetadataBatchInput } from '../github/types.js';
@@ -40,8 +40,7 @@ let clock: number;
 
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), 'factory-metadata-sync-'));
-  db = openDatabase(join(root, 'db.sqlite'));
-  migrate(db);
+  db = openMigratedFileTestDb(join(root, 'db.sqlite'));
   db.exec(`
     INSERT INTO users VALUES ('user-1');
     INSERT INTO identities (id, user_id, provider, issuer, subject)

@@ -8,6 +8,7 @@ import {
 } from '../types.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
 import { createRunStore, type HydratedRunBundle, type NewRun, type NewSession } from './store.js';
 
@@ -39,10 +40,8 @@ const implementer = (runId: string, pieceId: string, sessionId: string): NewSess
 });
 
 function fixture(filename = ':memory:') {
-  const db = new SQLite(filename);
+  const db = filename === ':memory:' ? openMigratedTestDb() : openMigratedFileTestDb(filename);
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject)

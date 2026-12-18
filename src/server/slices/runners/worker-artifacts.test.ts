@@ -2,12 +2,12 @@ import { createHash } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { sha256Hex } from '../../core/security/digest.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   createArtifactBranchStore,
   createArtifactEffectStore,
@@ -412,10 +412,8 @@ describe('createWorkerArtifactPublisher', () => {
   it('PR #112 r4884890540: end-to-end with real createArtifactGitHubService recovers failed (502 blob) and uncertain (504 updateRefs) unpair publications on publishPending', async () => {
     const dir = mkdtempSync(join(tmpdir(), 'factory-worker-int-'));
     cleanupDirs.push(dir);
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     cleanupDbs.push(db);
-    db.pragma('foreign_keys = ON');
-    migrate(db);
     db.exec(`
       INSERT INTO users VALUES ('u-1');
       INSERT INTO identities (id, user_id, provider, issuer, subject, login)

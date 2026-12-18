@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events';
 import { mkdtempDisposableSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { createInterface } from 'node:readline/promises';
 import { fileURLToPath } from 'node:url';
 import { startServer } from '../../../main.js';
@@ -32,10 +32,11 @@ const clientIdPattern = /^[A-Za-z0-9_.-]+$/;
 
 /**
  * Resolves the compiled `dist/` artifact root (`4` parent directories above
- * `dist/server/slices/tasks/trials/copilot-portal-trial.js`).
+ * `{dist,src}/server/slices/tasks/trials/copilot-portal-trial.{js,ts}`).
  */
 export function defaultPortalTrialArtifactDir(moduleUrl: string | URL = import.meta.url): string {
-  return fileURLToPath(new URL('../../../../', moduleUrl));
+  const tierRoot = fileURLToPath(new URL('../../../../', moduleUrl));
+  return basename(tierRoot) === 'src' ? join(dirname(tierRoot), 'dist') : tierRoot;
 }
 
 /**

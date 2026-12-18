@@ -1,12 +1,12 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects, type RunEffects } from '../store/run-effects.js';
 import { createRunStore, type RunStore } from '../store/store.js';
 import type { RunCapabilities } from '../capabilities.js';
@@ -59,10 +59,8 @@ const task = (id: string, state: AgentTask['state']): AgentTask => ({
 });
 
 function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -1945,10 +1943,8 @@ it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', 
 });
 
 it('uses default workModes, serializes concurrent work, handles refreshRun edge cases, and expires conflicts after opening', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -2011,10 +2007,8 @@ it('uses default workModes, serializes concurrent work, handles refreshRun edge 
 });
 
 it('exercises openRepository merge paths, generation reconnects, mark_ready failures/uncertainties, and merge edge guards', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -2390,10 +2384,8 @@ it('automatically triggers one bounded @copilot visual-evidence pass, handles fa
 });
 
 it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copilot when visualEvidenceEnabled is false', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -2570,10 +2562,8 @@ function localFixture(
     verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   },
 ) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -3083,10 +3073,8 @@ it('aborts live factory_managed local sessions when ownership steps down or canc
 });
 
 it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun mutations, aborting cleanly on step-down and failing open on errors', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3276,10 +3264,8 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
 });
 
 it('cancels in-flight work on step-down mid-open and mid-phase read, blocking effects and recover() mutations', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3348,10 +3334,8 @@ it('cancels in-flight work on step-down mid-open and mid-phase read, blocking ef
 });
 
 it('cancels in-flight executeMerge on step-down while github.pull() is awaiting I/O and throws RUN_MIRRORED without mark_ready or merge_pull', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3410,10 +3394,8 @@ it('cancels in-flight executeMerge on step-down while github.pull() is awaiting 
 });
 
 it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualEvidenceEnabled=false, and preserves active BYOC turns across recoverInterrupted', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3494,10 +3476,8 @@ it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualE
 });
 
 it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS_LOST/ISSUE_GONE/factory_managed, and drains deferred github_managed finalizations with 5s/15s/30s backoff', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 10_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -3964,10 +3944,8 @@ it('prunes debug and trace activity events after 30 days while retaining error, 
 });
 
 it('persists terminal engine.state_changed before setting activity_finalized_at or notifying done across async workspace cleanup', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 20_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -4147,9 +4125,8 @@ it('persists terminal engine.state_changed before setting activity_finalized_at 
 });
 
 it('classifies local git/workspace failures separately from GitHub PROVIDER_ERROR and escalates to WORKSPACE_ERROR after bounded retries', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  migrate(db);
   const store = createRunStore(db);
   const effects = createRunEffects(db);
   const ports = createFakePorts();
@@ -4325,9 +4302,8 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
 });
 
 it('handles rejected revokeRunLeases during cancelRun for BYOC runs without unhandled rejection', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  migrate(db);
   const store = createRunStore(db);
   const effects = createRunEffects(db);
   const ports = createFakePorts();

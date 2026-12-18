@@ -7,8 +7,7 @@ import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SMALL_JSON_BODY_LIMIT } from '../../core/http/constants.js';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ListingFailure, type HttpTransport, type ListingReason } from '../../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { createLoadoutsModule } from '../loadouts/module.js';
@@ -51,8 +50,7 @@ describe('registerMcpServerRoutes', () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-mcp-routes-'));
-    db = openDatabase(join(directory, 'factory.sqlite'));
-    migrate(db);
+    db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
     db.exec(`INSERT INTO users VALUES ('owner'), ('guest');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
       INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

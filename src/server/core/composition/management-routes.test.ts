@@ -6,14 +6,12 @@ import { buildApp } from '../app.js';
 import { sha256Hex } from '../security/digest.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { issueOperatorCode } from '../../slices/settings/operator.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
+import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { openManagementRuntime, type ManagementOptions } from './management-runtime.js';
 
 async function signedInOwner() {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-http-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.example';
@@ -46,8 +44,7 @@ async function signedInOwner() {
 
 it('hosts credential-free setup, accepts only a same-origin pre-session, and has no remote code issuer', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-management-http-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.example';
@@ -85,9 +82,8 @@ it('hosts credential-free setup, accepts only a same-origin pre-session, and has
 
 it('refuses management takeover of a populated legacy database or an unsafe public origin', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-legacy-'));
-  const db = openDatabase(join(root, 'legacy.sqlite'));
+  const db = openMigratedFileTestDb(join(root, 'legacy.sqlite'));
   try {
-    migrate(db);
     db.exec("INSERT INTO users VALUES ('legacy')");
     expect(() => openManagementRuntime(db, root, { publicOrigin: 'https://factory.example' })).toThrow('populated legacy instance');
     expect(() => openManagementRuntime(db, root, { publicOrigin: 'http://factory.example' })).toThrow('canonical HTTPS');
@@ -99,8 +95,7 @@ it('refuses management takeover of a populated legacy database or an unsafe publ
 
 it('claims only via the initiating browser and authorizes repositories explicitly with the same GitHub App', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-device-http-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.example';
@@ -370,8 +365,7 @@ it('claims only via the initiating browser and authorizes repositories explicitl
 
 it('polls a durable flow in its worker and does not poll after it stops', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-device-worker-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const wire = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({
     device_code: 'private-worker-fixture', user_code: 'ABCD-EFGH',
     verification_uri: 'https://github.com/login/device', expires_in: 900, interval: 5,
@@ -399,8 +393,7 @@ it('polls a durable flow in its worker and does not poll after it stops', async 
 
 it('registers the stores only in configured management mode', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-management-stores-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const publicOrigin = 'https://factory.example';
@@ -470,8 +463,7 @@ it('rejects a save that still names team run repositories with 400', async () =>
 
 it('handles anonymous flow queries, missing capability stores, and unresolved requesters on completion', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-mgmt-edge-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.example';
@@ -529,8 +521,7 @@ it('handles anonymous flow queries, missing capability stores, and unresolved re
 
 it('grants and refreshes first-run setup admission only when nativeSetup is enabled', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-native-setup-http-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Fixture</main>');
   const origin = 'https://factory.localhost';

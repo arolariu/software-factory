@@ -7,6 +7,7 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { fallbackOwnerAliasFromHash } from '../../../shared/slices/artifacts/manifest.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault } from './credentials.js';
 import { createIdentity, type IdentityOptions } from './module.js';
@@ -38,8 +39,7 @@ const verifyIdentity: IdentityOptions['verifyIdentity'] = async (_registration, 
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-identity-'));
-  db = openDatabase(join(directory, 'factory.sqlite'));
-  migrate(db);
+  db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
   vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
   now = 1_000;
   redeem.mockReset().mockResolvedValue(authorization);

@@ -1,4 +1,4 @@
-import Type, { type Static, type TSchema } from 'typebox';
+import Type, { type Static, type TArray, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { publicHttpsUrl } from '../../../core/provider/http.js';
@@ -30,14 +30,17 @@ const labelNames = (items: (string | { name?: string | null })[] | null | undefi
 const openOrClosed = Type.Enum(['open', 'closed']);
 const account = Type.Object({ login: text });
 const identified = Type.Object({ id: databaseId });
+const identifiedItems = Type.Array(identified);
 const issueFields = { number: databaseId, id: databaseId, html_url: text };
 const issueRef = Type.Object(issueFields);
-const listedIssue = Type.Object({ ...issueFields, body: nullableText, pull_request: Type.Optional(Type.Unknown()) });
+const listedIssues = Type.Array(Type.Object({ ...issueFields, body: nullableText, pull_request: Type.Optional(Type.Unknown()) }));
 const issueDetail = Type.Object({
   ...issueFields, state: openOrClosed, title: Type.String(), body: nullableText,
   assignees: Type.Optional(Type.Union([Type.Array(account), Type.Null()])), labels, pull_request: Type.Optional(Type.Unknown()),
 });
-const comment = Type.Object({ id: databaseId, body: nullableText, user: Type.Optional(Type.Union([account, Type.Null()])) });
+const issueComments = Type.Array(Type.Object({
+  id: databaseId, body: nullableText, user: Type.Optional(Type.Union([account, Type.Null()])),
+}));
 const user = Type.Object({ login: text, id: databaseId });
 const repositoryDetail = Type.Object({
   id: databaseId, default_branch: text, permissions: Type.Optional(Type.Object({ push: Type.Optional(Type.Boolean()) })),
@@ -49,10 +52,10 @@ const requiredStatusChecks = Type.Object({
     app_id: Type.Optional(Type.Union([Type.Integer(), Type.Null()])),
   }))),
 });
-const repositoryRule = Type.Object({
+const repositoryRules = Type.Array(Type.Object({
   type: Type.String(),
   parameters: Type.Optional(Type.Unknown()),
-});
+}));
 const requiredRulesetChecks = Type.Object({
   required_status_checks: Type.Array(Type.Object({
     context: Type.String(),
@@ -76,8 +79,10 @@ const pullDetail = Type.Object({
   user: Type.Optional(Type.Union([account, Type.Null()])), base: Type.Object({ ref: text, sha: Type.Optional(text) }),
   head: Type.Object({ sha: text, ref: text, repo: Type.Optional(Type.Union([identified, Type.Null()])) }),
 });
+const pullDetails = Type.Array(pullDetail);
 const mergeResponse = Type.Object({ sha: text, merged: Type.Optional(Type.Boolean()) });
 const pullFile = Type.Object({ filename: text, previous_filename: Type.Optional(Type.String()) });
+const listedFiles = Type.Array(pullFile);
 const previewFiles = Type.Array(Type.Object({
   ...pullFile.properties, sha: Type.String({ pattern: '^(?:[a-f0-9]{40}|[a-f0-9]{64})$' }),
   status: text, patch: Type.Optional(Type.String()),
@@ -94,26 +99,26 @@ const contents = Type.Union([
 ]);
 const comparison = Type.Object({
   status: Type.Optional(Type.Enum(['ahead', 'behind', 'diverged', 'identical'])),
-  files: Type.Optional(Type.Array(pullFile)),
+  files: Type.Optional(listedFiles),
 });
-const checkRun = Type.Object({
+const listedChecks = Type.Array(Type.Object({
   name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText,
   app: Type.Optional(Type.Union([Type.Object({ id: databaseId }), Type.Null()])),
-});
+}));
 const combinedStatus = Type.Object({
   statuses: Type.Array(Type.Object({
     context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
   })),
 });
-const workflowRun = Type.Object({
+const listedWorkflows = Type.Array(Type.Object({
   id: databaseId, status: nullableText, conclusion: nullableText, event: Type.String(), head_sha: text, html_url: nullableText,
   pull_requests: Type.Optional(Type.Union([Type.Array(Type.Object({ number: databaseId })), Type.Null()])),
-});
+}));
 const reviewRequest = Type.Object({
   node_id: text,
   state: Type.Literal('PENDING'),
 });
-const pullReview = Type.Object({
+const pullReviews = Type.Array(Type.Object({
   id: databaseId,
   node_id: text,
   state: Type.Enum(['PENDING', 'APPROVED', 'CHANGES_REQUESTED', 'COMMENTED', 'DISMISSED']),
@@ -122,8 +127,8 @@ const pullReview = Type.Object({
   body: Type.Optional(Type.Union([Type.String(), Type.Null()])),
   submitted_at: Type.Optional(Type.Union([text, Type.Null()])),
   user: Type.Optional(Type.Union([account, Type.Null()])),
-});
-const reviewComment = Type.Object({
+}));
+const reviewComments = Type.Array(Type.Object({
   id: databaseId,
   pull_request_review_id: Type.Union([databaseId, Type.Null()]),
   path: text,
@@ -135,13 +140,13 @@ const reviewComment = Type.Object({
   copilot_code_review_severity: Type.Optional(Type.Union([
     Type.Enum(['low', 'medium', 'high']), Type.Null(),
   ])),
-});
-const pullIssueComment = Type.Object({
+}));
+const pullIssueComments = Type.Array(Type.Object({
   id: databaseId,
   body: Type.Union([Type.String(), Type.Null()]),
   user: Type.Optional(Type.Union([account, Type.Null()])),
   created_at: text,
-});
+}));
 const pageInfo = Type.Object({ hasNextPage: Type.Boolean() });
 const reviewThreadState = Type.Object({
   repository: Type.Object({
@@ -160,7 +165,7 @@ const reviewThreadState = Type.Object({
     }),
   }),
 });
-const installation = Type.Object({ id: databaseId, permissions: Type.Record(Type.String(), Type.String()) });
+const installations = Type.Array(Type.Object({ id: databaseId, permissions: Type.Record(Type.String(), Type.String()) }));
 const assignable = Type.Object({ repository: Type.Object({ suggestedActors: Type.Object({
   nodes: Type.Array(Type.Object({ login: Type.String() })),
 }) }) });
@@ -229,9 +234,9 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     return payload(schema, (await rest.request('GET', path, { query })).data);
   }
 
-  async function list<T extends TSchema>(schema: T, path: string, maxPages: number, options: { query?: Query; key?: string } = {}) {
+  async function list<T extends TArray>(schema: T, path: string, maxPages: number, options: { query?: Query; key?: string } = {}) {
     const { items, complete } = await rest.paginate(path, { ...options, maxPages });
-    return { items: payload(Type.Array(schema), items), complete };
+    return { items: payload(schema, items), complete };
   }
 
   async function post<T extends TSchema>(schema: T, path: string, body: unknown) {
@@ -273,7 +278,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       };
     },
     async requesterComments(issueNumber, login) {
-      const { items } = await list(comment, `${base}/issues/${issueNumber}/comments`, 5);
+      const { items } = await list(issueComments, `${base}/issues/${issueNumber}/comments`, 5);
       return items.flatMap(({ user, body }) => user?.login === login && body ? [body] : []).slice(0, maxRequesterComments);
     },
     async createIssue({ title, body }) {
@@ -282,7 +287,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     // A search cut off before the end of the listing proves nothing by missing the marker: only a complete search reports the
     // issue absent, and an incomplete one leaves the outcome unknown.
     async findIssueByMarker(marker, createdSince, creatorLogin) {
-      const { items, complete } = await list(listedIssue, `${base}/issues`, 3, { query: {
+      const { items, complete } = await list(listedIssues, `${base}/issues`, 3, { query: {
         creator: creatorLogin, state: 'all', since: new Date(createdSince).toISOString(), sort: 'created', direction: 'desc',
       } });
       const found = items.find((item) => !item.pull_request && item.body?.includes(marker));
@@ -294,13 +299,13 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       await rest.request('POST', `${base}/issues/${parentNumber}/sub_issues`, { body: { sub_issue_id: numeric(childId) } });
     },
     async subIssueIds(parentNumber) {
-      return (await list(identified, `${base}/issues/${parentNumber}/sub_issues`, 3)).items.map(({ id }) => String(id));
+      return (await list(identifiedItems, `${base}/issues/${parentNumber}/sub_issues`, 3)).items.map(({ id }) => String(id));
     },
     async addBlockedBy(issueNumber, blockerId) {
       await rest.request('POST', `${base}/issues/${issueNumber}/dependencies/blocked_by`, { body: { issue_id: numeric(blockerId) } });
     },
     async blockedByIds(issueNumber) {
-      return (await list(identified, `${base}/issues/${issueNumber}/dependencies/blocked_by`, 2)).items.map(({ id }) => String(id));
+      return (await list(identifiedItems, `${base}/issues/${issueNumber}/dependencies/blocked_by`, 2)).items.map(({ id }) => String(id));
     },
     async createComment(issueNumber, body) {
       return { id: String((await post(identified, `${base}/issues/${issueNumber}/comments`, { body })).id) };
@@ -309,7 +314,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     // listing proves nothing by missing the marker.
     async findCommentByMarker(issueNumber, marker, since) {
       const query: Query = since === undefined ? {} : { since: new Date(since).toISOString() };
-      const { items, complete } = await list(comment, `${base}/issues/${issueNumber}/comments`, 10, { query });
+      const { items, complete } = await list(issueComments, `${base}/issues/${issueNumber}/comments`, 10, { query });
       const found = items.find(({ body }) => body?.includes(marker));
       if (found) return { id: String(found.id) };
       if (!complete) throw new ApiFailure('PROVIDER_ERROR');
@@ -365,7 +370,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         const reviewPage = await rest.paginate(`${base}/pulls/${pullNumber}/reviews`, {
           apiVersion: '2026-03-10', maxPages: 3,
         });
-        if (!Value.Check(Type.Array(pullReview), reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+        if (!Value.Check(pullReviews, reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
         if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         const reviews = reviewPage.items;
         const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
@@ -398,7 +403,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         const commentPage = await rest.paginate(`${base}/pulls/${pullNumber}/comments`, {
           apiVersion: '2026-03-10', maxPages: 3,
         });
-        if (!Value.Check(Type.Array(reviewComment), commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
+        if (!Value.Check(reviewComments, commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
         if (!commentPage.complete || commentPage.items.length > maxReviewComments) {
           return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         }
@@ -442,7 +447,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         const pullComments = await rest.paginate(`${base}/issues/${pullNumber}/comments`, {
           apiVersion: '2026-03-10', maxPages: 3,
         });
-        if (!Value.Check(Type.Array(pullIssueComment), pullComments.items)) {
+        if (!Value.Check(pullIssueComments, pullComments.items)) {
           return { status: 'skipped', reason: 'MALFORMED' };
         }
         if (!pullComments.complete || pullComments.items.length > maxReviewComments) {
@@ -485,14 +490,14 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       return toPullInfo(await patch(pullDetail, `${base}/pulls/${pullNumber}`, { body }));
     },
     async findPullByHead({ head, base: baseBranch }) {
-      const items = await read(Type.Array(pullDetail), `${base}/pulls`, {
+      const items = await read(pullDetails, `${base}/pulls`, {
         head: `${owner}:${head}`, base: baseBranch, state: 'open', per_page: 10,
       });
       const found = items.find((item) => item.head.ref === head && item.base.ref === baseBranch);
       return found ? toPullInfo(found) : null;
     },
     async pullFiles(pullNumber) {
-      const { items, complete } = await list(pullFile, `${base}/pulls/${pullNumber}/files`, 30);
+      const { items, complete } = await list(listedFiles, `${base}/pulls/${pullNumber}/files`, 30);
       return {
         files: items.map(changedFile),
         // GitHub stops listing a pull request's files at 3,000, so a listing that reaches it may be truncated.
@@ -544,7 +549,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       const data = await lookup(read(branchDetail, `${base}/branches/${encodeURIComponent(ref)}`));
       if (!data) return null;
       const { items: rules, complete } = await list(
-        repositoryRule, `${base}/rules/branches/${encodeURIComponent(ref)}`, 5,
+        repositoryRules, `${base}/rules/branches/${encodeURIComponent(ref)}`, 5,
       );
       if (!complete) throw new ApiFailure('PROVIDER_ERROR');
       const checks = data.protection?.required_status_checks;
@@ -582,7 +587,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       throw new ApiFailure('PROVIDER_ERROR');
     },
     async checkRuns(sha) {
-      const { items } = await list(checkRun, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
+      const { items } = await list(listedChecks, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
         { query: { filter: 'latest' }, key: 'check_runs' });
       return items.map((run) => ({
         name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
@@ -595,7 +600,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       return data.statuses.map((status) => ({ context: status.context, state: status.state, url: publicHttpsUrl(status.target_url) }));
     },
     async workflowRuns(sha) {
-      const { items } = await list(workflowRun, `${base}/actions/runs`, 3, { query: { head_sha: sha }, key: 'workflow_runs' });
+      const { items } = await list(listedWorkflows, `${base}/actions/runs`, 3, { query: { head_sha: sha }, key: 'workflow_runs' });
       return items.map((run) => ({
         id: String(run.id), status: run.status ?? '', conclusion: run.conclusion ?? null, event: run.event, headSha: run.head_sha,
         pullNumbers: (run.pull_requests ?? []).map(({ number }) => number), url: publicHttpsUrl(run.html_url),
@@ -606,9 +611,9 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       if (status !== 201) throw new ApiFailure('PROVIDER_ERROR');
     },
     async installationPermissions() {
-      const { items } = await list(installation, '/user/installations', 5, { key: 'installations' });
+      const { items } = await list(installations, '/user/installations', 5, { key: 'installations' });
       for (const { id, permissions } of items) {
-        const repositories = await list(identified, `/user/installations/${id}/repositories`, 10, { key: 'repositories' });
+        const repositories = await list(identifiedItems, `/user/installations/${id}/repositories`, 10, { key: 'repositories' });
         if (repositories.items.some((entry) => String(entry.id) === repoId)) return permissions;
       }
       return null;

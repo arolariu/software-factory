@@ -4,7 +4,7 @@ import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunStore, type NewRun } from './store/store.js';
 import { captureCost, costObservationMarker } from './costs.js';
 import { hydrateCosts } from './hydrate-costs.js';
@@ -37,8 +37,8 @@ function fixture() {
     db.pragma('foreign_keys=ON');
     return db;
   };
-  const db = open();
-  migrate(db);
+  const db = openMigratedFileTestDb(file);
+  databases.push(db);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','github.com','14');
     INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)

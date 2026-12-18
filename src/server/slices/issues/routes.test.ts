@@ -5,7 +5,6 @@ import {
   LoggerProvider,
   SimpleLogRecordProcessor,
 } from '@opentelemetry/sdk-logs';
-import SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_MAX_BYTES } from '../../../shared/slices/artifacts/constants.js';
@@ -17,7 +16,7 @@ import type {
 import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
 import { createIssuesModule } from './module.js';
@@ -459,10 +458,8 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
   });
 
   it('tracks idempotent issue updates and composes createIssuesModule end-to-end', async () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     try {
-      db.pragma('foreign_keys = ON');
-      migrate(db);
       db.exec(`INSERT INTO users VALUES ('user-one');
         INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','user-one','github','github.com','7');
         INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES ('r1','github','github.com','contoso','999','https://github.com/contoso/api');

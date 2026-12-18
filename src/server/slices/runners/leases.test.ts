@@ -4,8 +4,7 @@ import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   createByocLeaseStore,
   LAPSE_WINDOW_MS,
@@ -49,8 +48,7 @@ interface Harness {
 
 function createHarness(): Harness {
   const dir = mkdtempSync(join(tmpdir(), 'factory-byoc-leases-'));
-  const db = openDatabase(join(dir, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(dir, 'factory.sqlite'));
 
   let clock = 1_700_000_000_000;
   const now = () => clock;
