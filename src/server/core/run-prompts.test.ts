@@ -12,12 +12,12 @@ const generator = resolve(root, 'scripts/generate-run-prompts.mjs');
 async function fixture() {
   expect(existsSync(generator)).toBe(true);
   const { generateRunPrompts } = await import(pathToFileURL(generator).href) as {
-    generateRunPrompts(root: string, mode: 'check' | 'write'): Promise<readonly string[]>;
+    generateRunPrompts(root: string, mode: 'check' | 'write', report?: (message: string) => void): Promise<readonly string[]>;
   };
   const dir = mkdtempSync(join(tmpdir(), 'run prompts '));
   onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ['agents', 'prompts']) cpSync(join(root, name), join(dir, name), { recursive: true });
-  return { dir, generate: (mode: 'check' | 'write') => generateRunPrompts(dir, mode) };
+  return { dir, generate: (mode: 'check' | 'write', report?: (message: string) => void) => generateRunPrompts(dir, mode, report) };
 }
 
 const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
@@ -151,6 +151,12 @@ describe('run instruction generation', () => {
     const previous = await passHashes('before');
     const verdict = join(dir, 'prompts/runs/shared/verdict.poml');
     writeFileSync(verdict, readFileSync(verdict, 'utf8').replace('</p>', ' Probe.</p>'));
+    const diagnostics: string[] = [];
+    const original = digest(path);
+    await generate('check', (message) => diagnostics.push(message));
+    expect(digest(path)).toBe(original);
+    expect(diagnostics.some((message) => message.includes('Probe.'))).toBe(false);
+    expect(diagnostics.includes(`${catalogue}: shared/verdict -> github:review_piece, local:review_piece, runner:review_piece`)).toBe(true);
     const changed = await generate('write');
     expect(changed).toEqual([
       'agents/factory-reviewer/com.github.copilot/agents/reviewer.agent.md',

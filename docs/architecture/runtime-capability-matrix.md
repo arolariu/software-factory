@@ -35,6 +35,24 @@ BYOC swarm remains deferred per the [ADR 0019](../adr/0019-byoc-runs-dispatch-se
 2026-12-13 amendment). Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 
+### Instruction handoff
+
+[POML](../adr/0035-author-run-instructions-in-poml.md) supplies the shared
+task, constraints, verification, output and stop rules. The factory sends
+Markdown for nine GitHub-managed passes, nine factory-managed passes and
+eight BYOC passes (no visual-evidence repair). Native GitHub code review
+is a separate request, not another prompt.
+
+| Runtime | Publication and escalation |
+| --- | --- |
+| GitHub-managed | The agent pushes on the same PR. It reports blockers on the current task or PR. Only the initial assignment requests a new draft PR. |
+| Factory-managed | The factory validates, commits and publishes. Local `submit_plan` and `submit_review` validate files, not owner approval. `ask_requester` ends a blocked attempt. |
+| BYOC | The runner commits and pushes. Planners and reviewers inspect files without shell access and deliver documents, not submission calls. The [pinned tools](../../src/server/slices/runs/runtimes/byoc/context.ts) are filtered by runner policy. Without `ask_owner`, use the native `ask_user` channel. A textual blocker does not disable publication. |
+
+Local and BYOC resolvers inspect a prepared merge. They escalate a missing
+or unexpected merge state instead of starting another merge. The BYOC
+resolver uses the implementer pin. No pass authorizes final integration.
+
 ## Admission and defaults
 
 [Run capabilities](../../src/server/slices/runs/capabilities.ts) checks the connection, access,

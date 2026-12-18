@@ -46,6 +46,29 @@ after editing: existing output is reused. Set `FACTORY_SMOKE_URL` only for a
 disposable instance. [Live proofs](docs/live-proofs.md) are separate, can spend
 credits and may write to GitHub. They are never required for routine changes.
 
+## Change a run instruction
+
+Edit the [POML sources](prompts/runs/), not their generated Markdown or
+TypeScript. For example, change [the verdict rule](prompts/runs/shared/verdict.poml)
+once to update the reviewer package, BYOC skill variants and all three
+review passes. The [build mapping](scripts/run-prompt-map.mjs) lists which
+sections each assignment uses, plus agent and skill metadata.
+
+1. Write a complete `<poml>` document. Use `role`, `task`, `output-format`,
+   `p` or `list` with `item` children. Use `#lt;`, `#gt;` and `#amp;` for
+   special characters. Attributes, expressions, includes, file access and
+   media are disabled. Keep live data and validation limits in TypeScript.
+2. Run `npm run prompts:check` to identify stale outputs and affected passes.
+   Run `npm run prompts:generate`, inspect the changes and rerun the check.
+   Both `npm run check` and `npm run build` reject drift without fixing it.
+3. Run `npm test -- run-prompts.test.ts pass-sections.test.ts instructions.test.ts`.
+   Include the [container allowlist](.containerignore) for new inputs. Commit
+   or revert the sources, mapping and generated files together. Do not save
+   live prompts as fixtures.
+
+See [ADR 0035](docs/adr/0035-author-run-instructions-in-poml.md) and the
+[separately authorized behavior comparison](docs/live-proofs.md#compare-run-instructions).
+
 ## Review before submitting
 
 1. Add focused behavior tests beside the implementation in `<module>.test.ts`.
