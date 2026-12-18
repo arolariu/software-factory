@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T15:09:03.125Z"
+    "lastHeartbeatAt": "2026-12-18T15:09:35.254Z"
   },
-  "snapshotVersion": 294,
-  "updatedAt": "2026-12-18T15:03:58.640Z",
+  "snapshotVersion": 299,
+  "updatedAt": "2026-12-18T15:09:34.509Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 162,
       "url": "https://github.com/arolariu/software-factory/pull/162",
-      "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
+      "headSha": "b049b635abb3bf9ebd6b6ee6fa4e4cb149667d50",
       "draft": true
     }
   },
@@ -410,19 +410,19 @@
       "sessionId": "4a2be647-68ee-43c6-b371-be58a0d8b04d",
       "sessionUrl": null,
       "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
-      "pendingTurnId": "mention:review:rail-integration:2",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-18T15:09:02.307Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-18T15:09:33.727Z",
       "readMarker": 1797606315621,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-18T15:09:33.727Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
-        "aiCredits": 192.1691653,
+        "aiCredits": 193.3588013,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T15:04:29.802Z",
-      "updatedAt": "2026-12-18T15:09:02.307Z"
+      "updatedAt": "2026-12-18T15:09:34.509Z"
     }
   ],
   "reviewRounds": [
@@ -577,9 +577,57 @@
       "attempt": 2,
       "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
       "reviewerSession": "327c1140-7009-4f1b-9f9d-0d043a001501",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "rail-integration",
+        "round": 2,
+        "headSha": "a6ed8f92f49d737843b4cd92a27dca068700105f",
+        "verdict": "changes_requested",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "Shell and divider tests cover bounds, reflow and keyboard resizing; pointer start now focuses the separator and supports subsequent arrow keys."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "Shell tests cover strict restore and rendering-only viewport clamps; active drags are now settled on collapse and mobile breakpoint removal."
+          },
+          {
+            "index": 3,
+            "status": "pass",
+            "evidence": "Divider tests cover ARIA values, double-click and Enter reset; recognized keyboard actions finalize an active drag before their final write."
+          },
+          {
+            "index": 4,
+            "status": "pass",
+            "evidence": "Rail styles independently ellipsize labels and badge text; Chromium tests cover minimum, default and maximum widths."
+          },
+          {
+            "index": 5,
+            "status": "pass",
+            "evidence": "Shell tests cover the 48px collapsed rail, 208px mobile drawer, Menu, Escape and focus return."
+          },
+          {
+            "index": 6,
+            "status": "fail",
+            "evidence": "The PR description still lacks the required Before and after section, and the comment screenshots use the light palette even for the dark browser scheme."
+          }
+        ],
+        "findings": [
+          {
+            "severity": "medium",
+            "criterionIndex": 6,
+            "path": "docs/plans/issue-161/plan.md",
+            "line": 106,
+            "summary": "The required PR description section and genuine dark-theme comparisons remain missing.",
+            "suggestion": "Add the matching evidence under a Before and after heading in the PR description. Provide actual light and dark theme captures at the requested sizes, or obtain owner clarification if the portal cannot support dark-theme evidence without changing scope."
+          }
+        ]
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -590,7 +638,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T15:04:30.595Z",
-      "updatedAt": "2026-12-18T15:04:30.595Z"
+      "updatedAt": "2026-12-18T15:09:34.510Z"
     }
   ],
   "costCheckpoints": [
@@ -702,16 +750,16 @@
       "source": "tasks_api",
       "sourceId": "4a2be647-68ee-43c6-b371-be58a0d8b04d",
       "usage": {
-        "aiCredits": 31.512149899999997,
+        "aiCredits": 32.701785900000004,
         "premiumRequests": null
       },
       "sourceCoverage": {
-        "aiCredits": 192.1691653,
+        "aiCredits": 193.3588013,
         "premiumRequests": null
       },
-      "observationMarker": 1797606537984,
+      "observationMarker": 1797606568458,
       "createdAt": "2026-12-18T15:05:00.443Z",
-      "updatedAt": "2026-12-18T15:09:02.308Z"
+      "updatedAt": "2026-12-18T15:09:33.727Z"
     }
   ],
   "conflictStage": null,
