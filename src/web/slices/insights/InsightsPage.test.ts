@@ -1,3 +1,4 @@
+import { readInsights } from './api.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ const run: InsightsRunsDto['items'][number] = {
 const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
-function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
+function render(ports = {}) { instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
 it('traces a family and day into matching runs, retaining the intersection while resizing and folding', async () => {
@@ -620,7 +621,7 @@ it('clears the old scope and ignores its pending drill when repository scope cha
     return Response.json({ ...summary, models: params(url).get('repoId') === 'r2' ? [] : summary.models });
   });
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context });
+  instance = mount(InsightsPage, { target, props: { read: readInsights }, context });
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/runs?') && params(url).get('repoId') === 'r1')).toBe(true));
   scope = 'r2';
@@ -1165,7 +1166,7 @@ it('tracks InsightsPage drawer open, InsightsRunsDrawer filter reload, and range
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    instance = mount(InsightsPage, { target, context: shellContext({ scope: null, scopeName: null }) });
+    instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext({ scope: null, scopeName: null }) });
 
     const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
     await expect.element(inspectBtn).toBeVisible();

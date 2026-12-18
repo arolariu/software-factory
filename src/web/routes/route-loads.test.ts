@@ -27,6 +27,27 @@ it('starts the list and detail as independent reads and declares narrow invalida
   await expect(detail.result).resolves.toMatchObject({ ok: false, error: { status: 401 } });
 });
 
+it.each([
+  ['overview', '/api/runs?range=7d&repoId=ra'],
+  ['insights', '/api/insights?range=7d&repoId=ra'],
+])('loads only the requested scope and retries the %s dependency once', async (route, url) => {
+  const depends = vi.fn();
+  const urls: string[] = [];
+  vi.stubGlobal('fetch', async (input: string) => {
+    if (/^\/api\/(?:runs|insights)\?/.test(input)) {
+      urls.push(input);
+      if (urls.length === 1) return new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', `/${route}?repo=ra`);
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(page.getByRole('region', { name: 'Sign in required' })).toBeVisible();
+  expect(urls).toEqual([url, url]);
+  expect(depends.mock.calls).toEqual([[`factory:${route}`], [`factory:${route}`]]);
+});
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

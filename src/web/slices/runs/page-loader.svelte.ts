@@ -97,6 +97,7 @@ export function createPageLoader<T>(
   });
 
   return {
+    get pending() { return binding.pending; },
     get data() {
       return data;
     },

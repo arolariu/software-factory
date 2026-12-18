@@ -5,6 +5,7 @@ import {
   analyticsTimeWindows,
 } from '../../../shared/slices/insights/analytics.js';
 import { readPortal } from '../../shell/http/client.js';
+import type { Read } from '../../shell/http/pending.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
 import type {
   ControlRoomRun,
@@ -64,6 +65,10 @@ export function readRunsOverview(
   const params = new URLSearchParams({ range });
   if (repoId) params.set('repoId', repoId);
   return readPortal<RunsOverview>(`/api/runs?${params}`, signal, undefined, parentCtx);
+}
+
+export function readOverview(range: TimeRange, scope: string | null): Read<RunsOverview> {
+  return (signal) => readRunsOverview(range, signal, scope);
 }
 
 function normalizedPullUrl(value: string): string {

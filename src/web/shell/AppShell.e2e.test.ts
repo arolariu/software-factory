@@ -317,10 +317,16 @@ test('returns to the chosen Overview range and stage', async ({ page }) => {
   const trigger = page.getByRole('link', { name: /Check manifest/ });
   await trigger.press('Enter');
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  const urls: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/runs') urls.push(url.pathname + url.search);
+  });
   await page.goBack();
   await expect(range).toHaveValue('30d');
   await expect(stage).toHaveAttribute('aria-pressed', 'true');
   await expect(trigger).toBeFocused();
+  expect(urls).toEqual(['/api/runs?range=30d&repoId=r1']);
 });
 
 test('reopens the selected Insights contributions when returning from a run', async ({ page }) => {

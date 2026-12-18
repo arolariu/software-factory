@@ -6,7 +6,8 @@
   import { portalPath, type Route } from '../shell/routing/routes.js';
 
   type Params = { runId: string | null; connectionId: string | null; view: string | null };
-  type LoadEvent = { params: Params; url: URL; depends(): void; parent(): Promise<{ session: typeof session }> };
+  const { depends = () => {} }: { depends?: (key: string) => void } = $props();
+  type LoadEvent = { params: Params; url: URL; depends(key: string): void; parent(): Promise<{ session: typeof session }> };
   const pages = import.meta.glob<Component<{ params: Params; data: object }>>(
     './**/+page.svelte', { eager: true, import: 'default' },
   );
@@ -32,7 +33,7 @@
     void revision;
     const load = loads[`.${path}/+page.ts`];
     const values = params;
-    return untrack(() => load?.({ params: values, url: router.url, depends() {}, parent: async () => ({ session }) }) ?? {});
+    return untrack(() => load?.({ params: values, url: router.url, depends, parent: async () => ({ session }) }) ?? {});
   });
   async function invalidate(key: string) {
     if (key === 'factory:session') session = startSessionReads();

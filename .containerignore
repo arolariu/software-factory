@@ -918,6 +918,7 @@ src/web/routes/information/**
 !src/web/routes/insights/
 src/web/routes/insights/**
 !src/web/routes/insights/+page.svelte
+!src/web/routes/insights/+page.ts
 !src/web/routes/issues/
 src/web/routes/issues/**
 !src/web/routes/issues/+page.svelte
@@ -927,6 +928,7 @@ src/web/routes/jobs/**
 !src/web/routes/overview/
 src/web/routes/overview/**
 !src/web/routes/overview/+page.svelte
+!src/web/routes/overview/+page.ts
 !src/web/routes/plugins/
 src/web/routes/plugins/**
 !src/web/routes/plugins/+page.svelte
@@ -1123,6 +1125,7 @@ src/web/slices/insights/**
 !src/web/slices/insights/export-data.ts
 !src/web/slices/insights/InsightsPage.svelte
 !src/web/slices/insights/InsightsPage.test.ts
+!src/web/slices/insights/api.ts
 !src/web/slices/insights/model.test.ts
 !src/web/slices/insights/model.ts
 !src/web/slices/insights/usage-tooltip.ts
