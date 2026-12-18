@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0026"]
+amended_by: ["0026", "0036"]
 ---
 
 # GitHub-managed runs use one draft pull request, from plan to review

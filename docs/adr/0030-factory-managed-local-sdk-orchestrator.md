@@ -4,7 +4,7 @@ date: 2026-12-10
 supersedes: ["0013"]
 superseded_by: []
 amends: ["0010", "0004"]
-amended_by: []
+amended_by: ["0036"]
 ---
 
 # Factory-managed runs use a multi-phase local Copilot SDK orchestrator with workspace shell tools
