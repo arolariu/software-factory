@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:45:08.385Z"
+    "lastHeartbeatAt": "2026-12-18T13:45:12.401Z"
   },
-  "snapshotVersion": 72,
-  "updatedAt": "2026-12-18T13:35:15.690Z",
+  "snapshotVersion": 77,
+  "updatedAt": "2026-12-18T13:45:09.400Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 162,
       "url": "https://github.com/arolariu/software-factory/pull/162",
-      "headSha": "1f3a50897fb7d14b4eae28a4f7e37c7eafa43c31",
+      "headSha": "db9928d2088bc3f8e4dd45b7627e19d9c7d9c2a0",
       "draft": true
     }
   },
@@ -190,7 +190,7 @@
         "Drag persistence occurs after a settled gesture while keyboard changes and reset persist immediately"
       ],
       "dependsOn": [],
-      "state": "implementing",
+      "state": "in_review",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -209,7 +209,7 @@
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-18T13:35:23.445Z"
+      "updatedAt": "2026-12-18T13:45:09.401Z"
     },
     {
       "pieceId": "rail-integration",
@@ -285,19 +285,19 @@
       "sessionId": "0e53f065-e253-40ee-be5d-2a08c02bec90",
       "sessionUrl": null,
       "headSha": "1f3a50897fb7d14b4eae28a4f7e37c7eafa43c31",
-      "pendingTurnId": "mention:implement:divider-contract:1",
-      "providerState": "in_progress",
-      "observedAt": "2026-12-18T13:44:37.063Z",
+      "pendingTurnId": null,
+      "providerState": "completed",
+      "observedAt": "2026-12-18T13:45:08.656Z",
       "readMarker": 1797600961961,
-      "turnEndedAt": null,
-      "active": true,
+      "turnEndedAt": "2026-12-18T13:45:08.656Z",
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 40.598465,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T13:35:22.589Z",
-      "updatedAt": "2026-12-18T13:44:37.063Z"
+      "updatedAt": "2026-12-18T13:45:09.400Z"
     }
   ],
   "reviewRounds": [],
@@ -332,9 +332,9 @@
         "aiCredits": 40.598465,
         "premiumRequests": null
       },
-      "observationMarker": 1797601473694,
+      "observationMarker": 1797601504125,
       "createdAt": "2026-12-18T13:35:50.158Z",
-      "updatedAt": "2026-12-18T13:44:37.064Z"
+      "updatedAt": "2026-12-18T13:45:08.656Z"
     }
   ],
   "conflictStage": null,
