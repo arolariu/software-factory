@@ -14,10 +14,10 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T17:28:05.989Z"
+    "lastHeartbeatAt": "2026-12-18T17:28:10.001Z"
   },
-  "snapshotVersion": 120,
-  "updatedAt": "2026-12-18T17:19:25.271Z",
+  "snapshotVersion": 123,
+  "updatedAt": "2026-12-18T17:28:06.246Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
     "login": "arolariu",
@@ -64,7 +64,7 @@
     "pull": {
       "number": 164,
       "url": "https://github.com/arolariu/software-factory/pull/164",
-      "headSha": "35abb404e158908411693c962e8c8f5d3239f096",
+      "headSha": "c34e53d37b1fccf255a2a121244d5103b741cdea",
       "draft": true
     }
   },
@@ -346,19 +346,19 @@
       "sessionId": "4e09e2c7-dcba-4bac-944f-41fec7bf8a2b",
       "sessionUrl": null,
       "headSha": "35abb404e158908411693c962e8c8f5d3239f096",
-      "pendingTurnId": "mention:review:repair-byoc-lint:1",
+      "pendingTurnId": null,
       "providerState": "completed",
       "observedAt": "2026-12-18T17:28:05.594Z",
       "readMarker": 1797614440974,
       "turnEndedAt": "2026-12-18T17:28:05.593Z",
-      "active": true,
+      "active": false,
       "usageSource": "tasks_api",
       "usage": {
         "aiCredits": 78.62552,
         "premiumRequests": null
       },
       "createdAt": "2026-12-18T17:19:56.170Z",
-      "updatedAt": "2026-12-18T17:28:05.594Z"
+      "updatedAt": "2026-12-18T17:28:06.246Z"
     }
   ],
   "reviewRounds": [
@@ -367,9 +367,28 @@
       "attempt": 1,
       "headSha": "35abb404e158908411693c962e8c8f5d3239f096",
       "reviewerSession": "8592bfcf-91fc-4bb7-83d2-04b0b2adb6c1",
-      "state": "reviewing",
+      "state": "posted",
       "counted": false,
-      "verdict": null,
+      "verdict": {
+        "schemaVersion": 2,
+        "pieceId": "repair-byoc-lint",
+        "round": 1,
+        "headSha": "35abb404e158908411693c962e8c8f5d3239f096",
+        "verdict": "approve",
+        "criteriaChecks": [
+          {
+            "index": 1,
+            "status": "pass",
+            "evidence": "The guarded Value::String match removes clippy::collapsible_match, and the reviewed commit passed cargo clippy --locked for the complete BYOC workspace with -D warnings."
+          },
+          {
+            "index": 2,
+            "status": "pass",
+            "evidence": "The refactor preserves the prior truncation branches. A focused passing test verifies recursive truncation, unchanged short strings, ASCII limiting, valid multibyte UTF-8 boundaries, and JSON serialization; redaction occurs before truncation and is unchanged."
+          }
+        ],
+        "findings": []
+      },
       "commentId": null,
       "followUpRef": null,
       "apiReviewStatus": null,
@@ -380,7 +399,7 @@
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T17:19:57.017Z",
-      "updatedAt": "2026-12-18T17:19:57.017Z"
+      "updatedAt": "2026-12-18T17:28:06.247Z"
     }
   ],
   "costCheckpoints": [
