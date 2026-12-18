@@ -69,6 +69,21 @@ const at = '2026-12-13T10:00:00.000Z';
 const sha1 = '1'.repeat(40);
 const sha2 = '2'.repeat(40);
 
+it('appends a page of agents without reloading the selected brief', async () => {
+  const first = makeAgent('review-guidance');
+  const second = makeAgent('test-guidance');
+  let versions = 0;
+  serve({
+    'GET /api/settings/agents': () => json({ items: [first], nextCursor: 'page-2' }),
+    'GET /api/settings/agents?cursor=page-2': () => json({ items: [second], nextCursor: null }),
+    'GET /api/settings/agents/review-guidance-id/versions/1': () => { versions++; return json(contentOf(first)); },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'Show more agents' }).click();
+  await expect.element(page.getByRole('button', { name: 'test-guidance', exact: true })).toBeVisible();
+  expect(versions).toBe(1);
+});
+
 const makeAgent = (name: string, extra: Partial<AgentRow> = {}): AgentRow => ({
   id: `${name}-id`,
   name,

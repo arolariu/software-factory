@@ -2,10 +2,6 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
-  import type { AgentPage } from '../../shared/slices/agents/schemas.js';
-  import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
-  import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
-  import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import { formatCreditsCompact } from '../slices/runs/control-room-client.js';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
@@ -19,6 +15,8 @@
   import ToastHost from './feedback/ToastHost.svelte';
   import { createToastQueue } from './feedback/toasts.svelte.js';
   import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './http/client.js';
+  import { resolveRead, type Outcome } from './http/pending.js';
+  import type { RegisterId, RegisterPage } from './http/register-read.svelte.js';
   import { retireReads } from './http/shared-get.js';
   import type { SessionReads } from './session.js';
   import AccountMenu from './layout/AccountMenu.svelte';
@@ -129,7 +127,7 @@
     return `${repos} · ${accounts}`;
   });
   const badges = $derived.by<Partial<Record<RailId, RailBadge>>>(() => {
-    const next = { ...catalogs };
+    const next = connections?.length ? { ...catalogs } : {};
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
         text: `${pulse.unchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
@@ -181,12 +179,16 @@
     return `${loaded}${nextCursor ? '+' : ''}`;
   }
 
-  async function loadCatalog(id: 'agents' | 'plugins' | 'skills' | 'mcp-servers', signal: AbortSignal) {
-    const url = `/api/settings/${id}${id === 'plugins' ? '?archived=false' : ''}`;
-    const [result] = await Promise.allSettled([readPortal<AgentPage | SkillPage | McpServerPage | PluginPage>(url, signal)]);
-    if (signal.aborted) return;
-    if (result.status === 'rejected' || !Array.isArray(result.value.items)) {
-      if (result.status === 'fulfilled' || !accessProblem(result.reason)) {
+  async function loadCatalog(id: RegisterId, signal: AbortSignal) {
+    const url = `/api/settings/${id}${id === 'agents' ? '' : '?archived=false'}`;
+    const result = await resolveRead((s) => readPortal<RegisterPage>(url, s), signal);
+    if (!signal.aborted) reportCatalog(id, result);
+  }
+
+  function reportCatalog(id: RegisterId, result: Outcome<RegisterPage>) {
+    delete catalogs[id];
+    if (!result.ok || !Array.isArray(result.value.items)) {
+      if (result.ok || !accessProblem(result.error)) {
         catalogs[id] = { text: '?', label: 'count unavailable' };
       }
       return;
@@ -256,7 +258,9 @@
       pulse.startRunners(signal);
       loadShellSummary();
       if (items.length > 0) {
-        for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
+        for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) {
+          if (route.page !== id) void loadCatalog(id, signal);
+        }
       }
       stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
     });
@@ -283,6 +287,7 @@
     get scope() { return scope; },
     get scopeName() { return scopeName; },
     setScope,
+    reportCatalog,
     get accessVersion() { return accessVersion; },
     checkAccess,
     reportFreshness(next) { freshness = next; },

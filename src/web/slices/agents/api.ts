@@ -1,13 +1,20 @@
 import { context, type Context } from '@opentelemetry/api';
+import type { AgentPage } from '../../../shared/slices/agents/schemas.js';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { triggerDownload } from '../../shell/ui/download.js';
 import {
   AGENT_FIELD_MESSAGES,
+  AGENTS_API_PATH,
   AGENTS_GENERATE_API_PATH,
   MAX_GENERATED_AGENT_MD_CHARS,
 } from './constants.js';
+
+export function listAgents(cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<AgentPage> {
+  const suffix = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  return readStore(`${AGENTS_API_PATH}${suffix}`, signal, traceContext);
+}
 
 /** Performs a traced JSON GET against an agents store endpoint. */
 export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {

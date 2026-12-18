@@ -4,6 +4,8 @@ import type { ConfirmRequest } from './feedback/confirm.svelte.js';
 import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
 import type { ReadKey } from './http/route-read.svelte.js';
+import type { Outcome } from './http/pending.js';
+import type { RegisterId, RegisterPage } from './http/register-read.svelte.js';
 
 function draftStore(canUse: () => boolean) {
   const slots = new Map<string, unknown>();
@@ -95,6 +97,7 @@ export interface ShellPorts {
   checkAccess(connectionId: string): Promise<void>;
   /** Reports the current page's data freshness indicator to the top bar. */
   reportFreshness(freshness: Freshness | null): void;
+  reportCatalog?(id: RegisterId, page: Outcome<RegisterPage>): void;
   /** Displays save feedback in the shared stack. */
   notifyToast(notification: ToastNotification): void;
   /** Show a timed notice with an optional action. */

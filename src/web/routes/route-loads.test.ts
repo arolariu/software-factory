@@ -185,6 +185,67 @@ it('loads Jobs once through its alias without starting a Sync after a failed rea
   expect(depends.mock.calls).toEqual([['factory:jobs']]);
 });
 
+it.each([
+  ['agents', 'No custom agents yet'],
+  ['skills', 'No skills yet.'],
+  ['plugins', 'No plugins match.'],
+  ['mcp-servers', 'No MCP servers yet.'],
+])('reads one active %s page even when the layout learns about repositories later', async (id, empty) => {
+  const depends = vi.fn();
+  const repositories = Promise.withResolvers<Response>();
+  const items = [{ id: 'c1', repoId: 'r1', name: 'org/one', access: 'checked', provider: 'github', state: 'connected' }];
+  const register = `/api/settings/${id}`;
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    requests.push(url);
+    if (url === '/api/connections') return repositories.promise;
+    if (url === '/api/access-checks') return Response.json({ items });
+    if (url.startsWith('/api/settings/')) return Response.json({ items: [], nextCursor: null });
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', `/settings/${id}`);
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await expect.element(page.getByText(empty, { exact: true })).toBeVisible();
+  repositories.resolve(Response.json({ items }));
+  await vi.waitFor(() => expect(requests).toContain('/api/run-pulse'));
+  expect(requests.filter((url) => url.startsWith(register))).toEqual([id === 'agents' ? register : `${register}?archived=false`]);
+  expect(depends.mock.calls).toEqual([[`factory:${id}`]]);
+});
+
+it.each([
+  ['skills', 'Show more skills', 'No archived skills.'],
+  ['plugins', 'Show more plugins', 'No archived plugins.'],
+  ['mcp-servers', 'Show more servers', 'No archived MCP servers.'],
+])('retires the active %s cursor before accepting an archived list', async (id, more, empty) => {
+  const depends = vi.fn();
+  const pending = Promise.withResolvers<Response>();
+  let cursor: AbortSignal | null | undefined;
+  const queries: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (!url.startsWith(`/api/settings/${id}?`)) return new Response(null, { status: 401 });
+    const query = new URL(url, location.href).searchParams;
+    queries.push(query.toString());
+    if (query.has('cursor')) { cursor = init?.signal; return pending.promise; }
+    return Response.json({ items: [], nextCursor: query.get('archived') === 'true' ? null : 'page/2' });
+  });
+  history.replaceState(null, '', `/settings/${id}`);
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  const button = page.getByRole('button', { name: more });
+  await button.click();
+  await vi.waitFor(() => expect(cursor?.aborted).toBe(false));
+  const archived = id === 'plugins' ? page.getByRole('button', { name: 'Archived' }) : page.getByLabelText('Archived');
+  expect(archived.element()).not.toBeDisabled();
+  await archived.click();
+  await expect.element(page.getByText(empty, { exact: true })).toBeVisible();
+  pending.resolve(Response.json({ items: [], nextCursor: 'stale' }));
+  await pending.promise;
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  expect(cursor?.aborted).toBe(true);
+  expect(button.elements()).toHaveLength(0);
+  expect(queries).toEqual(['archived=false', 'archived=false&cursor=page%2F2', 'archived=true']);
+  expect(depends.mock.calls).toEqual([[`factory:${id}`], [`factory:${id}`]]);
+});
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

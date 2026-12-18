@@ -938,6 +938,7 @@ src/web/routes/overview/**
 !src/web/routes/plugins/
 src/web/routes/plugins/**
 !src/web/routes/plugins/+page.svelte
+!src/web/routes/plugins/+page.ts
 !src/web/routes/pull-requests/
 src/web/routes/pull-requests/**
 !src/web/routes/pull-requests/+page.svelte
@@ -957,9 +958,11 @@ src/web/routes/settings/**
 !src/web/routes/settings/agents/
 src/web/routes/settings/agents/**
 !src/web/routes/settings/agents/+page.svelte
+!src/web/routes/settings/agents/+page.ts
 !src/web/routes/settings/mcp-servers/
 src/web/routes/settings/mcp-servers/**
 !src/web/routes/settings/mcp-servers/+page.svelte
+!src/web/routes/settings/mcp-servers/+page.ts
 !src/web/routes/settings/runners/
 src/web/routes/settings/runners/**
 !src/web/routes/settings/runners/+page.svelte
@@ -967,6 +970,7 @@ src/web/routes/settings/runners/**
 !src/web/routes/settings/skills/
 src/web/routes/settings/skills/**
 !src/web/routes/settings/skills/+page.svelte
+!src/web/routes/settings/skills/+page.ts
 !src/web/shell/
 src/web/shell/**
 !src/web/shell/AppShell.e2e.test.ts
@@ -997,6 +1001,7 @@ src/web/shell/http/**
 !src/web/shell/http/client.test.ts
 !src/web/shell/http/client.ts
 !src/web/shell/http/pending.ts
+!src/web/shell/http/register-read.svelte.ts
 !src/web/shell/http/route-read.svelte.ts
 !src/web/shell/http/route-read.test.ts
 !src/web/shell/http/shared-get.test.ts

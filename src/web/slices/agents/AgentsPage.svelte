@@ -17,6 +17,7 @@
   } from '../../../shared/slices/agents/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { type PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
@@ -56,7 +57,9 @@
     BUILT_IN_READ_ONLY: 'Factory-managed defaults are read-only and cannot be removed or overwritten.',
   };
 
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<AgentPage> } = $props();
+  const lifetime = bindRegister('agents', () => read, () => false, applyPage, failed);
+  const { load } = lifetime;
   const shell = useShell();
   let width = $state(0);
   let explorerWidth = $state(264);
@@ -81,7 +84,8 @@
   let searchQuery = $state('');
   let quickDupName = $state('');
   let confirmingDelete = $state(false);
-  let busy = $state(false);
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let status = $state('');
   let alert = $state('');
   let fields = $state<string[]>([]);
@@ -101,18 +105,22 @@
   const selectedAgent = $derived(agents.find((agent) => agent.id === selectedId));
   const activeBranch = $derived(agents[0]?.gitBranch ?? AGENT_GIT_BRANCH);
 
+  function failed(error: unknown) {
+    alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
+    fields = problemFields(error).map((field) => fieldMessage(field));
+  }
+
   async function perform(action: () => Promise<void>) {
-    busy = true;
+    acting = true;
     status = '';
     alert = '';
     fields = [];
     try {
       await action();
     } catch (error) {
-      alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
-      fields = problemFields(error).map((field) => fieldMessage(field));
+      failed(error);
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
@@ -136,15 +144,11 @@
     }
   }
 
-  async function load(cursor?: string, traceContext?: Context) {
-    const query = new URLSearchParams();
-    if (cursor) query.set('cursor', cursor);
-    const suffix = query.toString() ? `?${query}` : '';
-    const result = await readStore<AgentPage>(`/api/settings/agents${suffix}`, lifetime.signal, traceContext);
-    if (lifetime.signal.aborted) return;
-    agents = cursor ? [...agents, ...result.items] : result.items;
+  async function applyPage(result: AgentPage, append: boolean) {
+    agents = append ? [...agents, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
+    if (append && selectedId) return;
     if (!selectedId || !agents.some((agent) => agent.id === selectedId)) {
       selectedId = agents[0]?.id;
     }
@@ -153,11 +157,7 @@
     await loadBrief(target);
   }
 
-  onMount(() => {
-    void perform(() => load());
-    const release = shell.guardLeave?.(() => !!creating || !!conflict);
-    return () => { release?.(); lifetime.abort(); };
-  });
+  onMount(() => shell.guardLeave?.(() => !!creating || !!conflict));
 
   function selectAgent(agent: AgentRow) {
     if (!opened.includes(agent.id)) opened.push(agent.id);
@@ -502,7 +502,7 @@
         <AgentDetail id={inspected.id} startEditing={inspected.edit} onback={backFromDetail}
           ondirty={(dirty) => { if (dirty) dirtyFiles.add(currentId); else dirtyFiles.delete(currentId); }}
           onopen={(id) => { selectedId = id; if (!opened.includes(id)) opened.push(id); inspected = { id, edit: false }; }}
-          onchanged={() => void load()} />
+          onchanged={() => void perform(() => load())} />
       {/key}
     {:else}
     <aside class="sheet brief" aria-label="Selected agent brief">

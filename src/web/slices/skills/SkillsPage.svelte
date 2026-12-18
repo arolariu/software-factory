@@ -4,6 +4,7 @@
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../../shared/slices/skills/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { type PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
@@ -49,7 +50,7 @@
     },
   ] as const;
 
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<SkillPage> } = $props();
   const shell = useShell();
   let width = $state(0);
   let indexWidth = $state(246);
@@ -61,7 +62,10 @@
   let selected = $state<string>();
   let creating = $state(false);
   let conflict = $state<Conflict>();
-  let busy = $state(false);
+  const lifetime = bindRegister('skills', () => read, () => archived, applyPage, failed);
+  const { load } = lifetime;
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let status = $state('');
   let alert = $state('');
   let fields = $state<string[]>([]);
@@ -76,35 +80,32 @@
     (originFilter === 'all' || entry.origin === originFilter) &&
     (!term || entry.name.toLowerCase().includes(term) || entry.description.toLowerCase().includes(term))));
 
+  function failed(error: unknown) {
+    alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
+    fields = problemFields(error).map((field) => fieldMessage(field, sent));
+  }
+
   async function perform(action: () => Promise<void>) {
-    busy = true;
+    acting = true;
     status = '';
     alert = '';
     fields = [];
     try {
       await action();
     } catch (error) {
-      alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
-      fields = problemFields(error).map((field) => fieldMessage(field, sent));
+      failed(error);
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
-  async function load(cursor?: string, traceContext?: Context) {
-    const query = new URLSearchParams({ archived: String(archived) });
-    if (cursor) query.set('cursor', cursor);
-    const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal, traceContext);
-    skills = cursor ? [...skills, ...result.items] : result.items;
+  function applyPage(result: SkillPage, append: boolean) {
+    skills = append ? [...skills, ...result.items] : result.items;
     nextCursor = result.nextCursor;
     loaded = true;
   }
 
-  onMount(() => {
-    void perform(() => load());
-    const release = shell.guardLeave?.(() => creating || !!conflict);
-    return () => { release?.(); lifetime.abort(); };
-  });
+  onMount(() => shell.guardLeave?.(() => creating || !!conflict));
 
   async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
     creating = false;
@@ -260,11 +261,14 @@
           <button type="button" class="pill-filter" class:active={originFilter === 'owner'} aria-pressed={originFilter === 'owner'}
             onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
         </div>
-        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={async (event) => {
+        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy && !lifetime.paging} onchange={async (event) => {
           const next = event.currentTarget.checked;
           event.currentTarget.checked = archived;
           if (!await canSwitch()) return;
           archived = next;
+          skills = [];
+          nextCursor = null;
+          loaded = false;
           selected = undefined;
           creating = false;
           void perform(() => load());

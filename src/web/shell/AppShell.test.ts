@@ -1251,7 +1251,7 @@ it('signs out through the account menu, stops access checks, and goes to Setting
   let checkSignal: AbortSignal | null | undefined;
   let signal: AbortSignal | null | undefined;
   show('/settings/skills', undefined, (url, init?: RequestInit) => {
-    if (url === '/api/settings/mcp-servers') {
+    if (url === '/api/settings/mcp-servers?archived=false') {
       signal = init?.signal;
       return pending.promise;
     }
@@ -1369,11 +1369,11 @@ it('discovers and retires new decisions while hidden through the same summary ti
 it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
   show('/overview?repo=rb', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
-    if (url === '/api/settings/skills') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
+    if (url === '/api/settings/skills?archived=false') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
     if (url === '/api/settings/plugins?archived=false') return Response.json({
       items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
     });
-    if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
+    if (url === '/api/settings/mcp-servers?archived=false') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
     if (url === '/api/run-pulse') return Response.json({ uncheckedCount: 0, runs: [], summary: {
       runsInFlight: 3, needsYouRuns: 2, needsYouHasDecision: true, credits: { measured: 46.2, unmeasuredSessions: 1 },
     } });
@@ -1516,7 +1516,7 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
     if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
     if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
-    if (url === '/api/settings/skills' || url === '/api/settings/plugins' || url === '/api/settings/mcp-servers') return Response.json({ items: [], nextCursor: null });
+    if (/^\/api\/settings\/(skills|plugins|mcp-servers)\?archived=false$/.test(url)) return Response.json({ items: [], nextCursor: null });
     if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
     if (url === '/api/access-checks') return Response.json({ items: [catalog] });
     return new Response(null, { status: 404 });
@@ -1692,7 +1692,7 @@ it('handles malformed or failing session, summary, skills, MCP, access-check, an
   let accessCall = 0;
   show('/statistics', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
-    if (url === '/api/run-pulse' || url === '/api/settings/skills' || url === '/api/settings/mcp-servers') {
+    if (url === '/api/run-pulse' || url === '/api/settings/skills?archived=false' || url === '/api/settings/mcp-servers?archived=false') {
       return Promise.reject(new Error('offline'));
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
