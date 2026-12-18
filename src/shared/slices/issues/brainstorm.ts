@@ -34,6 +34,7 @@ export type BrainstormOptionsDto = Static<typeof BrainstormOptions>;
 
 export const StartBrainstorm = strictObject({
   requestId: id, accountId: id, seed, agents: Type.Union([Type.Literal(2), Type.Literal(3)]),
+  expectedGeneration: Type.Optional(positive),
   primary: choice, secondary: Type.Optional(choice),
 });
 export type StartBrainstormDto = Static<typeof StartBrainstorm>;

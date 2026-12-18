@@ -20,6 +20,7 @@
   import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
+  import { sameConnectionBinding } from '../../shell/routing/scope.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { queueKeys } from '../../shell/ui/keys.js';
   import { icons } from '../../shell/ui/icons.js';
@@ -128,7 +129,7 @@
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
   const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
-  const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => cur.id === c.id && cur.repoId === c.repoId);
+  const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => sameConnectionBinding(cur, c));
   const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
   const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>

@@ -168,7 +168,7 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
     return {
       async ping() { await deadline(ready.ping(), COPILOT_FORCE_STOP_TIMEOUT_MS); },
       close,
-      async open(member, token, signal) {
+      async open(member, token, signal, checkAccess) {
         signal.throwIfAborted();
         const opening = ready.createSession({
           gitHubToken: token, model: member.model,
@@ -188,7 +188,11 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
         let interrupted: Promise<boolean> | undefined;
         return {
           async ask(input, turnSignal) {
-            if (interrupted && !(await interrupted)) throw new ApiFailure('DRAFT_CANCELLED');
+            if (interrupted) {
+              if (!(await interrupted)) throw new ApiFailure('DRAFT_CANCELLED');
+              interrupted = undefined;
+              checkAccess();
+            }
             turnSignal.throwIfAborted();
             const abort = () => {
               interrupted = deadline(active.abort(), COPILOT_FORCE_STOP_TIMEOUT_MS).then(

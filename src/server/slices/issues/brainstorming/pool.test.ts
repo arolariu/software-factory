@@ -34,13 +34,13 @@ it('reserves an entire team or none, then replaces used workers without idle mod
   expect(() => pool.acquire(3)).toThrow('BRAINSTORM_BUSY');
   expect(pool.available()).toBe(2);
   const lease = pool.acquire(2);
-  await lease.open(roster.slice(0, 2), 'test', new AbortController().signal);
+  await lease.open(roster.slice(0, 2), 'test', new AbortController().signal, () => {});
   const original = [...active];
   expect(pool.available()).toBe(0);
   await Promise.all([lease.release(), lease.release()]);
   expect(pool.available()).toBe(3);
   const replacement = pool.acquire(3);
-  await replacement.open(roster, 'test', new AbortController().signal);
+  await replacement.open(roster, 'test', new AbortController().signal, () => {});
   expect([...active].some(id => original.includes(id))).toBe(false);
   expect(ask).not.toHaveBeenCalled();
   await pool.close();
@@ -53,7 +53,7 @@ it('tears down the other sessions if the last worker cannot join', async () => {
   await pool.warm();
   refuse(3);
   const lease = pool.acquire(3);
-  await expect(lease.open(roster, 'test', new AbortController().signal)).rejects.toThrow('session refused');
+  await expect(lease.open(roster, 'test', new AbortController().signal, () => {})).rejects.toThrow('session refused');
   expect(active.size).toBe(0);
   expect(pool.available()).toBe(3);
   await pool.close();
@@ -72,7 +72,7 @@ it('does not refill a slot whose previous process could not be stopped', async (
   await pool.warm();
   const lease = pool.acquire(2);
   await expect(lease.release()).rejects.toThrow('DRAFT_UNKNOWN');
-  await expect(lease.open(roster.slice(0, 2), 'test', new AbortController().signal)).rejects.toThrow('BRAINSTORM_CHANGED');
+  await expect(lease.open(roster.slice(0, 2), 'test', new AbortController().signal, () => {})).rejects.toThrow('BRAINSTORM_CHANGED');
   expect(pool.available()).toBe(2);
   expect(spawned).toBe(4);
   await pool.close();

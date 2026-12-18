@@ -44,24 +44,31 @@ export async function readBoard(id: string, key: string, signal: AbortSignal, pr
   return { ...page, posts };
 }
 
-export function watchBoard(id: string, key: string, afterSeq: number, onChange: () => void,
-  signal: AbortSignal, onPolling: () => void) {
+export function watchBoard(id: string, key: string, afterSeq: number, onChange: () => Promise<void>,
+  signal: AbortSignal, onPolling: () => void, onReadFailure: (problem: unknown) => void) {
   let poll: ReturnType<typeof setInterval> | undefined;
   let source: EventSource | undefined;
+  function refresh() {
+    void onChange().catch(problem => {
+      // EventSource has already advanced its cursor, but the view has not.
+      onReadFailure(problem);
+      fallback();
+    });
+  }
   function fallback() {
     source?.close();
     if (signal.aborted || poll) return;
     onPolling();
-    poll = setInterval(onChange, 5_000);
+    poll = setInterval(refresh, 5_000);
   }
   if (typeof EventSource === 'function') {
     source = new EventSource(`${room(id, key)}/stream?afterSeq=${afterSeq}`);
-    source.addEventListener('message', onChange);
+    source.addEventListener('message', refresh);
     source.addEventListener('error', fallback);
   } else fallback();
   function close() {
     signal.removeEventListener('abort', close);
-    source?.removeEventListener('message', onChange);
+    source?.removeEventListener('message', refresh);
     source?.removeEventListener('error', fallback);
     source?.close();
     clearInterval(poll);
@@ -97,6 +104,8 @@ export function boardProblem(code?: string): string {
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
     case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Review the draft and continue when ready.';
     case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';
+    case 'LOCAL_GIT_CHECKED_OUT': return 'Switch every worktree away from the artifact branch before approving again.';
+    case 'PROVIDER_ERROR': return 'Check that the repository and provider are reachable, then try again.';
     case 'ISSUE_UPDATE_UNCERTAIN': return 'Creation is unconfirmed. Recheck the original issue instead of submitting again.';
     case 'ACCESS_UNVERIFIED': case 'ACCESS_DENIED': case 'NOT_FOUND': case 'AUTH_REQUIRED':
       return 'Check your sign-in and access to the original repository in Settings.';

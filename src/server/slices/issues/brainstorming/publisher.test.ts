@@ -1,4 +1,5 @@
 import { expect, it, onTestFinished } from 'vitest';
+import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
 import { createIssueMutations, prepareIssueCandidate } from '../mutations.js';
@@ -26,7 +27,10 @@ function hosted() {
   const binding = { ownerId: 'owner', connectionId: 'c', generation: 1, provider: 'github', repositoryId: '9' } as const;
   let writes = 0;
   let issue: Record<string, unknown> | undefined;
-  const control = { lost: false, duplicate: false, refused: false, visual: false, generation: 1, partial: false };
+  const control = {
+    lost: false, duplicate: false, refused: false, visual: false, generation: 1, partial: false, offline: false,
+    runInfoUnavailable: false,
+  };
   const mutations = createIssueMutations({
     identity: {
       repositoryContext: () => ({
@@ -42,8 +46,14 @@ function hosted() {
       completeAttachmentBatchPublish: () => undefined,
     },
     metadataSync: { recordCreatedWorkItem() {} },
+    decorateCreatedRow(_owner, _id, row) {
+      if (control.runInfoUnavailable) throw new ApiFailure('NOT_FOUND');
+      return row;
+    },
     fetcher: async (url, init) => {
-      if (String(url).endsWith('/repos/sample/app')) return Response.json({ id: 9 });
+      if (String(url).endsWith('/repos/sample/app')) {
+        return control.offline ? new Response(null, { status: 503 }) : Response.json({ id: 9 });
+      }
       if (init?.method === 'POST') {
         writes++;
         if (control.refused) return new Response(null, { status: 403 });
@@ -98,6 +108,27 @@ it('requires fresh approval after a refusal and confirms a changed issue without
   expect(f.writes()).toBe(2);
 });
 
+it('leaves an undispatched GitHub creation ready if the repository preflight fails', async () => {
+  const f = hosted();
+  f.control.offline = true;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.read()).toMatchObject({ state: 'ready', problem: 'PROVIDER_ERROR', publication: null });
+  f.control.offline = false;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.writes()).toBe(0);
+  await f.publisher.approve(f.binding, f.id, { ...f.approve, requestId: 'retry', expectedSequence: f.read().sequence });
+  expect(f.writes()).toBe(1);
+  expect(f.read().state).toBe('published');
+});
+
+it('confirms GitHub creation without depending on run capabilities after the write', async () => {
+  const f = hosted();
+  f.control.runInfoUnavailable = true;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '42' } });
+  expect(f.writes()).toBe(1);
+});
+
 it('reconciles a lost acknowledgement only from a unique verified issue, never a PR or another author', async () => {
   const f = hosted();
   f.control.lost = true;
@@ -137,8 +168,8 @@ it('recovers one Classic Git issue from its tracker receipt without touching the
   const publisher = createBrainstormPublisher({
     store, localItems: () => ({
       ...items,
-      async create(input) {
-        await items.create(input);
+      async create(...args) {
+        await items.create(...args);
         throw new Error('Interrupted after the tracker write');
       },
     }),
@@ -146,12 +177,20 @@ it('recovers one Classic Git issue from its tracker receipt without touching the
     publishHosted: async () => { throw new Error('unexpected hosted request'); },
   });
   await expect(items.confirmedCreation('not-dispatched')).rejects.toThrow('ISSUE_UPDATE_UNCERTAIN');
+  const before = git('rev-parse', local.artifactBranch);
+  git('checkout', '-q', local.artifactBranch);
   await publisher.approve(binding, f.id, f.approve);
+  expect(f.read()).toMatchObject({ state: 'ready', problem: 'LOCAL_GIT_CHECKED_OUT' });
+  git('checkout', '-q', 'main');
+  await publisher.approve(binding, f.id, f.approve);
+  expect(git('rev-parse', local.artifactBranch)).toBe(before);
+  const approved = { ...f.approve, expectedSequence: f.read().sequence, requestId: 'retry' };
+  await publisher.approve(binding, f.id, approved);
   expect(f.read().state).toBe('uncertain');
   const head = git('rev-parse', local.artifactBranch);
   store.recoverInterrupted();
   await publisher.recheck(binding, f.id, { action: 'recheck', requestId: 'recover', expectedSequence: f.read().sequence });
-  await publisher.approve(binding, f.id, f.approve);
+  await publisher.approve(binding, f.id, approved);
   expect(f.read().publication?.key).toBe('1');
   expect(git('rev-parse', local.artifactBranch)).toBe(head);
   expect(JSON.parse(git('show', `${head}:local/counters.json`)).nextIssue).toBe(2);

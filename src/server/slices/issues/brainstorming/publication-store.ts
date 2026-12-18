@@ -18,8 +18,8 @@ export function createPublicationStore(db: SQLite.Database, now: () => number, n
   const settle = db.transaction((intent: PublicationIntent, state: 'confirmed' | 'uncertain' | 'failed',
     problem: ProblemCode | null, result: BrainstormPublication | null) => {
     const updated = db.prepare(`UPDATE issue_brainstorm_publications SET state=?,result=?
-      WHERE board_id=? AND effect_id=? AND state IN ('in_flight','uncertain')`).run(
-      state, result && JSON.stringify(result), intent.id, intent.effectId,
+      WHERE board_id=? AND effect_id=? AND (state IN ('in_flight','uncertain') OR (state='reserved' AND ?='failed'))`).run(
+      state, result && JSON.stringify(result), intent.id, intent.effectId, state,
     );
     if (!updated.changes) throw new ApiFailure('BRAINSTORM_CHANGED');
     const next = state === 'confirmed' ? 'published' : state === 'uncertain' ? 'uncertain' :

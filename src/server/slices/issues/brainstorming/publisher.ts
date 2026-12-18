@@ -4,7 +4,6 @@ import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.j
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import type { LocalWorkItems } from '../../repo-connectors/module.js';
-import { DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES } from '../constants.js';
 import type { IssueMutations } from '../mutations.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import type { BoardBinding, BrainstormStore } from './store.js';
@@ -30,8 +29,9 @@ export function createBrainstormPublisher(deps: PublisherDeps) {
     const draft = { title, body, labels };
     const recheck = command.action === 'recheck';
     const receipt = store.command(binding, id, command);
-    const intent = recheck ? effects.pending(id) : effects.begin(id);
+    const intent = effects.pending(id);
     if (!intent || intent.version !== current.version) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+    const beforeDispatch = () => { effects.begin(id); };
 
     let result: BrainstormPublication;
     const owner = { id: binding.ownerId };
@@ -44,15 +44,16 @@ export function createBrainstormPublisher(deps: PublisherDeps) {
         if (!local) throw new ApiFailure('ACCESS_UNVERIFIED');
         const issue = recheck
           ? await local.confirmedCreation(intent.effectId)
-          : await local.create({ ...draft, requestId: intent.effectId });
+          : await local.create({ ...draft, requestId: intent.effectId }, beforeDispatch);
         result = { key: issue.key, url: issue.url, missingLabels: [], unverified: [] };
       } else {
-        result = await publishHosted(binding, draft, intent, recheck);
+        result = await publishHosted(binding, draft, intent, recheck, beforeDispatch);
       }
     } catch (error) {
-      if (!recheck && error instanceof ApiFailure && (error.code === 'BRAINSTORM_CHANGED' ||
-        DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES.some(code => error.code === code))) {
-        effects.refuse(intent, error.code);
+      const undispatched = effects.pending(id)?.state === 'reserved';
+      const refused = error instanceof ApiFailure && error.effectFailed;
+      if (!recheck && (undispatched || refused)) {
+        effects.refuse(intent, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
       } else {
         effects.uncertain(intent);
       }

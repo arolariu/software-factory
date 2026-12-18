@@ -1100,6 +1100,42 @@ it('stops the access batch on authentication loss and retires its results', asyn
   expect(checks).toBe(1);
 });
 
+it.each(['history', 'published'])('retires private brainstorm %s and the old draft on a checked-to-checked reconnect', async view => {
+  const check = Promise.withResolvers<Response>();
+  let generation = 1;
+  const saved = { id: 'item', title: 'Old discussion', state: 'published', sequence: 9, updatedAt: builtAt };
+  show('/issues?repo=ra&new=1', undefined, url => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return check.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/brainstorms')) return Response.json({ items: generation === 1 ? [saved] : [], nextCursor: null });
+    if (url.includes('/brainstorms/item?')) return Response.json({
+      ...saved, round: 1, remaining: 0, guidanceSequence: 1, problem: null, posts: [], nextCursor: null,
+      roster: [1, 2].map(peer => ({ peer, model: 'gpt-5', credits: null, reasoningEffort: null })),
+      current: null, previous: null, votes: [],
+      publication: { key: '9', url: 'https://github.com/contoso/catalog-api/issues/9', missingLabels: [], unverified: [] },
+    });
+    return connected([{ ...catalog, generation }])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Old private draft');
+  const history = page.getByRole('button', { name: 'Brainstorms', exact: true });
+  await history.click();
+  const discussion = page.getByRole('button', { name: /Old discussion/ });
+  await expect.element(discussion).toBeVisible();
+  if (view === 'published') {
+    await discussion.click();
+    await expect.element(page.getByRole('link', { name: 'GitHub issue #9' })).toBeVisible();
+  }
+  generation++;
+  check.resolve(Response.json({ items: [{ ...catalog, generation }] }));
+  await expect.element(page.getByRole('dialog', { name: /Brainstorm/ })).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue('');
+  await history.click();
+  await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];

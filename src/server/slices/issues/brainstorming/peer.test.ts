@@ -49,7 +49,7 @@ it('warms an isolated client, confines the session and accepts only the requeste
   try {
     await worker.ping();
     expect(send).not.toHaveBeenCalled();
-    const peer = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal);
+    const peer = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal, () => {});
     const common: Omit<PeerRequest, 'stage'> = {
       context: { repoName: 'sample', input: input.seed, availableLabels: ['ui'], recentIssues: [] },
       posts: [], current: null, round: 1, omitted: false,
@@ -83,7 +83,7 @@ it('disconnects a session that finishes opening after a cancelled lease has alre
     },
   }));
   const worker = await factory();
-  const opening = worker.open(resolveRoster(options, input)[0]!, 'fixture', controller.signal);
+  const opening = worker.open(resolveRoster(options, input)[0]!, 'fixture', controller.signal, () => {});
   controller.abort();
   await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
   await worker.close();
@@ -92,9 +92,9 @@ it('disconnects a session that finishes opening after a cancelled lease has alre
   await vi.waitFor(() => expect(connected).toBe(false));
 });
 
-it.each([true, false])('waits for interrupted work to stop before receiving guidance (abort confirmed: %s)', async confirmed => {
+it.each(['confirmed', 'failed', 'revoked'])('rechecks authorization after the preceding turn aborts (%s)', async outcome => {
   const aborted = Promise.withResolvers<void>();
-  let sends = 0;
+  let sends = 0, authorized = true;
   const factory = createSdkWorkerFactory(async () => ({
     async start() {}, async ping() {}, async forceStop() {},
     async createSession() {
@@ -103,7 +103,7 @@ it.each([true, false])('waits for interrupted work to stop before receiving guid
           if (++sends === 1) await aborted.promise;
           return { data: { content: '{"text":"Use all pages."}' } };
         },
-        async disconnect() {}, async abort() { await aborted.promise; if (!confirmed) throw new Error('No acknowledgement'); },
+        async disconnect() {}, async abort() { await aborted.promise; if (outcome === 'failed') throw new Error('No acknowledgement'); },
         rpc: { usage: { getMetrics: async () => null } },
       };
     },
@@ -111,7 +111,8 @@ it.each([true, false])('waits for interrupted work to stop before receiving guid
   const worker = await factory();
   try {
     const end = new AbortController(), redirect = new AbortController();
-    const peer = await worker.open({ peer: 1, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', end.signal);
+    const peer = await worker.open({ peer: 1, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', end.signal,
+      () => { if (!authorized) throw new Error('Access lost'); });
     const request: PeerRequest = {
       context: { repoName: 'sample', input: input.seed, recentIssues: [] },
       stage: 'contribute', posts: [], current: null, round: 1, omitted: false,
@@ -121,10 +122,12 @@ it.each([true, false])('waits for interrupted work to stop before receiving guid
     await expect(first).rejects.toMatchObject({ name: 'AbortError' });
     const next = peer.ask({ ...request, round: 2 }, end.signal);
     expect(sends).toBe(1);
+    authorized = outcome !== 'revoked';
     aborted.resolve();
-    if (confirmed) await expect(next).resolves.toMatchObject({ text: 'Use all pages.', credits: null });
+    if (outcome === 'confirmed') await expect(next).resolves.toMatchObject({ text: 'Use all pages.', credits: null });
+    else if (outcome === 'revoked') await expect(next).rejects.toThrow('Access lost');
     else await expect(next).rejects.toThrow('DRAFT_CANCELLED');
-    expect(sends).toBe(confirmed ? 2 : 1);
+    expect(sends).toBe(outcome === 'confirmed' ? 2 : 1);
   } finally { await worker.close(); }
 });
 

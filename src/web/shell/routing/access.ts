@@ -3,13 +3,13 @@ import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { ACCESS_CHECK_INTERVAL_MS } from '../constants.js';
 import { readPortal } from '../http/client.js';
-import type { Connection } from './scope.js';
+import { sameConnectionBinding, type Connection } from './scope.js';
 
 /** Default background repository access check interval in milliseconds (`10` minutes). */
 export const accessCheckInterval = ACCESS_CHECK_INTERVAL_MS;
 
 function sameBinding(target: Connection, repo: Connection) {
-  return repo.id === target.id && repo.repoId === target.repoId &&
+  return sameConnectionBinding(repo, target) &&
     repo.accountLabel === target.accountLabel && repo.provider === target.provider &&
     repo.host === target.host && repo.repositoryUrl === target.repositoryUrl &&
     ('repositoryId' in repo && repo.repositoryId) === ('repositoryId' in target && target.repositoryId) &&

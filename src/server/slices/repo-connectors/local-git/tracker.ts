@@ -23,6 +23,7 @@ export interface TrackerMutation {
   value: string;
   refs?: readonly RefChange[];
   batch?: { id: string; issueUrl: string };
+  onPrepared?: () => void;
 }
 type Receipt = Pick<TrackerMutation, 'value' | 'batch'> & { refs: RefChange[] };
 
@@ -220,19 +221,27 @@ export function createTracker(
       const old = await readHead();
       if (expected !== undefined && old !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
       if (expected !== null && (!old || old !== bound().head)) throw new ApiFailure('LOCAL_GIT_DRIFT');
-      const { entries, value, refs = [], batch } = await build(old);
+      const { entries, value, refs = [], batch, onPrepared } = await build(old);
       const intendedHead = await prepareCommit(target, old, entries, sha256Hex(requestId));
       const op: LocalOperation = { ownerId, requestId, repositoryId, generation, fingerprint, oldHead: old,
         intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
-      // A restart must settle the image batch with the same receipt as the issue.
+      // Commit the caller's dispatch state with the operation, before any ref can move.
       db.transaction(() => {
         if (old !== null && bound().head !== old) throw new ApiFailure('LOCAL_GIT_CHANGED');
         if (batch && !effects.beginAttachmentBatchPublish(ownerId, connectionId, batch.id)) {
           throw new ApiFailure('ATTACHMENT_CONFLICT');
         }
         store.prepare(op);
+        onPrepared?.();
       }).immediate();
-      return settle(op);
+      try {
+        return await settle(op);
+      } catch (error) {
+        if (onPrepared && error instanceof ApiFailure && store.operation(ownerId, requestId)?.state === 'failed') {
+          error.effectFailed = true;
+        }
+        throw error;
+      }
     });
   }
 
