@@ -88,6 +88,7 @@ async function reviewedQueue(page: Page) {
     id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl, provider: 'github',
     host: 'github.com', accountLabel: 'owner', access: 'checked', state: 'connected',
   };
+  const connections = [connection];
   const pull = { number: 84, url: `${repositoryUrl}/pull/84` };
   const run: RunsOverview['runs'][number] = {
     runId: 'run-42', workItemKey: '42', issueUrl: `${repositoryUrl}/issues/42`,
@@ -136,7 +137,7 @@ async function reviewedQueue(page: Page) {
     switch (url.pathname) {
       case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
       case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
-      case '/api/connections': return json({ items: [connection] });
+      case '/api/connections': return json({ items: connections });
       case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
       case '/api/connections/c1/issues/42': return json({
         issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
@@ -175,8 +176,58 @@ async function reviewedQueue(page: Page) {
       default: return route.fulfill({ status: 401 });
     }
   });
-  return { path, advance: () => { headSha = 'b'.repeat(40); } };
+  return { connections, overview, detail, path, advance: () => { headSha = 'b'.repeat(40); } };
 }
+
+test('opening work elsewhere preserves my queue', async ({ page }) => {
+  const { connections, overview, detail } = await reviewedQueue(page);
+  const shop = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/shop', repositoryUrl: 'https://github.com/contoso/shop' };
+  connections.push(shop);
+  overview.repositories.push({ id: 'r2', connectionId: 'c2', name: shop.name, provider: 'github' });
+  const other = overview.runs[0]!;
+  for (let i = 1; i <= 16; i++) {
+    overview.runs.push({
+      ...other, runId: `shop-${i}`, connectionId: 'c2', repoId: 'r2', repoName: shop.name,
+      workItemKey: String(i), title: i === 1 ? 'Handle invoices' : `Catalog change ${i}`,
+      issueUrl: `${shop.repositoryUrl}/issues/${i}`, pull: null,
+    });
+  }
+  other.state = detail.run.state = 'needs_recovery';
+  other.stage = 'held';
+  other.pendingItems = detail.pendingItems = [{
+    id: 'run-recovery', type: 'recheck', kind: 'action', label: 'Recovery', actionLabel: 'Recheck',
+    pieceId: null, pieceOrdinal: null, since: other.updatedAt, detail: 'Change unconfirmed', externalUrl: null,
+  }];
+  Object.assign(overview.summary, { runsInFlight: 17, needsYouRuns: 1, oldestWaitAt: other.updatedAt });
+  await page.goto('/runs?repo=r2');
+  const query = page.getByRole('searchbox', { name: 'Search runs' });
+  await expect(page.getByRole('link', { name: /Handle invoices/ })).toBeVisible();
+  await query.fill('catalog');
+  const elsewhere = page.getByRole('button', { name: 'Elsewhere', exact: true });
+  await elsewhere.press('Enter');
+  const link = page.getByRole('link', { name: /contoso\/catalog-api.*#42.*Check manifest/ });
+  await expect(link).toHaveAttribute('href', '/runs/run-42#pending-run-recovery');
+  await expect(page).toHaveURL(/\/runs\?repo=r2$/);
+  await expect(page.getByRole('button', { name: 'All active 16' })).toBeVisible();
+  await link.focus();
+  await page.evaluate(() => scrollTo(0, 48));
+  expect(await page.evaluate(() => scrollY)).toBe(48);
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
+  await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/runs\?repo=r2$/);
+  await expect(page.getByRole('button', { name: 'contoso/shop', exact: true })).toBeVisible();
+  await expect(page.getByRole('searchbox').first()).toHaveValue('catalog');
+  await expect(page.getByRole('link', { name: /Handle invoices/ })).toHaveCount(0);
+  await expect(elsewhere).toHaveAttribute('aria-expanded', 'true');
+  await expect(link).toBeFocused();
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(48);
+  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/catalog|elsewhere|run-42/i);
+  await fitsEachWidth(page, 'Other repositories');
+  await page.setViewportSize({ width: 540, height: 360 });
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
+});
 
 test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
   const fixture = await reviewedQueue(page);

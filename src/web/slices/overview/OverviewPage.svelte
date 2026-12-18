@@ -2,7 +2,7 @@
   import type { RunStage, TimeRange } from '../runs/control-room-client.js';
   import { defineQueue } from '../../shell/context.js';
 
-  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null }>();
+  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null; elsewhere: string | null }>();
 </script>
 
 <script lang="ts">
@@ -18,6 +18,7 @@
   import PiecesBar from '../runs/components/PiecesBar.svelte';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
+  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { useShell } from '../../shell/context.js';
   import { narrowed } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
@@ -53,7 +54,8 @@
   const pct = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
   const colorAt = (index: number) => OVERVIEW_MODEL_COLORS[Math.min(index, OVERVIEW_MODEL_COLORS.length - 1)]!;
 
-  const { saved, remember } = useOverview(() => ({ range, selectedStage }));
+  const { saved, remember } = useOverview(() => ({ range, selectedStage, elsewhere }));
+  let elsewhere = $state(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
   let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
   const loader = createPageLoader<RunsOverview>(
@@ -239,10 +241,9 @@
     </section>
 
     {#if scoped.otherNeedsYouRuns > 0}
-      <p class="notice cross-scope">
-        {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
-        <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
-      </p>
+      {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
+      <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
+        {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
     <div class="columns" {@attach buffered.track}>
       <section class="sheet decision-pane" aria-labelledby={`${uid}-decision`}>
@@ -633,7 +634,6 @@
   .more { font-size: var(--text-label); font-weight: 600; text-decoration: none; white-space: nowrap; }
   .more:hover { text-decoration: underline; }
 
-  .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .calm-empty { margin: 0; padding: var(--space-4); }
   .queue-list { margin: 0; padding: 0; list-style: none; max-block-size: min(224px, 27vh); overflow: auto; }
   .queue-row {

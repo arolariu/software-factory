@@ -12,6 +12,9 @@ flowchart LR
   Work --> A["Insights · /insights · export summary or loaded runs"]
   R --> Detail["Run · /runs/:runId"]
   O & I & P & A --> Detail
+  Work -->|Narrowed queue| Elsewhere["Elsewhere · waiting runs in other repositories"]
+  Elsewhere -->|Open without changing scope| Detail
+  Elsewhere -->|Show all repositories| Work
   Detail --> Ledger["Overview (default) · Pieces · Plan · Files · Sessions · Activity · Cost"]
   Shell --> Palette["Command palette · pages, runs, repositories and actions"]
   Palette -->|Select a run| Detail
@@ -43,7 +46,10 @@ also handles `/statistics`, `/active-sessions`, connection workbench deep links 
 settings aliases. They are not extra rail entries. The old crew and compute
 fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
-on its history entry. Back to a run URL without a fragment restores Overview.
+on its history entry. **Elsewhere** opens in place, using the same run summary
+as the repository picker. Back restores the queue's filters, disclosure and
+position from memory. The original link regains focus only if still available
+and the owner hasn't moved on. Back to a run URL without a fragment restores Overview.
 Unrelated fragments such as `#workspace` leave the selected tab unchanged.
 Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,

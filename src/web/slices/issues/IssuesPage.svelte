@@ -2,7 +2,7 @@
   import { defineQueue } from '../../shell/context.js';
   import type { IssueQueueState } from './types.js';
 
-  const useIssueQueue = defineQueue<IssueQueueState>();
+  const useIssueQueue = defineQueue<IssueQueueState & { elsewhere: string | null }>();
 </script>
 
 <script lang="ts">
@@ -51,9 +51,8 @@
   let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
   let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
 
-  const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey }));
-  let sort = $state<IssueSortKey>(saved?.sort ?? 'newest');
-  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
+  const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey, elsewhere }));
+  let sort = $state<IssueSortKey>(saved?.sort ?? 'newest'), elsewhere = $state(saved?.elsewhere ?? null);
   const initialQueue = saved ?? {
     stateFilter: 'open' as const, query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false, expandedKey: null,
   };
@@ -122,6 +121,7 @@
   );
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => cur.id === c.id && cur.repoId === c.repoId);
   const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
@@ -414,7 +414,7 @@
     {/snippet}
   </PageHeader>
 
-  {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
+  {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
   {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.episode === currentEpisode)}
     <p class="sheet notice" role="status">{syncNote.message}</p>
     {#if 'details' in syncNote && syncNote.details}<details class="notice"><summary>Sync details</summary>{syncNote.details}</details>{/if}

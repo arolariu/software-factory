@@ -1,5 +1,6 @@
 import { createRawSnippet, mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { page, userEvent } from 'vitest/browser';
 import CrossScopeNotice from './CrossScopeNotice.svelte';
 import ErrorBoundary from './ErrorBoundary.svelte';
 import MiddleTruncate from './MiddleTruncate.svelte';
@@ -51,6 +52,31 @@ it('offers to widen scope for real attention only and reserves amber for decisio
   expect(getComputedStyle(notices[0]!).backgroundColor).toBe('rgb(255, 240, 215)');
   expect(getComputedStyle(notices[1]!).backgroundColor).not.toBe('rgb(255, 240, 215)');
   target.querySelector('button')!.click();
+  expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+it('discloses the available run links without widening scope or claiming a complete list', async () => {
+  document.body.append(target);
+  const onShowAll = vi.fn();
+  apps.push(mount(CrossScopeNotice, { target, props: {
+    count: 2, hasDecision: true, onShowAll, items: [{
+      runId: 'waiting', repoId: 'other', repoName: 'contoso/shop', workItemKey: '7', title: 'Update returns',
+      state: 'awaiting_approval', decisionLabel: 'Plan approval', since: '2026-12-01', href: '/runs/waiting#pending-plan',
+    }],
+  } }));
+  const peek = page.getByRole('button', { name: 'Elsewhere', exact: true });
+  await expect.element(peek).toHaveAttribute('aria-expanded', 'false');
+  const link = page.getByRole('link', { name: /contoso\/shop.*#7.*Update returns.*Plan approval/ });
+  await expect.element(link).not.toBeInTheDocument();
+  (peek.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}{Tab}');
+  await expect.element(link).toHaveFocus();
+  await expect.element(link).toHaveAttribute('href', '/runs/waiting#pending-plan');
+  await expect.element(page.getByText('Showing 1 of 2 runs.')).toBeVisible();
+  await peek.click();
+  await expect.element(link).not.toBeInTheDocument();
+  expect(onShowAll).not.toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Show all repositories' }).click();
   expect(onShowAll).toHaveBeenCalledOnce();
 });
 

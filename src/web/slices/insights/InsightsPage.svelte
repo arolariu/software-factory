@@ -5,6 +5,7 @@
 
   const useContributions = defineQueue<{
     range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
+    elsewhere: string | null;
   }>();
 </script>
 
@@ -60,8 +61,10 @@
     range,
     metric,
     excludeUnknown,
+    elsewhere,
     filter: $state.snapshot(filter),
   }));
+  let elsewhere = $state(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? '7d');
   let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
   let excludeUnknown = $state(saved?.excludeUnknown ?? false);
@@ -166,7 +169,7 @@
   const attribution = $derived(summary ? attributionSplit(summary) : null);
   const anyFilterActive = $derived(activeDrill && hasActiveFilters(filter));
   const chips = $derived(filter && summary ? filterChips(filter, summary) : []);
-  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
+  const attention = $derived(loader.currentAccess && summary && shell.pulse?.otherScopeNeedsYou(shell.scope, summary));
 
   function revealReportFocus() {
     const focused = document.activeElement;
@@ -418,7 +421,7 @@
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading insights…</p></div>
   {:else}
     <Coverage unchecked={summary.unchecked} checked={summary.repositories.length} onChecked={() => void loader.load()} />
-    {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if deferredRefresh}
       <div class="deferred">
         <span role="status">{deferredRefresh === 'available' ? 'New usage data available' : 'Refresh deferred'}</span>

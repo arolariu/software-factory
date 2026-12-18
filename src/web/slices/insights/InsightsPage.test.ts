@@ -222,13 +222,20 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
 
 it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
   const pulse = createShellPulse(() => false);
-  pulse.recordOverview({ runs: [{ runId: 'other', repoId: 'r2', repoName: 'other', title: 'Action', workItemKey: '7',
-    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] }] });
+  const action = { runId: 'other', repoId: 'r3', connectionId: 'c3', repoName: 'shop', title: 'Check taxes', workItemKey: '7',
+    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] };
+  pulse.recordOverview({ runs: [action, { ...action, repoId: 'r2', connectionId: 'c2', runId: 'hidden', title: 'Unchecked work' }] });
   const setScope = vi.fn();
-  vi.stubGlobal('fetch', async () => Response.json(summary));
+  vi.stubGlobal('fetch', async () => Response.json({ ...summary,
+    repositories: [...summary.repositories, { id: 'r3', connectionId: 'c3', name: 'shop', provider: 'github' }],
+  }));
   try {
     render({ pulse, scope: 'r1', scopeName: 'catalog', setScope });
     await expect.element(page.getByText(/1 run needs your action in another repository/)).toBeVisible();
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    await expect.element(page.getByRole('link', { name: /shop.*#7.*Check taxes/ })).toHaveAttribute('href', '/runs/other#pending-retry');
+    expect(target.textContent).not.toContain('Unchecked work');
+    expect(setScope).not.toHaveBeenCalled();
     await expect.element(page.getByRole('button', { name: 'Inspect runs (2)' })).toBeVisible();
     await page.getByRole('button', { name: 'Show all repositories' }).click();
     expect(setScope).toHaveBeenCalledWith(null);

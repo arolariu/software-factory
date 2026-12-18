@@ -2,16 +2,22 @@ import type { BuildDto } from '../../shared/core/schemas.js';
 import type { ControlRoomRunDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js';
 import { RUNNERS_POLL_MS } from './constants.js';
 import { requestVersion } from './http/client.js';
+import type { Connection } from './routing/scope.js';
 import { tracedFetch } from './telemetry/fetch.js';
 
-type Row = Pick<ControlRoomRunDto, 'repoId' | 'repoName' | 'runId' | 'workItemKey' | 'title' | 'state'>;
+type Row = Pick<ControlRoomRunDto, 'repoId' | 'repoName' | 'runId' | 'workItemKey' | 'title' | 'state'>
+  & Partial<Pick<ControlRoomRunDto, 'connectionId'>>;
 type Attention = { kind: string; label: string; id: string; since: string };
-type Snapshot = { runs?: (Row & { pendingItems: Attention[] })[]; summary?: RunsOverviewDto['summary']; unchecked?: unknown[] };
+type Coverage = Pick<RunsOverviewDto, 'repositories' | 'unchecked'>;
+type Snapshot = Partial<Coverage & Pick<RunsOverviewDto, 'summary'>> & { runs?: (Row & { pendingItems: Attention[] })[] };
+type QueueAccess = { connections: readonly Connection[] } | (Coverage & Partial<Pick<RunsOverviewDto, 'runs'>>);
 
 /** Compact navigation target; no plans, activity or instructions are cached here. */
 export interface PulseRunItem extends Row {
   href: string;
   decisionLabel: string | null;
+  pendingId?: string;
+  pendingLabel?: string;
   since?: string;
 }
 
@@ -24,9 +30,11 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
   const { signal } = lifetime;
   const reads = requestVersion(), probes = requestVersion(), builds = requestVersion(), runners = requestVersion();
   let summary = $state.raw<RunsOverviewDto['summary'] | null>(null);
-  let unchecked = $state(0);
+  let unchecked = $state.raw<readonly string[]>([]);
+  let stale = $state(false);
   let activeRuns = $state.raw<PulseRunItem[]>([]);
-  let repoCounts = $state.raw<ReadonlyMap<string, RepoPulseCount>>(new Map());
+  const unavailable: ReadonlyMap<string, RepoPulseCount> = new Map();
+  let repoCounts = $state.raw(unavailable);
   let offline = $state(!navigator.onLine);
   let serverUnreachable = $state(false);
   let hidden = $state(document.hidden);
@@ -38,15 +46,20 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
   let timer: ReturnType<typeof setInterval> | undefined;
   const needsYouQueue = $derived(activeRuns.filter((run) => run.since).sort((a, b) =>
     Number(!!b.decisionLabel) - Number(!!a.decisionLabel) || a.since!.localeCompare(b.since!)));
+  const incomplete = $derived(!!summary && (summary.runsInFlight !== activeRuns.length || summary.needsYouRuns !== needsYouQueue.length));
 
   function recordOverview(data: Snapshot) {
-    summary = data.summary ?? null;
-    unchecked = data.unchecked?.length ?? 0;
+    const withheld = data.unchecked?.map((repo) => repo.id) ?? [];
+    const checked = new Map(data.repositories?.map((repo) => [repo.id, repo.connectionId]));
     const counts = new Map<string, RepoPulseCount>();
+    if (data.runs) {
+      for (const id of checked.keys()) if (!withheld.includes(id)) counts.set(id, { inFlight: 0, needsYou: 0, hasDecision: false });
+    }
     const active: PulseRunItem[] = [];
     for (const run of data.runs ?? []) {
       const { runId, repoId, repoName, workItemKey, title, state } = run;
-      if (isTerminal(state)) continue;
+      if (isTerminal(state) || withheld.includes(repoId)) continue;
+      if (data.repositories && (!run.connectionId || checked.get(repoId) !== run.connectionId)) continue;
       const count = counts.get(repoId) ?? { inFlight: 0, needsYou: 0, hasDecision: false };
       const pending = run.pendingItems ?? [];
       const decision = pending.find((item) => item.kind === 'decision');
@@ -57,12 +70,29 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
       counts.set(repoId, count);
       active.push({
         runId, repoId, repoName, workItemKey, title, state, decisionLabel: decision?.label ?? null,
+        ...(run.connectionId && { connectionId: run.connectionId }),
         href: `/runs/${encodeURIComponent(runId)}${item ? `#pending-${encodeURIComponent(item.id)}` : ''}`,
-        ...(item && { since: item.since }),
+        ...(item && { since: item.since, pendingId: item.id, pendingLabel: item.label }),
       });
     }
+    // A connection retirement also supersedes any outstanding summary read.
+    reads.next();
+    stale = false;
+    summary = data.summary ?? null;
+    unchecked = withheld;
     repoCounts = counts;
     activeRuns = active;
+  }
+
+  function stillWaiting(item: PulseRunItem, view: QueueAccess) {
+    if ('connections' in view) return view.connections.some((connection) =>
+      connection.access === 'checked' && connection.state === 'connected' &&
+      connection.id === item.connectionId && connection.repoId === item.repoId);
+    if (view.unchecked.some((repo) => repo.id === item.repoId) ||
+      !view.repositories.some((repo) => repo.id === item.repoId && repo.connectionId === item.connectionId)) return false;
+    // Overview and Runs may have fresher evidence than the shell's last poll.
+    return !view.runs || view.runs.some((run) => run.runId === item.runId && run.repoId === item.repoId &&
+      run.connectionId === item.connectionId && !isTerminal(run.state) && run.pendingItems.some(({ id }) => id === item.pendingId));
   }
 
   async function checkHealth() {
@@ -108,16 +138,19 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
       if (session.aborted || !reads.current(ticket)) return;
       if (!response.ok) {
         if (response.status === 401) recordOverview({});
+        else stale = true;
         if (response.status >= 500) void checkHealth();
         return;
       }
       const data: RunsOverviewDto = await response.json();
-      if (!session.aborted && reads.current(ticket) && data.summary) {
-        recordOverview(data);
-        if (serverUnreachable) void checkHealth();
-      }
+      if (session.aborted || !reads.current(ticket)) return;
+      if (!data.summary) { stale = true; return; }
+      recordOverview(data);
+      if (serverUnreachable) void checkHealth();
     } catch {
-      if (!session.aborted && reads.current(ticket) && !offline) void checkHealth();
+      if (session.aborted || !reads.current(ticket)) return;
+      stale = true;
+      if (!offline) void checkHealth();
     }
   }
 
@@ -144,25 +177,30 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
   }
   function clearSession() {
     stopRunners();
-    reads.next();
     recordOverview({});
     authRescue = null;
   }
   return {
     get summary() { return summary; },
-    get unchecked() { return unchecked; },
+    get unchecked() { return unchecked.length; },
     get runnersOnline() { return runnersOnline; },
     get activeRuns() { return activeRuns; },
     get needsYouQueue() { return needsYouQueue; },
-    get repoCounts() { return repoCounts; },
+    get repoCounts() { return stale || incomplete ? unavailable : repoCounts; },
     get offline() { return offline; },
     get serverUnreachable() { return serverUnreachable; },
     get backgroundAttention() { return hidden && summary?.needsYouHasDecision ? summary.needsYouRuns : 0; },
     get buildUpdateAvailable() { return update !== null && update !== dismissed; },
     get authRescue() { return authRescue; },
-    otherScopeNeedsYou(scope: string | null) {
-      const other = scope ? needsYouQueue.filter((item) => item.repoId !== scope) : [];
-      return { count: other.length, hasDecision: other.some((item) => !!item.decisionLabel) };
+    otherScopeNeedsYou(scope: string | null, view?: QueueAccess) {
+      const other = scope ? needsYouQueue.filter((item) => item.repoId !== scope && (!view || stillWaiting(item, view))) : [];
+      const partial = unchecked.some((repoId) => repoId !== scope) || !!view && ('connections' in view
+        ? view.connections.some((connection) => connection.repoId !== scope && connection.access !== 'checked')
+        : view.unchecked.some((repo) => repo.id !== scope));
+      return {
+        count: other.length, hasDecision: other.some((item) => !!item.decisionLabel),
+        items: stale ? [] : other, partial, incomplete, stale,
+      };
     },
     recordOverview, loadSummary, loadRunners, checkHealth, checkBuildNow, clearSession,
     startRunners(session: AbortSignal) {

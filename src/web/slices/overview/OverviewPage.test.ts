@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../shell/AppShell.svelte';
 import type { RunsOverview } from '../runs/control-room-client.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import OverviewPage from './OverviewPage.svelte';
 import '../../portal.css';
 
@@ -466,8 +467,28 @@ it('surfaces cross-repository needs-you notice when narrowed and retries on serv
   await expect.element(page.getByText('Overview is unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
+  await expect.element(page.getByText('Run links unavailable.')).toBeVisible();
   await page.getByRole('button', { name: 'Show all repositories', exact: true }).click();
   expect(setScope).toHaveBeenCalledWith(null);
+});
+
+it('inspects waiting work elsewhere without adding it to the Overview stage totals', async () => {
+  const pulse = createShellPulse(() => false);
+  pulse.recordOverview(sampleOverview);
+  const setScope = vi.fn();
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview,
+    summary: { ...sampleOverview.summary, runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null },
+  }));
+  try {
+    instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-2', scopeName: 'web-portal', pulse, setScope }) });
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    await expect.element(page.getByRole('link', { name: /#42.*Fix pagination/ })).toHaveAttribute('href', '/runs/run-1#pending-plan');
+    await expect.element(page.getByRole('button', { name: /^All in flight 1/ })).toBeVisible();
+    await expect.element(page.getByText('No outstanding requests in this scope.')).toBeVisible();
+    expect(setScope).not.toHaveBeenCalled();
+    pulse.clearSession();
+    await expect.element(page.getByRole('link', { name: /#42.*Fix pagination/ })).not.toBeInTheDocument();
+  } finally { pulse.dispose(); }
 });
 
 it('renders Active on <deviceName> badges for active mirrored runs in Needs you and Runs in flight', async () => {

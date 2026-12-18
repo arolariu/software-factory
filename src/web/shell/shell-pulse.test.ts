@@ -8,8 +8,9 @@ import { createShellPulse } from './shell-pulse.svelte.js';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
-it('counts actionable runs once per repository and separates decisions from actions', () => {
+it('counts actionable runs once per repository and separates decisions from actions', ({ onTestFinished }) => {
   const pulse = createShellPulse((state) => state === 'completed');
+  onTestFinished(() => pulse.dispose());
   const run = { runId: 'a', repoId: 'r1', repoName: 'org/web', title: 'A', workItemKey: '1', state: 'working', pendingItems: [] };
   const decision = { id: 'p', kind: 'decision', label: 'Approve plan', since: '2026-12-17' };
   pulse.recordOverview({ runs: [
@@ -18,7 +19,7 @@ it('counts actionable runs once per repository and separates decisions from acti
     { ...run, runId: 'd', state: 'completed' },
   ] });
   expect(pulse.repoCounts.get('r1')).toEqual({ inFlight: 2, needsYou: 1, hasDecision: false });
-  expect(pulse.otherScopeNeedsYou('r1')).toEqual({ count: 1, hasDecision: true });
+  expect(pulse.otherScopeNeedsYou('r1')).toMatchObject({ count: 1, hasDecision: true, items: [{ runId: 'c' }] });
   expect(pulse.otherScopeNeedsYou(null).count).toBe(0);
   expect(pulse.needsYouQueue.map((run) => run.runId)).toEqual(['c', 'b']);
   expect(pulse.needsYouQueue[0]?.href).toBe('/runs/c#pending-p');
@@ -27,7 +28,73 @@ it('counts actionable runs once per repository and separates decisions from acti
   pulse.clearSession();
   expect(pulse.activeRuns).toEqual([]);
   expect(pulse.authRescue).toBeNull();
-  pulse.dispose();
+});
+
+it('reports checked zeroes and excludes withheld or reconnected repositories from waiting work', () => {
+  const pulse = createShellPulse(() => false);
+  const repo = { id: 'r1', connectionId: 'c1', name: 'org/shop', provider: 'github' as const };
+  const outside = { ...repo, id: 'r2', connectionId: 'c2', name: 'org/returns' };
+  const run = {
+    runId: 'other', repoId: 'r2', connectionId: 'c2', repoName: outside.name, workItemKey: '7', title: 'Check returns',
+    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }],
+  };
+  try {
+    pulse.recordOverview({ repositories: [repo, outside], runs: [run] });
+    expect(pulse.repoCounts.get('r1')).toEqual({ inFlight: 0, needsYou: 0, hasDecision: false });
+    expect(pulse.otherScopeNeedsYou('r1').items.map(({ href }) => href)).toEqual(['/runs/other#pending-retry']);
+    pulse.recordOverview({ repositories: [repo], unchecked: [outside], runs: [run] });
+    expect(pulse.repoCounts.has('r2')).toBe(false);
+    expect(pulse.otherScopeNeedsYou('r1').items).toEqual([]);
+    pulse.recordOverview({ unchecked: [outside], runs: [run] });
+    expect(pulse.otherScopeNeedsYou('r1').items).toEqual([]);
+    pulse.recordOverview({ repositories: [repo, { ...outside, connectionId: 'new' }], runs: [run] });
+    expect(pulse.otherScopeNeedsYou('r1').items).toEqual([]);
+    pulse.recordOverview({ repositories: [repo] });
+    expect(pulse.repoCounts.has('r1')).toBe(false);
+  } finally { pulse.dispose(); }
+});
+
+it('does not revive work from a summary read superseded by loss of access', async () => {
+  const pulse = createShellPulse(() => false);
+  const late = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', () => late.promise);
+  try {
+    const pending = pulse.loadSummary(new AbortController().signal);
+    pulse.recordOverview({});
+    late.resolve(Response.json({ summary: {}, runs: [{
+      runId: 'late', repoId: 'r2', state: 'working', pendingItems: [{ kind: 'action', id: 'retry', since: '2026-12-01' }],
+    }] }));
+    await pending;
+    expect(pulse.otherScopeNeedsYou('r1').count).toBe(0);
+    expect(pulse.repoCounts.size).toBe(0);
+  } finally { pulse.dispose(); }
+});
+
+it('withholds unverified repository counts and links until a summary read succeeds again', async () => {
+  const pulse = createShellPulse(() => false);
+  const session = new AbortController();
+  const data = { summary: { runsInFlight: 1, needsYouRuns: 1 },
+    repositories: [{ id: 'r2', connectionId: 'c2', name: 'shop', provider: 'github' }], unchecked: [],
+    runs: [{ runId: 'other', repoId: 'r2', connectionId: 'c2', state: 'working',
+      pendingItems: [{ kind: 'action', id: 'retry', since: '2026-12-01', label: 'Retry' }] }],
+  };
+  let ok = true;
+  const read = vi.fn(async () => ok ? Response.json(data) : new Response(null, { status: 503 }));
+  vi.stubGlobal('fetch', read);
+  try {
+    read.mockResolvedValueOnce(Response.json({ ...data, runs: [] }));
+    await pulse.loadSummary(session.signal);
+    expect(pulse.repoCounts.has('r2')).toBe(false);
+    await pulse.loadSummary(session.signal);
+    expect(pulse.repoCounts.get('r2')?.inFlight).toBe(1);
+    ok = false;
+    await pulse.loadSummary(session.signal);
+    expect(pulse.repoCounts.has('r2')).toBe(false);
+    expect(pulse.otherScopeNeedsYou('r1').items).toEqual([]);
+    ok = true;
+    await pulse.loadSummary(session.signal);
+    expect(pulse.otherScopeNeedsYou('r1').items).toHaveLength(1);
+  } finally { pulse.dispose(); }
 });
 
 it('distinguishes offline, draining, recovery and a real build revision change', async () => {

@@ -13,6 +13,7 @@
     query: string;
     sortBy: SortKey;
     finishedOpen: boolean;
+    elsewhere: string | null;
     selected: string[];
   }>();
 </script>
@@ -26,6 +27,7 @@
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
+  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { icons } from '../../shell/ui/icons.js';
   import { listKeys } from '../../shell/ui/keys.js';
   import { runStatus } from '../../shell/ui/status-families.js';
@@ -77,8 +79,10 @@
     query,
     sortBy,
     finishedOpen,
+    elsewhere,
     selected: [...selectedIds],
   }));
+  let elsewhere = $state(saved?.elsewhere ?? null);
   let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
@@ -423,10 +427,9 @@
       <p class="notice" role="status">{bulkNote}</p>
     {/if}
     {#if scoped.otherNeedsYouRuns > 0}
-      <p class="notice cross-scope">
-        {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
-        <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
-      </p>
+      {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
+      <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
+        {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
 
     <Coverage {unchecked} checked={checkedCount} onChecked={() => void loader.load()} />
@@ -713,7 +716,6 @@
 <style>
   .runs-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .stage-strip { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .stage-pill {
     display: inline-flex;

@@ -6,6 +6,7 @@ import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import RunLaunch from './components/RunLaunch.svelte';
@@ -679,6 +680,32 @@ it('groups automatic conflict resolution with working runs', async () => {
   await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
   const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
   expect(section?.querySelector('h2')?.textContent).toBe('Working');
+});
+
+it('shows only pulse links still waiting in the latest Runs read, even when the outside count stays the same', async () => {
+  const pulse = createShellPulse((state) => state === 'completed');
+  const waiting = overview.runs[0]!;
+  const local = { ...waiting, repoId: 'r2', connectionId: 'c2', repoName: 'shop', runId: 'local', title: 'Check taxes' };
+  const data: RunsOverview = {
+    ...overview, repositories: [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'shop', provider: 'github' }],
+    unchecked: [{ id: 'r3', connectionId: 'c3', name: 'other', provider: 'github' }], runs: [waiting, local],
+    summary: { ...overview.summary, runsInFlight: 2, needsYouRuns: 2 },
+  };
+  pulse.recordOverview(data);
+  vi.stubGlobal('fetch', async () => Response.json(data));
+  try {
+    instance = mount(RunsPage, { target, context: shellContext({ scope: 'r2', scopeName: 'shop', pulse }) });
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
+    await expect.element(list.getByRole('link')).toHaveAttribute('href', '/runs/run-1#pending-plan');
+    await expect.element(page.getByText('Only checked repositories are included.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: /^All active 1/ })).toBeVisible();
+    data.runs = [local, { ...waiting, runId: 'replacement', title: 'New work' }];
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect.element(page.getByText('Run links unavailable.')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /Validate manifest schema/ })).not.toBeInTheDocument();
+    await expect.element(page.getByText('1 more run needs you in other repositories.')).toBeVisible();
+  } finally { pulse.dispose(); }
 });
 
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {

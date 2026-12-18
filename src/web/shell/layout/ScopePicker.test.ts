@@ -67,6 +67,46 @@ async function open() {
   await expect.element(dialog()).toBeVisible();
 }
 
+it('counts name both workloads', async () => {
+  const text = (value: string) => dialog().getByText(value, { exact: true });
+  app = mount(ScopePicker, { target, props: {
+    connections: [catalog, portal, { ...imports, access: 'unchecked' }], scope: null, onChoose: vi.fn(),
+    repoCounts: new Map([
+      ['ra', { needsYou: 2, inFlight: 6, hasDecision: true }],
+      ['rb', { needsYou: 0, inFlight: 0, hasDecision: false }],
+      ['rc', { needsYou: 3, inFlight: 4, hasDecision: true }],
+    ]),
+  } });
+  await open();
+  await expect.element(text('2 need you / 6 in flight')).toBeVisible();
+  await expect.element(option('contoso/catalog-api · GitHub')).toHaveAccessibleDescription('2 need you / 6 in flight');
+  await expect.element(text('0 need you / 0 in flight')).toBeVisible();
+  await expect.element(option('imports/import-service · Azure DevOps')).toHaveAccessibleDescription('Unchecked');
+  await expect.element(text('Unchecked')).toBeVisible();
+  expect(dialog().element().textContent).not.toContain('4 in flight');
+  for (const width of [1440, 616, 390, 320, 540]) {
+    await page.viewport(width, width === 540 ? 360 : 720);
+    const panel = dialog().element();
+    expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(width);
+  }
+});
+
+it('keeps a long list of workloads reachable beside the rail at 200% zoom', async () => {
+  target.style.paddingInlineStart = '216px';
+  target.style.zoom = '2';
+  const connections = Array.from({ length: 10 }, (_, i) => github(`c${i}`, `r${i}`, `team/app-${i}`));
+  app = mount(ScopePicker, { target, props: {
+    connections, scope: 'r1', onChoose: vi.fn(),
+    repoCounts: new Map(connections.map(({ repoId }) => [repoId, { needsYou: 1, inFlight: 2, hasDecision: false }])),
+  } });
+  await open();
+  const panel = dialog().element().getBoundingClientRect();
+  expect(panel.right).toBeLessThanOrEqual(innerWidth);
+  expect(panel.bottom).toBeLessThanOrEqual(innerHeight);
+  await expect.element(option('team/app-1 · GitHub')).toHaveAccessibleDescription('1 needs you / 2 in flight');
+});
+
 it('searches six repositories and offers the filtered result with its attention count', async () => {
   const connections = Array.from({ length: 6 }, (_, i) => github(`c${i}`, `r${i}`, `team/app-${i}`));
   const onChoose = vi.fn();
@@ -78,7 +118,8 @@ it('searches six repositories and offers the filtered result with its attention 
   await open();
   const search = page.getByRole('searchbox', { name: 'Filter repositories' });
   await expect.element(search).toHaveFocus();
-  await expect.element(dialog().getByRole('button', { name: /app-4/ })).toHaveAccessibleDescription('2 in flight');
+  await expect.element(option('team/app-0 · GitHub')).toHaveAccessibleDescription('Counts unavailable');
+  await expect.element(dialog().getByRole('button', { name: /app-4/ })).toHaveAccessibleDescription('0 need you / 2 in flight');
   await search.fill('unknown');
   await expect.element(dialog().getByRole('status')).toHaveTextContent('No repositories match.');
   await search.fill('app-5');

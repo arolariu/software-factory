@@ -7,6 +7,7 @@
   type PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title';
   const usePullQueue = defineQueue<{
     sort: PullSortKey;
+    elsewhere: string | null;
     stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
   }>();
@@ -62,12 +63,12 @@
   const origins = PULL_REQUEST_ORIGIN_LABELS;
 
   const { saved, remember } = usePullQueue(() => ({
-    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey, sort,
+    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey, sort, elsewhere,
   }));
   let stateFilter = $state<'active' | 'closed'>(saved?.stateFilter ?? 'active');
   let query = $state(saved?.query ?? '');
   let sort = $state<PullSortKey>(saved?.sort ?? 'default');
-  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
+  let elsewhere = $state(saved?.elsewhere ?? null);
   let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
   let draftOnly = $state(saved?.draftOnly ?? false);
   let filtersOpen = $state(saved?.filtersOpen ?? false);
@@ -144,6 +145,7 @@
   );
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
   const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
@@ -304,7 +306,7 @@
     {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
-    {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:expandedFor={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if syncNote && syncScopeId === shell.scope}
       <p class="sheet notice" role="status">{syncNote}</p>
       {#if syncFailures}<details class="notice"><summary>Sync details</summary>{syncFailures}</details>{/if}

@@ -20,6 +20,12 @@ shared schema does not by itself make a capability available.
   Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
   have their own pages. The old `/statistics` URL opens Insights. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [scope picker](../../src/web/shell/layout/ScopePicker.svelte) shows runs
+  needing the owner and runs in flight separately. An unchecked repository or an
+  unavailable count is not a zero. On a narrowed page, [Elsewhere](../../src/web/shell/ui/CrossScopeNotice.svelte)
+  lists waiting runs from the [shared summary](../../src/web/shell/shell-pulse.svelte.ts)
+  that the page can still verify. It flags incomplete lists and leaves the
+  queue and its totals alone. **Show all repositories** widens the scope.
 - The [command palette](../../src/web/shell/feedback/CommandPalette.svelte)
   searches the shell's [commands](../../src/web/shell/routing/commands.ts) in memory.
   Start with `run:` for active runs including Needs You, `repo:` for repository
@@ -32,8 +38,9 @@ shared schema does not by itself make a capability available.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
-  original entry without changing the stack. Back re-reads the queue and focuses
-  its originating link if still available. A confirmed owner change or sign-out
+  original entry without changing the stack. Back re-reads the queue, restores
+  the disclosure and focuses the original link if it still exists and the owner
+  hasn't moved focus. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
   Losing repository access retires that connection's drafts and shared
   queue snapshots without remounting unrelated settings editors.

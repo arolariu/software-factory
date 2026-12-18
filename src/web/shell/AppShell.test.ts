@@ -393,6 +393,56 @@ it('narrows to ?repo= and remembers it', async () => {
   expect(where()).toBe('/statistics?repo=rb');
 });
 
+it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s return and withdraws revoked links', async (queue) => {
+  const check = Promise.withResolvers<Response>();
+  const returning = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let delayed = false;
+  let items = [catalog, portal];
+  const repositories = items.map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+  const path = `/${queue}?repo=ra`;
+  show(path, undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return check.promise;
+    if (url === '/api/connections' && delayed) { started.resolve(); return returning.promise; }
+    if (url === '/api/runs?range=7d') return Response.json({
+      repositories, unchecked: [], summary: {
+        runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true, credits: { measured: 0, unmeasuredSessions: 0 },
+      },
+      runs: [{
+        runId: 'waiting', repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval',
+        workItemKey: '7', title: 'Check returns', pendingItems: [{ kind: 'decision', id: 'plan', label: 'Review plan', since: builtAt }],
+      }],
+    });
+    if (url === '/api/runs/waiting') return new Response(null, { status: 404 });
+    return connected(items)(url);
+  });
+  const peek = page.getByRole('button', { name: 'Elsewhere' });
+  await peek.click();
+  const link = page.getByRole('link', { name: /web-portal.*#7.*Check returns/ });
+  await link.click();
+  await expect.poll(where).toBe('/runs/waiting');
+  delayed = true;
+  history.back();
+  await started.promise;
+  await expect.poll(where).toBe(path);
+  const next = page.getByRole('button', { name: 'Go to a page or repository' });
+  (next.element() as HTMLButtonElement).focus();
+  delayed = false;
+  returning.resolve(Response.json({ items }));
+  await expect.element(link).toBeVisible();
+  await expect.element(next).toHaveFocus();
+  items = [catalog, { ...portal, access: 'unchecked' }];
+  check.resolve(Response.json({ items }));
+  await page.getByRole('button', { name: 'contoso/catalog-api', exact: true }).click();
+  await expect.element(picker().getByText('Unchecked', { exact: true })).toBeVisible();
+  await expect.element(picker().getByText('0 need you / 0 in flight')).toBeVisible();
+  await expect.element(link).not.toBeInTheDocument();
+  await expect.element(peek).not.toBeInTheDocument();
+  expect(where()).toBe(path);
+});
+
 it('falls back to All for an unknown ?repo=, with a notice', async () => {
   sessionStorage.setItem('factory.scope', 'ra');
   show('/statistics?repo=nope', undefined, connected());
