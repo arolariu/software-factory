@@ -16,6 +16,9 @@ const maxForbiddenPathsShown = 10;
 const maxForbiddenPathChars = 200;
 const maxForbiddenPathsNoteChars = 1_500;
 
+// The pre-POML factory-merger at a126fd19, hashed after substituting ask_owner.
+const legacyMergerSha256 = 'a487d6577323af8d412ed77609533d849886272cd4314614aa683be0efbdcfe1';
+
 export type ByocRuntimePort = Pick<
   ByocModule,
   'enqueueLease' | 'getActiveLeaseForSession' | 'revokeRunLeases' | 'listOpenQuestions'
@@ -28,28 +31,34 @@ export interface InstructionPin {
 
 export class InvalidInstructionPin extends ApiFailure {
   readonly attentionCode = 'BYOC_LOADOUT_INVALID';
-  readonly note = 'The pinned loadout is unavailable. Stop this run, check the default loadout in Settings and start a new run.';
+  readonly note: string;
 
-  constructor() {
+  constructor(reason = 'The pinned loadout is unavailable.') {
     super('CAPABILITY_UNAVAILABLE');
+    this.note = `${reason} Stop this run, check the default loadout in Settings and start a new run.`;
   }
 }
 
 export function resolveInstructionPin(
   loadouts: Pick<RunLoadoutStore, 'getDigest' | 'getManifest'> | undefined,
   runId: string,
-  role: RunLoadoutRole,
+  sessionRole: RunLoadoutRole,
 ): InstructionPin {
+  const role = sessionRole === 'resolver' ? 'implementer' : sessionRole;
   const digest = loadouts?.getDigest(runId, role);
   if (!loadouts || !digest) throw new InvalidInstructionPin();
   const manifest = loadouts.getManifest(runId, role, digest);
   if (!manifest || manifest.digest !== digest || !manifest.builtinTools.includes('get_run_context')) {
     throw new InvalidInstructionPin();
   }
+  if (sessionRole === 'resolver' && manifest.files.some(({ path, sha256 }) =>
+    path === 'skills/factory-merger/SKILL.md' && sha256 === legacyMergerSha256)) {
+    throw new InvalidInstructionPin('The pinned factory-merger skill conflicts with the merge prepared by the runner.');
+  }
   // Mirror factory_tools.rs: the catalogue also declares submission tools which no runner role can use.
   const builtinTools = manifest.builtinTools.filter((name) =>
     name === 'get_run_context' || name === 'ask_owner' || name === 'report_finding' ||
-    (name === 'report_progress' && (role === 'implementer' || role === 'resolver')));
+    (name === 'report_progress' && role === 'implementer'));
   return { digest, builtinTools };
 }
 

@@ -49,13 +49,18 @@ is a separate request, not another prompt.
 | Factory-managed | The factory validates, commits and publishes. Local `submit_plan` and `submit_review` validate files, not owner approval. `ask_requester` ends a blocked attempt. |
 | BYOC | The runner commits and pushes. Planners and reviewers inspect files without shell access and deliver documents, not submission calls. The [pinned tools](../../src/server/slices/runs/runtimes/byoc/context.ts) are filtered by runner policy. Without `ask_owner`, use the native `ask_user` channel. A textual blocker does not disable publication. |
 
-Local and BYOC resolvers inspect a prepared merge. They escalate a missing
-or unexpected merge state instead of starting another merge. The BYOC
-resolver uses the implementer pin. No pass authorizes final integration.
-If the pin is missing, inconsistent or lacks the required context tool, the
-factory holds the run with `BYOC_LOADOUT_INVALID` before dispatch. Polling
+GitHub-managed resolvers check ancestry before merging. If the bound head
+already contains the base, only a retry for failed checks or remaining
+markers permits one repair commit on that head. Other cases escalate.
+Local and BYOC resolvers inspect a prepared merge and escalate a missing
+or unexpected merge state. No pass authorizes final integration.
+
+The BYOC resolver uses the implementer pin. If it contains the pre-POML
+`factory-merger` that starts synchronization, the factory holds conflict
+resolution before offering a lease. It never replaces the pinned bytes.
+This uses the same **Pinned loadout unavailable** (`BYOC_LOADOUT_INVALID`)
+hold as a missing or inconsistent pin or a missing context tool. Polling
 cannot repair a pin: stop that run, check the defaults and start a new one.
-This is distinct from an agent reporting a blocker during a running turn.
 
 ## Admission and defaults
 

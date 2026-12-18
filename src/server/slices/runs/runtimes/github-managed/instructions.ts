@@ -15,6 +15,7 @@ import {
 import {
   findingSchema,
   formatTypeBoxDiagnostics,
+  instructionTextSchemas,
   neutralizeGitHubText,
   nonBlankString,
   pieceIdSchema,
@@ -205,7 +206,7 @@ const reviewFeedbackItemSchema = strictObject({
 
 const previousFailureSchema = strictObject({
   code: nonBlankString(80),
-  guidance: nonBlankString(500),
+  guidance: instructionTextSchemas.guidance,
 });
 
 const plannerAssignmentSpecSchema = strictObject({

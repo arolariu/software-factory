@@ -84,6 +84,11 @@ const conflicts = [
   'conflict_resolution_failed', 'conflict_resolution_timeout', 'conflict_resolution_waiting',
 ];
 
+export const shortGuidance = new Set([
+  'shared/inputs', 'shared/owner', 'shared/retry', 'shared/previous-failure',
+  ...conflicts.map((code) => `delivery/github/${code}`),
+]);
+
 const planner = {
   role: 'planner/role', rules: ['shared/plan'], verification: ['planner/verify'], output: 'planner/output',
 };

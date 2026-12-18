@@ -6,6 +6,12 @@ function invalid(id, line) {
   return Object.assign(new Error(`Invalid POML: ${id}:${line}`), { code: 'INVALID_POML' });
 }
 
+function failInitialization() {
+  throw Object.assign(new Error('POML renderer initialization failed. Check the pinned pomljs installation.'), {
+    code: 'POML_RENDERER_UNAVAILABLE',
+  });
+}
+
 // Validate the complete static grammar before pomljs can process expressions or read files.
 function preflight(id, source) {
   const stack = [];
@@ -50,13 +56,17 @@ export async function renderSection(id, source) {
   };
   console.log = console.warn = console.error = capture;
   try {
-    const { poml } = await import('pomljs');
+    const { poml } = await import('pomljs').catch(failInitialization);
+    if (diagnostic || typeof poml !== 'function') failInitialization();
     loading = false;
-    const text = await poml(markup);
+    let text;
+    try {
+      text = await poml(markup);
+    } catch {
+      throw invalid(id, 1);
+    }
     if (diagnostic || typeof text !== 'string' || !text.trim() || text.includes('{{')) throw invalid(id, 1);
     return text.replace(/\r\n?/g, '\n').trim();
-  } catch {
-    throw invalid(id, 1);
   } finally {
     Object.assign(console, { log, warn, error });
   }

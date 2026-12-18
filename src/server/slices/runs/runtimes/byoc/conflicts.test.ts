@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PinnedLoadoutFile } from '../../../loadouts/module.js';
 import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
@@ -106,7 +107,7 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
   };
 
   let ids = 0;
-  const makeCtx = (): ByocPhaseContext => {
+  const makeCtx = (implementerFiles: PinnedLoadoutFile[] = []): ByocPhaseContext => {
     const latestRun = store.run(run.id)!;
     const phaseCtx: PhaseContext = {
       run: latestRun,
@@ -129,7 +130,12 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
       run: latestRun,
       github: ports.github,
       byoc,
-      instructionPin: (_runId, role) => ({ digest: `digest-${role}`, builtinTools: ['get_run_context'] }),
+      instructionPin: (id, role) => resolveInstructionPin({
+        getDigest: (_id, pinnedRole) => `digest-${pinnedRole}`,
+        getManifest: (_id, pinnedRole, digest) => ({
+          digest, builtinTools: ['get_run_context'], files: pinnedRole === 'implementer' ? implementerFiles : [], mcpTools: [],
+        }),
+      }, id, role),
       store,
       effects: runner,
       phaseCtx,
@@ -182,6 +188,27 @@ describe('byocConflicts', () => {
     expect(byoc.enqueueLease).not.toHaveBeenCalled();
   });
 
+  it('holds only the resolver when the implementer pin still instructs it to start synchronization', async () => {
+    const { store, ports, leases, run, makeCtx } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    // Delivered SKILL.md in a pre-POML run, after the BYOC question-tool substitution.
+    const ctx = makeCtx([{
+      path: 'skills/factory-merger/SKILL.md', size: 4_831, mode: '100644',
+      sha256: 'a487d6577323af8d412ed77609533d849886272cd4314614aa683be0efbdcfe1',
+    }]);
+
+    expect(ctx.instructionPin(run.id, 'implementer').digest).toBe('digest-implementer');
+    await byocConflicts(ctx);
+
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID',
+      attentionNote: expect.stringMatching(/factory-merger.*Stop this run.*start a new run/),
+    });
+    expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: 0 });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(leases.size).toBe(0);
+  });
+
   it('enqueues resolve_conflicts lease with role=implementer and implementer loadoutDigest (Preflight Ruling 4), validates via GitHub API, and reaches ready_for_review', async () => {
     const { store, ports, byoc, leases, run, branch, headSha, makeCtx } = await makeFixture({
       mergeable: false,
@@ -191,8 +218,10 @@ describe('byocConflicts', () => {
     await enterByocConflictStage(makeCtx(), pull);
     expect(store.run(run.id)!.state).toBe('resolving_conflicts');
 
-    // Enqueue conflict resolution lease.
-    await byocConflicts(makeCtx());
+    // A skill name alone does not identify the incompatible procedure.
+    await byocConflicts(makeCtx([{
+      path: 'skills/factory-merger/SKILL.md', size: 500, mode: '100644', sha256: 'c'.repeat(64),
+    }]));
     expect(byoc.enqueueLease).toHaveBeenCalledTimes(1);
     const enqueued = vi.mocked(byoc.enqueueLease).mock.calls[0]![0];
     expect(enqueued.role).toBe('implementer');

@@ -1,10 +1,12 @@
 import { lstatSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
+import Value from 'typebox/value';
 import { stringify } from 'yaml';
 import { parseAgentMd } from '../src/shared/slices/agents/format.ts';
+import { instructionTextSchemas } from '../src/server/slices/runs/instructions/primitives.ts';
 import { parseSkill } from '../src/server/slices/skills/format.ts';
 import { renderSection } from './poml-render.mjs';
-import { byocDocuments, byocPath, nativeDocuments, passes, passPath, questions } from './run-prompt-map.mjs';
+import { byocDocuments, byocPath, nativeDocuments, passes, passPath, questions, shortGuidance } from './run-prompt-map.mjs';
 
 const sourceDir = 'prompts/runs';
 const consumers = new Map();
@@ -80,7 +82,14 @@ function passModule(sections) {
     '  verification: readonly string[];', '  output: string;', '  stop: readonly string[];',
     '}', '', 'const text = {',
   ];
-  for (const id of [...consumers.keys()].sort()) lines.push(sectionLine(id, sections.get(id)));
+  const roles = new Set(passes.map(({ fields }) => fields.role));
+  for (const id of [...consumers.keys()].sort()) {
+    const text = sections.get(id);
+    const schema = roles.has(id) ? instructionTextSchemas.role
+      : shortGuidance.has(id) ? instructionTextSchemas.guidance : instructionTextSchemas.directive;
+    if (!Value.Check(schema, text)) throw new Error(`Invalid section: ${id} (expected 1 to ${schema.maxLength} characters)`);
+    lines.push(sectionLine(id, text));
+  }
   lines.push('} as const;', '', 'export const conditionalSections = {');
   const ref = (id) => `text[${JSON.stringify(id)}]`;
   for (const id of [...new Set(passes.flatMap(({ optional }) => optional))].sort()) {
@@ -95,10 +104,7 @@ function passModule(sections) {
       bound.add(pass);
       lines.push(`  ${pass}: {`);
       for (const [field, ids] of Object.entries(fields)) {
-        const values = Array.isArray(ids) ? ids : [ids];
-        if (!values.length || values.some((id) => !sections.get(id) || sections.get(id).length > (field === 'role' ? 64 : 2_000))) {
-          throw new Error(`Invalid section: ${profile}:${pass}:${field}`);
-        }
+        if (!ids.length) throw new Error(`Invalid section: ${profile}:${pass}:${field}`);
         lines.push(`    ${field}: ${Array.isArray(ids) ? `[${ids.map(ref).join(', ')}]` : ref(ids)},`);
       }
       lines.push('  },');

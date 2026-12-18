@@ -694,6 +694,17 @@ it('shows the effect named by needs_recovery', async () => {
   expect(posts).toEqual([{ url: '/api/runs/run-1/actions', body: { requestId: expect.stringMatching(uuid), action: 'recheck' } }]);
 });
 
+it('shows the loadout problem and restart guidance for a held BYOC run', async () => {
+  const note = 'Stop this run, check the default loadout in Settings and start a new run.';
+  show([runDetail({
+    attention: { code: 'BYOC_LOADOUT_INVALID', note },
+  }, { state: 'needs_attention', workMode: 'byoc' })]);
+
+  await expect.element(page.getByRole('status')).toHaveTextContent(`Pinned loadout unavailable. ${note}`);
+  await expectState('BYOC', 'Needs you', 'action');
+  expect(target.textContent).not.toContain('BYOC_LOADOUT_INVALID');
+});
+
 it('retries planning that needs attention', async () => {
   const { posts } = show([runDetail({
     attention: { code: 'PLAN_INVALID', note: 'The plan named piece p9.' }, sessions: [session('planner', 'failed', { url: task('planner') })],

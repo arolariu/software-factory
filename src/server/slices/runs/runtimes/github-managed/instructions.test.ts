@@ -79,9 +79,14 @@ describe('conflictFailureGuidance', () => {
 });
 
 describe('renderGitHubInstruction', () => {
-  it.each(['CONFLICT_CHECKS_FAILED', 'CONFLICT_MARKERS_PRESENT'])(
-    'requires an ancestry check before creating a merge on a %s retry',
-    (failure) => {
+  it.each([
+    ['CONFLICT_CHECKS_FAILED', true],
+    ['CONFLICT_MARKERS_PRESENT', true],
+    ['CONFLICT_BASE_NOT_CONTAINED', false],
+    ['CONFLICT_RESOLUTION_TIMEOUT', false],
+  ] as const)(
+    'gates repair of an already integrated base on the previous failure (%s)',
+    (failure, canRepair) => {
       const result = renderGitHubInstruction({
         pass: 'resolve_conflicts', baseRef: 'main', baseSha, headSha: sha, keepDraft: true,
         planDirectory: 'docs/plans/issue-42', attempt: 2, maxAttempts: 3,
@@ -92,7 +97,9 @@ describe('renderGitHubInstruction', () => {
       const ancestry = result.text.indexOf('git merge-base --is-ancestor');
       expect(ancestry).toBeGreaterThan(-1);
       expect(result.text.indexOf('create a true merge commit')).toBeGreaterThan(ancestry);
-      expect(/already an ancestor[^.]*stop without pushing[^.]*owner/i.test(result.text)).toBe(true);
+      expect(/Previous attempt failed: [^\n]*one repair commit on the bound head/i.test(result.text)).toBe(canRepair);
+      expect(/already an ancestor[^.]*do not merge again/i.test(result.text)).toBe(true);
+      expect(/unless [^.]*previous failure guidance[^.]*stop without pushing/i.test(result.text)).toBe(true);
     },
   );
 

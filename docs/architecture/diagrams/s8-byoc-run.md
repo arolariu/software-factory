@@ -78,6 +78,10 @@ sequenceDiagram
     end
   end
   opt PR has merge conflicts
+    Engine->>Engine: Check the implementer pin against the prepared-merge procedure
+    break Incompatible legacy merger skill
+      Engine-->>Portal: Pinned loadout unavailable, stop and start a new run
+    end
     Engine->>Byoc: Enqueue resolve_conflicts with implementer pin
     Byoc->>Runner: lease.offer (resolve_conflicts)
     Runner->>Runner: Prepare merge before container start

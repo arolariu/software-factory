@@ -5,6 +5,7 @@ import { conditionalSections } from './pass-sections.generated.js';
 import {
   fenceUntrusted,
   formatTypeBoxDiagnostics,
+  instructionTextSchemas,
   nonBlankString,
 } from './primitives.js';
 
@@ -23,7 +24,7 @@ const scriptEntrySchema = strictObject({
 
 const untrustedTextEntrySchema = strictObject({
   source: sourceSchema,
-  preamble: nonBlankString(500),
+  preamble: instructionTextSchemas.guidance,
   format: Type.Literal('text'),
   content: Type.String(),
   truncatable: Type.Boolean(),
@@ -33,29 +34,29 @@ const untrustedTextEntrySchema = strictObject({
 
 const untrustedJsonEntrySchema = strictObject({
   source: sourceSchema,
-  preamble: nonBlankString(500),
+  preamble: instructionTextSchemas.guidance,
   format: Type.Literal('json'),
   content: Type.Unknown(),
   truncatable: Type.Literal(false),
 });
 
 const outputContractSchema = strictObject({
-  rules: Type.Array(nonBlankString(2_000), { minItems: 1 }),
+  rules: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
   exampleLabel: Type.Optional(nonBlankString(200)),
   exampleJson: Type.Optional(Type.Unknown()),
 });
 
 /** TypeBox schema validating structured `InstructionBlueprint` definitions before rendering. */
 export const InstructionBlueprintSchema = strictObject({
-  role: nonBlankString(64),
-  objective: nonBlankString(2_000),
+  role: instructionTextSchemas.role,
+  objective: instructionTextSchemas.directive,
   context: Type.Array(Type.Union([contextEntrySchema, scriptEntrySchema])),
   untrusted: Type.Array(Type.Union([untrustedTextEntrySchema, untrustedJsonEntrySchema])),
-  rules: Type.Array(nonBlankString(2_000), { minItems: 1 }),
-  verification: Type.Array(nonBlankString(2_000), { minItems: 1 }),
-  output: nonBlankString(2_000),
+  rules: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
+  verification: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
+  output: instructionTextSchemas.directive,
   outputContract: Type.Optional(outputContractSchema),
-  stop: Type.Array(nonBlankString(2_000), { minItems: 1 }),
+  stop: Type.Array(instructionTextSchemas.directive, { minItems: 1 }),
 });
 
 export type InstructionBlueprint = Static<typeof InstructionBlueprintSchema>;

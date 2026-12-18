@@ -542,7 +542,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
   // Conflict resolution uses the implementer's lease and its exact pinned loadout.
   let pin: InstructionPin;
   try {
-    pin = ctx.instructionPin(currentRun.id, 'implementer');
+    pin = ctx.instructionPin(currentRun.id, 'resolver');
   } catch (error) {
     if (!(error instanceof InvalidInstructionPin)) throw error;
     failConflict(ctx, pull, error.attentionCode, error.note);

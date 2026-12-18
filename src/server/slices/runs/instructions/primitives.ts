@@ -30,6 +30,11 @@ const repoRelativePathPattern =
 
 /** Builds a TypeBox string schema requiring at least one non-whitespace character up to `maxLength`. */
 export const nonBlankString = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '\\S' });
+export const instructionTextSchemas = {
+  role: nonBlankString(64),
+  guidance: nonBlankString(500),
+  directive: nonBlankString(2_000),
+};
 export const pieceIdPattern = '^[a-z][a-z0-9-]{0,31}$';
 export const pieceIdSchema = Type.String({ pattern: pieceIdPattern });
 /** TypeBox schema for 7-to-64-character hexadecimal Git commit SHAs. */

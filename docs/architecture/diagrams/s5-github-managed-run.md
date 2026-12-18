@@ -34,6 +34,12 @@ sequenceDiagram
     end
   end
   Factory->>GitHub: Check conflicts, checks and required evidence
+  opt Checks fail or markers remain after resolution and a retry is available
+    Factory->>GitHub: Request repair at the current head and base
+    GitHub->>Agent: Verify ancestry before editing
+    Agent->>GitHub: If the base is already integrated, push only a verified repair commit
+    Factory->>GitHub: Recheck ancestry, checks and markers
+  end
   Factory-->>Owner: Ready for review or action required
 ```
 

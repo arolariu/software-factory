@@ -78,6 +78,32 @@ describe('run instruction generation', () => {
     expect(result.stdout).toBe('true');
   });
 
+  it.each([
+    ['import failure', 'throw new Error("private detail");'],
+    ['import diagnostic', 'console.warn("private detail"); export function poml() { process.exitCode = 2; }'],
+    ['missing export', 'export default {};'],
+  ])('reports renderer %s without blaming a valid section or printing library details', (_, module) => {
+    const result = probe(`
+      import { registerHooks } from 'node:module';
+      const url = 'data:text/javascript,' + encodeURIComponent(${JSON.stringify(module)});
+      registerHooks({
+        resolve(name, context, next) {
+          return name === 'pomljs' ? { url, shortCircuit: true } : next(name, context);
+        },
+      });
+      const { renderSection } = await import('./scripts/poml-render.mjs');
+      try {
+        await renderSection('valid-section', '<poml><p>sentinel</p></poml>');
+      } catch (error) {
+        console.log(error.code === 'POML_RENDERER_UNAVAILABLE' &&
+          /renderer initialization failed/i.test(error.message) &&
+          !/valid-section|sentinel|private detail/.test(error.message));
+      }
+    `);
+    expect(result.status).toBe(0);
+    expect(result.stdout.trim() === 'true' && result.stderr === '').toBe(true);
+  });
+
   it('static POML keeps tracing off and reports no source material', ({ onTestFinished }) => {
     const dir = mkdtempSync(join(tmpdir(), 'poml-test-'));
     onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
@@ -151,6 +177,28 @@ describe('run instruction generation', () => {
     const message = await generate('check').then(() => '', (error: Error) => error.message);
     expect(message.includes('ENOENT') && message.includes('prompts')).toBe(true);
     expect(message.includes(dir)).toBe(false);
+  });
+
+  it.each([
+    ['shared/retry', 500],
+    ['shared/owner', 500],
+    ['shared/previous-failure', 500],
+    ['delivery/github/conflict_checks_failed', 500],
+    ['delivery/local-paths', 2_000],
+    ['delivery/native-question', 2_000],
+  ] as const)('bounds optional %s at %i rendered characters before writing', async (id, limit) => {
+    const { dir, generate } = await fixture();
+    const input = join(dir, `prompts/runs/${id}.poml`);
+    const catalogue = join(dir, 'src/server/slices/runs/instructions/pass-sections.generated.ts');
+    const atLimit = `\u{1F680}${'x'.repeat(limit - 1)}`;
+    writeFileSync(input, `<poml><p>${atLimit}</p></poml>`);
+    await generate('write');
+    const before = digest(catalogue);
+
+    writeFileSync(input, `<poml><p>${atLimit}x</p></poml>`);
+    await expect(generate('check')).rejects.toThrow(id);
+    await expect(generate('write')).rejects.toThrow(id);
+    expect(digest(catalogue)).toBe(before);
   });
 
   it('reports all conflict handoffs affected by owner retry guidance', async () => {
