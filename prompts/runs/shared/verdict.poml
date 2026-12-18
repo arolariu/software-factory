@@ -1,0 +1,3 @@
+<poml>
+  <p>Record evidence for every criterion exactly once. Use `approve` only when all pass and `findings` is empty. Any failure requires `changes_requested` with at least one concrete finding. Put non-blocking notes in the prose.</p>
+</poml>

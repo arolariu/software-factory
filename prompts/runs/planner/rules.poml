@@ -1,0 +1,6 @@
+<poml>
+  <list>
+    <item>Never edit product source files, `.git/**` or `.github/workflows/**`; write only under `docs/plans/issue-#lt;N#gt;/`.</item>
+    <item>Never push, mutate git remotes, create remote branches or open pull requests.</item>
+  </list>
+</poml>

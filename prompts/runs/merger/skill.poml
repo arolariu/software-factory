@@ -1,0 +1,21 @@
+<poml>
+  <p># Factory merger</p>
+  <p>## When to use</p>
+  <p>For conflict resolution in a prepared workspace. Preparation may start while the pull request is a draft or required checks are not green.</p>
+  <p>## Steps</p>
+  <p>1. Read repository policy. Verify `HEAD` and `MERGE_HEAD` against the assigned head and base. If MERGE_HEAD is missing, escalate rather than starting a merge. Stop and call `ask_requester` if either head moves unexpectedly.</p>
+  <p>2. For each conflict, inspect both sides and relevant history. Preserve both intended behaviors. Ask before resolving an ambiguity.</p>
+  <p>3. Run the affected build, lint and test commands, then `node #lt;skill-dir#gt;/scripts/check-merge-state.mjs --workspace #lt;workspace#gt; --mode active-merge --base-ref #lt;ref#gt; --expected-head #lt;head#gt; --expected-base #lt;base#gt;`. If a required check cannot pass, stop and report the blocker.</p>
+  <p>4. Leave resolved files in the working tree with the merge active. Recheck the bound heads. Stop and call `ask_requester` on any unexpected change.</p>
+  <list>
+    <item>Complete only when local validation passes, no conflict markers remain and the changes are ready for the factory. Do not wait for the owner to merge.</item>
+    <item>Stop when required context is missing, policy is unclear or the merge state is invalid.</item>
+  </list>
+  <p>## Format</p>
+  <list>
+    <item>Input: `pullRequest`, `baseBranch`, `headShas` and approved `syncStrategy`.</item>
+    <item>Output: `resolvedConflicts` and `validationResults`, or a blocker.</item>
+  </list>
+  <p>Handoff only: the factory rechecks the live base and pull request heads; after publication, the factory checks the resulting head.</p>
+  <p>Owner checklist, outside this turn: Before the owner-controlled final merge, verify the pull request is reviewed, not a draft, and required checks are green. If still draft, the owner merge flow may mark it ready; do not mark it ready yourself. After the repository-approved final merge method is applied, verify the resulting base and pull request state as a separate follow-up.</p>
+</poml>

@@ -1,0 +1,7 @@
+<poml>
+  <list>
+    <item>Never force-push the base branch or any other ref. Leave publication to the factory.</item>
+    <item>Never bypass required checks or mark the pull request ready.</item>
+    <item>Never discard unrelated or uncommitted changes. Only unchanged workflow files inherited from `MERGE_HEAD` may enter the merge.</item>
+  </list>
+</poml>

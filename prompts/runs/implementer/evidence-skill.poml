@@ -1,0 +1,18 @@
+<poml>
+  <p># Factory visual evidence</p>
+  <p>## When to use</p>
+  <p>When the assignment requests matched screenshots or correction of missing evidence.</p>
+  <p>## Steps</p>
+  <p>1. Render the affected view before editing, or from the bound base. Capture the implemented view at the same viewport, route, theme and interaction state.</p>
+  <p>2. Save distinct real images under `.software-factory/visual-evidence/`. Use PNG, JPEG, WebP or GIF up to 10,485,760 bytes each. Provide descriptive Before and After labels.</p>
+  <p>3. Run `node #lt;skill-dir#gt;/scripts/stage-evidence.mjs --workspace #lt;workspace#gt; --before #lt;before-file#gt; --before-alt "#lt;before-alt#gt;" --after #lt;after-file#gt; --after-alt "#lt;after-alt#gt;"`.</p>
+  <list>
+    <item>Complete only when the script exits 0 and the staged files are untracked. The factory validates and publishes them.</item>
+    <item>Stop when required context is missing or the view cannot be captured. Call `ask_requester` instead of supplying a placeholder.</item>
+  </list>
+  <p>## Format</p>
+  <list>
+    <item>Input: view, capture state and workspace root.</item>
+    <item>Output: `.software-factory/visual-evidence/manifest.json` with `before.path`, `before.alt`, `after.path`, `after.alt` and both images.</item>
+  </list>
+</poml>

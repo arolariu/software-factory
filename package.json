@@ -17,6 +17,8 @@
     "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",
     "desktop:smoke": "bash scripts/test-desktop-sidecar.sh",
+    "prompts:generate": "node --import ./scripts/ts-loader.mjs scripts/generate-run-prompts.mjs --write",
+    "prompts:check": "node --import ./scripts/ts-loader.mjs scripts/generate-run-prompts.mjs --check",
     "test": "vitest run",
     "coverage": "vitest run --coverage --testTimeout=15000 && vitest run --config vitest.ui.config.ts --coverage --testTimeout=15000",
     "test:browser": "node node_modules/@playwright/test/cli.js test",

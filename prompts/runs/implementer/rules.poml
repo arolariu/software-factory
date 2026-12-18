@@ -1,0 +1,6 @@
+<poml>
+  <list>
+    <item>Stay inside the assignment. Never commit screenshots or `.software-factory/visual-evidence/**` to the branch.</item>
+    <item>Repair in-scope failures and repeat checks. Escalate blockers outside the approved scope.</item>
+  </list>
+</poml>

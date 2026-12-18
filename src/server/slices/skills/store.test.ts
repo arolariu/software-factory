@@ -325,7 +325,7 @@ it('every built-in skill parses and stays within the description limit', () => {
       'dependsOn', 'visualEvidenceRequired'],
     'factory-implementer': ['id', 'title', 'scope', 'acceptanceChecks', 'dependsOn', 'severity', 'path', 'line',
       'summary', 'suggestion'],
-    'factory-visual-evidence': ['.software-factory/visual-evidence/manifest.json', '{ before: { path, alt }, after: { path, alt } }'],
+    'factory-visual-evidence': ['.software-factory/visual-evidence/manifest.json', 'before.path', 'before.alt', 'after.path', 'after.alt'],
     'factory-reviewer': ['approve', 'changes_requested', 'findings', 'severity', 'path', 'line', 'summary', 'suggestion',
       'id', 'title', 'scope', 'acceptanceChecks', 'dependsOn'],
     'factory-merger': ['pullRequest', 'baseBranch', 'headShas', 'syncStrategy', 'resolvedConflicts', 'validationResults'],
@@ -378,12 +378,13 @@ it('every built-in skill parses and stays within the description limit', () => {
   expect(mergerBody).toContain('Before the owner-controlled final merge, verify the pull request is reviewed, not a draft, and required checks are green.');
   expect(mergerBody).toContain('the owner merge flow may mark it ready; do not mark it ready yourself.');
   const conflictResolution = mergerBody.indexOf('For each conflict, inspect both sides');
-  const finishSynchronization = mergerBody.indexOf('Finish the authorized synchronization, then record its actual resulting local head SHA');
-  const verifyHeads = mergerBody.indexOf('Before publishing your update, recheck the live base and pull request heads');
-  expect(conflictResolution).toBeGreaterThan(mergerBody.indexOf('Start synchronizing the work branch'));
+  const finishSynchronization = mergerBody.indexOf('Leave resolved files in the working tree');
+  const verifyHeads = mergerBody.indexOf('the factory rechecks the live base and pull request heads');
+  expect(mergerBody.includes('MERGE_HEAD is missing')).toBe(true);
+  expect(conflictResolution).toBeGreaterThan(mergerBody.indexOf('MERGE_HEAD is missing'));
   expect(finishSynchronization).toBeGreaterThan(conflictResolution);
   expect(verifyHeads).toBeGreaterThan(finishSynchronization);
-  expect(mergerBody).toContain('after publication, check the pull request head against your recorded update.');
+  expect(mergerBody).toContain('after publication, the factory checks the resulting head.');
   expect(mergerBody).toContain('Stop and call `ask_requester` if either head moves unexpectedly.');
   expect(mergerBody).toContain('Stop and call `ask_requester` on any unexpected change.');
   expect(mergerBody).toContain('verify the resulting base and pull request state as a separate follow-up.');

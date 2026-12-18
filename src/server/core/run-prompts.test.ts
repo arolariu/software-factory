@@ -1,10 +1,26 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { pathToFileURL } from 'node:url';
+import { describe, expect, it, onTestFinished } from 'vitest';
 
 const root = resolve(import.meta.dirname, '../../..');
+const generator = resolve(root, 'scripts/generate-run-prompts.mjs');
+
+async function fixture() {
+  expect(existsSync(generator)).toBe(true);
+  const { generateRunPrompts } = await import(pathToFileURL(generator).href) as {
+    generateRunPrompts(root: string, mode: 'check' | 'write'): Promise<readonly string[]>;
+  };
+  const dir = mkdtempSync(join(tmpdir(), 'run prompts '));
+  onTestFinished(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ['agents', 'prompts']) cpSync(join(root, name), join(dir, name), { recursive: true });
+  return { dir, generate: (mode: 'check' | 'write') => generateRunPrompts(dir, mode) };
+}
+
+const digest = (path: string) => createHash('sha256').update(readFileSync(path)).digest('hex');
 
 function probe(source: string, env = process.env) {
   return spawnSync(process.execPath, ['--input-type=module', '--eval', source], {
@@ -62,5 +78,56 @@ describe('run instruction generation', () => {
     expect(result.status).toBe(0);
     expect(existsSync(trace)).toBe(false);
     expect(result.stdout === 'true' && result.stderr === '').toBe(true);
+  });
+
+  it('renders all native documents without touching helpers and accepts CRLF sources', async () => {
+    const { dir, generate } = await fixture();
+    const native = join(dir, 'agents');
+    const files = readdirSync(native, { recursive: true, encoding: 'utf8' });
+    for (const file of files.filter((path) => path.endsWith('.md'))) rmSync(join(native, file));
+    const input = join(dir, 'prompts/runs/shared/trust.poml');
+    writeFileSync(input, readFileSync(input, 'utf8').replace(/\r?\n/g, '\r\n'));
+    const changed = await generate('write');
+    expect(changed.filter((path) => path.startsWith('agents/'))).toHaveLength(13);
+    for (const file of files.filter((path) => /\.(md|mjs)$/.test(path))) {
+      expect(digest(join(native, file)), file).toBe(digest(join(root, 'agents', file)));
+    }
+    expect(await generate('check')).toEqual([]);
+    expect(await generate('write')).toEqual([]);
+  });
+
+  it('checks without writes and refuses to update a subset when another input is bad', async () => {
+    const { dir, generate } = await fixture();
+    await generate('write');
+    const path = 'agents/factory-planner/skills/factory-planner/SKILL.md';
+    const target = join(dir, path);
+    writeFileSync(target, 'changed');
+    const before = digest(target);
+    expect(await generate('check')).toEqual([path]);
+    expect(digest(target)).toBe(before);
+    const extra = join(dir, 'agents/factory-merger/skills/factory-merger/obsolete.md');
+    writeFileSync(extra, 'obsolete');
+    await expect(generate('write')).rejects.toThrow(/Unexpected/);
+    rmSync(extra);
+    const input = join(dir, 'prompts/runs/shared/trust.poml');
+    writeFileSync(input, '<poml><p if="false">oops</p></poml>');
+    await expect(generate('write')).rejects.toMatchObject({ code: 'INVALID_POML' });
+    expect(digest(target)).toBe(before);
+  });
+
+  it('rejects undeclared, missing, case-aliased and linked source trees', async () => {
+    const { dir, generate } = await fixture();
+    const shared = join(dir, 'prompts/runs/shared');
+    const extra = join(shared, 'extra.poml');
+    writeFileSync(extra, 'unexpected');
+    await expect(generate('check')).rejects.toThrow(/Unexpected/);
+    rmSync(extra);
+    renameSync(join(shared, 'trust.poml'), join(shared, 'TRUST.poml'));
+    await expect(generate('check')).rejects.toThrow(/Unexpected/);
+    rmSync(join(shared, 'TRUST.poml'));
+    await expect(generate('check')).rejects.toThrow(/Missing/);
+    renameSync(shared, join(dir, 'elsewhere'));
+    symlinkSync(join(dir, 'elsewhere'), shared, 'junction');
+    await expect(generate('write')).rejects.toThrow(/link/i);
   });
 });
