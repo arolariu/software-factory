@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T17:28:10.001Z"
+    "lastHeartbeatAt": "2026-12-18T17:28:36.089Z"
   },
-  "snapshotVersion": 123,
+  "snapshotVersion": 127,
   "updatedAt": "2026-12-18T17:28:06.246Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
@@ -391,15 +391,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": null,
-      "apiReviewHeadSha": null,
-      "apiReviewProviderRef": null,
-      "apiReviewRequestedAt": null,
+      "apiReviewStatus": "pending",
+      "apiReviewHeadSha": "c34e53d37b1fccf255a2a121244d5103b741cdea",
+      "apiReviewProviderRef": "RR_kwDOV9a3Y87_H8m8",
+      "apiReviewRequestedAt": "2026-12-18T17:28:32.685Z",
       "apiReviewCompletedAt": null,
       "apiReviewReason": null,
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T17:19:57.017Z",
-      "updatedAt": "2026-12-18T17:28:06.247Z"
+      "updatedAt": "2026-12-18T17:28:33.458Z"
     }
   ],
   "costCheckpoints": [
@@ -505,6 +505,18 @@
       "attempts": 1,
       "reservedAt": "2026-12-18T17:19:56.171Z",
       "updatedAt": "2026-12-18T17:19:57.015Z"
+    },
+    {
+      "id": "0344b7bb-78e3-40a6-858b-c201b2fa06a4",
+      "pieceId": "repair-byoc-lint",
+      "kind": "request_copilot_review",
+      "subject": "copilot-review:164:c34e53d37b1fccf255a2a121244d5103b741cdea",
+      "state": "confirmed",
+      "providerRef": "RR_kwDOV9a3Y87_H8m8",
+      "problemCode": null,
+      "attempts": 1,
+      "reservedAt": "2026-12-18T17:28:32.685Z",
+      "updatedAt": "2026-12-18T17:28:33.456Z"
     }
   ],
   "activity": [
@@ -543,6 +555,18 @@
       "kind": "effect",
       "label": "Posted a comment",
       "occurredAt": "2026-12-18T17:19:57.016Z"
+    },
+    {
+      "pieceId": "repair-byoc-lint",
+      "kind": "effect",
+      "label": "Scheduled a Copilot code review",
+      "occurredAt": "2026-12-18T17:28:33.457Z"
+    },
+    {
+      "pieceId": "repair-byoc-lint",
+      "kind": "note",
+      "label": "Copilot API review: scheduled",
+      "occurredAt": "2026-12-18T17:28:33.458Z"
     }
   ]
 }
