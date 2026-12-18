@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:24:00.456Z",
-    "lastHeartbeatAt": "2026-12-18T13:45:38.530Z"
+    "lastHeartbeatAt": "2026-12-18T13:47:08.891Z"
   },
-  "snapshotVersion": 80,
+  "snapshotVersion": 84,
   "updatedAt": "2026-12-18T13:45:09.400Z",
   "createdAt": "2026-12-18T13:24:00.456Z",
   "requester": {
@@ -304,21 +304,25 @@
       "pieceId": "divider-contract",
       "role": "reviewer",
       "workMode": "github_managed",
-      "model": "auto",
+      "model": "mai-code-2",
+      "modelSource": "provider",
       "reasoningEffort": null,
-      "sessionId": null,
+      "sessionId": "0e53f065-e253-40ee-be5d-2a08c02bec90",
       "sessionUrl": null,
       "headSha": "db9928d2088bc3f8e4dd45b7627e19d9c7d9c2a0",
       "pendingTurnId": "mention:review:divider-contract:1",
-      "providerState": null,
-      "observedAt": null,
-      "readMarker": null,
+      "providerState": "in_progress",
+      "observedAt": "2026-12-18T13:46:39.439Z",
+      "readMarker": 1797601587563,
       "turnEndedAt": null,
       "active": true,
-      "usageSource": null,
-      "usage": null,
+      "usageSource": "tasks_api",
+      "usage": {
+        "aiCredits": 43.082785,
+        "premiumRequests": null
+      },
       "createdAt": "2026-12-18T13:45:37.444Z",
-      "updatedAt": "2026-12-18T13:45:37.444Z"
+      "updatedAt": "2026-12-18T13:46:39.439Z"
     }
   ],
   "reviewRounds": [
@@ -377,6 +381,23 @@
       "observationMarker": 1797601504125,
       "createdAt": "2026-12-18T13:35:50.158Z",
       "updatedAt": "2026-12-18T13:45:08.656Z"
+    },
+    {
+      "stage": "review",
+      "runSessionId": "cae67837-e9bb-4c41-ae1a-5be24920e048",
+      "source": "tasks_api",
+      "sourceId": "0e53f065-e253-40ee-be5d-2a08c02bec90",
+      "usage": {
+        "aiCredits": 2.484320000000004,
+        "premiumRequests": null
+      },
+      "sourceCoverage": {
+        "aiCredits": 43.082785,
+        "premiumRequests": null
+      },
+      "observationMarker": 1797601595953,
+      "createdAt": "2026-12-18T13:46:07.974Z",
+      "updatedAt": "2026-12-18T13:46:39.439Z"
     }
   ],
   "conflictStage": null,
