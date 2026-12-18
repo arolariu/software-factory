@@ -121,10 +121,12 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   function command(binding: BoardBinding, id: string, input: BrainstormCommandDto) {
     return execute(binding, id, input, () => {
       const row = requireBoard(binding, id);
-      // A live contribution may have arrived while the owner was typing.
-      if (input.expectedSequence !== row.sequence && !(input.action === 'post' &&
-        input.expectedSequence >= row.guidanceSequence && input.expectedSequence < row.sequence &&
-        row.state === 'discussing')) changed();
+      if (input.expectedSequence !== row.sequence) {
+        if (input.action !== 'post' || input.expectedSequence < row.guidanceSequence ||
+          input.expectedSequence > row.sequence) changed();
+        // A final vote beat an in-flight message. Save it, but don't spend another round.
+        if (row.state === 'ready') row.state = 'paused';
+      }
       const state = row.state;
       row.sequence++;
       row.problem = null;

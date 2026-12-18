@@ -1087,9 +1087,11 @@ src/web/slices/issues/**
 !src/web/slices/issues/AiAssistance.test.ts
 !src/web/slices/issues/api.ts
 !src/web/slices/issues/brainstorm-api.ts
+!src/web/slices/issues/Brainstorm.e2e.test.ts
 !src/web/slices/issues/Brainstorm.test.ts
 !src/web/slices/issues/ChoicePicker.svelte
 !src/web/slices/issues/composer-drafts.svelte.ts
+!src/web/slices/issues/composer-session.svelte.ts
 !src/web/slices/issues/constants.ts
 !src/web/slices/issues/discussion.svelte.ts
 !src/web/slices/issues/edit-values.ts

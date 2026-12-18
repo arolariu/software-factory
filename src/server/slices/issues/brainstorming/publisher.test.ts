@@ -1,7 +1,7 @@
 import { expect, it, onTestFinished } from 'vitest';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { connectedFixture } from '../../repo-connectors/local-git/fixtures.js';
-import { createIssueMutations } from '../mutations.js';
+import { createIssueMutations, prepareIssueCandidate } from '../mutations.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormStore, type BoardBinding, type BrainstormStore } from './store.js';
 
@@ -26,7 +26,7 @@ function hosted() {
   const binding = { ownerId: 'owner', connectionId: 'c', generation: 1, provider: 'github', repositoryId: '9' } as const;
   let writes = 0;
   let issue: Record<string, unknown> | undefined;
-  const control = { lost: false, duplicate: false, refused: false, visual: false, generation: 1 };
+  const control = { lost: false, duplicate: false, refused: false, visual: false, generation: 1, partial: false };
   const mutations = createIssueMutations({
     identity: {
       repositoryContext: () => ({
@@ -49,6 +49,7 @@ function hosted() {
         if (control.refused) return new Response(null, { status: 403 });
         const { title, body } = JSON.parse(String(init.body));
         issue = { number: 42, title, body, created_at: new Date().toISOString(), user: { id: 17 }, labels: [] };
+        if (control.partial) issue = { ...issue, title: 'Edited externally', body: null, labels: null };
         if (control.lost) throw new Error('disconnected');
         return Response.json(issue);
       }
@@ -76,8 +77,25 @@ it('reserves once across tabs, reports missing approved labels and never creates
   expect(f.sent()?.['body']).toMatch(/^All filtered rows\n\n<!-- software-factory:brainstorm:[a-f0-9-]+ -->$/);
   expect(f.store.prunePublished(Date.now() + 1)).toBe(1);
   expect(f.read()).toMatchObject({ current: null, posts: [], publication: { key: '42' } });
+  expect(() => f.store.seed(f.binding, f.id)).toThrow('BRAINSTORM_CHANGED');
   await f.publisher.approve(f.binding, f.id, f.approve);
   expect(f.writes()).toBe(1);
+});
+
+it('requires fresh approval after a refusal and confirms a changed issue without inventing missing labels', async () => {
+  const f = hosted();
+  f.control.refused = true;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.read()).toMatchObject({ state: 'ready', problem: 'ACCESS_DENIED', publication: null });
+  f.control.refused = false;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  expect(f.writes()).toBe(1);
+  f.control.partial = true;
+  await f.publisher.approve(f.binding, f.id, { ...f.approve, requestId: 'retry', expectedSequence: f.read().sequence });
+  expect(f.read()).toMatchObject({
+    state: 'published', publication: { key: '42', missingLabels: [], unverified: ['title', 'body', 'labels'] },
+  });
+  expect(f.writes()).toBe(2);
 });
 
 it('reconciles a lost acknowledgement only from a unique verified issue, never a PR or another author', async () => {
@@ -110,21 +128,35 @@ it('rejects stale votes and never dispatches a changed payload or a new connecti
   expect(f.writes()).toBe(0);
 });
 
-it('creates exactly one Classic Git issue without touching the checkout or publishing the board', async () => {
+it('recovers one Classic Git issue from its tracker receipt without touching the checkout or publishing the board', async () => {
   const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
   const store = createBrainstormStore(db);
   const items = connector.workItems(connectionId, owner);
   const binding = { ownerId: owner.id, connectionId, generation: local.generation, provider: 'local_git', repositoryId: local.repositoryId } as const;
   const f = consensus(store, binding);
   const publisher = createBrainstormPublisher({
-    store, localItems: () => items, sync() {}, prepareCandidate: d => d,
+    store, localItems: () => ({
+      ...items,
+      async create(input) {
+        await items.create(input);
+        throw new Error('Interrupted after the tracker write');
+      },
+    }),
+    sync() {}, prepareCandidate: (draft, provider) => prepareIssueCandidate(draft, provider, false),
     publishHosted: async () => { throw new Error('unexpected hosted request'); },
   });
+  await expect(items.confirmedCreation('not-dispatched')).rejects.toThrow('ISSUE_UPDATE_UNCERTAIN');
   await publisher.approve(binding, f.id, f.approve);
+  expect(f.read().state).toBe('uncertain');
+  const head = git('rev-parse', local.artifactBranch);
+  store.recoverInterrupted();
+  await publisher.recheck(binding, f.id, { action: 'recheck', requestId: 'recover', expectedSequence: f.read().sequence });
   await publisher.approve(binding, f.id, f.approve);
   expect(f.read().publication?.key).toBe('1');
+  expect(git('rev-parse', local.artifactBranch)).toBe(head);
+  expect(JSON.parse(git('show', `${head}:local/counters.json`)).nextIssue).toBe(2);
   expect(await items.issues()).toHaveLength(1);
   expect(git('rev-parse', 'HEAD')).toBe(initial);
   expect(git('status', '--porcelain')).toBe('');
   expect(git('ls-tree', '-r', '--name-only', local.artifactBranch)).not.toMatch(/brainstorm|discussion/);
-});
+}, 60_000);

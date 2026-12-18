@@ -61,6 +61,24 @@ it('requires all peers on one version, including after a refinement', () => {
   expect(read()).toMatchObject({ state: 'paused', previous: { version: 1 }, current: { version: 2 } });
 });
 
+it('keeps guidance submitted during review if the last vote commits first, without replaying a round', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id)!;
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  store.record(key, vote);
+  const inFlight = { requestId: 'guidance', action: 'post', text: 'Include the timezone', expectedSequence: read().sequence } as const;
+  store.record(key, { ...vote, peer: 2 });
+  const ready = read();
+  expect(ready.state).toBe('ready');
+  store.command(binding, id, inFlight);
+  expect(read()).toMatchObject({ state: 'paused', round: 1, votes: [] });
+  expect(read().posts.at(-1)?.text).toBe('Include the timezone');
+  expect(() => store.command(binding, id, {
+    action: 'approve', version: 1, expectedSequence: ready.sequence, requestId: 'approval',
+  })).toThrow('BRAINSTORM_CHANGED');
+  expect(store.publication.pending(id)).toBeUndefined();
+});
+
 it('recovers an interrupted discussion, leaves archives private and resumes only to paused', () => {
   const root = mkdtempSync(join(tmpdir(), 'brainstorm-'));
   const file = join(root, 'factory.sqlite');
@@ -79,4 +97,80 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
   expect(recovered.read(binding, archived.id).state).toBe('archived');
   recovered.command(binding, archived.id, { action: 'resume', requestId: 'open', expectedSequence: 2 });
   expect(recovered.read(binding, archived.id)).toMatchObject({ state: 'paused', posts: [{ kind: 'idea' }] });
+});
+
+it('rejects stale guidance, non-members and invalid commands without consuming the last round or its receipt', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id)!;
+  const original = read().sequence;
+  expect(store.record(key, { kind: 'proposal', peer: 3, text: 'Not assigned' })).toBe(false);
+  const steer = { requestId: 'post', action: 'post', text: 'Include filters', expectedSequence: original } as const;
+  expect(() => store.command(binding, id, { ...steer, text: ' ' })).toThrow('DRAFT_INVALID_INPUT');
+  expect(() => store.command(binding, id, { ...steer, expectedSequence: original + 1 })).toThrow('BRAINSTORM_CHANGED');
+  store.record(key, { kind: 'proposal', peer: 2, text: 'All rows' });
+  store.command(binding, id, steer);
+  expect(() => store.command(binding, id, { ...steer, requestId: 'old' })).toThrow('BRAINSTORM_CHANGED');
+  store.beginRound(binding, id);
+  store.beginRound(binding, id);
+  store.command(binding, id, { ...steer, requestId: 'last', expectedSequence: read().sequence });
+  expect(store.beginRound(binding, id)).toBeNull();
+  expect(read()).toMatchObject({ round: 3, state: 'paused', remaining: 0 });
+  const expectedSequence = read().sequence;
+  expect(() => store.command(binding, id, { action: 'resume', requestId: 'resume', expectedSequence })).toThrow('BRAINSTORM_CHANGED');
+  store.command(binding, id, { action: 'archive', requestId: 'save', expectedSequence });
+  const archived = read();
+  for (const action of ['pause', 'continue', 'archive', 'recheck', 'refine', 'post'] as const) {
+    const request = { requestId: `archived-${action}`, expectedSequence: archived.sequence };
+    const invalid = action === 'refine' || action === 'post' ? { ...request, action, text: 'Update' } : { ...request, action };
+    expect(() => store.command(binding, id, invalid))
+      .toThrow('BRAINSTORM_CHANGED');
+  }
+  expect(read().sequence).toBe(archived.sequence);
+});
+
+it('pages tied board timestamps and post sequences once, without accepting another repository cursor', () => {
+  const db = openMigratedTestDb();
+  onTestFinished(() => { db.close(); });
+  const store = createBrainstormStore(db, () => 1000);
+  const ids = Array.from({ length: 51 }, (_, i) =>
+    store.start(binding, { ...input, requestId: `b${i}`, seed: { title: `Issue ${i}` } }).id);
+  const first = store.list(binding);
+  const second = store.list(binding, first.nextCursor!);
+  expect([...first.items, ...second.items].map(row => row.id)).toEqual(ids.sort());
+  expect(second.nextCursor).toBeNull();
+  expect(() => store.list({ ...binding, connectionId: 'other' }, first.nextCursor!)).toThrow('NOT_FOUND');
+  const id = ids[0]!;
+  let sequence = 1;
+  for (let i = 0; i < 50; i++) {
+    sequence = store.command(binding, id, {
+      action: 'post', requestId: `msg${i}`, text: `Requirement ${i}`, expectedSequence: sequence,
+    }).sequence;
+  }
+  const page = store.read(binding, id);
+  expect(page.posts).toHaveLength(50);
+  expect(store.read(binding, id, page.nextCursor!)).toMatchObject({ posts: [{ text: 'Requirement 49' }], nextCursor: null });
+});
+
+it('reopens an unused reservation but locks a dispatched create across restarts', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id)!;
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'First' });
+  for (const peer of [1, 2]) store.record(key, { ...vote, peer });
+  const approve = (requestId: string) => store.command(binding, id, {
+    action: 'approve', requestId, version: 1, expectedSequence: read().sequence,
+  });
+  approve('initial');
+  store.recoverInterrupted();
+  expect(read().state).toBe('ready');
+  approve('again');
+  const dispatched = store.publication.begin(id);
+  store.recoverInterrupted();
+  expect(read().state).toBe('uncertain');
+  expect(store.publication.pending(id)).toMatchObject({ effectId: dispatched.effectId, state: 'uncertain' });
+  expect(() => approve('duplicate')).toThrow('BRAINSTORM_NO_CONSENSUS');
+  expect(() => store.publication.begin(id)).toThrow('BRAINSTORM_CHANGED');
+  expect(() => store.publication.reserve(id, 1)).toThrow('BRAINSTORM_CHANGED');
+  store.publication.confirm(dispatched, { key: '5', url: 'https://github.com/org/app/issues/5', missingLabels: [], unverified: [] });
+  expect(() => store.publication.uncertain(dispatched)).toThrow('BRAINSTORM_CHANGED');
+  expect(read().state).toBe('published');
 });

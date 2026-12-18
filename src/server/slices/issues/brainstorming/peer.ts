@@ -139,12 +139,15 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
     const home = mkdtempDisposableSync(join(tmpdir(), 'factory-brainstorm-'));
     let client: BlankClient | undefined;
     let session: Session | undefined;
+    let closed = false;
+    async function disconnect(active: Session) {
+      try { await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
+      catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
+    }
     const close = async () => {
+      closed = true;
       try {
-        if (session) {
-          try { await deadline(session.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
-          catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
-        }
+        if (session) await disconnect(session);
         if (client) await deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
       } finally {
         home.remove();
@@ -166,13 +169,21 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
       async ping() { await deadline(ready.ping(), COPILOT_FORCE_STOP_TIMEOUT_MS); },
       close,
       async open(member, token, signal) {
-        const active = await deadline(ready.createSession({
+        signal.throwIfAborted();
+        const opening = ready.createSession({
           gitHubToken: token, model: member.model,
           ...(member.reasoningEffort && { reasoningEffort: member.reasoningEffort }),
           availableTools: [], enableConfigDiscovery: false, enableSkills: false, mcpServers: {},
           onPermissionRequest: () => ({ kind: 'reject' }),
-        }), DRAFT_SESSION_START_TIMEOUT_MS, signal);
-        session = active;
+        }).then(async opened => {
+          if (closed || signal.aborted) {
+            await disconnect(opened);
+            throw new ApiFailure('DRAFT_CANCELLED');
+          }
+          session = opened;
+          return opened;
+        });
+        const active = await deadline(opening, DRAFT_SESSION_START_TIMEOUT_MS, signal);
         let previous = 0;
         let interrupted: Promise<boolean> | undefined;
         return {

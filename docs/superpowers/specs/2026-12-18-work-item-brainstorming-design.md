@@ -2,7 +2,9 @@
 
 **Date:** 2026-12-18
 
-**Status:** Approved by the owner for [implementation planning](../plans/2026-12-18-work-item-brainstorming.md), 2026-12-18. Not shipped.
+**Status:** Approved for [implementation](../plans/2026-12-18-work-item-brainstorming.md),
+2026-12-18. [Issues MVP](../../operations.md#brainstorm-a-work-item) implemented;
+[live verification](../../live-proofs.md#work-item-brainstorming) outstanding.
 
 **Scope:** Issues, new work items, GitHub.com and Classic Git. See
 [proposed ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

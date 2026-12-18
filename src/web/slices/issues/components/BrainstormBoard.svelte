@@ -34,6 +34,12 @@
   const spent = $derived(board.roster.reduce((n, p) => n + (p.credits ?? 0), 0));
   const unknown = $derived(board.roster.filter(p => p.credits === null).length);
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+  const agentNames = $derived(board.roster.map(agent => `Agent ${agent.peer} · ${agent.model}`));
+
+  function postLabel(post: BrainstormPost) {
+    const round = post.round ? `Round ${post.round} · ` : '';
+    return `${round}${headings[post.kind]}${post.version ? ` · v${post.version}` : ''}`;
+  }
 
   function jump() {
     if (log) log.scrollTop = log.scrollHeight;
@@ -74,14 +80,15 @@
 <div class="board">
   <div class="row">
     <StatusChip status={boardStatuses[board.state]} />
-    <span data-numeric>Round {board.round} · {approved} of {board.roster.length} agree</span>
+    <span data-numeric>{`Round ${board.round} · ${approved} of ${board.roster.length} agree`}</span>
     <span class="muted usage" data-numeric>
       {unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${unknown ? ' (partial)' : ''}`}
     </span>
   </div>
   <div class="roster" aria-label="Agents">
     {#each board.roster as agent (agent.peer)}
-      <span>Agent {agent.peer} · {agent.model} · {agent.reasoningEffort ?? 'Default'} · {agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits`}</span>
+      {@const usage = agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits`}
+      <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
     {/each}
   </div>
   {#if board.problem}
@@ -89,7 +96,7 @@
   {:else if paused}
     <p role="status">No agents are running. Review the remaining objections or add guidance before continuing.</p>
   {:else if active}
-    <p class="muted" role="status">Discussing this version · {board.remaining} more automatic rounds available.</p>
+    <p class="muted" role="status">{`Discussing this version · ${board.remaining} automatic rounds left.`}</p>
   {:else if ready}
     <p role="status">All agents agree. Review the work item to approve it, or refine it together.</p>
   {:else if board.state === 'archived'}
@@ -97,16 +104,16 @@
   {/if}
   {#if board.publication}
     <div class="notice" role="status">
-      Created <a href={board.publication.url}>{local ? 'local issue' : 'GitHub issue'} #{board.publication.key}</a>.
-      {#if board.publication.missingLabels.length} Missing labels: {board.publication.missingLabels.join(', ')}.{/if}
-      {#if board.publication.unverified.length} Check these fields on the issue: {board.publication.unverified.join(', ')}.{/if}
+      Created <a href={board.publication.url}>{`${local ? 'local issue' : 'GitHub issue'} #${board.publication.key}`}</a>.
+      {#if board.publication.missingLabels.length} {`Missing labels: ${board.publication.missingLabels.join(', ')}.`}{/if}
+      {#if board.publication.unverified.length} {`Check these fields on the issue: ${board.publication.unverified.join(', ')}.`}{/if}
     </div>
   {/if}
   <div class="proof-tabs" role="tablist" aria-label="Brainstorm views" use:tabKeys={select}>
     {#each ['Message board', 'Work item'] as name, i}
       <button type="button" role="tab" aria-selected={tab === i} id={`${uid}-tab-${i}`}
         aria-controls={`${uid}-panel`} tabindex={tab === i ? 0 : -1} onclick={() => select(i)}>
-        {name}{#if i === 0 && unread} · {unread} new{:else if i === 1 && board.current} · v{board.current.version}{/if}
+        {name}{#if i === 0 && unread}{` · ${unread} new`}{:else if i === 1 && board.current}{` · v${board.current.version}`}{/if}
       </button>
     {/each}
   </div>
@@ -120,8 +127,8 @@
         {#each board.posts as post (post.sequence)}
           <article>
             <div class="row">
-              <strong>{post.peer ? `Agent ${post.peer}` : 'You'}</strong>
-              <span class="muted">{headings[post.kind]}{post.version ? ` · v${post.version}` : ''}</span>
+              <strong>{post.peer ? agentNames[post.peer - 1] : 'You'}</strong>
+              <span class="muted">{postLabel(post)}</span>
               <time datetime={post.at}>{new Date(post.at).toLocaleTimeString()}</time>
             </div>
             <p>{post.text}</p>
@@ -131,7 +138,7 @@
         {/each}
       </div>
       {#if !follow && unread}
-        <button type="button" class="quiet-action" onclick={jump}>Jump to {unread} new messages</button>
+        <button type="button" class="quiet-action" onclick={jump}>{`Jump to ${unread} new messages`}</button>
       {/if}
       {#if active || paused || (ready && (refining || text.trim()))}
         <label for={`${uid}-message`}>Message the agents</label>
@@ -153,14 +160,14 @@
       {#if board.previous}
         {@const previous = board.previous}
         <details>
-          <summary>Compare v{previous.version} with v{candidate.version}</summary>
+          <summary>{`Compare v${previous.version} with v${candidate.version}`}</summary>
           <LineChanges before={[previous.title, previous.body, ...previous.labels].join('\n')}
             after={[candidate.title, candidate.body, ...candidate.labels].join('\n')} label="Draft changes" />
         </details>
       {/if}
       <div class="votes">
         {#each board.votes as vote (vote.peer)}
-          <p><strong>Agent {vote.peer} {headings[vote.verdict].toLowerCase()}:</strong> {vote.explanation}</p>
+          <p><strong>{`${agentNames[vote.peer - 1]} ${headings[vote.verdict].toLowerCase()}:`}</strong> {vote.explanation}</p>
         {:else}<p class="muted">No votes on the current direction yet.</p>{/each}
       </div>
     {:else}

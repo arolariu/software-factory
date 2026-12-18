@@ -8,9 +8,9 @@
 
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
-  import { onMount, tick, untrack } from 'svelte';
+  import { untrack } from 'svelte';
   import { SvelteMap } from 'svelte/reactivity';
-  import type { DraftIssueDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+  import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { createFilterReset } from '../workbench/queue-filters.svelte.js';
@@ -32,7 +32,7 @@
     fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
-  import { createComposerDrafts } from './composer-drafts.svelte.js';
+  import { createComposerSession } from './composer-session.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import BrainstormDialog from './components/BrainstormDialog.svelte';
@@ -41,7 +41,7 @@
   import IssueEditDialog from './IssueEditDialog.svelte';
   import {
     applyReconciledEdits, applySavedIssueOverlay, collectFailedRecoveryTargets,
-    composerSlotKey, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
+    computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
     mergeCreatedAndEditedRows, reconcileOpenEditedIssues, shouldPollIssuesPage,
   } from './model.js';
@@ -52,7 +52,7 @@
 
   const shell = useShell(), uid = $props.id();
   let composerPanel = $state<IssueComposerPanel>();
-  let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
+  let composerToggle = $state<HTMLButtonElement>();
 
   const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey, elsewhere }));
   let sort = $state<IssueSortKey>(saved?.sort ?? 'newest'), elsewhere = $state.raw(saved?.elsewhere ?? null);
@@ -140,29 +140,28 @@
   const automaticScopeTargets = $derived(scopeParts.checked.filter((c) => automaticSyncConnections.includes(c.id)));
   const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
   const selectedCreateConn = $derived(createTargets.find((c) => c.id === composer.targetConnectionId) ?? createTargets[0] ?? null);
-  const composerKey = $derived(composerSlotKey(selectedCreateConn));
-  let brainstorm = $state.raw<{ connection: Connection; seed?: DraftIssueDto; batch?: string }>();
-  const currentSeed = () => ({
-    prompt: composer.prompt, title: composer.title, body: composer.body, labels: [...composer.labels],
+  const session = createComposerSession({
+    get composer() { return composer; },
+    get connection() { return selectedCreateConn; },
+    get connections() { return loader.data?.connections; },
+    get signedOut() { return loader.signedOut; },
+    get runStartBusy() { return runStartBusy; },
+    get hasPendingStarts() { return pendingStarts.size > 0; },
+    get toggleButton() { return composerToggle; },
+    signal: loader.signal, resetTransientState: () => composerPanel?.resetTransientState(),
+    clearAiRequest: () => composerPanel?.clearAiRequest(),
   });
-  function openBrainstorm(connection: Connection, seed?: DraftIssueDto) {
-    brainstorm = { connection, ...(seed && { seed, batch: composer.batch }) };
+  let brainstorm = $state.raw<{ connection: Connection; origin?: ReturnType<typeof session.capture> }>();
+  function openBrainstorm(connection: Connection, fromComposer = false) {
+    brainstorm = { connection, ...(fromComposer && { origin: session.capture() }) };
   }
-  $effect.pre(() => {
-    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) brainstorm = undefined;
-  });
   function brainstormPublished(result: IssueCreatedDto) {
-    const origin = brainstorm;
-    if (!origin || !inCheckedScope(origin.connection)) return;
-    if (origin.seed && origin.batch === composer.batch && !unsafeToLeave && !composer.receipts.length &&
-        drafts.editingKey === composerSlotKey(origin.connection) && JSON.stringify(origin.seed) === JSON.stringify(currentSeed())) {
-      drafts.clear();
-    }
-    recordCreated({ connection: origin.connection, ...result });
+    if (!brainstorm || !inCheckedScope(brainstorm.connection)) return;
+    const { connection, origin } = brainstorm;
+    if (origin) session.discardIfUnchanged(connection, origin);
+    recordCreated({ connection, ...result });
     shell.refreshSummary?.();
   }
-  const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length || composer.createBusy || runStartBusy));
-  const drafts = createComposerDrafts(shell, untrack(() => composer), () => composerPanel?.resetTransientState(), () => unsafeToLeave);
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
   const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
@@ -184,41 +183,14 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
+    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) brainstorm = undefined;
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
       discussion.clear();
       pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
-      untrack(drafts.clear); return;
     }
-    const key = drafts.editingKey;
-    if (key && loader.data && !loader.data.connections.some((c) => c.access === 'checked' && composerSlotKey(c) === key)) {
-      untrack(drafts.clear);
-    }
-    if (selectedCreateConn) drafts.switchTo(selectedCreateConn);
   });
-
-  function toggleComposer() {
-    composer.creating = !composer.creating;
-    if (!composer.creating) {
-      drafts.save();
-      composerPanel?.clearAiRequest();
-    }
-    composer.createError = '';
-  }
-
-  async function discardComposer(trigger: HTMLButtonElement) {
-    if (discarding) return;
-    discarding = true;
-    try { await drafts.discard(loader.signal); }
-    finally {
-      discarding = false;
-      await tick();
-      if (!loader.signal.aborted && document.activeElement === document.body) {
-        (composer.creating ? trigger : composerToggle)?.focus();
-      }
-    }
-  }
 
   let reopen = initialQueue.expandedKey;
   const link = new URLSearchParams(location.search);
@@ -266,7 +238,7 @@
     created: { connection: Connection; issue: IssueRow; description: IssueDetailDto['description']; requestId: string | null; launch: RunLaunchInput | undefined },
     ctx: Context,
   ) {
-    drafts.clear();
+    session.clear();
     recordCreated(created);
     if (created.requestId) await runPendingStart({ connection: created.connection, issue: created.issue, requestId: created.requestId, launch: created.launch, error: '' }, ctx);
     else shell.refreshSummary?.();
@@ -403,12 +375,6 @@
     stateFilter = next; rowsOverride = null; remainingTruncated = null; void loader.load();
   }
 
-  onMount(() => {
-    const release = shell.guardLeave?.(() => composer.recoveries.length || composer.uploadsPending
-      ? 'Stay to recheck screenshots. Leaving discards local recovery and cannot undo an upload already sent to the repository.'
-      : unsafeToLeave || pendingStarts.size > 0);
-    return () => { release?.(); drafts.save(); composerPanel?.clearAiRequest(); };
-  });
 </script>
 
 <div class="work-page" use:queueKeys>
@@ -429,7 +395,7 @@
           <button type="button" onclick={() => selectedCreateConn && openBrainstorm(selectedCreateConn)}>Brainstorms</button>
           <button type="button" class="primary" data-new-issue aria-expanded={composer.creating} bind:this={composerToggle}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
-            onclick={toggleComposer}>
+            onclick={session.toggle}>
             {#if !composer.creating}<svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.plus} /></svg>{/if}
             {composer.creating ? 'Minimize draft' : 'New work item'}
           </button>
@@ -460,17 +426,17 @@
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
     <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
       candidates={stateFilter === 'open' && loader.currentAccess ? rows : []}
-      editingKey={drafts.editingKey} {composerKey} {unsafeToLeave} {runStartBusy} {discarding}
-      localCreateRequestId={drafts.localCreateRequestId}
-      onBrainstorm={() => selectedCreateConn && openBrainstorm(selectedCreateConn, currentSeed())}
+      editingKey={session.editingKey} composerKey={session.composerKey} unsafeToLeave={session.unsafeToLeave} {runStartBusy}
+      discarding={session.discarding} localCreateRequestId={session.localCreateRequestId}
+      onBrainstorm={() => selectedCreateConn && openBrainstorm(selectedCreateConn, true)}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
-      onDiscard={discardComposer} onIssueCreated={handleIssueCreated} />
+      onDiscard={session.discard} onIssueCreated={handleIssueCreated} />
   {/if}
 
   {#if brainstorm && !loader.signedOut && inCheckedScope(brainstorm.connection)}
     {#key brainstorm}
-      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.seed} targets={createTargets}
+      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.origin?.seed} targets={createTargets}
         lifetime={loader.signal} onClose={() => { brainstorm = undefined; }}
         onRepository={openBrainstorm} onPublished={brainstormPublished} />
     {/key}
