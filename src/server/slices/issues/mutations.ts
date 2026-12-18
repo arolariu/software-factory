@@ -2,6 +2,7 @@ import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type {
   CloseIssueDto,
   CreateIssueDto,
+  DraftedIssueDto,
   IssueClosedDto,
   IssueCreatedDto,
   IssueRowDto,
@@ -43,6 +44,30 @@ function sameConnection(first: RepositoryAccess, current: RepositoryAccess): boo
     first.target.name === current.target.name &&
     first.target.project === current.target.project
   );
+}
+
+function prepareHostedFields(
+  input: CreateIssueDto, visual: boolean, append = defaultAppendVisualEvidenceBonus,
+) {
+  const title = input.title.trim();
+  const neutralizedBody = input.body === undefined ? undefined : neutralizeGitHubText(input.body);
+  const withBonus = visual ? append({ title, body: neutralizedBody, labels: input.labels ?? [] }) : neutralizedBody;
+  return {
+    title: neutralizeGitHubText(title), neutralizedBody,
+    body: withBonus === undefined ? undefined : neutralizeGitHubText(withBonus),
+  };
+}
+
+export function prepareIssueCandidate(
+  draft: DraftedIssueDto, provider: 'github' | 'local_git', visual: boolean,
+  append = defaultAppendVisualEvidenceBonus,
+): DraftedIssueDto {
+  if (provider === 'local_git') return {
+    title: neutralizeGitHubText(draft.title.trim()), body: neutralizeGitHubText(draft.body),
+    labels: draft.labels.map(neutralizeGitHubText),
+  };
+  const { title, body } = prepareHostedFields(draft, visual, append);
+  return { title, body: body!, labels: draft.labels };
 }
 
 /** Creates an in-memory per-key promise mutex serializing concurrent attachment-batch publications. */
@@ -158,19 +183,9 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         ...connection,
         target: { ...connection.target },
       };
-      const rawTitle = input.title.trim();
-      const neutralizedBody =
-        input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-      const withBonus =
-        deps.isVisualEvidenceEnabled?.() === true
-          ? appendVisualEvidenceBonus({
-              title: rawTitle,
-              body: neutralizedBody,
-              labels: input.labels ?? [],
-            })
-          : neutralizedBody;
-      const title = neutralizeGitHubText(rawTitle);
-      const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
+      const { title, body, neutralizedBody } = prepareHostedFields(
+        input, deps.isVisualEvidenceEnabled?.() === true, appendVisualEvidenceBonus,
+      );
       const batchId = input.attachmentBatchId;
       const existingBatch =
         batchId !== undefined
