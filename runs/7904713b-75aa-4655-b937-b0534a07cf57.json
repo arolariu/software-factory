@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-18T13:29:16.456Z",
-    "lastHeartbeatAt": "2026-12-18T18:16:24.004Z"
+    "lastHeartbeatAt": "2026-12-18T18:46:51.512Z"
   },
-  "snapshotVersion": 202,
+  "snapshotVersion": 208,
   "updatedAt": "2026-12-18T18:15:56.607Z",
   "createdAt": "2026-12-18T13:29:16.456Z",
   "requester": {
@@ -228,7 +228,7 @@
         "The browser-backed row-budget test remains enabled and meaningful"
       ],
       "dependsOn": [],
-      "state": "in_review",
+      "state": "ready",
       "blocker": null,
       "issueNumber": null,
       "issueId": null,
@@ -238,16 +238,16 @@
       "headSha": null,
       "headRef": null,
       "roundsUsed": 0,
-      "openFindings": null,
-      "checks": null,
-      "checksPassed": null,
-      "checksTotal": null,
+      "openFindings": 0,
+      "checks": "passed",
+      "checksPassed": 2,
+      "checksTotal": 2,
       "checksWaitStartedAt": null,
       "assignedAt": "2026-12-18T17:59:37.564Z",
       "attempts": 1,
       "retryGuidance": null,
       "closedPrs": [],
-      "updatedAt": "2026-12-18T18:10:50.416Z"
+      "updatedAt": "2026-12-18T18:46:51.135Z"
     },
     {
       "pieceId": "verify-workflows",
@@ -456,7 +456,7 @@
       "attempt": 1,
       "headSha": "61a1916b245947562bcfb5d4299058f0405ea09e",
       "reviewerSession": "6bf5cffd-f6fd-4b50-8517-7d273a24e59f",
-      "state": "posted",
+      "state": "concluded",
       "counted": false,
       "verdict": {
         "schemaVersion": 2,
@@ -485,15 +485,15 @@
       },
       "commentId": null,
       "followUpRef": null,
-      "apiReviewStatus": "pending",
+      "apiReviewStatus": "skipped",
       "apiReviewHeadSha": "1875cf7c225cd46c5c6b5fa88a363f4e6f346ce6",
       "apiReviewProviderRef": "RR_kwDOV9a3Y87_JnxF",
       "apiReviewRequestedAt": "2026-12-18T18:16:21.222Z",
-      "apiReviewCompletedAt": null,
-      "apiReviewReason": null,
+      "apiReviewCompletedAt": "2026-12-18T18:46:50.114Z",
+      "apiReviewReason": "TIMEOUT",
       "apiReviewFindingCount": null,
       "createdAt": "2026-12-18T18:11:22.713Z",
-      "updatedAt": "2026-12-18T18:16:22.037Z"
+      "updatedAt": "2026-12-18T18:46:51.136Z"
     }
   ],
   "costCheckpoints": [
@@ -767,6 +767,18 @@
       "kind": "note",
       "label": "Copilot API review: scheduled",
       "occurredAt": "2026-12-18T18:16:22.038Z"
+    },
+    {
+      "pieceId": "repair-desktop-density",
+      "kind": "note",
+      "label": "Copilot remediation: skipped",
+      "occurredAt": "2026-12-18T18:46:50.115Z"
+    },
+    {
+      "pieceId": "repair-desktop-density",
+      "kind": "note",
+      "label": "Copilot API review: skipped (TIMEOUT); continuing to merge readiness.",
+      "occurredAt": "2026-12-18T18:46:50.115Z"
     }
   ]
 }
