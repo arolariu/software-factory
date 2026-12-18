@@ -32,7 +32,7 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
   let hidden = $state(document.hidden);
   let revision: string | null = null;
   let update = $state<string | null>(null);
-  let dismissed: string | null = null;
+  let dismissed = $state<string | null>(null);
   let authRescue = $state.raw<{ unsavedText?: string } | null>(null);
   let runnersOnline = $state<number | null>(null);
   let timer: ReturnType<typeof setInterval> | undefined;

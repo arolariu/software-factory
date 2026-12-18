@@ -22,7 +22,7 @@
   const links = $derived(externalRefLinks(execution.externalRef));
   const version = $derived(job.versions.find((item) => item.version === execution.version));
   const report = $derived(execution.output?.reportMarkdown ?? '');
-  const output = $derived(report || execution.summary);
+  const output = $derived([execution.summary, report].filter(Boolean).join('\n\n'));
   let query = $state(''), follow = $state(false);
   let panel = $state<HTMLDivElement>();
   const matches = $derived(output.split('\n').filter((line) => line.toLowerCase().includes(query.trim().toLowerCase())));

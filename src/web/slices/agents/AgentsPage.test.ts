@@ -426,7 +426,7 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   await expect.element(page.getByRole('region', { name: 'Markdown preview' })).toBeVisible();
   await userEvent.fill(page.getByLabelText('Commit note (git history)'), 'Initial AI agent');
   page.getByLabelText('Commit note (git history)').element().dispatchEvent(
-    new KeyboardEvent('keydown', { code: 'KeyS', bubbles: true, metaKey: true }),
+    new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, metaKey: true }),
   );
   await expect.element(page.getByRole('status')).toHaveTextContent('Committed a11y-reviewer v1 to software-factory/agents.');
 });

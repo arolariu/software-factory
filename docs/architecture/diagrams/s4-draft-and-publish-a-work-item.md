@@ -20,7 +20,13 @@ sequenceDiagram
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
+    opt Whole-draft suggestion applied
+      Portal->>Portal: Keep the original and applied fields for comparison
+    end
     Owner->>Portal: Review and edit
+    opt Undo would discard later edits
+      Portal->>Owner: Ask before replacing the affected fields
+    end
   end
   Owner->>Portal: Create issue or save changes
   Portal->>Factory: Submit fields

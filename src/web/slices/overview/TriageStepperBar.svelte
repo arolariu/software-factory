@@ -5,9 +5,16 @@
     queue: readonly Pick<PulseRunItem, 'decisionLabel' | 'runId' | 'workItemKey' | 'repoName' | 'href'>[];
     currentRunId?: string | null | undefined;
   } = $props();
-  const decisions = $derived(queue.filter((entry) => entry.decisionLabel));
+  const decisions = $derived.by(() => {
+    const seen = new Set<string>();
+    return queue.filter((entry) => {
+      if (!entry.decisionLabel || seen.has(entry.runId)) return false;
+      seen.add(entry.runId);
+      return true;
+    });
+  });
   const position = $derived(decisions.findIndex((entry) => entry.runId === currentRunId));
-  const next = $derived(decisions[(position + 1) % decisions.length]);
+  const next = $derived(decisions[position + 1] ?? decisions[0]);
 </script>
 
 {#if next && next.runId !== currentRunId}

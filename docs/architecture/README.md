@@ -77,7 +77,9 @@ does not prevent drafting from the idea alone.
 
 The [drafting session](../../src/server/slices/issues/drafting/drafter.ts) has no repository
 tools; it still calls Copilot over the network. The portal checks the result before
-replacing fields. Editing an existing issue can request a suggestion for one field.
+replacing fields. The [composer comparison](diagrams/s4-draft-and-publish-a-work-item.md)
+shows the applied suggestion separately from later manual edits.
+Editing an existing issue can request a suggestion for one field.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
 
@@ -128,7 +130,10 @@ is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
 The Runs stage map shows current positions, not proof of completed checks. The
 [run workspace](../../src/web/slices/runs/RunDetailPage.svelte) separates Overview,
-Pieces, Plan, Files, Sessions, Activity and Cost. Live and newly recorded
+Pieces, Plan, Files, Sessions, Activity and Cost. The detailed plan comparison
+includes piece dependencies. Only [plan feedback](diagrams/s10-needs-you.md)
+is tied to the plan revision; unanswered questions and retries keep their own drafts.
+Live and newly recorded
 [check counts](../../src/server/slices/runs/checks.ts) count only successes as passed.
 Skipped and neutral checks are non-blocking and remain in the total. Older
 piece counts can include both as passes; the stored totals lack the individual
@@ -192,7 +197,8 @@ BYOC is a valid contract value, not an available scheduled-job executor yet.
 
 In the [job workspace](../../src/web/slices/jobs/JobsPage.svelte), **Last Run** follows
 the newest execution. **Last job runs** can pin an older result while the job
-continues to update. Draft publication targets that execution, not whichever
+continues to update. Output search and copy include both the execution summary
+and its report. Draft publication targets that execution, not whichever
 one happened to finish most recently. Reopening a job restores the newest
 instruction version with unsaved edits or a change note. The editor identifies
 that version as historical if another version has since been saved.

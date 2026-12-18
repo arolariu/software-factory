@@ -22,7 +22,7 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
-/** One recoverable set of owner edits for the current plan revision of a run. */
+/** Recoverable owner edits for one run. Only plan feedback is bound to the revision. */
 export class RunDraft {
   readonly revision: number | undefined;
   readonly fields: {
@@ -56,11 +56,16 @@ export function runTabUrl(url: URL, tab: TabId): string {
 
 /** Resolves the initial `RunDetailPage` tab from `url` query/hash fragments. */
 export function runDestination(url: URL): TabId {
-  if (/^#piece-\d+$/.test(url.hash)) return 'pieces';
-  if (url.hash.startsWith('#session-')) return 'sessions';
-  if (url.hash === '#pending-plan') return 'plan';
-  const destination = url.searchParams.get('tab') ?? url.hash.slice(1);
-  return runTabs.find((tab) => tab === destination) ?? 'overview';
+  return runHashDestination(url.hash, url.searchParams.get('tab')) ?? 'overview';
+}
+
+/** Only run anchors and tab names select a view; the legacy query applies at startup only. */
+export function runHashDestination(hash: string, legacyTab?: string | null): TabId | undefined {
+  if (/^#piece-\d+$/.test(hash)) return 'pieces';
+  if (/^#session-.+/.test(hash)) return 'sessions';
+  if (hash === '#pending-plan') return 'plan';
+  const destination = legacyTab ?? hash.slice(1);
+  return runTabs.find((tab) => tab === destination);
 }
 
 const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {

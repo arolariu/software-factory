@@ -1,4 +1,7 @@
+import { mount, unmount } from 'svelte';
 import { expect, it } from 'vitest';
+import { userEvent } from 'vitest/browser';
+import MarkdownField from './components/MarkdownField.svelte';
 import { applyMarkdownKeydown, applyMarkdownUrlPaste } from './markdown-shortcuts.js';
 
 it.each([
@@ -15,6 +18,42 @@ it.each([
   expect(event.defaultPrevented).toBe(true);
   expect(result).toBe(expected);
   expect(field.value).toBe(expected);
+});
+
+it('keeps formatting and URL paste in the browser undo history of the Markdown field', async () => {
+  const target = document.body.appendChild(document.createElement('div'));
+  const app = mount(MarkdownField, { target, props: {
+    id: 'edit', label: 'Description', value: 'Read docs', disabled: false, onSubmit: () => {},
+  } });
+  try {
+    const field = target.querySelector('textarea')!;
+    field.focus();
+    field.setSelectionRange(5, 9);
+    await userEvent.keyboard('{Control>}b{/Control}');
+    expect(field.value).toBe('Read **docs**');
+    await userEvent.keyboard('{Control>}z{/Control}');
+    expect(field.value).toBe('Read docs');
+    field.setSelectionRange(5, 9);
+    const clipboardData = new DataTransfer();
+    clipboardData.setData('text/plain', 'https://example.org/docs');
+    field.dispatchEvent(new ClipboardEvent('paste', { clipboardData, bubbles: true, cancelable: true }));
+    expect(field.value).toBe('Read [docs](https://example.org/docs)');
+    await userEvent.keyboard('{Control>}z{/Control}');
+    expect(field.value).toBe('Read docs');
+  } finally { await unmount(app); target.remove(); }
+});
+
+it('lets the owner undo exiting an empty list item', async () => {
+  const field = document.body.appendChild(document.createElement('textarea'));
+  try {
+    field.value = '- first\n- ';
+    field.focus();
+    field.setSelectionRange(field.value.length, field.value.length);
+    applyMarkdownKeydown(new KeyboardEvent('keydown', { key: 'Enter' }), field, () => {});
+    expect(field.value).toBe('- first\n');
+    await userEvent.keyboard('{Control>}z{/Control}');
+    expect(field.value).toBe('- first\n- ');
+  } finally { field.remove(); }
 });
 
 it('uses an HTTP URL as a selected label link but leaves ordinary paste and IME Enter alone', () => {
@@ -61,8 +100,8 @@ it('places the caret in an empty link and refuses an over-limit expansion withou
   expect(bold.defaultPrevented).toBe(true);
   expect(field.value).toBe('[](url)');
   expect(field.validationMessage).toMatch(/exceeds/);
-  field.value = 'short';
-  field.dispatchEvent(new InputEvent('input'));
+  expect(applyMarkdownKeydown(key('i'), field, () => {})).toBe(true);
+  expect(field.value).toBe('*[](url)*');
   expect(field.validationMessage).toBe('');
 });
 

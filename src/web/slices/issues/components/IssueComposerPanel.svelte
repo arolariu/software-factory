@@ -69,13 +69,16 @@
   let aiController: AbortController | undefined;
   let aiTimers: ReturnType<typeof setTimeout>[] = [];
   let aiNote = $state('');
-  let previousDraft = $state<{ title: string; body: string; labels: string[] } | null>(null);
+  type DraftSnapshot = WholeDraftAppliedResult['before'];
+  type DraftValue = DraftSnapshot[keyof DraftSnapshot];
+  type FieldEdit = { before: DraftValue; applied: DraftValue };
+  let wholeEdit = $state.raw<{ before: DraftSnapshot; applied: DraftSnapshot } | null>(null);
   let fieldBusy = $state<Record<ComposerDraftField, boolean>>({
     title: false,
     description: false,
     labels: false,
   });
-  let previousFields = $state<Partial<Record<ComposerDraftField, string | string[]>>>({});
+  let previousFields = $state<Partial<Record<ComposerDraftField, FieldEdit>>>({});
   const anyFieldBusy = $derived(Object.values(fieldBusy).some(Boolean));
   let customRunOpen = $state(false);
   let attachmentError = $state('');
@@ -122,7 +125,7 @@
   export function resetTransientState(): void {
     shell.pulse?.dismissAuthRescue();
     clearAiRequest();
-    previousDraft = null; previousFields = {}; aiNote = ''; composer.createError = '';
+    wholeEdit = null; previousFields = {}; aiNote = ''; composer.createError = '';
     attachmentError = ''; attachmentStatus = ''; customRunOpen = false; bodyPreview = false;
   }
 
@@ -142,7 +145,7 @@
       if (ticket === labelOptionsRequest && !signal.aborted) {
         rememberedLabels = [
           ...new Set(
-            [...composer.labels, ...(previousFields.labels ?? []), ...(previousDraft?.labels ?? [])].filter(
+            [...composer.labels, ...(previousFields.labels?.before ?? []), ...(wholeEdit?.before.labels ?? [])].filter(
               (label): label is string => typeof label === 'string' && knownLabels.includes(label),
             ),
           ),
@@ -185,6 +188,10 @@
     labelOptionsController?.abort();
   });
 
+  function draftSnapshot(): DraftSnapshot {
+    return { title: composer.title, body: composer.body, labels: [...composer.labels] };
+  }
+
   async function enhanceWithAi(): Promise<WholeDraftAppliedResult | undefined> {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || composer.createBusy || composer.uploadsPending || !hasDraftInput || !validLabels) return undefined;
@@ -197,7 +204,7 @@
     aiBusy = true; aiStage = 0;
     aiTimers = AI_PROGRESS_DELAYS_MS.map((delay, index) => setTimeout(() => { if (aiRequest === ticket) aiStage = index + 1; }, delay));
     composer.createError = ''; aiNote = '';
-    const before = { title: composer.title, body: composer.body, labels: [...composer.labels] };
+    const before = draftSnapshot();
     try {
       const drafted = await runTracedWholeDraft({
         connectionId: conn.id, mode, prompt: composer.prompt, title: composer.title, body: composer.body, labels: composer.labels, signal, isCurrentRequest,
@@ -206,7 +213,7 @@
       if (!isValidWholeDraftResponse(drafted, labelOptions, knownLabels)) {
         throw Object.assign(new Error('Invalid draft response'), { code: 'DRAFT_INVALID_RESPONSE' });
       }
-      return { drafted: labelOptions === null ? { ...drafted, labels: before.labels } : drafted, before, mode, labelsUnavailable: labelOptions === null };
+      return { drafted, before, mode, labelsUnavailable: labelOptions === null };
     } catch (error) {
       if (!isCurrentRequest()) return undefined;
       const code = problemCode(error);
@@ -219,18 +226,59 @@
 
   function applyWholeResult(result: WholeDraftAppliedResult): void {
     const { drafted, before, mode, labelsUnavailable } = result;
-    previousDraft = before; previousFields = {};
-    composer.title = drafted.title; composer.body = drafted.body;
-    composer.labels = before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels;
+    const applied = {
+      title: drafted.title, body: drafted.body,
+      labels: labelsUnavailable || before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels,
+    };
+    wholeEdit = { before, applied }; previousFields = {};
+    composer.title = applied.title; composer.body = applied.body; composer.labels = [...applied.labels];
     aiNote = mode === 'generate'
       ? 'Generated a structured title, description, and labels — review before creating.'
       : 'Enhanced your draft with clear structure and acceptance criteria — review before creating.';
     if (labelsUnavailable) aiNote += ' Label suggestions were not applied because label choices are unavailable.';
   }
 
-  function undoAiEdit(draft: { title: string; body: string; labels: string[] }): void {
-    composer.title = draft.title; composer.body = draft.body; composer.labels = draft.labels;
-    previousDraft = null; previousFields = {}; aiNote = 'Restored your previous draft.';
+  function sameValue(a: DraftValue, b: DraftValue): boolean {
+    return typeof a === 'string' ? a === b :
+      Array.isArray(b) && a.length === b.length && a.every((label, i) => label === b[i]);
+  }
+
+  const fieldName = (key: keyof DraftSnapshot): ComposerDraftField => key === 'body' ? 'description' : key;
+  const restored = (key: keyof DraftSnapshot) => !wholeEdit || sameValue(composer[key], wholeEdit.before[key]);
+
+  async function confirmRevert(conflicts: (keyof DraftSnapshot)[], only?: keyof DraftSnapshot) {
+    const confirmed = await shell.confirm?.({
+      title: only ? `Revert ${fieldName(only)}?` : 'Undo AI changes?',
+      message: `Restoring the previous values will discard your later edits to ${conflicts.map(fieldName).join(', ')}.`,
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
+    });
+    return confirmed && !lifetime.aborted && showForm;
+  }
+
+  async function undoAiEdit(only?: keyof DraftSnapshot): Promise<void> {
+    const edit = wholeEdit;
+    if (!edit) return;
+    const fields = (['title', 'body', 'labels'] as const).filter((key) =>
+      (!only || only === key) && !restored(key) && !sameValue(edit.before[key], edit.applied[key]));
+    const current = draftSnapshot();
+    const conflicts = fields.filter((key) => {
+      if (sameValue(current[key], edit.applied[key])) return false;
+      // An untouched follow-up field suggestion can still be undone with the whole draft.
+      const next = previousFields[fieldName(key)];
+      return !next || !sameValue(next.before, edit.applied[key]) || !sameValue(next.applied, current[key]);
+    });
+    if (conflicts.length) {
+      if (!await confirmRevert(conflicts, only) || wholeEdit !== edit ||
+          fields.some((key) => !sameValue(current[key], composer[key]))) return;
+    }
+    for (const key of fields) {
+      if (key === 'labels') composer.labels = [...edit.before.labels];
+      else composer[key] = edit.before[key];
+      delete previousFields[fieldName(key)];
+    }
+    if (!only) {
+      wholeEdit = null; aiNote = 'Undid AI changes.';
+    }
   }
 
   async function generateField(
@@ -251,18 +299,22 @@
     if (field === 'labels') composer.labels = value as string[];
     else if (field === 'title') composer.title = value as string;
     else composer.body = value as string;
-    previousFields = { ...previousFields, [field]: before };
+    previousFields = { ...previousFields, [field]: { before, applied: value } };
   }
 
-  function undoField(field: ComposerDraftField): void {
-    const value = previousFields[field];
-    if (value === undefined) return;
-    if (field === 'title') composer.title = value as string;
-    else if (field === 'description') composer.body = value as string;
-    else composer.labels = value as string[];
-    const next = { ...previousFields };
-    delete next[field];
-    previousFields = next;
+  async function undoField(field: ComposerDraftField): Promise<void> {
+    const edit = previousFields[field];
+    if (!edit) return;
+    const key = field === 'description' ? 'body' : field;
+    const current = draftSnapshot()[key];
+    if (!sameValue(current, edit.applied) && !sameValue(current, edit.before)) {
+      if (!await confirmRevert([key], key) || previousFields[field] !== edit ||
+          !sameValue(current, composer[key])) return;
+    }
+    if (Array.isArray(edit.before)) composer.labels = [...edit.before];
+    else if (field === 'title') composer.title = edit.before;
+    else composer.body = edit.before;
+    delete previousFields[field];
   }
 
   async function createWorkItem(launch: RunLaunchInput | undefined, shouldStart: boolean): Promise<void> {
@@ -297,7 +349,7 @@
           shell.pulse?.dismissAuthRescue();
           composer.prompt = ''; composer.title = ''; composer.body = ''; composer.receipts = [];
           composer.batch = crypto.randomUUID(); composer.connectionId = ''; composer.labels = [];
-          previousDraft = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
+          wholeEdit = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
           await onIssueCreated(
             { connection: conn, issue: created.issue, description: created.description, requestId, launch },
             ctx,
@@ -344,19 +396,13 @@
       {/if}
       <AiAssistance mode="whole" bind:prompt={composer.prompt} context={fieldContext} field={aiMode} busy={aiBusy}
         disabled={composer.createBusy || anyFieldBusy || composer.uploadsPending > 0 || !validLabels}
-        canGenerate={hasDraftInput} stage={aiStage} error={composer.createError} note={aiNote} canUndo={!!previousDraft}
+        canGenerate={hasDraftInput} stage={aiStage} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
         onGenerate={enhanceWithAi} onResult={(r) => applyWholeResult(r as WholeDraftAppliedResult)}
-        onUndo={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
-      {#if previousDraft}
-        <AiDraftDiffPanel before={previousDraft} current={composer}
+        onUndo={() => void undoAiEdit()} />
+      {#if wholeEdit}
+        <AiDraftDiffPanel before={wholeEdit.before} applied={wholeEdit.applied} {restored}
           disabled={aiBusy || anyFieldBusy || composer.createBusy || composer.uploadsPending > 0}
-          onRevertField={(field) => {
-            if (!previousDraft) return;
-            if (field === 'labels') composer.labels = [...previousDraft.labels];
-            else composer[field] = previousDraft[field];
-            delete previousFields[field === 'body' ? 'description' : field];
-          }}
-          onRevertAll={() => { if (previousDraft) undoAiEdit(previousDraft); }} />
+          onRevertField={undoAiEdit} onRevertAll={() => void undoAiEdit()} />
       {/if}
       {#if composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS}
         <p class="muted">Whole-draft AI considers the first 10 labels. Your full selection will be preserved.</p>

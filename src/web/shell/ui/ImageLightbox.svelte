@@ -5,13 +5,15 @@
     images: readonly { url: string; alt: string }[]; index?: number | null;
   } = $props();
   let actual = $state(false);
+  let preview = $state<HTMLDivElement>();
   const image = $derived(index === null ? undefined : images[index]);
   function move(delta: number) {
     if (index === null || !images.length) return;
     index = (index + delta + images.length) % images.length;
   }
   function keys(event: KeyboardEvent) {
-    if (!image || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (!image || images.length < 2 || event.altKey || event.metaKey || event.ctrlKey) return;
+    if (actual && event.target === preview) return;
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return;
     event.preventDefault();
     move(event.key === 'ArrowLeft' ? -1 : 1);
@@ -26,7 +28,7 @@
       <button type="button" aria-pressed={actual} onclick={() => { actual = true; }}>100%</button>
     {/snippet}
     <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard scrolling at actual size.) -->
-    <div role="region" aria-label="Image preview" tabindex="0" class:actual>
+    <div role="region" aria-label="Image preview" tabindex="0" class:actual bind:this={preview}>
       <img src={image.url} alt={image.alt} />
     </div>
     {#snippet footer()}

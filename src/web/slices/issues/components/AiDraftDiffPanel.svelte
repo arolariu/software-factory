@@ -1,8 +1,9 @@
 <script lang="ts">
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   type Snapshot = { title: string; body: string; labels: readonly string[] };
-  const { before, current, onRevertField, onRevertAll, disabled }: {
-    before: Snapshot; current: Snapshot; onRevertField: (field: keyof Snapshot) => void;
+  const { before, applied, restored, onRevertField, onRevertAll, disabled }: {
+    before: Snapshot; applied: Snapshot; restored: (field: keyof Snapshot) => boolean;
+    onRevertField: (field: keyof Snapshot) => void;
     onRevertAll: () => void; disabled: boolean;
   } = $props();
   let open = $state(false);
@@ -16,9 +17,13 @@
   </button>
   {#if open}
     {#each fields as [field, label]}
-      {#if text(before, field) !== text(current, field)}
-        <LineChanges before={text(before, field)} after={text(current, field)} label={`Changes to ${label}`} />
-        <button type="button" {disabled} onclick={() => onRevertField(field)}>Revert {label}</button>
+      {#if text(before, field) !== text(applied, field)}
+        <LineChanges before={text(before, field)} after={text(applied, field)} label={`Changes to ${label}`} />
+        {#if restored(field)}
+          <span class="muted">Restored {label}.</span>
+        {:else}
+          <button type="button" {disabled} onclick={() => onRevertField(field)}>Revert {label}</button>
+        {/if}
       {/if}
     {/each}
     <button type="button" {disabled} onclick={onRevertAll}>Undo all AI changes</button>

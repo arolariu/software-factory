@@ -277,7 +277,7 @@
   }
 
   async function syncScope() {
-    const episode = `${shell.scope ?? 'all'}:${stateFilter}`, targets = [...manualSyncTargets];
+    const episode = currentEpisode, targets = [...manualSyncTargets];
     if (targets.length === 0) return;
     autoSync = createAutomaticSyncState({
       recoveryEpisode: autoSync.recoveryEpisode, automaticSyncTargets: autoSync.automaticSyncTargets,
@@ -285,14 +285,22 @@
     });
     syncingConnections = [...new Set([...syncingConnections, ...targets.map((c) => c.id)])];
     syncNote = null;
+    let progress: SyncNote | null = null;
+    const canReport = () => episode === currentEpisode && syncNote === progress;
     try {
       const result = await runTracedManualSync(targets, loader.signal, (current, total, name) => {
-        if (episode === currentEpisode) syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, episode };
+        if (!canReport()) return;
+        syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, episode };
+        progress = syncNote; // Keep the proxy exposed by $state for the ownership check.
       });
-      if (episode === autoSync.recoveryEpisode) syncNote = { message: result.message, episode, details: syncDetails(targets, result) };
+      if (canReport()) syncNote = { message: result.message, episode, details: syncDetails(targets, result) };
       if (episode === autoSync.recoveryEpisode || targets.some((c) => scopeParts.checked.some((cur) => cur.id === c.id))) await loader.load();
-    } catch { if (episode === autoSync.recoveryEpisode) syncNote = { message: 'Sync could not be started. Try again.', episode }; }
-    finally { syncingConnections = syncingConnections.filter((id) => !targets.some((c) => c.id === id)); }
+    } catch {
+      if (canReport()) syncNote = { message: 'Sync could not be started. Try again.', episode };
+    } finally {
+      if (syncNote === progress) syncNote = null;
+      syncingConnections = syncingConnections.filter((id) => !targets.some((c) => c.id === id));
+    }
   }
 
   function applyAutoSyncFailures(targets: readonly Connection[], failures: AutomaticSyncFailureEntry[]) {

@@ -6,7 +6,12 @@
   let show = $state(false);
   const text = (revision: Revision) => [
     revision.summary,
-    ...revision.pieces.flatMap((piece, i) => [`Piece #${i + 1}: ${piece.title}`, piece.scope, ...piece.acceptanceChecks]),
+    ...revision.pieces.flatMap((piece, i) => [
+      `Piece #${i + 1}: ${piece.title}`,
+      piece.scope,
+      ...(piece.dependsOn.length ? [`Depends on: ${piece.dependsOn.join(', ')}`] : []),
+      ...piece.acceptanceChecks,
+    ]),
   ].join('\n');
 </script>
 

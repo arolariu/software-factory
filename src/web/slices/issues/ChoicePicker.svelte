@@ -20,7 +20,7 @@
     const field = event.target;
     if (field.type === 'search' && !search && event.key === 'Backspace' && value.length) {
       event.preventDefault();
-      value = value.slice(0, -1);
+      if (!event.repeat) value = value.slice(0, -1);
       return;
     }
     if (!['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key)) return;

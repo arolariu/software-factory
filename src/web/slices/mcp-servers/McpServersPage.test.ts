@@ -424,7 +424,7 @@ it('creates a local server with its arguments, environment and declared tools', 
   await page.getByLabelText('Timeout in seconds').fill('90');
   await page.getByLabelText('Declared tools').fill('search_docs — Searches the docs\nget_page');
   await page.getByLabelText('Note').fill('From the docs team');
-  page.getByLabelText('Note').element().dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', ctrlKey: true, bubbles: true }));
+  page.getByLabelText('Note').element().dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }));
   await vi.waitFor(() => expect(statusText(root)).toBe('Saved docs v1.'));
   expect(bodies).toEqual([{
     name: 'docs', transport: 'local',

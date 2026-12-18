@@ -694,16 +694,20 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   // Inspect Execution #3 (report-only, non-truncated markdown, no drafts)
   await page.getByRole('button', { name: /Execution #3/ }).click();
   await expect.element(page.getByText('All workflows passed.')).toBeVisible();
+  const output = page.getByRole('searchbox', { name: 'Search output' });
+  await output.fill('clean report');
+  expect(target.querySelector('.report mark')?.textContent).toBe('Clean report');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  await page.getByRole('button', { name: 'Copy output' }).click();
+  expect(write).toHaveBeenLastCalledWith('Clean report.\n\n### Clean\n\nAll workflows passed.');
 
   // Inspect Execution #2 (needs_decision) with markdown report, contextSummary, externalRef, and drafts
   await page.getByRole('button', { name: /Execution #2/ }).click();
   await expect.element(page.getByText('Failure Summary')).toBeVisible();
-  const output = page.getByRole('searchbox', { name: 'Search output' });
   await output.fill('flakes');
   expect(target.querySelector('.report mark')?.textContent).toBe('flakes');
-  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   await page.getByRole('button', { name: 'Copy output' }).click();
-  expect(write.mock.calls[0]?.[0]).toContain('Failure Summary');
+  expect(write.mock.calls.at(-1)?.[0]).toContain('Failure Summary');
   write.mockRestore();
   await output.fill('');
   await page.getByRole('button', { name: 'Auto-follow' }).click();

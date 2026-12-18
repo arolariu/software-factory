@@ -99,6 +99,13 @@ it('recovers health on visibility and shows only a changed, undismissed build', 
     await expect.element(page.getByText(/factory is restarting/)).not.toBeInTheDocument();
     await page.getByRole('button', { name: 'Reload when ready' }).click();
     expect(reload).toHaveBeenCalledOnce();
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    await expect.element(page.getByRole('button', { name: 'Reload when ready' })).not.toBeInTheDocument();
+    await pulse.checkBuildNow();
+    await expect.element(page.getByRole('button', { name: 'Reload when ready' })).not.toBeInTheDocument();
+    fetch.mockResolvedValueOnce(Response.json({ revision: 'newer' }));
+    await pulse.checkBuildNow();
+    await expect.element(page.getByRole('button', { name: 'Reload when ready' })).toBeVisible();
     fetch.mockResolvedValueOnce(Response.json({ revision: 'old' }));
     await pulse.checkBuildNow();
     await expect.element(page.getByRole('button', { name: 'Reload when ready' })).not.toBeInTheDocument();

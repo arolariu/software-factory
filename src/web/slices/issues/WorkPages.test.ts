@@ -814,15 +814,16 @@ it('retains a closed overlay when the open snapshot is truncated and live reads 
   await expect.element(page.getByText('No open issues match')).toBeVisible();
 });
 
-it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
+async function enhanceDraft(context = shellContext({})) {
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
     if (url.endsWith('/issues/draft')) return Response.json({ title: 'Revised', body: 'New content', labels: ['enhanced'] });
+    if (url.endsWith('/issues/draft-field')) return Response.json({ field: 'title', value: 'Suggested title' });
     return Response.json({ freshness: 'current', items: [], nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   const title = page.getByLabelText('Title');
   const body = page.getByLabelText('Description (Markdown)');
@@ -830,9 +831,16 @@ it('selectively restores description and labels before undoing the rest of an AI
   await body.fill('Initial content');
   await page.getByRole('checkbox', { name: 'original' }).click();
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(title).toHaveValue('Revised');
+  return { title, body };
+}
+
+it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
+  const { title, body } = await enhanceDraft();
   await page.getByRole('button', { name: 'Show what AI changed' }).click();
   await expect.element(page.getByRole('region', { name: 'Changes to labels' })).toMatchTextContent('+ enhanced');
   await page.getByRole('button', { name: 'Revert labels' }).click();
+  await expect.element(page.getByRole('button', { name: 'Revert labels' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('checkbox', { name: 'original' })).toBeChecked();
   await expect.element(body).toHaveValue('New content');
   await page.getByRole('button', { name: 'Revert description' }).click();
@@ -841,6 +849,67 @@ it('selectively restores description and labels before undoing the rest of an AI
   await page.getByRole('button', { name: 'Undo all AI changes' }).click();
   await expect.element(title).toHaveValue('First');
   await expect.element(page.getByRole('button', { name: 'Show what AI changed' })).not.toBeInTheDocument();
+});
+
+it('compares the applied AI draft, not later manual edits, across issue views', async () => {
+  const { title, body } = await enhanceDraft();
+  await title.fill('Later title');
+  await body.fill('Later content');
+  const bug = page.getByRole('checkbox', { name: 'bug' });
+  await bug.click();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to title' })).toMatchTextContent('+ Revised');
+  await expect.element(page.getByRole('region', { name: 'Changes to description' })).toMatchTextContent('+ New content');
+  const labels = page.getByRole('region', { name: 'Changes to labels' });
+  await expect.element(labels).toMatchTextContent('+ enhanced');
+  await expect.element(labels).not.toMatchTextContent('bug');
+  await expect.element(title).toHaveValue('Later title');
+  await expect.element(body).toHaveValue('Later content');
+  await expect.element(bug).toBeChecked();
+});
+
+it.each(['Revert title', 'Revert description', 'Revert labels', 'Undo all AI changes', 'Undo AI edit'])(
+  'protects later manual edits until the owner confirms %s', async (action) => {
+    const confirm = vi.fn().mockResolvedValue(false);
+    const { title, body } = await enhanceDraft(shellContext({ confirm }));
+    const bug = page.getByRole('checkbox', { name: 'bug' });
+    await title.fill('Later title');
+    await body.fill('Later content');
+    await bug.click();
+    await page.getByRole('button', { name: 'Show what AI changed' }).click();
+    const undo = page.getByRole('button', { name: action, exact: true });
+    await undo.click();
+    expect(confirm).toHaveBeenCalledOnce();
+    await expect.element(title).toHaveValue('Later title');
+    await expect.element(body).toHaveValue('Later content');
+    await expect.element(bug).toBeChecked();
+
+    confirm.mockResolvedValue(true);
+    await undo.click();
+    const all = action.startsWith('Undo');
+    await expect.element(title).toHaveValue(all || action === 'Revert title' ? 'First' : 'Later title');
+    await expect.element(body).toHaveValue(all || action === 'Revert description' ? 'Initial content' : 'Later content');
+    if (all || action === 'Revert labels') {
+      await expect.element(bug).not.toBeChecked();
+      await expect.element(page.getByRole('checkbox', { name: 'original' })).toBeChecked();
+    } else await expect.element(bug).toBeChecked();
+  },
+);
+
+it('protects manual edits when undoing a follow-up field suggestion after enhancement', async () => {
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  const { title, body } = await enhanceDraft(shellContext({ confirm }));
+  await page.getByRole('button', { name: 'Generate title with AI' }).click();
+  await expect.element(title).toHaveValue('Suggested title');
+  await title.fill('Later title');
+  const undo = page.getByRole('button', { name: 'Undo title AI edit' });
+  await undo.click();
+  await expect.element(title).toHaveValue('Later title');
+  await undo.click();
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(body).toHaveValue('New content');
 });
 
 it('preserves exact label choices across field generation, enhancement, undo and creation', async () => {
@@ -868,9 +937,16 @@ it('preserves exact label choices across field generation, enhancement, undo and
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
-  await expect.element(page.getByRole('checkbox', { name: 'label-18' })).toBeChecked();
+  const lastLabel = page.getByRole('checkbox', { name: 'label-18' });
+  await expect.element(lastLabel).toBeChecked();
+  await lastLabel.click();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  await expect.element(page.getByLabelText('Title')).toHaveValue('Original');
+  await expect.element(lastLabel).not.toBeChecked();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
+  await lastLabel.click();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(calls[2]?.body['labels']).toEqual(choices));
 });
@@ -902,6 +978,8 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
   await expect.element(page.getByLabelText('Title')).toHaveValue('Drafted');
   await expect.element(page.getByText('Label suggestions were not applied', { exact: false })).toBeVisible();
   await expect.element(page.getByRole('checkbox', { name: 'invented' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Show what AI changed' }).click();
+  await expect.element(page.getByRole('region', { name: 'Changes to labels' })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Create work item', exact: true }).click();
   await vi.waitFor(() => expect(calls).toHaveLength(1));
   expect(calls[0]?.['labels']).toBeUndefined();
@@ -1120,8 +1198,10 @@ it('sorts issues in place, highlights literal matches and supports keyboard labe
   await filter.fill('front');
   await userEvent.keyboard('{ArrowDown}{Enter}');
   await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
-  await filter.fill('');
   await filter.click();
+  await userEvent.keyboard('{End}{Backspace>7/}');
+  await expect.element(filter).toHaveValue('');
+  await expect.element(page.getByRole('checkbox', { name: 'frontend' })).toBeChecked();
   await userEvent.keyboard('{Backspace}');
   await expect.element(page.getByRole('checkbox', { name: 'frontend' })).not.toBeChecked();
   await filter.fill('front');
@@ -1558,6 +1638,64 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   expect(syncRequests).toBe(1);
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  await expect.element(page.getByText('Sync requested for 1 repository.')).toBeVisible();
+});
+
+async function startManualSync(context = shellContext({})) {
+  const operation = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'manual' }, { status: 202 });
+    if (url === '/api/operations/manual') return operation.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url.endsWith('/issues')) return Response.json({
+      issue: { ...sampleIssue, run: null }, description: { format: 'markdown', content: '' },
+    }, { status: 201 });
+    return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
+  return async () => {
+    operation.resolve(Response.json({ id: 'manual', kind: 'sync_connection', state: 'completed', problemCode: null }));
+    await expect.element(sync).toBeEnabled();
+  };
+}
+
+it('does not revive manual Sync progress on returning to Open after completion in Closed', async () => {
+  const finish = await startManualSync();
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  await finish();
+  await page.getByRole('button', { name: 'Open', exact: true }).click();
+  await expect.element(page.getByText('No open issues match')).toBeVisible();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).not.toBeInTheDocument();
+});
+
+it('does not revive manual Sync progress when returning to a repository scope', async () => {
+  const scope = new SvelteMap([['repo', 'r1']]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.get('repo') ?? null });
+  const finish = await startManualSync(context);
+  scope.delete('repo');
+  await expect.element(page.getByText('All repositories')).toBeVisible();
+  await finish();
+  scope.set('repo', 'r1');
+  await expect.element(page.getByText('r1 only')).toBeVisible();
+  await expect.element(page.getByText(/Syncing 1 of 1 repository/)).not.toBeInTheDocument();
+});
+
+it('keeps a newer creation notice when manual Sync finishes', async () => {
+  const finish = await startManualSync();
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item', exact: true }).click();
+  const created = page.getByText(/Created work item #42/);
+  await expect.element(created).toBeVisible();
+  await finish();
+  await expect.element(created).toBeVisible();
 });
 
 it('does not let a superseded scope recovery consume the next scope attempt', async () => {
@@ -4452,7 +4590,7 @@ it('preserves composer AI undo buffers, page-2 labels, and safe Close across Ope
   await page.getByRole('button', { name: 'Next labels' }).click();
   await page.getByRole('checkbox', { name: 'page-two-only' }).click();
 
-  // Enter manual text and run whole-draft AI so previousDraft undo buffer is populated
+  // Enter manual text and run whole-draft AI so the undo buffer is populated
   await page.getByLabelText('Title', { exact: true }).fill('Original manual title');
   await page.getByLabelText('Description (Markdown)', { exact: true }).fill('Original manual body');
   await page.getByRole('button', { name: 'Enhance with AI' }).click();

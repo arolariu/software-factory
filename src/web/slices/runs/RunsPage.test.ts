@@ -165,14 +165,39 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
   await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
 });
 
-it('holds polling updates under the pointer and releases them on exit', async () => {
+it('holds polling updates as keyboard focus crosses run groups until focus leaves the queue', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let title = 'In progress';
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [overview.runs[0],
+    { ...overview.runs[0]!, runId: 'second', workItemKey: '43', pendingItems: [], state: 'working', stage: 'build', title },
+  ] }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('In progress')).toBeVisible();
+  await userEvent.keyboard('{Tab}');
+  const [first, second] = target.querySelectorAll<HTMLAnchorElement>('[data-row-primary]');
+  first!.focus();
+  second!.focus();
+  expect(second!.matches(':focus-visible')).toBe(true);
+  title = 'Updated work';
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('button', { name: 'Apply updates' })).toBeVisible();
+  expect(second!.textContent).toContain('In progress');
+  second!.blur();
+  await expect.element(page.getByText('Updated work')).toBeVisible();
+});
+
+it('keeps a hovered group stable when another group unmounts and releases updates on exit', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let title = 'Original';
-  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }] }));
+  const other = { ...overview.runs[0]!, runId: 'other', workItemKey: '43', state: 'working', stage: 'build', pendingItems: [] };
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }, other] }));
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Original')).toBeVisible();
+  expect(target.querySelectorAll('.group-sheet')).toHaveLength(2);
   const sheet = target.querySelector('.group-sheet')!;
   sheet.dispatchEvent(new PointerEvent('pointerenter'));
+  await page.getByLabelText('Search runs').fill('#42');
+  expect(target.querySelectorAll('.group-sheet')).toHaveLength(1);
   title = 'Updated run';
   await vi.advanceTimersByTimeAsync(30_000);
   await expect.element(page.getByRole('button', { name: 'Apply updates' })).toBeVisible();

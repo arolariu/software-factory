@@ -410,10 +410,12 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
   expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
-it('steps to another decision rather than treating a recovery action as approval', async () => {
+it('steps to the next distinct run when several decisions belong to the current run', async () => {
   const first = sampleOverview.runs[0]!;
-  const next = { ...first, runId: 'next', workItemKey: '86' };
-  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [first, next] }));
+  const pending = first.pendingItems[0]!;
+  const current = { ...first, pendingItems: [pending, { ...pending, id: 'other' }] };
+  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, id: 'later' }] };
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [current, next] }));
   instance = mount(OverviewPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
   await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);

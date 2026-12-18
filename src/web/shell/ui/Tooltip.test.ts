@@ -76,6 +76,43 @@ it('only describes clipped labels', async () => {
   expect(tip()?.textContent).toContain('Save');
 });
 
+it('keeps modal help interactive while the pointer leaves its anchor and releases it on dismissal', async () => {
+  detach = tooltip('Detailed explanation.\n'.repeat(100))(button);
+  button.focus();
+  await tick();
+  const panel = tip()!;
+  const rect = panel.getBoundingClientRect();
+  expect(document.elementFromPoint(rect.left + 10, rect.top + 10)).toBe(panel);
+  expect(dialog.contains(panel)).toBe(true);
+  expect(panel.scrollHeight).toBeGreaterThan(panel.clientHeight);
+  vi.useFakeTimers();
+  button.dispatchEvent(new PointerEvent('pointerleave'));
+  panel.dispatchEvent(new PointerEvent('pointerenter'));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(panel.isConnected).toBe(true);
+  panel.dispatchEvent(new PointerEvent('pointerleave'));
+  await vi.advanceTimersByTimeAsync(250);
+  expect(panel.isConnected).toBe(false);
+  expect(button.hasAttribute('aria-describedby')).toBe(false);
+  expect(dialog.open).toBe(true);
+});
+
+it('ignores a delayed close event when a modal has already reopened', async () => {
+  const closed = new Promise<void>((resolve) => dialog.addEventListener('close', () => resolve(), { once: true }));
+  dialog.close();
+  dialog.showModal();
+  button.blur();
+  detach = tooltip('New help')(button);
+  button.focus();
+  await tick();
+  await closed;
+  await tick();
+  expect(tip()?.textContent).toContain('New help');
+  dialog.close();
+  await vi.waitFor(() => expect(tip()).toBeNull());
+  expect(button.hasAttribute('aria-describedby')).toBe(false);
+});
+
 it('preserves field guidance when right-aligned help opens, is hovered and closes', async () => {
   const hint = document.createElement('span');
   hint.textContent = 'Unsaved changes';

@@ -46,6 +46,26 @@ it('steps between mapped screenshots by keyboard, with an unscaled zoom option',
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it.each([1, 2])('scrolls a focused actual-size preview without stepping through %i screenshots', async (count) => {
+  const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  const markdown = count === 1 ? '![Before](a)' : '![Before](a) ![After](b)';
+  instance = mount(MarkdownPreview, { target, props: { markdown, images } });
+  await page.getByRole('button', { name: 'Enlarge Before' }).click();
+  const dialog = page.getByRole('dialog');
+  await dialog.getByRole('button', { name: '100%' }).click();
+  const region = dialog.getByRole('region', { name: 'Image preview' }).element() as HTMLElement;
+  region.querySelector('img')!.style.width = '3000px';
+  region.focus();
+  expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.poll(() => region.scrollLeft).toBeGreaterThan(0);
+  await expect.element(dialog.getByRole('img', { name: 'Before' })).toBeVisible();
+  if (count === 2) {
+    await dialog.getByRole('button', { name: 'Next image' }).click();
+    await expect.element(dialog.getByRole('img', { name: 'After' })).toBeVisible();
+  }
+});
+
 it('uses a fallback image name, keeps modified arrows native and wraps image navigation across code blocks', async () => {
   const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
   const markdown = '![](a)\n\n```\nfirst\nsecond\n```\n\n![Second](b)';

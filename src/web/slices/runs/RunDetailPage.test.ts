@@ -1,4 +1,4 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -478,6 +478,46 @@ it('honors an explicit session destination without overwriting the selected tab 
   }
 });
 
+it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
+  history.replaceState(null, '', '/runs/run-43?tab=plan');
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('tab', { name: 'Plan', selected: true })).toBeVisible();
+  await page.getByRole('tab', { name: 'Files' }).click();
+  const follow = async (hash: string, tab: string) => {
+    history.replaceState(history.state, '', hash);
+    window.dispatchEvent(new HashChangeEvent('hashchange'));
+    await tick();
+    expect(page.getByRole('tab', { name: tab }).element()).toHaveAttribute('aria-selected', 'true');
+  };
+  await follow('#workspace', 'Files');
+  await follow('#other-heading', 'Files');
+  await follow('#cost', 'Cost');
+  await follow('#piece-2', 'Pieces');
+  await expect.element(page.getByRole('button', { name: 'Timeout telemetry' })).toHaveAttribute('aria-expanded', 'true');
+  await follow('#session-s2', 'Sessions');
+  await follow('#pending-plan', 'Plan');
+  await follow('#overview', 'Overview');
+});
+
+it('shows dependency-only edits in the detailed plan diff, including reordered references', async () => {
+  const revision = sampleDetail.revisions![1]!;
+  const last = { id: 'p3', title: 'Publish metrics', scope: 'dashboard', acceptanceChecks: [], dependsOn: ['p1', 'p2'] };
+  const older = { ...revision, revision: 1, pieces: [...revision.pieces, last] };
+  const current = { ...revision, pieces: [
+    revision.pieces[0]!, { ...revision.pieces[1]!, dependsOn: [] }, { ...last, dependsOn: ['p2', 'p1'] },
+  ] };
+  const detail = { ...sampleDetail, pull: null, plan: current, revisions: [older, current] };
+  vi.stubGlobal('fetch', async () => Response.json(detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
+  const diff = page.getByRole('region', { name: 'Plan revision changes' });
+  await expect.element(diff.getByText('- Depends on: p1', { exact: true })).toBeVisible();
+  await expect.element(diff.getByText('- Depends on: p1, p2')).toBeVisible();
+  await expect.element(diff.getByText('+ Depends on: p2, p1')).toBeVisible();
+});
+
 it('keeps feedback written before owner discovery and drops it only after a confirmed departure', async () => {
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   const owner = fromStore(writable(false));
@@ -523,6 +563,48 @@ it.each(['resolved', 'revised'])('releases a parked decision when a refreshed ru
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
   expect(unsafe()).toBe(false);
+  expect(drafts.hasAny()).toBe(false);
+});
+
+it.each(['refresh', 'remount'])('keeps open answers and retries across a plan revision on %s', async (change) => {
+  let detail: RunDetail = {
+    ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' },
+    byocQuestions: [{
+      id: 'q1', leaseId: 'lease-1', sessionRowId: 's2', question: 'What timeout should I use?',
+      state: 'open', choices: null, answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null,
+    }],
+    pendingItems: [...sampleDetail.pendingItems!, {
+      id: 'retry-p2', kind: 'action', type: 'retry_piece', label: 'Retry telemetry', detail: 'Timed out',
+      pieceId: 'p2', pieceOrdinal: 2, since: sampleDetail.run.updatedAt, actionLabel: 'Retry piece', externalUrl: null,
+    }],
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/csrf') ? { csrfToken: 'ok' } : detail));
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
+  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = show();
+  const answer = page.getByLabelText('Your answer');
+  const retry = page.getByLabelText(/Additional context for Copilot/);
+  const feedback = page.getByLabelText('What should the planner change?');
+  const refresh = page.getByRole('button', { name: 'Refresh run' });
+  await answer.fill('30 seconds');
+  await retry.fill('Check the timeout');
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  await feedback.fill('Only for revision 2');
+  detail = { ...detail, plan: { ...detail.plan!, revision: 3 } };
+  if (change === 'refresh') await refresh.click();
+  else {
+    await unmount(instance);
+    instance = show();
+  }
+  await expect.element(page.getByText('Plan approval · Revision 3 of 3')).toBeVisible();
+  await expect.element(feedback).not.toBeInTheDocument();
+  await expect.element(answer).toHaveValue('30 seconds');
+  await expect.element(retry).toHaveValue('Check the timeout');
+  expect(drafts.hasAny()).toBe(true);
+  detail = { ...detail, byocQuestions: [], pendingItems: [] };
+  await refresh.click();
+  await expect.element(answer).not.toBeInTheDocument();
   expect(drafts.hasAny()).toBe(false);
 });
 

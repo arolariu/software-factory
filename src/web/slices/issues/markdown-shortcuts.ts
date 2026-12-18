@@ -9,7 +9,14 @@ function replace(event: Event, field: HTMLTextAreaElement, setValue: SetValue, s
     field.addEventListener('input', () => field.setCustomValidity(''), { once: true });
     return true;
   }
-  field.setRangeText(text, start, end, 'end');
+  field.setCustomValidity('');
+  field.setSelectionRange(start, end);
+  // Only native editing commands add a textarea replacement to the browser's undo stack.
+  const doc = field.ownerDocument;
+  if (doc.activeElement !== field || !doc.execCommand?.('insertText', false, text)) {
+    field.setRangeText(text, start, end, 'end');
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  }
   setValue(field.value);
   field.setSelectionRange(start + caret, start + caret + length);
   return true;

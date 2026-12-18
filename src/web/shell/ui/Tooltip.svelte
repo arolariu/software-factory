@@ -9,6 +9,11 @@
     const { anchor, content } = current;
     const previous = anchor.getAttribute('aria-describedby');
     anchor.setAttribute('aria-describedby', previous ? `${previous} ${id}` : id);
+    // Top-layer popovers outside a modal's subtree are still inert.
+    const dialog = anchor.closest<HTMLDialogElement>('dialog[open]');
+    const onClose = () => { if (!dialog?.open) help.hide(); };
+    dialog?.append(node);
+    dialog?.addEventListener('close', onClose);
     const release = pinPanel(node, anchor, content.placement ?? 'top');
     window.addEventListener('keydown', help.escape, true);
     return () => {
@@ -16,16 +21,20 @@
       if (previous) anchor.setAttribute('aria-describedby', previous);
       else anchor.removeAttribute('aria-describedby');
       release();
+      dialog?.removeEventListener('close', onClose);
+      if (dialog) node.remove();
     };
   }
   onDestroy(help.hide);
 </script>
 
 {#if help.active}
-  <div {id} role="tooltip" {@attach connect} onpointerenter={help.hold} onpointerleave={help.leave}>
-    {help.active.content.text}
-    {#if help.active.content.detail}<span>{help.active.content.detail}</span>{/if}
-  </div>
+  {#key help.active.anchor}
+    <div {id} role="tooltip" {@attach connect} onpointerenter={help.hold} onpointerleave={help.leave}>
+      {help.active.content.text}
+      {#if help.active.content.detail}<span>{help.active.content.detail}</span>{/if}
+    </div>
+  {/key}
 {/if}
 
 <style>

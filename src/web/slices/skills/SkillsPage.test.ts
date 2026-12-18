@@ -356,7 +356,7 @@ it('diagnoses skill frontmatter before shortcut save and removes only hidden cha
   await page.getByRole('button', { name: 'New skill' }).click();
   const field = page.getByLabelText('SKILL.md');
   const save = () => field.element().dispatchEvent(new KeyboardEvent('keydown', {
-    code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true,
+    key: 's', code: 'KeyS', ctrlKey: true, bubbles: true, cancelable: true,
   }));
   await field.fill('---\nname: Not valid\ndescription: \n---\n');
   await expect.element(page.getByText(/line 2.*name/i)).toBeVisible();

@@ -27,16 +27,17 @@ it('scopes save shortcuts to an eligible action and never repeats a write or int
   button.onclick = save;
   const handle = studioSave(editor);
   const pressSave = (extra: KeyboardEventInit = {}) => field.dispatchEvent(new KeyboardEvent('keydown', {
-    bubbles: true, cancelable: true, ctrlKey: true, code: 'KeyS', ...extra,
+    bubbles: true, cancelable: true, ctrlKey: true, key: 's', code: 'KeyS', ...extra,
   }));
   expect(pressSave({ shiftKey: true })).toBe(true);
   expect(pressSave({ isComposing: true })).toBe(true);
+  expect(pressSave({ key: 'o', code: 'KeyS' })).toBe(true);
   expect(pressSave({ repeat: true })).toBe(false);
   button.disabled = true;
   expect(pressSave()).toBe(false);
   button.disabled = false;
   expect(save).not.toHaveBeenCalled();
-  expect(pressSave()).toBe(false);
+  expect(pressSave({ key: 's', code: 'Semicolon' })).toBe(false);
   handle.destroy();
   expect(pressSave()).toBe(true);
   expect(save).toHaveBeenCalledOnce();

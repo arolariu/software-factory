@@ -502,7 +502,7 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Retry succeeds
   failConflict = false;
-  editor.element().dispatchEvent(new KeyboardEvent('keydown', { code: 'KeyS', ctrlKey: true, bubbles: true }));
+  editor.element().dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }));
   await expect.element(page.getByText('Saved acme-kit v3.')).toBeVisible();
 
   // Switching to historical v1 marks IDE read-only and disables Save/Remove

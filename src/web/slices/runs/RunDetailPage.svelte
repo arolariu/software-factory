@@ -28,6 +28,7 @@
     revisionsOf,
     RunDraft,
     runDestination,
+    runHashDestination,
     runTabUrl,
     runTabs,
     sortSessionsForRun,
@@ -49,9 +50,7 @@
   let selectedPath = $state<string | null>(savedPath ?? null);
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
-  let expandedSessionId = $state<string | null>(
-    location.hash.startsWith('#session-') ? location.hash.slice(9) : null,
-  );
+  let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
   let pullError = $state('');
@@ -156,13 +155,13 @@
     retryPlanningGuidance = saved?.planning ?? '';
     retryVisualGuidance = saved?.visual ?? '';
   }
+  let feedbackRevision: RunDraft['revision'];
   $effect.pre(() => {
     const current = store;
     const key = draftKey;
-    const planRevision = revision;
     // A late account read may enable persistence, but must never rehydrate over active typing.
-    const saved = untrack(() => current?.read(key, (value): value is RunDraft =>
-      value instanceof RunDraft && value.revision === planRevision));
+    const saved = untrack(() => current?.read(key, (value): value is RunDraft => value instanceof RunDraft));
+    feedbackRevision = saved?.revision;
     restoreDraft(saved?.fields);
   });
   $effect.pre(() => {
@@ -170,10 +169,12 @@
     if (!detail) return;
     const pending = detail.pendingItems ?? [];
     untrack(() => {
-      if (!pending.some((item) => item.type === 'plan_approval') || !detail.actions.requestChanges.available) {
+      if (feedbackRevision !== revision || !pending.some((item) => item.type === 'plan_approval') ||
+          !detail.actions.requestChanges.available) {
         requestingChanges = false;
         feedback = '';
       }
+      feedbackRevision = revision;
       if (!pending.some((item) => item.type === 'retry_planning')) retryPlanningGuidance = '';
       if (!pending.some((item) => item.id === 'visual-evidence')) retryVisualGuidance = '';
       for (const id of Object.keys(questionAnswers)) {
@@ -286,16 +287,22 @@
   }
 
   let followed = false;
-  $effect(() => {
-    if (!loader.data || followed || !location.hash) return;
+  function followAnchor(hash: string) {
+    if (!loader.data) return;
     followed = true;
-    const piece = loader.data.pieces.find(({ ordinal }) => location.hash === `#piece-${ordinal}`);
+    if (!hash) return;
+    const piece = loader.data.pieces.find(({ ordinal }) => hash === `#piece-${ordinal}`);
     if (piece) expandedPieceId = piece.id;
-    void tick().then(() => document.getElementById(location.hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
-  });
+    if (hash.startsWith('#session-')) expandedSessionId = hash.slice(9);
+    void tick().then(() => document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
+  }
+  $effect(() => { if (!followed) followAnchor(location.hash); });
 
   onMount(() => {
-    const follow = () => { activeTab = runDestination(new URL(location.href)); };
+    const follow = () => {
+      const tab = runHashDestination(location.hash);
+      if (tab) { activeTab = tab; followAnchor(location.hash); }
+    };
     window.addEventListener('hashchange', follow);
     const timer = setInterval(() => {
       if (document.visibilityState === 'visible' && loader.data && !TERMINAL_RUN_STATE_SET.has(loader.data.run.state)) {
