@@ -88,6 +88,6 @@ and [sitemap](../architecture/diagrams/x1-portal-sitemap.md).
   replaces the monolithic `src/shared/api` schema map and flat `src/web` feature folders
   with `src/shared/{core,slices/*}` and `src/web/{shell,slices/*}` while preserving the
   same-origin Svelte 5 static build and shared TypeBox wire contracts.
-- 2026-12-18: Proposed [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
+- 2026-12-18: Accepted [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
   replaces hand-written routing with client-side SvelteKit while keeping static
   delivery, one origin and no frontend server.

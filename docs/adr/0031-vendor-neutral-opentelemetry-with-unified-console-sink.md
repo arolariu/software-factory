@@ -81,7 +81,7 @@ See the shared end-to-end telemetry data-flow diagram in [T2 · Telemetry flow](
 ## Amendments
 
 - 2026-12-14: Initial proposed decision superseding the issue 122 proposal.
-- 2026-12-18: Proposed [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
+- 2026-12-18: Accepted [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
   moves browser initialization in point 8 to the SvelteKit client hook.
 
 ## References

@@ -115,7 +115,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 
 ## Amendments
 
-- 2026-12-18: Proposed [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
+- 2026-12-18: Accepted [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
   adds SvelteKit route composition and web entry files to points 3 and 8,
   retaining the existing shell and feature slices.
 

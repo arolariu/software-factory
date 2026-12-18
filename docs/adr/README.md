@@ -21,6 +21,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) | Design for three runtimes without automatic fallback | Replaces 0001 and overrides 0005 points 4–5. [Launchable runtimes](../architecture/runtime-capability-matrix.md) |
 | [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; [file previews](../architecture/threat-model.md#boundaries) bind the base and head but never authorize a merge |
+| [0035](0035-serve-a-static-sveltekit-portal-from-fastify.md) | Serve a static SvelteKit portal from Fastify | [Portal migration](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md); amends 0002, 0031 and 0032. |
 
 ## Proposed
 
@@ -50,7 +51,6 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
 | [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
-| [0035](0035-serve-a-static-sveltekit-portal-from-fastify.md) | A static SvelteKit portal served by Fastify | [Proposed portal migration](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md); amends 0002, 0031 and 0032. Not implemented. |
 
 ## Superseded
 

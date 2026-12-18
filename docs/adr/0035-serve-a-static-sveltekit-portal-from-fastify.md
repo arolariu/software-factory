@@ -1,5 +1,5 @@
 ---
-status: proposed
+status: accepted
 date: 2026-12-18
 supersedes: []
 superseded_by: []
@@ -66,6 +66,7 @@ packaging and desktop entry points; a static build alone is not proof of parity.
 
 ## References
 
+- Owner's written decision on 2026-12-18: "Accept ADR 0035 in writing and proceed with native implementation."
 - [Design and acceptance criteria](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
 - [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) and
   [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)
