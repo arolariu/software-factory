@@ -72,6 +72,9 @@ export const METADATA_MAX_BACKOFF_EXPONENT = 6;
 /** Default bounded concurrency (`4`) when hydrating changed metadata blobs from GitHub. */
 export const DEFAULT_METADATA_BLOB_CONCURRENCY = 4;
 
+/** Maximum batch size in multiples of the active blob read limit. */
+export const METADATA_WINDOW_MULTIPLIER = 4;
+
 /** Default fallback device display name recorded in `WorkItemBranchMetadata` when blank. */
 export const DEFAULT_DEVICE_FALLBACK_NAME = 'Software Factory';
 
