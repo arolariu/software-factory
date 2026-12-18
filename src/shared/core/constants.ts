@@ -40,7 +40,7 @@ export const MIN_PROBLEM_HTTP_STATUS = 400;
 /** Maximum HTTP status code valid on an {@link PROBLEM_TYPE_URI} API problem response. */
 export const MAX_PROBLEM_HTTP_STATUS = 599;
 
-/** Default per-side line ceiling for LCS `lineDiff` before bailing out with `null` (`2000 * 2000` matrix cap). */
+/** Default per-side line ceiling for `lineDiff` before returning `null`. */
 export const DEFAULT_DIFF_MAX_LINES = 2000;
 
 /** Default maximum output length in UTF-16 characters for `formatLineDiff`. */

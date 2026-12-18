@@ -25,6 +25,23 @@ describe('line-diff', () => {
     expect(lineDiff('', '')).toEqual([]);
   });
 
+  it('preserves repeated and blank lines on both sides of a minimal edit', () => {
+    const before = ['a', '', 'b', 'a'];
+    const after = ['a', 'b', '', 'a'];
+    const edits = lineDiff(before.join('\r\n'), after.join('\n'))!;
+    expect(edits.filter((line) => line.kind !== 'added').map((line) => line.text)).toEqual(before);
+    expect(edits.filter((line) => line.kind !== 'removed').map((line) => line.text)).toEqual(after);
+    expect(edits.filter((line) => line.kind !== 'same')).toHaveLength(2);
+    expect(formatLineDiff('a\nb\n', 'c\nd')).toBe('-a\n-b\n+c\n+d');
+  });
+
+  it('keeps a real final blank at the limit but refuses even identical oversized inputs', () => {
+    const atLimit = 'a\n'.repeat(1999) + '\n';
+    expect(lineDiff(atLimit, '')?.at(1999)).toEqual({ kind: 'removed', text: '' });
+    const oversized = atLimit + '\n';
+    expect(formatLineDiff(oversized, oversized)).toBeNull();
+  });
+
   it('formats unified-style line diffs with bounded context and character caps', () => {
     expect(formatLineDiff('a\nb\nc\n', 'a\nb\nc\n')).toBe('');
     expect(formatLineDiff('a\nb\nc\n', 'a\nd\nc\n')).toBe(' a\n-b\n+d\n c');
