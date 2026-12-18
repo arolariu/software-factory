@@ -168,6 +168,23 @@ it('retries a runner read without creating a pairing or a Copilot approval', asy
   expect(depends.mock.calls).toEqual([['factory:runners'], ['factory:runners']]);
 });
 
+it('loads Jobs once through its alias without starting a Sync after a failed read', async () => {
+  const depends = vi.fn();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.startsWith('/api/jobs')) {
+      requests.push(url);
+      return Response.json({ title: 'Jobs offline' }, { status: 503 });
+    }
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', '/settings/jobs');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await expect.element(page.getByText('Jobs offline')).toBeVisible();
+  expect(requests).toEqual(['/api/jobs']);
+  expect(depends.mock.calls).toEqual([['factory:jobs']]);
+});
+
 it('retries a failed route once and does not refetch it on mount', async () => {
   let reads = 0;
   vi.stubGlobal('fetch', async (url: string) => {

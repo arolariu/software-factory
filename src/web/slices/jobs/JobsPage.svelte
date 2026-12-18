@@ -1,13 +1,15 @@
 <script lang="ts">
   import { onMount } from 'svelte';
+  import type { JobsListResponse } from '../../../shared/slices/jobs/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog } from '../../shell/http/client.js';
+  import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    formatJobsError, loadDriftPages, JobsApiError, listJobs,
+    formatJobsError, loadDriftPages, JobsApiError,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
     runResolveDraftAction, runReviewDriftAction, runSaveVersionAction, runSyncJobsAction,
     runToggleJobAction, runTriggerJobAction, runUpdateContractAction,
@@ -35,6 +37,7 @@
     type NewJobFormState, type RailMode, type ScheduledJob, type StudioTab,
   } from './model.js';
 
+  const { read }: { read: Source<JobsListResponse> } = $props();
   const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts;
   let drafts: JobDraftStore | undefined;
   let width = $state(0), register = $state(DEFAULT_REGISTER_WIDTH);
@@ -53,7 +56,7 @@
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
   let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
   let driftReview = $state<DriftReviewState | null>(null);
-  const driftLifetime = new AbortController();
+  let listError = $state('');
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
   let syncedBaseKey = '', syncedJobKey = '';
@@ -149,24 +152,38 @@
     if (!readyRepos.some((repo) => repo.connectionId === templateConnectionId)) templateConnectionId = readyRepos[0]!.connectionId;
   });
 
-  $effect(() => {
-    if (!anyRunning) return;
-    const controller = new AbortController();
-    const timer = setInterval(() => {
-      void listJobs(controller.signal).then((data) => {
-        if (!controller.signal.aborted) applySnapshot(data.items, data.repositories);
-      }).catch(() => {});
-    }, JOBS_POLL_INTERVAL_MS);
-    return () => { clearInterval(timer); controller.abort(); };
+  const list = bindRouteRead('factory:jobs', () => read, (result) => {
+    if (result.ok) return applySnapshot(result.value);
+    const error = result.error;
+    if (error instanceof JobsApiError && (error.status === 401 || error.status === 403)) {
+      for (const repo of repositories) ownerDrafts.retireConnection(repo.connectionId);
+      driftReview = null;
+      applySnapshot({ items: [], repositories: [] });
+      listError = 'Check your sign-in and repository access to load scheduled jobs.';
+    } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
 
-  function applySnapshot(nextJobs: ScheduledJob[], nextRepos: JobRepositoryStatus[]) {
+  $effect(() => {
+    if (!anyRunning) return;
+    const timer = setInterval(() => {
+      if (!list.pending && !busy && !syncing) void list.refresh();
+    }, JOBS_POLL_INTERVAL_MS);
+    return () => clearInterval(timer);
+  });
+
+  function applySnapshot({ items: nextJobs, repositories: nextRepos }: JobsListResponse) {
+    listError = '';
     jobs = nextJobs; repositories = nextRepos;
     if (selectedJobKey === null || !nextJobs.some((job) => jobKey(job) === selectedJobKey)) {
       selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
     }
   }
+  function applyConfirmedSnapshot(snapshot: JobsListResponse) {
+    list.cancel();
+    applySnapshot(snapshot);
+  }
   const replaceJob = (updated: ScheduledJob) => {
+    list.cancel();
     const key = jobKey(updated); jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   };
   function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, store: JobDraftStore | undefined, submitted?: JobContract) {
@@ -205,7 +222,7 @@
     syncing = true; errorNotice = '';
     try {
       const result = await runSyncJobsAction();
-      applySnapshot(result.items, result.repositories);
+      applyConfirmedSnapshot(result);
       statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;
     } catch (error) { errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
@@ -264,6 +281,7 @@
   function deleteSelectedJob(job: ScheduledJob) {
     return runAction(`Could not delete job ${job.name}.`, async () => {
       await runDeleteJobAction(job);
+      list.cancel();
       const remaining = jobs.filter((item) => jobKey(item) !== jobKey(job));
       jobs = remaining; selectedJobKey = remaining[0] ? jobKey(remaining[0]) : null;
       confirmingDelete = false; statusNotice = `Deleted job ${job.name}.`;
@@ -275,6 +293,7 @@
       const sameRepoNames = jobs.filter((j) => j.connectionId === target.connectionId).map((j) => j.name);
       const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
       const created = await runCreateJobAction(target.connectionId, input, 'clone_template');
+      list.cancel();
       jobs = [created, ...jobs]; railMode = 'jobs'; creating = false;
       selectedJobKey = jobKey(created); studioTab = 'instructions';
       statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
@@ -296,6 +315,7 @@
     busy = true; newJob.error = '';
     try {
       const created = await runCreateJobAction(newJob.connectionId, built.input);
+      list.cancel();
       jobs = [created, ...jobs]; creating = false; selectedJobKey = jobKey(created);
       studioTab = 'instructions'; statusNotice = `Created scheduled job ${created.name} (v1).`;
     } catch (error) { newJob.error = formatJobsError(error, 'Could not create scheduled job.'); } finally { busy = false; }
@@ -304,8 +324,8 @@
   function handleBranchMutation(repo: JobRepositoryStatus, action: 'initialize' | 'recheck') {
     return runAction(`Could not ${action} artifact branch for ${repo.name}.`, async () => {
       const out = await runBranchMutationAction(repo.connectionId, action);
-      if (out.synced) applySnapshot(out.synced.items, out.synced.repositories);
-      else if (out.listed) applySnapshot(out.listed.items, out.listed.repositories);
+      if (out.synced) applyConfirmedSnapshot(out.synced);
+      else if (out.listed) applyConfirmedSnapshot(out.listed);
       statusNotice = `${action === 'initialize' ? 'Initialized' : 'Rechecked'} artifact branch for ${repo.name}.`;
     });
   }
@@ -317,14 +337,14 @@
   }
   function handleLoadMoreDrift(review: DriftReviewState, all = false) {
     return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
-      const drift = await loadDriftPages(review.connectionId, review.drift, all, driftLifetime.signal);
+      const drift = await loadDriftPages(review.connectionId, review.drift, all, list.signal);
       if (driftReview === review) driftReview = { ...review, drift };
     });
   }
   function handleAcknowledgeDrift(review: DriftReviewState) {
     return runAction(`Could not acknowledge drift for ${review.repoName}.`, async () => {
       const synced = await runAcknowledgeDriftAction(review.connectionId);
-      driftReview = null; applySnapshot(synced.items, synced.repositories);
+      driftReview = null; applyConfirmedSnapshot(synced);
       statusNotice = `Acknowledged artifact branch drift for ${review.repoName}.`;
     });
   }
@@ -338,13 +358,7 @@
   }
 
   onMount(() => {
-    const controller = new AbortController(), { signal } = controller;
-    void listJobs(signal).then((data) => {
-      if (!signal.aborted) applySnapshot(data.items, data.repositories);
-    }).catch((error) => {
-      if (signal.aborted || (error instanceof JobsApiError && (error.status === 401 || error.status === 403))) return;
-      errorNotice = formatJobsError(error, 'Could not load scheduled jobs.');
-    });
+    const { signal } = list;
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
       skillCatalog = loaded.skills; mcpCatalog = loaded.mcpServers; modelCatalog = loaded.models;
@@ -352,7 +366,7 @@
       catalogsLoaded = true;
     });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
-    return () => { release?.(); preserveJob(); controller.abort(); driftLifetime.abort(); };
+    return () => { release?.(); preserveJob(); };
   });
 </script>
 
@@ -374,10 +388,10 @@
     {/snippet}
   </PageHeader>
 
-  {#if errorNotice}
+  {#if errorNotice || listError}
     <p class="notice status-banner error-banner" role="alert">
-      <span>{errorNotice}</span>
-      <button type="button" class="quiet-action" onclick={() => { errorNotice = ''; }}>Dismiss</button>
+      <span>{errorNotice || listError}</span>
+      <button type="button" class="quiet-action" onclick={() => { errorNotice = ''; listError = ''; }}>Dismiss</button>
     </p>
   {/if}
   {#if statusNotice}

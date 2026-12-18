@@ -930,6 +930,7 @@ src/web/routes/issues/**
 !src/web/routes/jobs/
 src/web/routes/jobs/**
 !src/web/routes/jobs/+page.svelte
+!src/web/routes/jobs/+page.ts
 !src/web/routes/overview/
 src/web/routes/overview/**
 !src/web/routes/overview/+page.svelte
