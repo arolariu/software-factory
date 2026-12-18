@@ -1,4 +1,5 @@
 import { trace, type Span } from '@opentelemetry/api';
+import { LRUCache } from 'lru-cache';
 import type { Requester } from '../../../../shared/core/types.js';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -151,7 +152,7 @@ export function createGitHubAccessCoordinator(options: {
     expiresAt: number;
   }
 
-  const verifiedRepoCache = new Map<string, VerifiedRepoCacheEntry>();
+  const verifiedRepoCache = new LRUCache<string, VerifiedRepoCacheEntry>({ max: MAX_VERIFIED_REPO_CACHE_ENTRIES });
   const verifiedRepoKey = (connection: ArtifactRepositoryAccess) =>
     `${connection.id}:${connection.generation}:${connection.target.host}:${connection.repositoryId}`;
 
@@ -167,12 +168,7 @@ export function createGitHubAccessCoordinator(options: {
   }
 
   function cacheVerifiedRepo(connection: ArtifactRepositoryAccess, repo: VerifiedRepoInfo): void {
-    const key = verifiedRepoKey(connection);
-    if (!verifiedRepoCache.has(key) && verifiedRepoCache.size >= MAX_VERIFIED_REPO_CACHE_ENTRIES) {
-      const oldestKey = verifiedRepoCache.keys().next().value;
-      if (oldestKey !== undefined) verifiedRepoCache.delete(oldestKey);
-    }
-    verifiedRepoCache.set(key, {
+    verifiedRepoCache.set(verifiedRepoKey(connection), {
       ...repo,
       expiresAt: now() + REPO_VERIFY_CACHE_TTL_MS,
     });
