@@ -10,7 +10,7 @@ import { createLocalMerger, mergeTree } from './merge.js';
 import { observeHeads } from './refs.js';
 import { createLocalSource } from './source.js';
 import type { LocalBinding } from './store.js';
-import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
+import { jsonEntry, listRecords, openTrackerView, readRecord, type LocalTracker } from './tracker.js';
 import { localTransport } from './transport.js';
 import type { LocalWorkItems } from './work-items.js';
 
@@ -52,7 +52,8 @@ export function createLocalRunHost(
     };
   }
   async function findPullByHead({ head, base }: { head: string; base: string }) {
-    const prs = await listRecords(binding, await tracker.currentHead(), 'pull-requests/', LocalPull);
+    const view = await openTrackerView(binding, await tracker.currentHead());
+    const prs = await listRecords(view, 'pull-requests/', LocalPull);
     const matches = prs.filter((pr) => pr.headRef === head && pr.baseRef === base);
     if (matches.length > 1) throw new ApiFailure('LOCAL_GIT_DRIFT');
     return matches[0] ? pull(Number(matches[0].key)) : null;

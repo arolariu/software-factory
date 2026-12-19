@@ -19,7 +19,9 @@ sequenceDiagram
     end
     Owner->>Portal: Confirm creation or adoption
     Portal->>Factory: Send request ID and reviewed tips
-    Factory->>Repo: Create orphan tracker or validate existing records
+    Factory->>Repo: Create or inspect orphan tracker at a pinned commit
+    Factory->>Repo: Read validated record blobs in groups of up to four
+    Factory->>Repo: Recheck live artifact and target tips
     Factory->>Factory: Bind UUID and directory, import runs as mirrors
   else GitHub.com
     Owner->>Portal: Connect repository

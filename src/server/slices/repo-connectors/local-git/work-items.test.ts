@@ -1,7 +1,8 @@
 import Value from 'typebox/value';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { IssueDetailResponse } from '../../../../shared/slices/issues/schemas.js';
 import { connectedFixture } from './fixtures.js';
+import * as commands from './git.js';
 import { jsonEntry } from './tracker.js';
 
 it('serializes creates, replays the original issue and reads full text from the artifact ref', async () => {
@@ -19,7 +20,16 @@ it('serializes creates, replays the original issue and reads full text from the 
   expect(Value.Check(IssueDetailResponse, detail)).toBe(true);
   expect(detail.description.content).toBe(body);
   expect(detail.issue.url).toMatch(/^\/issues\?repo=/);
-  expect((await reopened.issues()).map((item) => item.key)).toEqual(['2', '1']);
+  const text = vi.spyOn(commands, 'gitText');
+  const bytes = vi.spyOn(commands, 'gitBytes');
+  try {
+    expect((await reopened.issues()).map((item) => item.key)).toEqual(['2', '1']);
+    expect(text.mock.calls.filter(([, args]) => args[0] === 'ls-tree')).toHaveLength(1);
+    expect(bytes.mock.calls.map(([, args]) => args)).toEqual([['cat-file', '--batch']]);
+  } finally {
+    text.mockRestore();
+    bytes.mockRestore();
+  }
   expect(git('ls-tree', '-r', '--name-only', 'main')).toBe('README.md');
 }, 60_000);
 

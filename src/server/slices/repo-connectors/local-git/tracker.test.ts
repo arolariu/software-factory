@@ -6,7 +6,27 @@ import { connectedFixture, localFixture } from './fixtures.js';
 import * as commands from './git.js';
 import { assertUnoccupied, branchHead, branchRef, commitRefs, isAncestor, observeHeads } from './refs.js';
 import { createLocalGitStore } from './store.js';
-import { createTracker, initialRecords, jsonEntry, readRecord, trackerPaths } from './tracker.js';
+import { createTracker, initialRecords, jsonEntry, listRecords, openTrackerView, readRecord, trackerPaths } from './tracker.js';
+
+it('reads nine records in 4/4/1 groups and keeps each view pinned to its commit', async () => {
+  const { binding, connector } = await connectedFixture();
+  const tracker = connector.tracker(binding);
+  const original = await openTrackerView(binding, binding.head);
+  const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9];
+  const tip = await tracker.publish(binding.head, 'seed', keys.map(key =>
+    jsonEntry(`work-items/${key}.json`, { nextIssue: key, nextPull: 1 })));
+  const current = await openTrackerView(binding, tip);
+  const spy = vi.spyOn(commands, 'gitBytes');
+  try {
+    expect(await listRecords(original, 'work-items/', LocalCounters)).toEqual([]);
+    expect(spy).not.toHaveBeenCalled();
+    const rows = await listRecords(current, 'work-items/', LocalCounters);
+    expect(rows.map(row => row.nextIssue)).toEqual(keys);
+    expect(spy.mock.calls.map(([, args]) => args[1])).toEqual(['--batch', '--batch', 'blob']);
+    await expect(current.bytes(['work-items/10.json'])).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+    await expect(listRecords(current, 'manifest', LocalCounters)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  } finally { spy.mockRestore(); }
+}, 60_000);
 
 it('reads only exact direct refs and never reuses a prior observation', async () => {
   const { repo, initial, git } = await localFixture();
