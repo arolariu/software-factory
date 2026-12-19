@@ -256,13 +256,43 @@ it('diagnoses skill frontmatter before shortcut save and removes only hidden cha
   await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
   expect(save()).toBe(false);
   expect(bodies).toHaveLength(0);
-  await field.fill(conventionsMd('Use\u200B tabs.\u202E\n'));
+  const original = conventionsMd('Use\u200B tabs.\u202E\n');
+  await field.fill(original);
   await expect.element(page.getByText(/2 hidden characters.*line 5/i)).toBeVisible();
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(field).toHaveFocus();
+  expect((field.element() as HTMLTextAreaElement).selectionStart).toBe(original.indexOf('\u200B'));
+  const preview = page.getByRole('button', { name: 'Preview removal' });
+  await preview.click();
+  await expect.element(page.getByText('Use[U+200B] tabs.[U+202E]')).toBeVisible();
+  await expect.element(field).toHaveValue(original);
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(field).toHaveValue(tabs);
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(field).toHaveValue(original);
+  await preview.click();
   await page.getByRole('button', { name: 'Strip hidden characters' }).click();
   await expect.element(field).toHaveValue(tabs);
   expect(save()).toBe(false);
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
   expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
+it('pages through separate flagged locations and cancels a strip without editing', async () => {
+  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner) });
+  mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  const field = page.getByLabelText('SKILL.md');
+  const original = conventionsMd(`${'Y\u200B\n'.repeat(6)}Last\u{E0100}`);
+  await field.fill(original);
+  await page.getByRole('button', { name: 'More locations' }).click();
+  await page.getByRole('button', { name: /Go to U\+E0100/ }).click();
+  expect((field.element() as HTMLTextAreaElement).selectionStart).toBe(original.length - 2);
+  await page.getByRole('button', { name: 'Previous locations' }).click();
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('status').getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(field).toHaveValue(original);
+  await expect.element(page.getByRole('button', { name: 'Strip hidden characters' })).not.toBeInTheDocument();
 });
 
 it('saves plain boolean-like and numeric skill fields as written with Ctrl+S', async () => {

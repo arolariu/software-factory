@@ -136,17 +136,18 @@
 
   $effect(() => { ondirty?.(dirty); });
 
-  function strip(pattern: RegExp) {
-    if (mode === 'raw') rawMd = rawMd.replace(pattern, '');
-    else {
-      name = name.replace(pattern, '');
-      description = description.replace(pattern, '');
-      customModel = customModel.replace(pattern, '');
-      skillsText = skillsText.replace(pattern, '');
-      toolsText = toolsText.replace(pattern, '');
-      body = body.replace(pattern, '');
-    }
-  }
+  const inspectedFields = $derived(mode === 'raw' ? [
+    { id: `${uid}-raw`, label: 'Source', text: rawMd, update: (value: string) => rawMd = value },
+  ] : [
+    { id: `${uid}-name`, label: 'Name', text: name, update: (value: string) => name = value },
+    { id: `${uid}-description`, label: 'Description', text: description, update: (value: string) => description = value },
+    ...modelMode === 'custom' ? [
+      { id: `${uid}-model`, label: 'Model', text: customModel, update: (value: string) => customModel = value },
+    ] : [],
+    { id: `${uid}-skills`, label: 'Skills', text: skillsText, update: (value: string) => skillsText = value },
+    { id: `${uid}-tools`, label: 'Tools', text: toolsText, update: (value: string) => toolsText = value },
+    { id: `${uid}-body`, label: 'Instructions', text: body, update: (value: string) => body = value },
+  ]);
 
   function buildFromStructured(): string {
     return serializeAgentMd({
@@ -379,6 +380,7 @@
         </select>
         {#if modelMode === 'custom'}
           <input
+            id={`${uid}-model`}
             class="mono"
             aria-label="Pinned model ID"
             bind:value={customModel}
@@ -435,7 +437,7 @@
     </div>
   {/if}
 
-  <FrontmatterNotice text={source} {problems} {strip} />
+  <FrontmatterNotice fields={inspectedFields} {problems} {saving} />
   {#if previewing}
     <section class="preview" aria-label="Markdown preview">{@html safeMarkdown(currentPreviewBody())}</section>
   {/if}

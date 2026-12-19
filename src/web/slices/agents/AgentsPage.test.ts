@@ -187,10 +187,23 @@ it('switches open files without overwriting an edit or making defaults editable'
   await expect.element(body).toBeVisible();
   const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
   expect(mayUnload()).toBe(true);
-  await body.fill('Keep my\u200B edit.');
+  const original = 'Keep my\u200B edit.';
+  await body.fill(original);
   expect(mayUnload()).toBe(false);
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(body).toHaveFocus();
+  expect((body.element() as HTMLTextAreaElement).selectionStart).toBe(7);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await expect.element(body).toHaveValue(original);
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(body).toHaveValue(original);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
   await page.getByRole('button', { name: 'Strip hidden characters' }).click();
   await expect.element(body).toHaveValue('Keep my edit.');
+  await body.fill('Later edit');
+  await body.fill('Keep my edit.');
+  await expect.element(page.getByRole('button', { name: 'Undo removal' })).not.toBeInTheDocument();
   const tabs = page.getByRole('tablist', { name: 'Open files' });
   await tabs.getByRole('tab', { name: 'reviewer.agent.md', exact: true }).click();
   expect(mayUnload()).toBe(false);
@@ -425,9 +438,13 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   await page.getByRole('button', { name: 'Structured form' }).click();
   await expect.element(page.getByText(/Fix these issues in Raw \.agent\.md/)).toBeVisible();
   await userEvent.fill(rawInput, `${generatedMd}\u200B`);
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(rawInput).toHaveFocus();
+  await page.getByRole('button', { name: 'Preview removal' }).click();
   await page.getByRole('button', { name: 'Strip hidden characters' }).click();
   await expect.element(rawInput).toHaveValue(generatedMd);
   await page.getByRole('button', { name: 'Structured form' }).click();
+  await expect.element(page.getByRole('button', { name: 'Undo removal' })).not.toBeInTheDocument();
 
   // Preview Markdown and save.
   await page.getByRole('button', { name: 'Preview Markdown' }).click();
