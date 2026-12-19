@@ -8,6 +8,10 @@ flowchart LR
   Work --> O["Overview · /overview"]
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
+  I --> New["New work item"]
+  New --> Brainstorm["Brainstorm with AI · Message board / Work item"]
+  I --> Saved["Brainstorms · saved discussions"]
+  Saved --> Brainstorm
   Work --> P["Pull requests · /pull-requests"]
   I --> Thread["Issue discussion · retry, refresh or read earlier comments"]
   P --> Lookup["Retry run lookup · read only"]
@@ -70,7 +74,8 @@ and the owner hasn't moved on. Back to a run URL without a fragment restores Ove
 Unrelated fragments such as `#workspace` leave the selected tab unchanged.
 Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,
-drafts, selected file paths and queue scroll offsets stay in memory. Both sign-out
+ordinary drafts, selected file paths and queue scroll offsets stay in memory.
+[Brainstorm boards](m3-draft-states.md) are server records, not navigation state. Both sign-out
 controls and user-initiated scope changes on scoped pages consult the active
 editor's leave guard before changing the session or scope. Review drafts links
 to affected areas without leaving a guarded edit. Revoked access does not wait

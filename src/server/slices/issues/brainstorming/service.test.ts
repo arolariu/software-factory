@@ -1,0 +1,393 @@
+import Fastify from 'fastify';
+import { expect, it, onTestFinished, vi } from 'vitest';
+import { createSessionGuards } from '../../../core/http/guards.js';
+import { createRouteRegistrar } from '../../../core/http/route-builder.js';
+import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import * as telemetry from '../../../core/telemetry/errors.js';
+import type { BrainstormNoticeDto, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
+import { createBrainstormPublisher } from './publisher.js';
+import { createBrainstormService } from './service.js';
+import { registerBrainstormRoutes } from './routes.js';
+import { createBrainstormStore } from './store.js';
+
+const owner = { id: 'owner' };
+const input: StartBrainstormDto = {
+  requestId: 'start', accountId: 'a', seed: { prompt: 'Export' }, agents: 2,
+  primary: { model: 'gpt-5' }, secondary: { model: 'claude-sonnet' },
+};
+function setup() {
+  const db = openMigratedTestDb();
+  const store = createBrainstormStore(db);
+  const wait = Promise.withResolvers<void>();
+  const control = {
+    generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
+    access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
+    writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false,
+    missingContext: new Array<'documentation' | 'labels'>(),
+  };
+  const publisher = createBrainstormPublisher({
+    store, prepareCandidate: draft => draft, localItems: () => undefined, sync() {},
+    async publishHosted(_binding, _draft, _intent, recheck, beforeDispatch) {
+      if (!recheck) { beforeDispatch(); control.writes++; throw new Error('Lost reply'); }
+      return { key: '42', url: 'https://github.com/example/app/issues/42', missingLabels: [], unverified: [] };
+    },
+  });
+  const service = createBrainstormService({
+    store, publisher,
+    identity: {
+      repositoryContext: () => !control.connected ? undefined : ({
+        id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
+        provider: 'github', scope: 'sample', target: { host: control.host, scope: 'sample', name: 'app', project: null },
+      }),
+      readGrant: () => control.access,
+      copilotAccounts: () => ({ defaultAccountId: null, items: control.enabled
+        ? [{ id: 'a', accountLabel: 'Account', host: 'github.com', state: 'connected', entitlement: 'verified' }] : [] }),
+      readCopilotToken: async () => 'test',
+    },
+    catalog: async () => ({ models: control.model ? ['gpt-5', 'claude-sonnet', 'custom', 'auto'].map(id => ({
+      id, name: id, policy: 'enabled' as const, reasoning: ['high'], defaultReasoning: 'high',
+      ...(id === 'gpt-5' && { tokenPricing: { unit: 'nano_aiu' as const, batchSize: 100, inputPrice: 5, outputPrice: 12 } }),
+    })) : null }),
+    workerFactory: async () => ({
+      async ping() {
+        control.workers++;
+        if (control.failStartup) throw new Error('Runtime unavailable');
+      },
+      async close() {
+        control.stopped++;
+        if (control.failStop && control.stopped === 1) throw new Error('Stop not confirmed');
+      },
+      async open() {
+        return { async ask({ stage }, signal) {
+          control.signal = signal;
+          control.calls++;
+          await wait.promise;
+          if (stage === 'contribute') return { stage, text: 'A proposal', credits: 1 };
+          if (stage === 'review') return { stage, verdict: 'agree', explanation: 'Complete.', credits: 1 };
+          return { stage, summary: 'Combined', draft: { title: 'Export', body: 'Download orders.', labels: [] }, credits: 1 };
+        } };
+      },
+    }),
+    loadDraftContext: async (_owner, _id, seed) => ({
+      repoName: 'sample', recentIssues: [], input: seed, missingContext: control.missingContext,
+    }),
+    prepareCandidate: draft => draft,
+  });
+  onTestFinished(async () => { wait.resolve(); await service.close(); db.close(); });
+  return { service, control, wait, store };
+}
+
+it('yields between full retention batches and cancels a scheduled follow-up on shutdown', async () => {
+  const { service, store } = setup();
+  vi.useFakeTimers();
+  try {
+    const prune = vi.spyOn(store, 'prunePublished').mockReturnValueOnce(50).mockReturnValueOnce(50).mockReturnValueOnce(1);
+    service.recoverInterrupted();
+    expect(prune).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(100);
+    expect(prune).toHaveBeenCalledTimes(3);
+    prune.mockReturnValueOnce(50);
+    await vi.advanceTimersToNextTimerAsync();
+    expect(prune).toHaveBeenCalledTimes(4);
+    await service.close();
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(prune).toHaveBeenCalledTimes(4);
+  } finally { vi.useRealTimers(); }
+});
+
+it('logs a failed hourly retention sweep and retries on the next tick', async () => {
+  const { service, store } = setup();
+  vi.useFakeTimers();
+  const failed = vi.spyOn(telemetry, 'recordSafeFailure');
+  try {
+    service.recoverInterrupted();
+    const prune = vi.spyOn(store, 'prunePublished').mockImplementationOnce(() => { throw new Error('Busy'); });
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(failed).toHaveBeenCalledWith('BRAINSTORM_PRUNE_FAILED');
+    await vi.advanceTimersByTimeAsync(3_600_000);
+    expect(prune).toHaveBeenCalledTimes(2);
+  } finally {
+    failed.mockRestore();
+    await service.close();
+    vi.useRealTimers();
+  }
+});
+
+it('leaves consensus approvable after worker cleanup fails', async () => {
+  const { service, control, wait } = setup();
+  control.failStop = true;
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', input);
+  await vi.waitFor(() => expect(control.stopped).toBe(2));
+  const board = service.read(owner, 'c', id);
+  expect(board).toMatchObject({ state: 'ready', problem: null, current: { version: 1 } });
+  await service.command(owner, 'c', id, { action: 'approve', requestId: 'create', version: 1, expectedSequence: board.sequence });
+  expect(control.writes).toBe(1);
+  expect(control.calls).toBe(5);
+});
+
+it('continues when a view disconnects, sends only committed notices, and denies a reconnected generation', async () => {
+  const { service, control, wait } = setup();
+  expect(await service.options(owner, 'c')).toMatchObject({ available: 20, total: 20 });
+  const first = await service.start(owner, 'c', input);
+  const { id } = first;
+  await vi.waitFor(() => expect(control.calls).toBe(2));
+  const read = () => service.read(owner, 'c', id);
+  const unsubscribe = service.subscribe(owner, 'c', id, () => {});
+  unsubscribe();
+  expect(control.signal?.aborted).toBe(false);
+  expect(await service.start(owner, 'c', input)).toEqual(first);
+  await expect(service.start(owner, 'c', { ...input, requestId: 'busy' })).rejects.toThrow('BRAINSTORM_BUSY');
+  const notices: BrainstormNoticeDto[] = [];
+  const stop = service.subscribe(owner, 'c', id, notice => {
+    expect(read().sequence).toBe(notice.sequence);
+    notices.push(notice);
+  });
+  wait.resolve();
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.calls).toBe(5);
+  expect(notices.at(-1)?.state).toBe('ready');
+  expect(Object.keys(notices[0]!).sort()).toEqual(['id', 'sequence', 'state']);
+  stop();
+  const seq = read().sequence;
+  await service.command(owner, 'c', id, { action: 'archive', expectedSequence: seq, requestId: 'archive' });
+  expect(service.list(owner, 'c').items[0]?.state).toBe('archived');
+  control.generation++;
+  expect(service.list(owner, 'c').items).toHaveLength(0);
+  expect(read).toThrow('NOT_FOUND');
+});
+
+it('aborts a detached discussion on access loss without waiting for the peer or an open view', async () => {
+  const { service, control, wait } = setup();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const { id } = await service.start(owner, 'c', input);
+    await vi.waitFor(() => expect(control.calls).toBe(2));
+    control.access = 'denied';
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(control.signal?.aborted).toBe(true);
+    expect(() => service.read(owner, 'c', id)).toThrow('ACCESS_DENIED');
+    wait.resolve();
+    control.access = 'valid';
+    expect(service.read(owner, 'c', id)).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED', current: null, votes: [] });
+    expect((await service.options(owner, 'c')).available).toBe(20);
+  } finally { vi.useRealTimers(); }
+});
+
+it('drains a running team during shutdown without starting replacement clients', async () => {
+  const { service, control } = setup();
+  const { id } = await service.start(owner, 'c', input);
+  await vi.waitFor(() => expect(control.calls).toBe(2));
+  const initial = control.workers;
+  await service.close();
+  expect(control.signal?.aborted).toBe(true);
+  expect(service.read(owner, 'c', id).state).toBe('paused');
+  expect(control.workers).toBe(initial);
+  expect(control.stopped).toBe(initial);
+});
+
+it('refuses unavailable account or catalog without creating boards or billing sessions', async () => {
+  const { service, control } = setup();
+  control.enabled = false;
+  expect((await service.options(owner, 'c')).availability.available).toBe(false);
+  control.enabled = true;
+  control.model = false;
+  await expect(service.start(owner, 'c', input)).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect(service.list(owner, 'c').items).toEqual([]);
+  expect(control.calls).toBe(0);
+});
+
+it('does not transfer authorization across a catalog request, a denied host or a lost Copilot account', async () => {
+  const { service, control, wait } = setup();
+  control.connected = false;
+  expect(() => service.list(owner, 'c')).toThrow('NOT_FOUND');
+  control.connected = true;
+  control.access = 'unverified';
+  expect(() => service.list(owner, 'c')).toThrow('ACCESS_UNVERIFIED');
+  control.access = 'valid';
+  control.host = 'enterprise.example';
+  expect(() => service.list(owner, 'c')).toThrow('CAPABILITY_UNAVAILABLE');
+  control.host = 'github.com';
+  const pending = service.start(owner, 'c', input);
+  control.generation++;
+  await expect(pending).rejects.toThrow('ACCESS_UNVERIFIED');
+  const stale = { ...input, expectedGeneration: 1 };
+  await expect(service.start(owner, 'c', stale)).rejects.toThrow('ACCESS_UNVERIFIED');
+  expect(service.list(owner, 'c').items).toHaveLength(0);
+  const choices = await service.options(owner, 'c');
+  expect(choices.models.map(m => [m.id, m.family])).toEqual([
+    ['gpt-5', 'openai'], ['claude-sonnet', 'anthropic'], ['custom', null],
+  ]);
+  const { id } = await service.start(owner, 'c', input);
+  await vi.waitFor(() => expect(control.calls).toBe(2));
+  control.enabled = false;
+  wait.resolve();
+  await vi.waitFor(() => expect(service.read(owner, 'c', id)).toMatchObject({
+    state: 'paused', problem: 'COPILOT_REAUTH_REQUIRED', current: null,
+  }));
+  expect(control.calls).toBe(2);
+});
+
+it('revalidates the pinned team on continuation and never issues an extra turn or create on replay', async () => {
+  const { service, control, wait } = setup();
+  const team = { ...input, agents: 3 as const, primary: { model: 'gpt-5', reasoningEffort: 'high' } };
+  const [first, replay] = await Promise.all([service.start(owner, 'c', team), service.start(owner, 'c', team)]);
+  expect(first).toEqual(replay);
+  const { id } = first;
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(control.calls).toBe(3));
+  await expect(service.command(owner, 'c', id, {
+    action: 'continue', expectedSequence: read().sequence, requestId: 'too-early',
+  })).rejects.toThrow('BRAINSTORM_BUSY');
+  await service.command(owner, 'c', id, { action: 'pause', expectedSequence: read().sequence, requestId: 'pause' });
+  await vi.waitFor(async () => expect((await service.options(owner, 'c')).available).toBe(20));
+  const next = { action: 'continue', expectedSequence: read().sequence, requestId: 'next' } as const;
+  control.enabled = false;
+  await expect(service.command(owner, 'c', id, next)).rejects.toThrow('COPILOT_REAUTH_REQUIRED');
+  control.enabled = true;
+  control.model = false;
+  await expect(service.command(owner, 'c', id, next)).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect(read().state).toBe('paused');
+  control.model = true;
+  wait.resolve();
+  const accepted = await service.command(owner, 'c', id, next);
+  expect(await service.command(owner, 'c', id, next)).toEqual(accepted);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.calls).toBe(10);
+  expect(read().roster.map(p => [p.model, p.reasoningEffort])).toEqual([
+    ['gpt-5', 'high'], ['claude-sonnet', null], ['gpt-5', 'high'],
+  ]);
+  const approve = { action: 'approve', version: 1, expectedSequence: read().sequence, requestId: 'approve' } as const;
+  await service.command(owner, 'c', id, approve);
+  expect(read().state).toBe('uncertain');
+  await service.command(owner, 'c', id, { action: 'recheck', expectedSequence: read().sequence, requestId: 'recover' });
+  await service.command(owner, 'c', id, approve);
+  expect(read()).toMatchObject({ state: 'published', publication: { key: '42' } });
+  expect(control.writes).toBe(1);
+  expect(control.calls).toBe(10);
+});
+
+it('cancels queued turns and continues all 20 pinned peers without starting another process per peer', async () => {
+  const { service, control, wait } = setup();
+  const { id } = await service.start(owner, 'c', { ...input, agents: 20 });
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(control.calls).toBe(3));
+  expect(control.workers).toBe(3);
+  expect((await service.options(owner, 'c')).available).toBe(0);
+  await service.command(owner, 'c', id, { action: 'pause', expectedSequence: read().sequence, requestId: 'pause' });
+  await vi.waitFor(async () => expect((await service.options(owner, 'c')).available).toBe(20));
+  wait.resolve();
+  expect(control.calls).toBe(3);
+  await service.command(owner, 'c', id, { action: 'continue', expectedSequence: read().sequence, requestId: 'more' });
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.calls).toBe(44);
+  expect(read().votes).toHaveLength(20);
+  expect(read().roster[19]).toMatchObject({ peer: 20, model: 'claude-sonnet', credits: 2 });
+  expect(read().roster[1]).toMatchObject({ peer: 2, model: 'claude-sonnet', credits: 3 });
+  expect(control.writes).toBe(0);
+});
+
+it('only refines a ready board and releases the entire team when a stale refinement loses the race', async () => {
+  const { service, control, wait } = setup();
+  control.missingContext.push('documentation');
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', {
+    requestId: 'new', seed: { body: 'Report metrics' }, accountId: 'a', agents: 2, primary: { model: 'gpt-5' },
+  });
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(read().missingContext).toEqual(['documentation']);
+  control.missingContext.length = 0;
+  const refine = { action: 'refine', text: 'Include a chart', expectedSequence: read().sequence, requestId: 'more' } as const;
+  await service.command(owner, 'c', id, refine);
+  await vi.waitFor(() => expect(read().current?.version).toBe(2));
+  expect(read().missingContext ?? []).toEqual([]);
+  await expect(service.command(owner, 'c', id, { ...refine, requestId: 'stale' })).rejects.toThrow('BRAINSTORM_CHANGED');
+  expect((await service.options(owner, 'c')).available).toBe(20);
+  expect(control.calls).toBe(10);
+  expect(read().roster.map(p => p.credits)).toEqual([5, 5]);
+});
+
+async function portal() {
+  const { service, wait, control } = setup();
+  const app = Fastify();
+  const sseRegistry = createSseSessionRegistry();
+  const origin = 'https://factory.example';
+  const guards = createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true });
+  const unused = (): never => { throw new Error('Not a manual issue operation'); };
+  registerBrainstormRoutes(createRouteRegistrar(app), {
+    guards, sseRegistry, issues: { brainstorms: service, issue: unused, issues: unused, closeIssue: unused },
+  });
+  const host = await app.listen({ host: '127.0.0.1', port: 0 });
+  onTestFinished(async () => { sseRegistry.closeAll(); await app.close(); });
+  const headers = { cookie: 'factory_session=sample', origin, 'x-csrf-token': 'csrf' };
+  const root = '/api/connections/c/issues/brainstorms';
+  const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
+  return { service, wait, control, app, sseRegistry, host, headers, root, post };
+}
+
+it('closes an idle live view after repository access changes, even without a new board post', async () => {
+  const { service, wait, control, app, host, headers, root, post } = await portal();
+  wait.resolve();
+  const id = (await post(root, input)).json().id;
+  await vi.waitFor(() => expect(service.read(owner, 'c', id).state).toBe('ready'));
+  const path = `${root}/${id}`;
+  const current = (await app.inject({ url: path, headers })).json();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    const stream = await fetch(`${host}${path}/stream?afterSeq=0`, {
+      headers: { ...headers, 'Last-Event-ID': String(current.sequence) }, signal: AbortSignal.timeout(5_000),
+    });
+    const reader = stream.body!.getReader();
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect(new TextDecoder().decode((await reader.read()).value)).toBe(': keepalive\n\n');
+    control.generation++;
+    await vi.advanceTimersByTimeAsync(15_000);
+    expect((await reader.read()).done).toBe(true);
+  } finally { vi.useRealTimers(); }
+});
+
+it('exposes comparable prices and recovers from a cold start without dispatching a model turn', async () => {
+  const { control, root, post } = await portal();
+  control.failStartup = true;
+  const cold = await post(`${root}/options`, {});
+  expect(cold.json()).toMatchObject({ available: 0, total: 20 });
+  expect(control.stopped).toBe(3);
+  control.failStartup = false;
+  const recovered = (await post(`${root}/options`, {})).json();
+  expect(recovered.available).toBe(20);
+  expect(recovered.models[0]).toMatchObject({
+    id: 'gpt-5', tokenPricing: { unit: 'nano_aiu', batchSize: 100, inputPrice: 5, outputPrice: 12 },
+  });
+  expect(recovered.models[1]).not.toHaveProperty('tokenPricing');
+  expect(control.calls).toBe(0);
+});
+
+it('replays the latest notice without discussion text, serves scoped reads and closes the stream on logout', async () => {
+  const { service, control, wait, app, sseRegistry, host, headers, root, post } = await portal();
+  control.missingContext.push('documentation', 'labels');
+  expect((await post(`${root}/options`, {})).json().available).toBe(20);
+  const started = await post(root, input);
+  expect(started.statusCode).toBe(202);
+  const path = `${root}/${started.json().id}`;
+  expect(started.headers.location).toBe(path);
+  const list = await app.inject({ url: root, headers });
+  expect(list.json().items).toHaveLength(1);
+  const stream = await fetch(`${host}${path}/stream`, { headers, signal: AbortSignal.timeout(5_000) });
+  const reader = stream.body!.getReader();
+  const first = new TextDecoder().decode((await reader.read()).value);
+  expect(first).toContain('"state":"discussing"');
+  expect(first).not.toContain('Export');
+  sseRegistry.closeForSession('sample');
+  expect((await reader.read()).done).toBe(true);
+  wait.resolve();
+  await vi.waitFor(() => expect(service.list(owner, 'c').items[0]!.state).toBe('ready'));
+  const detail = await app.inject({ url: `${path}?afterSeq=1`, headers });
+  expect(detail.headers['cache-control']).toContain('no-store');
+  expect(detail.json().posts).toHaveLength(5);
+  expect(detail.json().missingContext).toEqual(['documentation', 'labels']);
+  expect((await post(`${path}/commands`, {
+    action: 'archive', requestId: 'archive', expectedSequence: detail.json().sequence,
+  })).statusCode).toBe(202);
+});

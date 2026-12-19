@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v50`**) and registered SQL are the source of truth for columns, constraints and
+**`v52`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -23,6 +23,7 @@ directly.
 | [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
+| [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
 | [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
@@ -65,6 +66,37 @@ same transaction as its run change, keyed by run and immutable artifact path.
 The legacy `task_controls` table remains part of the schema. The portal does not
 queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)
 still checks for pending controls on existing tasks.
+
+## Work-item brainstorming
+
+[Migration 51](../../src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql)
+adds Issues-owned, installation-local boards.
+[Migration 52](../../src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql)
+widens the roster to 2–20 peers and the peer numbers on posts and votes to
+1–20. It preserves existing board IDs, versions, votes and receipts.
+Each board pins the owner, original
+connection generation, provider, repository and Copilot account. Reconnecting
+does not transfer access. Shared posts, immutable versions and votes are
+application records, not SDK history. The private seed JSON can also name
+unavailable documentation or labels. These read statuses are not owner input
+and are refreshed when a discussion continues. The roster records each peer's
+measured credits and gaps even when a turn was interrupted or its reply was
+invalid. A vote counts only for the current
+version and guidance sequence. A request receipt binds the owner and request
+ID to a fingerprint; each board has at most one publication record. It stays
+reserved through preflight. GitHub marks it in flight immediately before the
+create request; Classic Git does so in the transaction preparing the tracker
+operation. A proven refusal permits a new approval, not an automatic retry.
+
+On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
+An undispatched reservation returns to ready; a dispatched, unconfirmed create
+is uncertain. The [service](../../src/server/slices/issues/brainstorming/service.ts)
+checks on startup and hourly, pruning at most 50 boards per transaction and
+yielding between full batches. A failed sweep logs a safe error code and
+retries on the next hourly tick. After 30 days from confirmation
+it clears the seed, title, posts, votes and versions, retaining the board
+identity, roster and receipts. Archives and unresolved publications do not
+expire. Protect backups separately: pruning the database does not edit them.
 
 ## Runs
 

@@ -38,6 +38,12 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
 | **Draft** | Editable work-item content before publication. Generating text is not publishing. A draft pull request is a separate GitHub object. |
+| **Brainstorm** | A private discussion between the **owner** and Copilot peers to shape one new **work item**. It is not a **run**. |
+| **Brainstorm peer** | One numbered agent that contributes to a **brainstorm** and casts its own vote on the shared **draft**. |
+| **Message board** | The posts shared by the **owner** and peers in one **brainstorm**, separate from repository comments. |
+| **Event horizon** | The visual part of the **message board** that links each shared post to its author. |
+| **Consensus** | Every peer agrees on the same **draft** version under the latest **owner** guidance. Only the owner can **publish** it. |
+| **Archived brainstorm** | A saved, inactive **brainstorm** that the owner can reopen. It is not an archived issue. |
 | **Publish** | An explicit action to create a work item on the platform, including from a staged job result. |
 | **Visual evidence** | Labeled before and after images showing a frontend change. A capture placeholder in a draft is not completion evidence. |
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
