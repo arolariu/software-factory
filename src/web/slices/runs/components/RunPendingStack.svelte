@@ -1,5 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { RUN_GUIDANCE_MAX_LENGTH } from '../../../../shared/slices/runs/constants.js';
   import { feedbackKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import { icons } from '../../../shell/ui/icons.js';
@@ -78,6 +79,39 @@
   const run = $derived(detail.run);
   const pendingItems: readonly PendingItem[] = $derived(detail.pendingItems ?? []);
   const openQuestions = $derived((detail.byocQuestions ?? []).filter((q) => q.state === 'open'));
+  let reply = $state.raw<{ id: string; lease: string; option: string; original: string; inserted: string; caret: number }>();
+  const answerField = (id: string) => document.getElementById(`${uid}-question-${id}`);
+  const validReply = $derived(reply && !mirrored && questionAnswers[reply.id] === reply.original &&
+    openQuestions.some((q) => q.id === reply?.id && q.leaseId === reply.lease && q.choices?.includes(reply.option)));
+  $effect.pre(() => { if (reply && !validReply) reply = undefined; });
+
+  function chooseReply(id: string, option: string) {
+    const question = openQuestions.find((q) => q.id === id);
+    const field = answerField(id);
+    if (busy || mirrored || !question?.choices?.includes(option) || !(field instanceof HTMLTextAreaElement)) return;
+    const original = field.value;
+    if (!original) return onSubmitQuestionAnswer(id, option);
+    const inserted = original.slice(0, field.selectionStart) + option + original.slice(field.selectionEnd);
+    reply = { id, lease: question.leaseId, option, original, inserted, caret: field.selectionStart + option.length };
+  }
+
+  async function applyReply(mode: 'insert' | 'replace' | 'cancel') {
+    if (!reply || !validReply || busy) return;
+    const { id, inserted, option, caret } = reply;
+    const field = answerField(id);
+    const value = mode === 'insert' ? inserted : option;
+    if (mode !== 'cancel') {
+      if (value.length > RUN_GUIDANCE_MAX_LENGTH) return;
+      questionAnswers = { ...questionAnswers, [id]: value };
+    }
+    reply = undefined;
+    await tick();
+    if (field instanceof HTMLTextAreaElement && field.isConnected) {
+      field.focus();
+      const position = mode === 'insert' ? caret : option.length;
+      if (mode !== 'cancel') field.setSelectionRange(position, position);
+    }
+  }
   function insert(id: string, reference: string) {
     const field = document.getElementById(id);
     if (!(field instanceof HTMLTextAreaElement) || field.disabled) return;
@@ -123,24 +157,36 @@
           {#if q.choices && q.choices.length > 0}
             <div class="inline-actions" role="group" aria-label="Quick replies">
               {#each q.choices as option, i (`${i}:${option}`)}
-                <button type="button" onclick={() => onSubmitQuestionAnswer(q.id, option)} disabled={busy}>{option}</button>
+                <button type="button" onclick={() => chooseReply(q.id, option)} disabled={busy || !option.trim() || option.length > RUN_GUIDANCE_MAX_LENGTH}>
+                  {draft ? option : `Send: ${option}`}
+                </button>
               {/each}
             </div>
           {/if}
-          <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); onSubmitQuestionAnswer(q.id, draft); }}>
+          {#if reply?.id === q.id && validReply}
+            {@const tooLong = reply.inserted.length > RUN_GUIDANCE_MAX_LENGTH}
+            <div class="inline-actions" role="group" aria-label="Use suggested answer">
+              <span>{reply.option}</span>
+              <button type="button" onclick={() => void applyReply('cancel')}>Cancel</button>
+              <button type="button" disabled={busy || tooLong} onclick={() => void applyReply('insert')}>Insert</button>
+              <button type="button" disabled={busy} onclick={() => void applyReply('replace')}>Replace</button>
+              {#if tooLong}<span role="status">Inserting would exceed {RUN_GUIDANCE_MAX_LENGTH} characters.</span>{/if}
+            </div>
+          {/if}
+          <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy && reply?.id !== q.id) onSubmitQuestionAnswer(q.id, draft); }}>
             <label class="guidance-label" for={`${uid}-question-${q.id}`}>Your answer</label>
             <textarea
               id={`${uid}-question-${q.id}`}
               onkeydown={feedbackKey}
               rows="2"
-              maxlength="4000"
+              maxlength={RUN_GUIDANCE_MAX_LENGTH}
               value={draft}
               oninput={(e) => { questionAnswers = { ...questionAnswers, [q.id]: e.currentTarget.value }; }}
               placeholder="Type a reply for the BYOC runner…"
               disabled={busy}
             ></textarea>
             <div class="inline-actions">
-              <button type="submit" class="primary" disabled={busy || !draft.trim()}>Send answer</button>
+              <button type="submit" class="primary" disabled={busy || reply?.id === q.id || !draft.trim() || draft.length > RUN_GUIDANCE_MAX_LENGTH}>Send answer</button>
               <kbd>{submitKeyLabel}</kbd>
             </div>
           </form>

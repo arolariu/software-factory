@@ -308,12 +308,14 @@ export function answerRunQuestion(
   answer: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<ByocQuestionDto> {
   return post(
     `${runPath(runId)}/questions/${encodeURIComponent(questionId)}/answer`,
     { answer },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 

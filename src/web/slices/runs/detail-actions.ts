@@ -14,6 +14,7 @@ import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
 import type { CollisionGuard } from './stop-review.js';
 import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
+import { RUN_GUIDANCE_MAX_LENGTH } from '../../../shared/slices/runs/constants.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
@@ -293,21 +294,34 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
+  let answering = false;
   function submitQuestionAnswer(questionId: string, rawAnswer: string): void {
     const trimmed = rawAnswer.trim();
-    if (!trimmed) return;
+    const current = () => {
+      const detail = host.getCurrentDetail();
+      if (host.signal.aborted || detail?.run.runId !== runId || (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') return;
+      return detail.byocQuestions?.find((q) => q.id === questionId && q.state === 'open');
+    };
+    const question = current();
+    if (answering || !question || !trimmed || rawAnswer.length > RUN_GUIDANCE_MAX_LENGTH) return;
+    answering = true;
     void host.send(
       () =>
         trackAction(
           'ui.action.run.answer_question',
           { 'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId },
-          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx),
+          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx, () => {
+            const latest = current();
+            if (!latest || latest.leaseId !== question.leaseId || latest.sessionRowId !== question.sessionRowId) {
+              throw new DOMException('Question changed', 'AbortError');
+            }
+          }),
         ),
       () => {
         host.clearQuestionAnswer(questionId);
         return 'Answer sent to BYOC runner.';
       },
-    );
+    ).finally(() => { answering = false; });
   }
 
   function stopCollisionLocal(localRunId: string, beforeDispatch: CollisionGuard) {

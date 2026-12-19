@@ -2830,6 +2830,31 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
   expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });
 
+it('sends only an explicitly named quick reply and retires a pending choice when the question expires', async () => {
+  const question = { id: 'q', leaseId: 'test', sessionRowId: 's2', question: 'Which option?',
+    choices: ['First'], state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null };
+  let open = true;
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/answer') && init?.method === 'POST') writes.push(url);
+    return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' }, byocQuestions: open ? [question] : [] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByLabelText('Your answer').fill('Existing');
+  await page.getByRole('button', { name: 'First', exact: true }).click();
+  const group = page.getByRole('group', { name: 'Use suggested answer' });
+  await expect.element(group).toBeVisible();
+  open = false;
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await expect.element(group).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  open = true;
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await page.getByRole('button', { name: 'Send: First' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+});
+
 it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQuestions answer cards', async () => {
   class StubEventSource {
     addEventListener() {}
@@ -2954,8 +2979,25 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
   await expect.element(page.getByText('What timeout budget should the retry loop use?')).toBeVisible();
   await expect.element(page.getByText('Already answered question')).not.toBeInTheDocument();
 
-  // Quick-select choice button submits immediately with CSRF token
-  await page.getByRole('button', { name: 'Expand and contract', exact: true }).click();
+  const reply = page.getByLabelText('Your answer').first();
+  await expect.element(page.getByRole('button', { name: 'Send: Expand and contract' })).toBeVisible();
+  await reply.fill('Start  end');
+  const choice = page.getByRole('button', { name: 'Expand and contract', exact: true });
+  await choice.click();
+  const review = page.getByRole('group', { name: 'Use suggested answer' });
+  await review.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(reply).toHaveValue('Start  end');
+  (reply.element() as HTMLTextAreaElement).setSelectionRange(6, 6);
+  await choice.click();
+  await review.getByRole('button', { name: 'Insert' }).click();
+  await expect.element(reply).toHaveValue('Start Expand and contract end');
+  await reply.fill('a'.repeat(4000));
+  await choice.click();
+  await expect.element(review.getByRole('button', { name: 'Insert' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Replace' }).click();
+  await expect.element(reply).toHaveValue('Expand and contract');
+  expect(posts).toEqual([]);
+  await page.getByRole('button', { name: 'Send answer' }).first().click();
   await vi.waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({
     url: '/api/runs/run-43/questions/q-choice/answer',
