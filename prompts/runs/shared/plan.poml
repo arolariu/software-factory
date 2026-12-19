@@ -1,3 +1,3 @@
 <poml>
-  <p>Order the `pieces` by dependency. Give each a unique `id`, `title`, narrow `scope`, `targetPaths`, testable `acceptanceChecks`, concrete `verification`, acyclic `dependsOn` and a `visualEvidenceRequired` flag.</p>
+  <p>Write only the assigned plan and ADR for owner approval. Do not implement the issue. Order independently testable pieces by dependency. Name likely code and test paths, observable acceptance checks, verification steps and required evidence. Record uncertainties.</p>
 </poml>

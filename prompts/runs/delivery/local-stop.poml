@@ -1,1 +1,1 @@
-<poml><p>Check prerequisites before editing. If context is missing, the assignment is ambiguous or a required tool cannot run, call `ask_requester` and end this attempt. Never merge the pull request.</p></poml>
+<poml><p>Check prerequisites before editing. For missing context, unclear scope or unavailable tools, call `ask_requester` and end this attempt.</p></poml>

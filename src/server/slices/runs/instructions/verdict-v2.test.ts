@@ -218,6 +218,25 @@ describe('validateReviewDocument (v2)', () => {
       .toMatchObject({ ok: false, problem: 'VERDICT_CONSISTENCY_INVALID' });
   });
 
+  it('each failed criterion identifies a concrete finding by index, not by position or count', () => {
+    const verdict = verdictV2Example(expected);
+    verdict.criteriaChecks = [
+      { index: 2, status: 'fail', evidence: 'An empty file emits an extra row.' },
+      { index: 1, status: 'fail', evidence: 'The parser buffers all rows.' },
+    ];
+    const emptyFile = {
+      severity: 'medium' as const, path: 'src/imports/parser.ts',
+      summary: 'Empty files produce a spurious row.', suggestion: 'Test for EOF before yielding.',
+    };
+    verdict.findings.push({ ...emptyFile, criterionIndex: 1 });
+    const result = validateReviewDocument({ text: reviewDoc(verdict), expected });
+    expect(result).toMatchObject({ ok: false, problem: 'VERDICT_CONSISTENCY_INVALID' });
+    if (!result.ok) expect(result.diagnostics[0]?.message).toContain('criterionIndex 2');
+
+    verdict.findings[1] = { ...emptyFile, criterionIndex: 2 };
+    expect(validateReviewDocument({ text: reviewDoc(verdict), expected }).ok).toBe(true);
+  });
+
   it('rejects missing, oversized (UTF-8 bytes), and invalid JSON blocks without echoing untrusted text', () => {
     expect(validateReviewDocument({ text: '# Review\n\nLooks good, forgot JSON.', expected }))
       .toMatchObject({ ok: false, problem: 'NO_VERDICT_BLOCK' });

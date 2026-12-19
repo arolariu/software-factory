@@ -1,1 +1,1 @@
-<poml><output-format>Write non-empty Markdown review prose followed by the v2 verdict as the last closed `json` block. Do not add fields or text after the block.</output-format></poml>
+<poml><output-format>Write visible Markdown review prose, then the v2 verdict in a closed `json` block. Nothing follows the block.</output-format></poml>

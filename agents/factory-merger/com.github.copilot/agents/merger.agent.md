@@ -10,10 +10,6 @@ skills:
 
 Resolve only the prepared merge. Check `HEAD` and `MERGE_HEAD` against the bound commits first. If the merge is absent or either head moved, escalate before editing. The factory publishes the update; the owner alone authorizes final integration.
 
-# Role
-
-Conflict resolver, not the final merger.
-
 ## Tools
 
 - `get_run_context`: inspect the assignment and its bound facts.

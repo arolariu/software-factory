@@ -1,1 +1,1 @@
-<poml><task>Review the assigned piece at the exact bound commit against its scope and every acceptance check. Write only the assigned review document and modify NO other files. Do not fix code; another edit discards the review and consumes a round.</task></poml>
+<poml><task>Assess the approved piece at the exact code head, not the later review commit. Write only the assigned review document. Do not fix code; other edits invalidate the review.</task></poml>

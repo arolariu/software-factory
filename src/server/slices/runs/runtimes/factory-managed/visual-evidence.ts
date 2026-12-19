@@ -9,6 +9,7 @@ import {
   sanitizeAttachmentDisplayName,
   type AttachmentMimeType,
 } from '../../../../../shared/slices/artifacts/attachments.js';
+import { visualEvidenceStagingDir } from '../../instructions/document-contracts.js';
 import { validateVisualEvidence } from '../../instructions/visual-evidence-policy.js';
 import { neutralizeGitHubText } from '../../instructions/primitives.js';
 import { validateAttachmentImage } from '../../../artifacts/module.js';
@@ -19,8 +20,7 @@ import type { PhaseContext } from '../../phase.js';
 import type { PullInfo, RunRecord } from '../../types.js';
 import type { PullRequestHostPort } from './host-port.js';
 
-/** Workspace-relative staging directory (`.software-factory/visual-evidence`) for screenshots. */
-export const visualEvidenceStagingDir = '.software-factory/visual-evidence';
+export { visualEvidenceStagingDir };
 
 const MAX_MANIFEST_BYTES = 16_384;
 const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/;

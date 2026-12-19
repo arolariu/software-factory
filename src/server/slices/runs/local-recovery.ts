@@ -80,7 +80,7 @@ export async function verifyLocalRecovery(
     const diff = await host.compare(headSha, documentSha);
     if (!diff.complete || diff.files.length !== 1 || diff.files[0]?.path !== path || diff.files[0].previousPath) unavailable();
     const parsed = validateReviewDocument({ text: await host.fileAt(path, documentSha),
-      expected: { pieceId, round: attempt, headSha, acceptanceCheckCount: piece.acceptanceChecks.length } });
+      expected: { pieceId, round: attempt, headSha, acceptanceCheckCount: piece.acceptanceChecks.length } }, 'history');
     if (!parsed.ok || !isDeepStrictEqual(parsed.verdict, verdict)) unavailable();
   }
 

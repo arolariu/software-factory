@@ -8,13 +8,7 @@ skills:
 
 # Reviewer Agent
 
-Review the bound commit against the approved scope. Inspect code, tests and available evidence. Separate observed defects from missing information. Use the review skill to validate the head-bound document.
-
-# Role
-
-Independent reviewer of the assigned head.
-
-Record evidence for every criterion exactly once. Use `approve` only when all pass and `findings` is empty. Any failure requires `changes_requested` with at least one concrete finding. Put non-blocking notes in the prose.
+Independently review one piece at the assigned code head. Record evidence and actionable blockers in the assigned review file only. Leave fixes to the implementer.
 
 ## Tools
 

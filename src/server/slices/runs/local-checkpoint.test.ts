@@ -180,7 +180,7 @@ it('refuses missing or contradictory history even when Git can store the bytes',
   expect(store.localHistory(runId)).toHaveLength(0);
 });
 
-function reviewFixture() {
+function reviewFixture(review?: Pick<Verdict, 'verdict' | 'criteriaChecks' | 'findings'>) {
   const { input, store, headSha, runId } = fixture();
   const plan = planV2Example(42);
   plan.summary = 'Migrate @scope/stream.';
@@ -196,7 +196,7 @@ function reviewFixture() {
   store.addRound({ runId, pieceId: piece.id, headSha, reviewerSession: reviewer.id });
   const verdict: Verdict = { schemaVersion: 2, pieceId: piece.id, headSha, round: 1, verdict: 'approve',
     criteriaChecks: [{ index: 1, status: 'pass', evidence: '@scope/stream memory stayed flat.' },
-      { index: 2, status: 'pass', evidence: 'Empty file passed.' }], findings: [] };
+      { index: 2, status: 'pass', evidence: 'Empty file passed.' }], findings: [], ...review };
   store.updateRound(runId, piece.id, 1, { state: 'posted', verdict });
   store.updateSession(reviewer.id, { active: false });
   store.transition(runId, ['planning'], 'working');
@@ -212,7 +212,7 @@ function reviewFixture() {
       '## Approach\n```mermaid\nflowchart LR\n  A --> B\n```', '## Risks\nLoad.', '## Pieces\nTwo.',
       `\`\`\`json\n${JSON.stringify(plan)}\n\`\`\``].join('\n\n')],
     [`${docs}/adr.md`, '# Decision\n## Context\nLoad.\n## Decision\nStream.\n## Alternatives\nBatch.\n## Consequences\nLower memory.'],
-    [reviewPath, `# Piece review\n\nPassed checks.\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``],
+    [reviewPath, `# Piece review\n\nChecked both criteria.\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``],
   ]);
   const host = {
     async branch(ref: string) { return { sha: ref === 'main' ? summary.baseSha : documentSha }; },
@@ -223,6 +223,18 @@ function reviewFixture() {
   };
   return { archive, host, runId, files, reviewPath, headSha, documentSha };
 }
+
+it('recovers a matching historical v2 review recorded before failed checks required linked findings', async () => {
+  const { archive, host, documentSha } = reviewFixture({
+    verdict: 'changes_requested',
+    criteriaChecks: [
+      { index: 1, status: 'fail', evidence: 'The parser still buffers all rows.' },
+      { index: 2, status: 'pass', evidence: 'No rows for an empty file.' },
+    ],
+    findings: [{ severity: 'high', path: 'src/parser.ts', summary: 'All rows retained.', suggestion: 'Yield each row.' }],
+  });
+  expect((await verifyLocalRecovery(host, archive)).runSha).toBe(documentSha);
+});
 
 it('can checkpoint an imported plan and verdict without rewriting package names as GitHub mentions', () => {
   const { archive, runId } = reviewFixture();

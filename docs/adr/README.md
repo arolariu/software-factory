@@ -51,6 +51,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
 | [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
 | [0035](0035-author-run-instructions-in-poml.md) | Build-time POML for issue-run instructions | [Generated packages](../architecture/README.md#how-a-pass-gets-its-instructions) for all 26 supported combinations; [runtime handoffs and resolver retries](../architecture/runtime-capability-matrix.md#instruction-handoff); [authoring limits](../../CONTRIBUTING.md#change-a-run-instruction) |
+| [0036](0036-enforce-phase-handoffs-and-owner-requested-fixes.md) | Phase handoffs and owner-requested fixes | [Piece verification and finding links](../architecture/README.md#how-a-pass-gets-its-instructions) implemented; [owner decisions on unresolved pieces](../superpowers/specs/2026-12-18-run-phase-contracts-design.md) proposed |
 
 ## Superseded
 

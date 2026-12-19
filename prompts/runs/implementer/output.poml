@@ -1,1 +1,1 @@
-<poml><output-format>Deliver the scoped change on the existing branch. Summarize checks actually run, their results and any unresolved blocker. Leave other pieces for their own turns.</output-format></poml>
+<poml><output-format>Hand off only this piece. Account for supporting edits and report checks actually run, results and unresolved blockers. Distinguish new failures from proven baseline failures, blocked checks and unavailable tools.</output-format></poml>

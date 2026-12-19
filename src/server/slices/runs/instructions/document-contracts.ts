@@ -1,15 +1,23 @@
 import type { InstructionBlueprint } from './blueprint.js';
-import { adrRequiredHeadingGroups, planRequiredHeadings, planV2Example, planV2Limits } from './plan-v2.js';
+import { adrRequiredHeadingGroups, planRequiredHeadings, planV2Limits } from './plan-v2.js';
 import { maxRepoRelativePathChars, pieceIdPattern } from './primitives.js';
-import { verdictV2Example, verdictV2Limits, type ExpectedReview } from './verdict-v2.js';
+import { verdictV2Limits, type ExpectedReview } from './verdict-v2.js';
 
 type OutputContract = NonNullable<InstructionBlueprint['outputContract']>;
 const heading = (name: string) => `\`## ${name.charAt(0).toUpperCase()}${name.slice(1)}\``;
 const count = (value: number) => value.toLocaleString('en-US');
 
+/** Workspace-only staging area, never part of a published branch diff. */
+export const visualEvidenceStagingDir = '.software-factory/visual-evidence';
+
 export function documentPaths(issueNumber: number): { directory: string; plan: string; adr: string } {
   const directory = `docs/plans/issue-${issueNumber}`;
   return { directory, plan: `${directory}/plan.md`, adr: `${directory}/adr.md` };
+}
+
+/** Returns the canonical repository path for piece `pieceId` review round `round`. */
+export function reviewPath(issueNumber: number, pieceId: string, round: number): string {
+  return `${documentPaths(issueNumber).directory}/reviews/piece-${pieceId}-round-${round}.md`;
 }
 
 export function planContract(
@@ -35,8 +43,6 @@ export function planContract(
         `\`verification\` (${p.minVerificationSteps}..${p.maxVerificationSteps} concrete test/check steps, each 1..${p.maxVerificationChars} chars), ` +
         `\`dependsOn\` (0..${p.maxDependsOn} unique sibling IDs, no cycles), \`visualEvidenceRequired\` (boolean).`,
     ],
-    exampleLabel: `Example trailing JSON block for \`${paths.plan}\`:`,
-    exampleJson: planV2Example(issueNumber),
   };
 }
 
@@ -54,7 +60,5 @@ export function reviewContract(expected: ExpectedReview, formattedReviewPath: st
         `\`path\` (safe repo-relative path, 1..${v.maxPathChars} chars), optional \`line\` (integer >= 1), ` +
         `\`summary\` (1..${count(v.maxSummaryChars)} chars), and \`suggestion\` (1..${count(v.maxSuggestionChars)} chars).`,
     ],
-    exampleLabel: `Example trailing JSON block for ${formattedReviewPath}:`,
-    exampleJson: verdictV2Example(expected),
   };
 }

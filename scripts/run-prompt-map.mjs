@@ -1,4 +1,5 @@
 import { CANONICAL_BUILT_IN_AGENT_PACKAGES } from '../src/server/slices/agents/constants.ts';
+import { phaseRules } from '../src/server/slices/runs/instructions/phase-contract.ts';
 import { LOCAL_PASS_KINDS } from '../src/shared/slices/runs/constants.ts';
 
 const roles = {
@@ -18,7 +19,7 @@ const roles = {
   },
   reviewer: {
     description: 'Reviews one piece at its bound commit and records a verdict for each acceptance criterion.',
-    trigger: 'Use when a piece needs an independent review or verification of previous findings at a new head.',
+    trigger: 'Use for an independent review or recheck of previous findings at the assigned code head.',
     script: 'validate-verdict.mjs',
     policy: ['shared/verdict'],
     tools: 'delivery/local-review',
@@ -48,7 +49,7 @@ for (const { packageName, agentName: role, phase, skillNames } of CANONICAL_BUIL
   nativeDocuments.push({
     path: `${base}/com.github.copilot/agents/${role}.agent.md`,
     metadata: { name: role, description, phase, skills: skillNames },
-    ids: [`${role}/agent`, `${role}/role`, ...policy, ...localTools],
+    ids: [`${role}/agent`, ...localTools],
   }, {
     path: `${base}/com.github.copilot/rules/trust-boundaries.md`,
     ids: ['shared/workspace', 'delivery/local-workspace', ...rules],
@@ -89,46 +90,44 @@ export const shortGuidance = new Set([
   ...conflicts.map((code) => `delivery/github/${code}`),
 ]);
 
-const planner = {
-  role: 'planner/role', rules: ['shared/plan'], verification: ['planner/verify'], output: 'planner/output',
-};
-const implementer = {
-  role: 'implementer/role', rules: ['shared/progress'], verification: ['implementer/verify'], output: 'implementer/output',
-};
 const tasks = {
-  planner_initial: { ...planner, objective: 'planner/initial' },
-  planner_replan: { ...planner, objective: 'planner/replan' },
-  planner_revise: { ...planner, objective: 'planner/revise' },
-  planner_fix: { ...planner, objective: 'planner/fix' },
-  implement_piece: { ...implementer, objective: 'implementer/implement' },
-  fix_piece: { ...implementer, objective: 'implementer/fix' },
-  review_piece: {
-    role: 'reviewer/role', objective: 'reviewer/review', rules: ['shared/verdict'],
-    verification: ['reviewer/verify'], output: 'reviewer/output', stop: ['reviewer/missing-evidence'],
-  },
-  resolve_conflicts: {
-    role: 'merger/role', objective: 'merger/resolve', rules: [],
-    verification: ['merger/verify'], output: 'merger/output',
-  },
-  fix_visual_evidence: {
-    role: 'implementer/evidence-role', objective: 'implementer/evidence', rules: ['shared/capture'],
-    verification: ['implementer/verify-evidence'], output: 'implementer/evidence-output',
-  },
+  plan: (objective) => ({
+    rules: ['shared/plan'], verification: ['planner/verify'], output: 'planner/output', objective,
+  }),
+  piece: (objective) => ({
+    rules: ['shared/progress'], verification: ['implementer/verify'], output: 'implementer/output', objective,
+  }),
+  review: (objective) => ({
+    objective, rules: ['shared/verdict'], verification: ['reviewer/verify'], output: 'reviewer/output',
+  }),
+  merge: (objective) => ({
+    objective, rules: [], verification: ['merger/verify'], output: 'merger/output',
+  }),
+  evidence: (objective) => ({
+    objective, rules: ['shared/capture'], verification: ['implementer/verify-evidence'], output: 'implementer/evidence-output',
+  }),
 };
 
 function bind(profile, kind) {
-  const task = tasks[kind];
-  if (!task) throw new Error(`Missing task: ${kind}`);
-  const plan = kind.startsWith('planner_');
-  const review = kind === 'review_piece';
-  const merge = kind === 'resolve_conflicts';
-  const evidence = kind === 'fix_visual_evidence';
   const pass = profile === 'github' && kind === 'planner_initial' ? 'planner_assignment' : kind;
-  const fields = { ...task, rules: [...task.rules], stop: [...(task.stop ?? [])] };
-  const optional = ['shared/inputs', 'shared/owner'];
+  const rule = phaseRules[pass];
+  if (!rule) throw new Error(`Missing task: ${pass}`);
+  const { role, task, kind: group } = rule;
+  const plan = group === 'plan';
+  const piece = group === 'piece';
+  const review = group === 'review';
+  const merge = group === 'merge';
+  const evidence = group === 'evidence';
+  const fields = {
+    role: `${role}/${evidence ? 'evidence-role' : 'role'}`,
+    ...tasks[group](`${role}/${task}`),
+    opening: ['shared/inputs'],
+    stop: review ? ['reviewer/missing-evidence'] : [],
+  };
+  const optional = ['shared/owner'];
   if (review) optional.push('reviewer/prior');
-  if (kind === 'implement_piece' || kind === 'fix_piece') optional.push('shared/verification');
-  if (merge || kind === 'implement_piece' || (profile === 'local' && (kind === 'planner_initial' || review || evidence))) {
+  if (piece) optional.push('shared/verification');
+  if (merge || piece || (profile === 'local' && (task === 'initial' || review || evidence))) {
     optional.push('shared/retry');
   }
   if (merge) {
@@ -138,18 +137,21 @@ function bind(profile, kind) {
   if (profile !== 'runner') {
     if (plan) optional.push('shared/visual-plan');
     if (review) optional.push('shared/visual-review', 'shared/unexpected-review');
-    if (kind === 'implement_piece' || kind === 'fix_piece') {
+    if (piece) {
       const prefix = profile === 'github' ? 'pr' : 'local';
       optional.push('shared/capture', `delivery/${prefix}-evidence`, `delivery/${prefix}-unexpected`);
     }
   }
   if (profile === 'github') {
-    const delivery = {
-      planner_initial: 'assignment', review_piece: 'pr-review', resolve_conflicts: 'pr-merge',
-      fix_visual_evidence: 'pr-evidence',
-    };
-    fields.rules.push(`delivery/${delivery[kind] ?? 'pr-edit'}`);
-    fields.stop.push('delivery/github-question');
+    const delivery = { review: 'pr-review', merge: 'pr-merge', evidence: 'pr-evidence' };
+    const publication = `delivery/${pass === 'planner_assignment' ? 'assignment' : delivery[group] ?? 'pr-edit'}`;
+    if (merge) {
+      fields.rules.push(publication);
+      fields.verification.unshift('delivery/pr-merge-checks');
+    } else {
+      fields.opening.push(publication);
+    }
+    fields.opening.push('delivery/github-question');
     if (pass !== 'planner_assignment') optional.push('delivery/keep-draft');
   } else {
     if (merge) {
@@ -158,18 +160,18 @@ function bind(profile, kind) {
       optional.push('shared/previous-failure');
     }
     if (profile === 'local') {
-      fields.rules.push('delivery/local-workspace');
+      fields.opening.push('delivery/local-workspace', 'delivery/local-stop');
       if (evidence) fields.rules.push('delivery/local-evidence');
       if (plan || review) fields.stop.push(plan ? 'delivery/local-plan' : 'delivery/local-review');
-      fields.stop.push('delivery/local-stop');
       optional.push('delivery/local-scripts', 'delivery/local-paths');
     } else {
-      fields.rules.push('delivery/runner-workspace', 'delivery/runner-tools');
+      fields.opening.push('delivery/runner-workspace', 'delivery/runner-files');
+      fields.rules.push('delivery/runner-tools');
       if (plan || review) fields.rules.push('delivery/runner-inspect');
-      fields.stop.push('delivery/runner-files');
       optional.push(...Object.values(questions));
     }
   }
+  fields.stop.push('shared/handoff');
   return { profile, pass, fields, optional };
 }
 

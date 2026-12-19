@@ -1,1 +1,1 @@
-<poml><task>Read the current plan and ADR. Apply the owner's feedback within scope. The plan must be modified; update the ADR when the decision or its consequences change. Do not implement the issue.</task></poml>
+<poml><task>Read the current plan and ADR. Change the plan to address the owner's feedback within scope. Update the ADR if the decision or its consequences change.</task></poml>

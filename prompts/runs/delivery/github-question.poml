@@ -1,1 +1,1 @@
-<poml><p>Check prerequisites before editing. Report a blocker on the current task or pull request and stop if required input is missing. Never claim unverified success or merge the pull request.</p></poml>
+<poml><p>Before editing, check for missing inputs or unclear scope. Report any blocker on the current task or pull request, ask the owner and stop.</p></poml>

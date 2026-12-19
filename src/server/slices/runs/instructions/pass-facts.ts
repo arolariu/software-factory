@@ -44,14 +44,7 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
   const position = 'piecePosition' in spec ? ` (${spec.piecePosition.index} of ${spec.piecePosition.total})` : '';
   brief.context.push({ label: 'Piece', value: `${safeCode(piece.id)}${position}` });
   if ('pieceProgress' in spec) {
-    brief.context.push({
-      label: 'Piece progress',
-      value: spec.pieceProgress.map(({ status, id, dependsOn }) => {
-        const deps = dependsOn.length ? ` (depends on: ${dependsOn.map(safeCode).join(', ')})` : '';
-        return `[${status}] ${safeCode(id)}${deps}`;
-      }),
-    });
-    brief.untrusted.push(json('plan-progress', 'Ordered pieces and titles:', spec.pieceProgress));
+    brief.untrusted.push(json('plan-progress', 'Ordered piece progress:', spec.pieceProgress));
   }
 
   const acceptanceCheckCount = piece.acceptanceChecks.length;
@@ -79,7 +72,9 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
     else brief.rules.push(format.visual.unexpected);
   }
   if (spec.pass === 'fix_piece') {
-    brief.context.push({ label: 'Review file', value: `${safeCode(spec.reviewPath)} (round ${spec.round})` });
+    brief.context.push({
+      label: 'Review file for prior evidence (read only)', value: `${safeCode(spec.reviewPath)} (round ${spec.round})`,
+    });
     if (spec.findings.length) brief.untrusted.push(json('review-findings', 'Findings from the piece review:', spec.findings));
     if ('reviewFeedback' in spec && spec.reviewFeedback?.length) {
       brief.untrusted.push(json('copilot-review-feedback', 'Copilot pull-request review feedback:', spec.reviewFeedback));
@@ -96,7 +91,8 @@ function addPieceFacts(brief: InstructionBlueprint, spec: PiecePass, format: For
 export function bindPassFacts(spec: Pass, sections: PassSections, format: Formatting): InstructionBlueprint {
   const { safeCode, oneLine } = format;
   const brief: InstructionBlueprint = {
-    ...sections, rules: [...sections.rules], verification: [...sections.verification], stop: [...sections.stop],
+    ...sections, opening: [...sections.opening], rules: [...sections.rules],
+    verification: [...sections.verification], stop: [...sections.stop],
     context: [], untrusted: [],
   };
   if ('issueNumber' in spec) {

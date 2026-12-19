@@ -299,6 +299,7 @@ const fixPieceSpecSchema = strictObject({
   findings: Type.Array(findingSchema, { maxItems: verdictV2Limits.maxFindings }),
   failingChecks: Type.Array(failingCheckSchema),
   reviewFeedback: Type.Optional(Type.Array(reviewFeedbackItemSchema)),
+  retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
 });
 
@@ -384,7 +385,7 @@ export function renderGitHubInstruction(spec: GitHubInstructionSpec): RenderInst
     brief.context.push({ label: 'Closing reference', value: `Closes #${spec.issueNumber}` });
     return renderInstruction(brief, githubIssueAssignmentProfile);
   }
-  if (spec.keepDraft) brief.rules.push(copy['delivery/keep-draft']);
+  if (spec.keepDraft) brief.opening.push(copy['delivery/keep-draft']);
   if (spec.pass === 'resolve_conflicts') {
     if (spec.previousFailure) {
       brief.context.push({

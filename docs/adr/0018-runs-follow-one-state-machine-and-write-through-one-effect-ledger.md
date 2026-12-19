@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0010 point 5", "0005 point 8"]
-amended_by: ["0029"]
+amended_by: ["0029", "0036"]
 ---
 
 # Runs follow one state machine and write through one effect ledger

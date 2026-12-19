@@ -438,6 +438,7 @@ function parseCli(argv, cwd = process.cwd()) {
       options: {
         workspace: { type: 'string' },
         base: { type: 'string' },
+        'allow-empty-fix': { type: 'boolean', default: false },
         'target-paths': { type: 'string' },
         'git-config-sha256': { type: 'string' },
       },
@@ -471,11 +472,14 @@ function parseCli(argv, cwd = process.cwd()) {
   }
 
   const targetPaths = parseTargetPaths(values['target-paths']);
-  return { workspacePath: resolve(cwd, workspaceRaw), baseRef, targetPaths, expectedConfigSha256 };
+  return {
+    workspacePath: resolve(cwd, workspaceRaw), baseRef, targetPaths, expectedConfigSha256,
+    allowEmptyFix: values['allow-empty-fix'],
+  };
 }
 
 function main(argv = process.argv.slice(2), cwd = process.cwd()) {
-  const { workspacePath, baseRef, targetPaths, expectedConfigSha256 } = parseCli(argv, cwd);
+  const { workspacePath, baseRef, targetPaths, expectedConfigSha256, allowEmptyFix } = parseCli(argv, cwd);
   const diagnostics = [];
 
   let workspaceCanonical;
@@ -590,7 +594,7 @@ function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       changed.add(filePath);
     }
   } catch {
-    if (baseRef !== null) {
+    if (baseRef !== null || allowEmptyFix) {
       emit(
         {
           ok: false,
@@ -600,7 +604,7 @@ function main(argv = process.argv.slice(2), cwd = process.cwd()) {
           outsideTargetPaths: [],
           escapingSymlinks: [],
           emptyDiff: true,
-          diagnostics: [`Failed to diff against base ref "${baseRef}".`],
+          diagnostics: [`Failed to diff against base ref "${diffRef}".`],
         },
         1,
       );
@@ -661,11 +665,12 @@ function main(argv = process.argv.slice(2), cwd = process.cwd()) {
   }
 
   const emptyDiff = changedFiles.length === 0 && untrackedFiles.length === 0;
-  if (emptyDiff) {
+  if (emptyDiff && !allowEmptyFix) {
     diagnostics.push('No changed or untracked files found in workspace.');
   }
 
-  const ok = !gitMetaCheck.inspectionFailed && !emptyDiff && forbiddenPaths.length === 0 && escapingSymlinks.length === 0;
+  const ok = !gitMetaCheck.inspectionFailed && (!emptyDiff || allowEmptyFix) &&
+    forbiddenPaths.length === 0 && escapingSymlinks.length === 0;
   emit(
     {
       ok,

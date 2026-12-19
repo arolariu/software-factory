@@ -1,1 +1,1 @@
-<poml><p>Run each applicable command listed under Bundled verification scripts with the indicated arguments. Correct in-scope issues and rerun until the validators exit 0.</p></poml>
+<poml><p>Run each applicable bundled command from the workspace root with the shown arguments. Add any marked inputs first, quoting each safely. Resolve in-scope errors before retrying. If a validator still cannot pass, escalate the blocker.</p></poml>

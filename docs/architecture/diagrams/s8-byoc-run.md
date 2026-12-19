@@ -65,9 +65,9 @@ sequenceDiagram
     loop Up to 2 review rounds per piece
       Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-N/)
       Byoc->>Runner: lease.offer (review_piece)
-      Runner->>Session: Reviewer writes docs/plans/issue-N/reviews/piece-id-round-r.md
+      Runner->>Session: Reviewer inspects files without shell and writes docs/plans/issue-N/reviews/piece-id-round-r.md
       Runner->>Platform: Push review doc via token.get + git.pushed
-      Engine->>Platform: GitHub compare API + validateReviewDocument + readChecks
+      Engine->>Platform: GitHub compare API + validateReviewDocument (head and failed criterion links) + readChecks
       alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)

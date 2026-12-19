@@ -188,6 +188,7 @@ const implementPieceSpecSchema = strictObject({
   pass: Type.Literal('implement_piece'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  startSha: Type.Optional(shaSchema),
   workspacePath: optionalWorkspacePathSchema,
   bundledScripts: optionalBundledScriptsSchema,
   visualEvidence: Type.Boolean(),
@@ -222,6 +223,7 @@ const fixPieceSpecSchema = strictObject({
   pass: Type.Literal('fix_piece'),
   issueNumber: issueNumberSchema,
   baseBranch: branchNameSchema,
+  startSha: Type.Optional(shaSchema),
   workspacePath: optionalWorkspacePathSchema,
   bundledScripts: optionalBundledScriptsSchema,
   reviewPath: repoRelativePathSchema,
@@ -231,6 +233,7 @@ const fixPieceSpecSchema = strictObject({
   planContext: planContextSpecSchema,
   findings: Type.Array(findingSchema, { maxItems: verdictV2Limits.maxFindings }),
   failingChecks: Type.Array(failingCheckSchema),
+  retryGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
 });
 const resolveConflictsSpecSchema = strictObject({
@@ -339,7 +342,7 @@ export type LocalInstructionSpec = (
       customInstructions?: string | null | undefined;
     }
   | {
-      pass: 'implement_piece'; issueNumber: number; baseBranch: string; visualEvidence: boolean;
+      pass: 'implement_piece'; issueNumber: number; baseBranch: string; startSha?: string; visualEvidence: boolean;
       piece: LocalPlanPieceSpec; planContext: LocalPlanContextSpec; piecePosition: LocalPiecePosition;
       pieceProgress: readonly LocalPieceProgressItem[];
       retryGuidance?: string | null | undefined; customInstructions?: string | null | undefined;
@@ -353,10 +356,10 @@ export type LocalInstructionSpec = (
       retryGuidance?: string | null | undefined; customInstructions?: string | null | undefined;
     }
   | {
-      pass: 'fix_piece'; issueNumber: number; baseBranch: string; reviewPath: string; round: number;
+      pass: 'fix_piece'; issueNumber: number; baseBranch: string; startSha?: string; reviewPath: string; round: number;
       visualEvidence: boolean; piece: LocalPlanPieceSpec; planContext: LocalPlanContextSpec;
       findings: readonly Finding[]; failingChecks: readonly LocalFailingCheck[];
-      customInstructions?: string | null | undefined;
+      retryGuidance?: string | null | undefined; customInstructions?: string | null | undefined;
     }
   | {
       pass: 'resolve_conflicts'; pullNumber: number; baseBranch: string; planDirectory: string;

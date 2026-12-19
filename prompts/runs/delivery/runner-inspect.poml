@@ -1,1 +1,1 @@
-<poml><p>Use file inspection and available evidence. This role has no shell. Write only the assigned documents; verify their structure without running commands.</p></poml>
+<poml><p>This role has no shell. Verify document structure by file inspection and use only available evidence.</p></poml>

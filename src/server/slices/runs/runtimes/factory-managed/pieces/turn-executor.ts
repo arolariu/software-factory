@@ -446,6 +446,7 @@ export async function requestImplementation(
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
+    startSha: prepared.snapshot.headSha,
     workspacePath: prepared.workspacePath,
     bundledScripts: phaseAgent.scripts,
     visualEvidence: ctx.visualEvidenceEnabled !== false,
@@ -757,6 +758,7 @@ export async function requestFix(
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
+    startSha: prepared.snapshot.headSha,
     workspacePath: prepared.workspacePath,
     bundledScripts: phaseAgent.scripts,
     reviewPath: reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt),
@@ -766,6 +768,7 @@ export async function requestFix(
     planContext: context.planContext,
     findings: round.verdict.findings,
     failingChecks: normalizeFailingChecks(failingChecks),
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -799,6 +802,7 @@ export async function requestFix(
       roundsUsed: piece.roundsUsed + 1,
       checksWaitStartedAt: null,
       blocker: null,
+      retryGuidance: null,
     },
   });
 }

@@ -9,6 +9,7 @@ import { parseSkill } from '../skills/module.js';
 import {
   CHECK_MERGE_STATE,
   CHECK_SCOPE,
+  createGitTemplate,
   parseJsonOrNull,
   preloadAgentScripts,
   repoRoot,
@@ -683,6 +684,27 @@ describe('stage-evidence.mjs', () => {
   });
 });
 
+it('check-scope.mjs allows a verified empty fix, never an empty implementation or a forbidden edit', async ({ onTestFinished }) => {
+  const { root, headSha, dispose } = await createGitTemplate({ 'src/app.ts': 'export const count = 1;\n' });
+  onTestFinished(dispose);
+  const args = ['--workspace', root, '--base', headSha];
+  const emptyInitial = runScriptSubprocess(CHECK_SCOPE, args);
+  expect(emptyInitial.exitCode).toBe(1);
+  expect(emptyInitial.json).toMatchObject({ ok: false, emptyDiff: true });
+
+  const fixArgs = [...args, '--allow-empty-fix'];
+  const verifiedEmptyFix = runScriptSubprocess(CHECK_SCOPE, fixArgs);
+  expect(verifiedEmptyFix.exitCode).toBe(0);
+  expect(verifiedEmptyFix.json).toMatchObject({ ok: true, emptyDiff: true, diagnostics: [] });
+  expect(runScript(CHECK_SCOPE, ['--workspace', root, '--base', '0'.repeat(40), '--allow-empty-fix']).exitCode).toBe(1);
+
+  mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
+  writeFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'name: CI\n');
+  const forbidden = runScript(CHECK_SCOPE, fixArgs);
+  expect(forbidden.exitCode).toBe(1);
+  expect(forbidden.json).toMatchObject({ ok: false, emptyDiff: false, forbiddenPaths: ['.github/workflows/ci.yml'] });
+}, 15_000);
+
 describe('factory-implementer Open Plugin package', () => {
   it('parses implementer.agent.md, trust-boundaries.md, factory-implementer SKILL.md, and factory-visual-evidence SKILL.md cleanly', () => {
     const agentRaw = readFileSync(resolve(repoRoot, 'agents/factory-implementer/com.github.copilot/agents/implementer.agent.md'), 'utf8');
@@ -896,6 +918,31 @@ describe('validate-verdict.mjs', () => {
       problems: [],
       warnings: [],
     });
+  });
+
+  it('requires a finding for each failed criterion but accepts independent blocking regressions', () => {
+    const file = join(makeDir(), 'review.md');
+    const validate = (verdict: VerdictJson) => {
+      writeFileSync(file, renderReviewMd(verdict), 'utf8');
+      return runScript(VALIDATE_VERDICT, [
+        '--review', file, '--piece-id', 'stream-rows', '--round', '1', '--head-sha', SAMPLE_HEAD_SHA, '--checks', '2',
+      ]);
+    };
+    const verdict = makeChangesRequestedVerdict();
+    verdict.criteriaChecks[1] = { index: 2, status: 'fail', evidence: 'Empty input emits a row.' };
+    const unlinked = validate(verdict);
+    expect(unlinked.exitCode).toBe(1);
+    expect(unlinked.json).toMatchObject({
+      ok: false, problems: [{ code: 'VERDICT_CONSISTENCY_INVALID', message: expect.stringContaining('criterionIndex 2') }],
+    });
+
+    const regression = {
+      severity: 'high', path: 'src/imports/parser.ts',
+      summary: 'Cancelling an import leaks the open file handle.', suggestion: 'Close in a finally block and test cancellation.',
+    };
+    expect(validate(makeChangesRequestedVerdict({
+      criteriaChecks: makeApproveVerdict().criteriaChecks, findings: [regression],
+    })).exitCode).toBe(0);
   });
 
   it('enforces exact server consistency, provenance, criteria coverage, and trailing-fence rules', () => {

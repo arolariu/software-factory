@@ -1,1 +1,1 @@
-<poml><p>Work inside `/workspace` in the isolated runner container. The loadout is read-only. Respect the assigned write scope. Never commit, push, manage branches, change `.git/` or edit `.github/workflows/**`.</p></poml>
+<poml><p>Work inside `/workspace`. The loadout is read-only. Never commit, push, manage branches, change `.git/` or edit `.github/workflows/**`.</p></poml>

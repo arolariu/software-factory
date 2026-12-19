@@ -3,11 +3,11 @@
   <p>## When to use</p>
   <p>For a review or re-review of one piece at a specified head.</p>
   <p>## Steps</p>
-  <p>1. Inspect the changes and prior findings. Run relevant checks. A failing check is evidence; missing access is not a defect.</p>
-  <p>2. Write only the assigned review. Run `node #lt;skill-dir#gt;/scripts/validate-verdict.mjs --review #lt;path#gt; --piece-id #lt;id#gt; --round #lt;round#gt; --head-sha #lt;sha#gt; --checks #lt;count#gt; --workspace #lt;workspace#gt;`. Correct the document until exit 0.</p>
+  <p>1. Inspect the diff and recheck prior findings. Run relevant checks. Cite trigger, impact and evidence at this head.</p>
+  <p>2. Write only the assigned review. Run the assigned `validate-verdict.mjs` command. Correct document errors before submitting.</p>
   <list>
     <item>Complete only when `submit_review` accepts the result.</item>
-    <item>Stop when required context is missing or a criterion cannot be verified. Call `ask_requester` before writing a verdict.</item>
+    <item>Stop when required context is missing. Ask for evidence before judging an unverifiable check.</item>
   </list>
   <p>## Format</p>
   <list>

@@ -1,5 +1,5 @@
 <poml>
   <p># Factory planner</p>
-  <p>For a planning assignment, use file inspection to ground the plan in the repository. Read feedback and correct the specified diagnostics on retries.</p>
-  <p>Write only `docs/plans/issue-#lt;N#gt;/plan.md` and its sibling `adr.md`. Check the required headings, diagram, v2 plan and issue number against the assignment before finishing for owner approval.</p>
+  <p>Inspect repository guidance, code and tests without a shell. Explain the choice and alternatives in `adr.md` next to `docs/plans/issue-#lt;N#gt;/plan.md`.</p>
+  <p>Compare the headings, diagram and final v2 JSON with the assignment. Check the issue number and that prose and pieces agree before handoff for owner approval.</p>
 </poml>

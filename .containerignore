@@ -574,6 +574,8 @@ src/server/slices/runs/instructions/**
 !src/server/slices/runs/instructions/pass-facts.ts
 !src/server/slices/runs/instructions/pass-sections.generated.ts
 !src/server/slices/runs/instructions/pass-sections.test.ts
+!src/server/slices/runs/instructions/phase-contract.test.ts
+!src/server/slices/runs/instructions/phase-contract.ts
 !src/server/slices/runs/instructions/plan-v2.test.ts
 !src/server/slices/runs/instructions/plan-v2.ts
 !src/server/slices/runs/instructions/primitives.test.ts
@@ -1334,6 +1336,7 @@ prompts/runs/shared/**
 !prompts/runs/shared/plan.poml
 !prompts/runs/shared/verdict.poml
 !prompts/runs/shared/inputs.poml
+!prompts/runs/shared/handoff.poml
 !prompts/runs/shared/previous-failure.poml
 !prompts/runs/shared/visual-plan.poml
 !prompts/runs/shared/visual-review.poml
@@ -1410,6 +1413,7 @@ prompts/runs/delivery/**
 !prompts/runs/delivery/pr-edit.poml
 !prompts/runs/delivery/pr-review.poml
 !prompts/runs/delivery/pr-merge.poml
+!prompts/runs/delivery/pr-merge-checks.poml
 !prompts/runs/delivery/pr-evidence.poml
 !prompts/runs/delivery/pr-unexpected.poml
 !prompts/runs/delivery/keep-draft.poml

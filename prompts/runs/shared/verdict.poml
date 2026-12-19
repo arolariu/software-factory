@@ -1,3 +1,3 @@
 <poml>
-  <p>Record evidence for every criterion exactly once. Use `approve` only when all pass and `findings` is empty. Any failure requires `changes_requested` with at least one concrete finding. Put non-blocking notes in the prose.</p>
+  <p>Give evidence for each check once. Use `approve` only when all pass and `findings` is empty. Use `changes_requested` with at least one proven blocking finding. Link each failed check to a finding by `criterionIndex`. For an independent blocking regression, omit the index and explain how the change caused it. Keep non-blocking suggestions and unrelated debt in prose.</p>
 </poml>

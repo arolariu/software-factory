@@ -11,19 +11,19 @@ For a new piece or fixes requested after review or failed checks.
 
 ## Steps
 
-1. Inspect the assignment and repository. Capture the before state first when evidence is required.
+1. Read the approved scope and any review evidence. Reproduce reported defects. Capture the before state first if required.
 
-2. Make a focused change and test it. Address verified findings; leave unrelated work untouched.
+2. Test focused changes, then run all required gates. Retry only after a relevant correction. Stage requested evidence.
 
-3. Run the assigned checks and `node <skill-dir>/scripts/check-scope.mjs --workspace <workspace> --base <start-sha> [--target-paths <paths>]` against the starting head. Stage requested evidence.
+3. Run the assigned `check-scope.mjs` command against its starting SHA. For each unlisted file explain which acceptance check needs it and why.
 
-- Complete only when all acceptance checks pass, the scope check exits 0 and the working tree contains the change.
+- Complete only when checks pass and the scope check exits 0. Only `fix_piece` permits a verified empty diff; explain it instead of inventing a change.
 - Stop when required context is missing or a check cannot be completed within scope. Call `ask_requester`.
 
 ## Format
 
 - Input: piece `id`, `title`, `scope`, `acceptanceChecks`, `dependsOn`; findings with `severity`, `path`, optional `line`, `summary`, `suggestion`.
-- Output: verified working-tree changes for one piece.
+- Output: one piece's working tree and verification results.
 
 ## Tools
 

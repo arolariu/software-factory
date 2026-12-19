@@ -19,7 +19,7 @@ export function renderByocInstruction(
   if (allowedWritePrefixes.length) {
     brief.context.push({ label: 'Write only inside', value: allowedWritePrefixes.map((path) => `\`${path}\``) });
   }
-  brief.stop.push(pin.builtinTools.includes('ask_owner')
+  brief.opening.push(pin.builtinTools.includes('ask_owner')
     ? conditionalSections['delivery/owner-question']
     : conditionalSections['delivery/native-question']);
   return renderInstruction(brief, localSdkProfile);

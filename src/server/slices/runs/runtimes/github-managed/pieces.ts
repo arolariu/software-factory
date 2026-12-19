@@ -430,6 +430,7 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
     planContext: context.planContext,
     findings,
     failingChecks: normalizeFailingChecks(failingChecks),
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -453,7 +454,7 @@ async function requestFix(ctx: PhaseContext, piece: PieceRecord, round: Reviewed
   store.atomic(() => {
     store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'followed_up', counted: true });
     store.updatePiece(run.id, piece.pieceId, {
-      state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null,
+      state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null, retryGuidance: null,
     });
   });
 }
@@ -542,6 +543,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
     findings: [],
     failingChecks: normalizeFailingChecks(failingChecks),
     reviewFeedback: normalizeReviewFeedback(feedback),
+    retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -571,7 +573,7 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   store.atomic(() => {
     store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'followed_up', counted: true });
     store.updatePiece(run.id, piece.pieceId, {
-      state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null,
+      state: 'revising', roundsUsed: piece.roundsUsed + 1, checksWaitStartedAt: null, blocker: null, retryGuidance: null,
     });
     store.addActivity(run.id, 'note', 'Copilot remediation: started', piece.pieceId);
   });

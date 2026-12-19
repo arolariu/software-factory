@@ -25,12 +25,12 @@ sequenceDiagram
     Factory->>GitHub: Send fenced, size-checked pass Markdown via marked mentions
     GitHub->>Agent: Continue on the same branch
     Agent->>GitHub: Push changes and review document
-    Factory->>GitHub: Verify verdict, head and checks
+    Factory->>GitHub: Verify verdict, reviewed head, failed criterion links and checks
     opt Clean mention verdict
       Factory->>GitHub: Request native Copilot review for this head
     end
     opt Actionable findings within budget
-      Factory->>GitHub: Request fixes and re-review
+      Factory->>GitHub: Send review path and fenced feedback for a fix, then re-review
     end
   end
   Factory->>GitHub: Check conflicts, checks and required evidence

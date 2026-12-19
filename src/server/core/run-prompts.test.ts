@@ -180,13 +180,14 @@ describe('run instruction generation', () => {
   });
 
   it.each([
+    ['shared/inputs', 500],
     ['shared/retry', 500],
     ['shared/owner', 500],
     ['shared/previous-failure', 500],
     ['delivery/github/conflict_checks_failed', 500],
     ['delivery/local-paths', 2_000],
     ['delivery/native-question', 2_000],
-  ] as const)('bounds optional %s at %i rendered characters before writing', async (id, limit) => {
+  ] as const)('bounds %s at %i rendered characters before writing', async (id, limit) => {
     const { dir, generate } = await fixture();
     const input = join(dir, `prompts/runs/${id}.poml`);
     const catalogue = join(dir, 'src/server/slices/runs/instructions/pass-sections.generated.ts');
@@ -201,7 +202,7 @@ describe('run instruction generation', () => {
     expect(digest(catalogue)).toBe(before);
   });
 
-  it('reports all conflict handoffs affected by owner retry guidance', async () => {
+  it('reports every conflict and piece fix handoff affected by owner retry guidance', async () => {
     const { dir, generate } = await fixture();
     await generate('write');
     const retry = join(dir, 'prompts/runs/shared/retry.poml');
@@ -211,10 +212,12 @@ describe('run instruction generation', () => {
     const affected = diagnostics.find((line) => line.includes('shared/retry -> '));
     for (const profile of ['github', 'local', 'runner']) {
       expect(affected?.includes(`${profile}:resolve_conflicts`), profile).toBe(true);
+      expect(affected?.includes(`${profile}:fix_piece`), profile).toBe(true);
+      expect(affected?.includes(`${profile}:planner_fix`), profile).toBe(false);
     }
   });
 
-  it('changing shared/verdict affects only the review passes and their package consumers', async () => {
+  it('changing verdict procedure affects only the review passes and skills, not the agent role', async () => {
     const { dir, generate } = await fixture();
     const catalogue = 'src/server/slices/runs/instructions/pass-sections.generated.ts';
     const path = join(dir, catalogue);
@@ -241,7 +244,6 @@ describe('run instruction generation', () => {
     expect(diagnostics.includes(`${catalogue}: shared/verdict -> github:review_piece, local:review_piece, runner:review_piece`)).toBe(true);
     const changed = await generate('write');
     expect(changed).toEqual([
-      'agents/factory-reviewer/com.github.copilot/agents/reviewer.agent.md',
       'agents/factory-reviewer/skills/factory-reviewer/SKILL.md',
       'src/server/slices/loadouts/byoc-skills.generated.ts',
       catalogue,

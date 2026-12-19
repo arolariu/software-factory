@@ -578,6 +578,20 @@ describe('createLocalFactoryTools', () => {
   });
 
   describe('submit_review', () => {
+    it('refuses a submitted review that leaves a failed check without a matching finding', async () => {
+      const { workspacePath, byName } = makeHarness({ role: 'reviewer' });
+      const verdict = verdictV2Example({ pieceId: 'stream-rows', round: 1, headSha: HEAD_SHA, acceptanceCheckCount: 2 });
+      verdict.criteriaChecks[1] = { index: 2, status: 'fail', evidence: 'Unexpected row for empty input.' };
+      mkdirSync(join(workspacePath, 'docs', 'plans', 'issue-42', 'reviews'), { recursive: true });
+      writeFileSync(join(workspacePath, reviewPath(42, 'stream-rows', 1)),
+        `# Review\n\nChecked both cases.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``);
+
+      const result = await byName('submit_review').handler({});
+      expect(JSON.parse(result.textResultForLlm)).toMatchObject({
+        accepted: false, problem: 'VERDICT_CONSISTENCY_INVALID',
+      });
+    });
+
     it('validates the workspace review document via validateReviewDocument for missing, invalid, approve, and changes_requested', async () => {
       const { workspacePath, byName, activities, consoleEvents } = makeHarness({ role: 'reviewer' });
       const tool = byName('submit_review');
