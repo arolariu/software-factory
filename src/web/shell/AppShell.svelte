@@ -47,7 +47,7 @@
   import ShellActivity from './layout/ShellActivity.svelte';
   import ShellBanners, { type ReloadWork } from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
-  import { createKeyReader, goTargets, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
+  import { createKeyReader, goTargets, isEditable, paletteShortcutLabel, sequenceTimeout, shortcutLabel, singleKeyLabel } from './ui/keys.js';
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
@@ -173,6 +173,20 @@
     return next;
   });
   const readKey = createKeyReader(() => shortcuts.mode);
+  let guide = $state<{ href: string; mode: typeof shortcuts.mode }>();
+
+  function cancelGuide() {
+    readKey.cancelPending();
+    guide = undefined;
+  }
+
+  $effect(() => {
+    if (!guide) return;
+    if (guide.href !== navigation.url.href || guide.mode !== shortcuts.mode ||
+        confirmation.active || review || shortcutsOpen || paletteOpen || scopeOpen) return cancelGuide();
+    const timer = setTimeout(cancelGuide, sequenceTimeout);
+    return () => clearTimeout(timer);
+  });
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let signOutError = $state(false);
@@ -474,8 +488,11 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
+    if (guide && (event.key === 'Escape' || event.isComposing)) return cancelGuide();
     if (event.defaultPrevented || event.isComposing || confirmation.active || review) return;
     const intent = readKey(event);
+    if (!readKey.awaitingTarget()) guide = undefined;
+    else if (event.code === 'KeyG' && !event.repeat) guide = { href: navigation.url.href, mode: shortcuts.mode };
     if (!intent) return;
     event.preventDefault();
     switch (intent.kind) {
@@ -501,6 +518,7 @@
 
   // Focus that leaves the narrow-window rail would land behind it, so the rail closes.
   function followFocus(event: FocusEvent) {
+    if (guide && (isEditable(event.target) || (event.target instanceof Element && event.target.closest('dialog, [role=dialog]')))) cancelGuide();
     if (railOpen && !(event.target instanceof Element && event.target.closest('#rail'))) railOpen = false;
   }
 
@@ -600,6 +618,7 @@
   });
 
   onMount(() => {
+    document.addEventListener('compositionstart', cancelGuide, { signal: shellController.signal });
     // A pending G chord wins over row shortcuts; editor chords still run before the palette.
     window.addEventListener('keydown', (event) => {
       if (review && event.key === 'Escape') event.stopPropagation();
@@ -666,6 +685,14 @@
       <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}
   </TopBar>
+  {#if guide}
+    <div class="guide sheet" role="status">
+      <strong>Go to a page</strong>
+      {#each Object.entries(goTargets) as [code, rail]}
+        <span><kbd>{singleKeyLabel(code.slice(3), guide.mode)}</kbd> {railEntries.find((item) => item.id === rail)?.label}</span>
+      {/each}
+    </div>
+  {/if}
   <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
@@ -747,6 +774,13 @@
   @media (min-width: 768px) { .shell.collapsed { grid-template-columns: 48px minmax(0, 1fr); } }
   .skip { position: absolute; z-index: 4; inset: var(--space-3) auto auto var(--space-3); padding: var(--space-3) var(--space-5); background: var(--surface); transform: translateY(-200%); }
   .skip:focus { transform: none; }
+  .guide {
+    position: fixed; z-index: 4; inset-inline: var(--space-3); inset-block-start: var(--space-5);
+    margin-inline: auto; max-inline-size: 36rem; padding: var(--space-3); pointer-events: none;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: var(--space-2);
+    font-size: var(--text-label); box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  .guide strong { grid-column: 1 / -1; }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }

@@ -17,7 +17,7 @@
       if (page === 'issues') hints.push(['New work item', key('N'), key('C')], ['Sync issues', key('S')]);
       if (page === 'pull-requests') hints.push(['Sync pull requests', key('S')]);
       if (page === 'runs') hints.push(['Toggle run selection', key('X')]);
-      if (page === 'run-detail' && hash === '#files') hints.push(['Previous or next changed file', key('['), key(']')]);
+      if (page === 'run-detail' && hash === '#files') hints.push(['Previous or next changed file (when available)', key('['), key(']')]);
     }
 
     // List navigation is scoped to a focused row, not the single-key policy.

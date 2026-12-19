@@ -161,6 +161,7 @@ export function createKeyReader(mode: () => ShortcutMode, now: () => number = Da
     return null;
   }
   read.awaitingTarget = () => pendingAt !== null && now() - pendingAt < sequenceTimeout;
+  read.cancelPending = () => { pendingAt = null; };
   return read;
 }
 

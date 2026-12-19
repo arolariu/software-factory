@@ -107,6 +107,39 @@ it('keeps a long list of workloads reachable beside the rail at 200% zoom', asyn
   await expect.element(option('team/app-1 · GitHub')).toHaveAccessibleDescription('1 needs you / 2 in flight');
 });
 
+it('intersects repository names and checked attention without choosing a scope', async () => {
+  const connections = Array.from({ length: 30 }, (_, i) => github(`c${i}`, `r${i}`, `team/${i < 2 ? 'match' : 'app'}-${i}`));
+  const onChoose = vi.fn();
+  app = mount(ScopePicker, { target, props: {
+    connections, scope: 'r0', onChoose, repoCounts: new Map([
+      ['r0', { needsYou: 0, inFlight: 2, hasDecision: false }],
+      ['r1', { needsYou: 1, inFlight: 2, hasDecision: true }],
+      ['r2', { needsYou: 1, inFlight: 1, hasDecision: false }],
+    ]),
+  } });
+  await open();
+  const search = dialog().getByRole('searchbox');
+  const toggle = dialog().getByRole('checkbox', { name: 'Only repositories needing me' });
+  await search.fill('match');
+  expect(names('button')).toHaveLength(2);
+  await toggle.click();
+  expect(names('button')).toHaveLength(1);
+  await expect.element(option('team/match-1 · GitHub')).toBeVisible();
+  expect(dialog().element().textContent).toContain('Counts unavailable');
+  await toggle.click();
+  await expect.element(search).toHaveValue('match');
+  await toggle.click();
+  await search.fill('match-0');
+  await expect.element(dialog().getByText('No repositories match.')).toBeVisible();
+  await search.fill('');
+  expect(names('button')).toHaveLength(2);
+  await userEvent.keyboard('{Escape}');
+  await open();
+  await expect.element(toggle).not.toBeChecked();
+  expect(names('button')).toHaveLength(31);
+  expect(onChoose).not.toHaveBeenCalled();
+});
+
 it('searches six repositories and offers the filtered result with its attention count', async () => {
   const connections = Array.from({ length: 6 }, (_, i) => github(`c${i}`, `r${i}`, `team/app-${i}`));
   const onChoose = vi.fn();

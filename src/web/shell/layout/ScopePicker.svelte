@@ -23,12 +23,15 @@
   let popover: HTMLDivElement;
   let filter = $state<HTMLInputElement>();
   let query = $state('');
+  let needsOnly = $state(false);
   const searchable = $derived((connections?.length ?? 0) >= 6);
   const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
-  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)));
+  const counts = (repo: Connection) => repo.state === 'connected' && repo.access === 'checked' ? repoCounts?.get(repo.repoId) : undefined;
+  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)
+    && (!needsOnly || counts(repo)?.needsYou)));
 
   $effect(() => {
-    if (!open) { query = ''; return; }
+    if (!open) { query = ''; needsOnly = false; return; }
     const release = pinPanel(popover, trigger);
     (filter ?? popover.querySelector<HTMLElement>('[aria-current="true"]'))?.focus();
     return release;
@@ -72,7 +75,7 @@
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
 {#snippet option(connection: Connection | null)}
-  {@const count = connection?.state === 'connected' && connection.access === 'checked' ? repoCounts?.get(connection.repoId) : undefined}
+  {@const count = connection ? counts(connection) : undefined}
   {@const workload = count ? `${count.needsYou} ${count.needsYou === 1 ? 'needs' : 'need'} you / ${count.inFlight} in flight`
     : connection?.access === 'unchecked' ? 'Unchecked' : connection?.state === 'connected' && repoCounts ? 'Counts unavailable' : null}
   <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
@@ -111,9 +114,15 @@
       {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
     </div>
     {#if searchable}<input bind:this={filter} type="search" aria-label="Filter repositories" placeholder="Filter repositories" bind:value={query} />{/if}
-    {#if term && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
+    {#if connections?.length && repoCounts}
+      <label class="attention"><input type="checkbox" bind:checked={needsOnly} /> Only repositories needing me</label>
+      {#if needsOnly && connections.some((repo) => !counts(repo))}
+        <p class="muted">Counts unavailable for some repositories. Only checked matches are shown.</p>
+      {/if}
+    {/if}
+    {#if (term || needsOnly) && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
     <ul>
-      {#if !term}<li>{@render option(null)}</li>{/if}
+      {#if !term && !needsOnly}<li>{@render option(null)}</li>{/if}
       {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
@@ -141,7 +150,8 @@
 
 <style>
   .picker { min-inline-size: 0; max-inline-size: 240px; }
-  input { inline-size: 100%; margin-block: var(--space-1); }
+  input[type=search] { inline-size: 100%; margin-block: var(--space-1); }
+  .attention { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--control); font-size: var(--text-label); }
   .repository { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px var(--space-2); min-inline-size: 0; }
   .badge { padding-inline: var(--space-1); border-radius: var(--radius); font-size: var(--text-label); color: var(--muted); overflow-wrap: anywhere; }
   .badge[data-attention=true] { border: 1px solid var(--stroke); color: var(--ink); }

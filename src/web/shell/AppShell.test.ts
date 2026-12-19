@@ -1501,12 +1501,29 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
   await expect.element(palette).not.toBeInTheDocument();
 
   // G then I goes to Issues.
+  const guide = page.getByRole('status').getByText('Go to a page', { exact: true });
+  await userEvent.keyboard('g');
+  await expect.element(guide).toBeVisible();
+  expect(guide.element().closest('dialog')).toBeNull();
+  expect(guide.element().parentElement?.textContent).toContain('Issues');
+  await userEvent.keyboard('{Escape}i');
+  await expect.element(guide).not.toBeInTheDocument();
+  expect(where()).toBe('/settings/skills');
+  await userEvent.keyboard('g');
+  (page.getByRole('searchbox', { name: 'Search skills' }).element() as HTMLInputElement).focus();
+  await expect.element(guide).not.toBeInTheDocument();
+  (document.activeElement as HTMLElement).blur();
+  await userEvent.keyboard('g');
+  document.dispatchEvent(new CompositionEvent('compositionstart'));
+  await expect.element(guide).not.toBeInTheDocument();
   await userEvent.keyboard('gi');
   await expect.poll(where).toBe('/issues');
+  await expect.element(guide).not.toBeInTheDocument();
 
   // Turning single keys off still leaves Ctrl K.
   shortcuts.set('off');
-  await userEvent.keyboard('r');
+  await userEvent.keyboard('gr');
+  await expect.element(guide).not.toBeInTheDocument();
   await expect.element(picker()).not.toBeInTheDocument();
   await userEvent.keyboard('{Control>}k{/Control}');
   await expect.element(palette).toBeVisible();
@@ -1514,6 +1531,10 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
 
   // Requiring Alt ignores R alone, and opens on Alt+R.
   shortcuts.set('modifier');
+  await userEvent.keyboard('{Alt>}g{/Alt}');
+  await expect.element(guide).toBeVisible();
+  expect(guide.element().parentElement?.textContent).toMatch(/Alt I|⌥I/);
+  await expect.element(guide).not.toBeInTheDocument();
   await userEvent.keyboard('r');
   await expect.element(picker()).not.toBeInTheDocument();
   await userEvent.keyboard('{Alt>}r{/Alt}');

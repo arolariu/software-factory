@@ -41,10 +41,10 @@ it('shortcuts describe the active page', async () => {
   const root = dialog.element();
   expect(root.querySelector('h3')?.textContent).toBe('On this page');
   const current = () => bindings(root.querySelector('section')!);
-  expect(current()['Previous or next changed file']).toBe('[ or ]');
+  expect(current()['Previous or next changed file (when available)']).toBe('[ or ]');
   expect(root.textContent).not.toMatch(/New work item|Sync|Toggle run selection|Move between rows/);
   await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
-  expect(current()['Previous or next changed file']).toBe('Alt [ or Alt ]');
+  expect(current()['Previous or next changed file (when available)']).toBe('Alt [ or Alt ]');
   await dialog.getByRole('radio', { name: /^Off/ }).click();
   expect(root.textContent).not.toMatch(/changed file|\[|\]/);
   expect(current()['Submit feedback (editor only)']).toBe('Ctrl Enter');
