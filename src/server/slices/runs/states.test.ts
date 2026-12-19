@@ -1,5 +1,8 @@
 import { expect, it } from 'vitest';
-import { deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
+import {
+  decisionActions, deriveWorkingState, isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions,
+  scopeRecheckAction,
+} from './states.js';
 import { runStates, type PieceBlocker, type PieceRecord, type RevisionRecord, type RunRecord, type RunState } from './types.js';
 
 const piece = (pieceId: string, patch: Partial<PieceRecord> = {}): PieceRecord => ({
@@ -30,6 +33,34 @@ const idle = { implementerActive: false, reviewerActive: false };
 const failedPiece = piece('p1', { state: 'failed' });
 const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'reviewer_failed' });
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
+
+it('separates refreshing a disclosure from acting on it, without replacing the ordinary stop gate', () => {
+  const held = run({ state: 'needs_attention', resumeState: 'working', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  const enabled = { available: true };
+  const stale = { available: false, reasonCode: 'EVIDENCE_CHANGED' };
+  expect(decisionActions(held, null, 'EVIDENCE_CHANGED')).toEqual({
+    requestFixReview: stale, acceptPieceRisk: stale, recheckPiece: enabled,
+  });
+  expect(decisionActions(held, null, null)).toEqual({
+    requestFixReview: enabled, acceptPieceRisk: enabled, recheckPiece: enabled,
+  });
+  expect(scopeRecheckAction(held, true, null).available).toBe(false);
+  expect(runActions({ run: held, pieces: [], revisions: [] }).stop).toEqual(enabled);
+});
+
+it.each([
+  ['needs_attention', 'mirrored', null, 'RUN_MIRRORED'],
+  ['stopped', 'owned', null, 'TERMINAL'],
+  ['stopping', 'owned', null, 'ALREADY_STOPPING'],
+  ['needs_attention', 'owned', 'EFFECT_UNCERTAIN', 'EFFECT_UNCERTAIN'],
+] as const)('does not offer any phase action for %s/%s/%s', (state, syncMode, problem, reasonCode) => {
+  const unavailable = { available: false, reasonCode };
+  const held = run({ state, syncMode, resumeState: 'working', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  expect(decisionActions(held, problem, 'PULL_CHANGED')).toEqual({
+    requestFixReview: unavailable, acceptPieceRisk: unavailable, recheckPiece: unavailable,
+  });
+  expect(scopeRecheckAction({ ...held, attentionCode: 'PHASE_SCOPE_INVALID' }, true, problem)).toEqual(unavailable);
+});
 
 it.each(['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE', 'PIECE_DECISION_REQUIRED'])('does not offer a bypass of %s', (attentionCode) => {
   const held = run({ state: 'needs_attention', resumeState: 'working', attentionCode });

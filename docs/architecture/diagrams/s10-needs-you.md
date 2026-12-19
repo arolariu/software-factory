@@ -10,7 +10,21 @@ sequenceDiagram
   participant Store
   participant Repo as Repository
   Portal->>Factory: Read run and available actions
-  Factory-->>Portal: State, revision, blockers and reasons
+  Factory-->>Portal: State, blockers, decision or scope hold ID and counters
+  opt Read a piece decision by ID
+    Factory->>Store: Verify access and resolve the original disclosure
+    alt Eligible pending decision
+      Factory->>Repo: Read the bound review, native feedback and checks
+    else Accepted risk
+      Factory->>Store: Read the validated verdict and original failed checks
+      opt Native review reference
+        Factory->>Repo: Read feedback at its original head
+      end
+    end
+    Factory->>Store: Recheck owner, connection and decision binding
+    Factory-->>Portal: Evidence, freshness and availability per action
+    Note over Portal,Factory: No agent, workflow approval, state change or implicit retry
+  end
   opt Unsent feedback
     Portal->>Portal: Keep drafts by connection and run, binding plan feedback to its revision
   end
@@ -67,5 +81,5 @@ questions or guidance for pending retries. Resolving an action or confirming
 discard removes the corresponding drafts. A failed write can offer a local copy of unsent text without
 retrying the command. Confirmed sign-out or loss of access retires those copies.
 
-[Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
+[Disclosure](../../../src/server/slices/runs/piece-decision-reads.ts) · [Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·
 [Engine](../../superpowers/specs/2026-11-29-run-engine-design.md#owner-commands)

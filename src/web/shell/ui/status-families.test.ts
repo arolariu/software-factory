@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { agentStatus, pieceStatus, reasonStatus, runStatus, taskStatus } from './status-families.js';
+import { agentStatus, pieceStatus, reasonStatus, runListStatus, runStatus, taskStatus } from './status-families.js';
 
 // Every value the API sends today, copied from src/shared/api/schemas.ts.
 const taskStates = ['queued', 'starting', 'running', 'waiting_input', 'publishing', 'stopping', 'needs_auth', 'needs_recovery',
@@ -49,6 +49,42 @@ it('reads a merge as a decision, and a held run in a list as the neutral Needs y
   expect(runStatus('resolving_conflicts')).toEqual({ family: 'working', label: 'Resolving conflicts' });
   expect(runStatus('waiting_for_merge', { attention: null, pieces: [] })).toEqual({ family: 'decision', label: 'Merge needed' });
   expect(runStatus('needs_attention')).toEqual({ family: 'action', label: 'Needs you' });
+});
+
+it('marks a posted piece decision as a decision, a scope hold as an action, and accepted risk as history', () => {
+  const piece = { state: 'in_review', blocker: null, decisionId: 'decision' };
+  expect(pieceStatus(piece)).toEqual({ family: 'decision', label: 'Needs your decision' });
+  expect(runStatus('needs_attention', { attention: { code: 'PIECE_DECISION_REQUIRED' }, pieces: [piece] }))
+    .toEqual({ family: 'decision', label: 'Needs your decision' });
+  for (const code of ['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE']) {
+    expect(reasonStatus(code, [piece]).family).toBe('action');
+  }
+  expect(pieceStatus({ ...piece, holdId: 'hold' }).family).toBe('action');
+  expect(pieceStatus({ ...piece, state: 'ready', acceptedRisk: true, label: 'No checks' }))
+    .toEqual({ family: 'ready', label: 'Risk accepted' });
+  expect(pieceStatus({ ...piece, state: 'archived' }).family).toBe('unknown');
+  expect(pieceStatus({ ...piece, blocker: 'unknown_blocker' }).family).toBe('unknown');
+  expect(pieceStatus({ ...piece, state: 'merged', acceptedRisk: true }).family).toBe('done');
+});
+
+it('does not ask for a decision on a superseded hold or a historical acceptance', () => {
+  const attention = { code: 'PIECE_DECISION_REQUIRED' };
+  const pieces = [
+    { state: 'ready', blocker: null, decisionId: 'accepted', acceptedRisk: true },
+    { state: 'in_review', blocker: null, decisionId: null },
+  ];
+  expect(reasonStatus(attention.code, pieces)).toEqual({ family: 'waiting', label: 'No current decision on this device' });
+  expect(runStatus('needs_attention', { attention, pieces })).toEqual({ family: 'waiting', label: 'Waiting' });
+});
+
+it('refines only piece decision holds in run lists', () => {
+  const run = { state: 'needs_attention', attention: { code: 'PIECE_DECISION_REQUIRED' } };
+  const piece = { state: 'in_review', blocker: null, decisionId: null };
+  expect(runListStatus({ ...run, pieces: [piece] })).toEqual({ family: 'waiting', label: 'Waiting' });
+  expect(runListStatus({ ...run, pieces: [{ ...piece, decisionId: 'current' }] }))
+    .toEqual({ family: 'decision', label: 'Needs your decision' });
+  expect(runListStatus({ ...run, attention: { code: 'PIECES_BLOCKED' }, pieces: [piece] }))
+    .toEqual({ family: 'action', label: 'Needs you' });
 });
 
 it('reads a held run as a decision when any of its pieces is one', () => {

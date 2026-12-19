@@ -302,6 +302,8 @@ describe('browser telemetry bootstrap & lifecycle', () => {
 describe('tracedFetch and normalizeApiRoute', () => {
   it('normalizes parameterized API routes without leaking IDs or query strings', () => {
     expect(normalizeApiRoute('/api/runs/run-123?foo=bar&token=ghp_secret123456')).toBe('/api/runs/:id');
+    expect(normalizeApiRoute('/api/runs/run-123/piece-decisions/choice-456'))
+      .toBe('/api/runs/:id/piece-decisions/:decisionId');
     expect(normalizeApiRoute('/api/connections/conn-1/jobs/job-9/runs/rk-1/drafts/d-2/publish')).toBe(
       '/api/connections/:id/jobs/:jobId/runs/:id/drafts/:draftId/publish',
     );

@@ -66,8 +66,10 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Implementer** | Changes the repository for a piece or fixes findings. |
 | **Reviewer** | Evaluates a change and reports a verdict. A review document is not a product-code change. |
 | **Review round**, **fix pass** | A review of a change and, if needed, the work to address findings. Review topics are the owner's requested areas of focus. |
+| **Review attempt**, **automatic fix** | The numbered independent review and a repair the factory may request without another owner decision. The two-fix limit applies to automatic repairs, not reviews. |
 | **Review evidence** | The validated verdict for the reviewed code, any confirmed native feedback, and the checks on the current PR head. An evidence digest identifies the exact set without storing provider text. |
 | **Piece decision** | A choice for the **owner** when a **piece** still has findings or failed checks and no further automatic fix is appropriate. The **run** pauses for that choice, which does not authorize a merge. |
+| **Accepted risk** | The owner chose to continue with the disclosed findings or failed checks on one piece and revision. The evidence remains visible; it is neither a clean review nor permission to merge. |
 | **Owner-requested cycle** | One additional **fix pass** and independent review of the same **piece**, authorized by one **piece decision**. A failed attempt does not authorize a replacement. |
 | **Merger**, **resolver** | The model setting and the session role used to resolve conflicts. Neither authorizes the final merge. |
 | **Conflict attempt** | One automatic or owner-guided pass at resolving conflicts on the run's PR. A retry is not a new run. |

@@ -266,6 +266,24 @@ Skipped and neutral checks are non-blocking and remain in the total. Older
 piece counts can include both as passes; the stored totals lack the individual
 conclusions needed to recalculate them.
 
+[Run detail and overview](../../src/server/slices/runs/reads.ts) report the
+latest review attempt, automatic fixes used and owner requests separately.
+The budget statistic still measures automatic fixes only. A `piece_decision`
+is one decision with separate finding and failed-check counts; `phase_hold`
+is a recovery action tied to the hold ID. Neither summary polls for review
+bodies or starts work.
+
+`GET /api/runs/:id/piece-decisions/:decisionId` reads the
+[named disclosure](../../src/server/slices/runs/piece-decision-reads.ts) on
+demand. It returns the reviewed code and branch commits, criterion evidence,
+suggestions, native feedback and failed checks with their attribution.
+Only a current, complete match can offer a fix or acceptance. A changed
+or unavailable observation leaves the original disclosure in place and
+reports whether the owner can recheck. **Reading does not recheck the run**:
+only the explicit command can replace a decision or resume work. Accepted
+risk stays attached to the stored review, not a later piece's PR head.
+Missing native feedback is unavailable, not an empty review.
+
 The [review evidence reader](../../src/server/slices/runs/review-evidence.ts)
 keeps the verdict's code commit separate from the PR head that contains the
 review document. Without a completed native review pinning that head, including

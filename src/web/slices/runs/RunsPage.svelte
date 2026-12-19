@@ -27,7 +27,7 @@
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { icons } from '../../shell/ui/icons.js';
   import { listKeys } from '../../shell/ui/keys.js';
-  import { runStatus } from '../../shell/ui/status-families.js';
+  import { runListStatus } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
@@ -269,7 +269,7 @@
         label: conflict === null ? first.label : `${first.label} · ${conflict}`,
       };
     }
-    const base = runStatus(run.state);
+    const base = runListStatus(run);
     const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
     return conflict === null ? base : { family: base.family, label: `${base.label} · ${conflict}` };
   }

@@ -4,11 +4,12 @@ Which data leaves the process, and which data is visible to repository readers?
 
 ```mermaid
 flowchart TB
-  Owner["Owner browser or WebView"] <-->|Session, owner actions, rendered data| HTTP["Fastify routes"]
+  Owner["Owner browser or WebView"] <-->|Session, owner actions, bounded review evidence| HTTP["Fastify routes"]
   HTTP --> App["Factory modules"]
   App <-->|Application records| DB[("factory.sqlite")]
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]
   App <-->|Device flows, API and Git| GitHub["GitHub.com"]
+  GitHub -->|Head-bound native feedback and check results| App
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
   App -->|Approved directory, verified refs| Local["Same-host Git repository"]
   Local -->|Committed source and untrusted tracker records| App

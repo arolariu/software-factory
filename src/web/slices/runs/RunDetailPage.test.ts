@@ -103,6 +103,7 @@ const sampleDetail: RunDetail = {
       id: 'p1', ordinal: 1, title: 'Stable retry scheduling', state: 'ready', blocker: null, dependsOn: [],
       label: null, issue: null, pr: null, checks: 'passed', checkCounts: { passed: 6, total: 6 },
       round: 1, openFindings: 0,
+      reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 0,
       review: { verdict: 'approve', findings: [{ severity: 'low', path: 'src/retry.ts', line: 12, summary: 'Clean helper' }] },
       blockerNote: null, note: 'The plan documents changed after approval.', previousPrs: [],
       actions: { retryPiece: off, retryReview: off },
@@ -111,6 +112,7 @@ const sampleDetail: RunDetail = {
       id: 'p2', ordinal: 2, title: 'Timeout telemetry', state: 'failed', blocker: 'implementer_failed', dependsOn: ['p1'],
       label: 'The implementer failed', issue: null, pr: null, checks: 'failed', checkCounts: { passed: 3, total: 4 },
       round: 1, openFindings: 1, review: null, blockerNote: 'Session timed out', note: null, previousPrs: [],
+      reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 1,
       actions: { retryPiece: ok, retryReview: off },
     },
   ],
@@ -854,6 +856,39 @@ it('shows read-only notice and hides mutating controls on an active mirrored run
   await expect.element(page.getByRole('button', { name: 'Retry piece' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Skip piece' })).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Stop run' })).not.toBeInTheDocument();
+});
+
+it('does not ask for a local decision on a mirrored review hold', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'needs_attention', pieceCounts: { in_review: 1 } },
+    ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+    attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+    pendingItems: [],
+    pieces: [{ ...sampleDetail.pieces[0]!, state: 'in_review', decisionId: null, openFindings: 1 }],
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? { pull: null } : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText(/read-only on this device/)).toBeVisible();
+  await expect.element(page.getByText('Needs your decision')).not.toBeInTheDocument();
+  await expect.element(page.getByText('No current decision on this device')).toBeVisible();
+});
+
+it('shows a concluded approval and pending checks together in the review stage', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail,
+    run: { ...sampleDetail.run, state: 'resolving_conflicts', pieceCounts: { ready: 1 } },
+    pendingItems: [],
+    pieces: [{
+      ...sampleDetail.pieces[0]!, review: { verdict: 'approve', findings: [] }, label: 'Checks pending',
+      checks: 'pending', checkCounts: { passed: 1, total: 2 }, failedChecks: null,
+    }],
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? { pull: null } : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const stages = page.getByRole('list', { name: 'Run stages' });
+  await expect.element(stages).toBeVisible();
+  expect(stages.element().textContent).toContain('1 of 1 approved · checks pending');
 });
 
 it('renders running and failed conflict-stage outcomes without offering merge', async () => {

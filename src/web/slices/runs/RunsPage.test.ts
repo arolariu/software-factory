@@ -54,7 +54,8 @@ const overview: RunsOverview = {
       title: 'Cache category tree', issueUrl: 'https://github.com/contoso/catalog-api/issues/81',
       state: 'completed', workMode: 'github_managed', stage: 'done', attention: null, pendingItems: [],
       pull: { number: 88, url: 'https://github.com/contoso/catalog-api/pull/88', status: 'merged' },
-      pieces: [{ id: 'p1', ordinal: 1, title: 'Cache', state: 'merged', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 }],
+      pieces: [{ id: 'p1', ordinal: 1, title: 'Cache', state: 'merged', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0,
+        reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 0 }],
       liveSessions: 0, plannerModel: 'claude-sonnet-5',
       usage: { measured: 11.7, unmeasuredSessions: 0, premiumRequests: 2 },
       hasFailedChecks: false, usedAllReviewRounds: true, planRevisions: 1,
@@ -493,7 +494,7 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
   expect(target.textContent).not.toContain('Conflicts resolved');
 });
 
-it('renders Active on <deviceName> badge and disables bulk selection for active mirrored runs', async () => {
+it('shows Waiting for a mirrored piece decision and disables bulk selection for remote runs', async () => {
   const mirroredOverview: RunsOverview = {
     ...overview,
     runs: [
@@ -502,6 +503,9 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
         runId: 'run-mirrored-named',
         workItemKey: '101',
         title: 'Named remote run',
+        state: 'needs_attention', stage: 'held', pendingItems: [],
+        attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+        pieces: [{ ...overview.runs[1]!.pieces[0]!, state: 'in_review', decisionId: null, openFindings: 1 }],
         ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
       },
       {
@@ -517,6 +521,8 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
   instance = mount(RunsPage, { target, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+  const row = page.getByRole('row', { name: /Named remote run/ });
+  await expect.element(row.getByText('Waiting', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('checkbox', { name: 'Select run #101' })).toBeDisabled();
   await expect.element(page.getByRole('checkbox', { name: 'Select run #102' })).toBeDisabled();

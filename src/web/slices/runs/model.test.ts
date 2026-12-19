@@ -17,6 +17,7 @@ it('replaces a legacy tab destination without changing scope or keeping the prev
 const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   id: 'p1', ordinal: 1, title: 'Piece 1', state: 'pending', blocker: null, dependsOn: [],
   label: null, issue: null, pr: null, checks: null, checkCounts: null, round: 0, openFindings: null,
+  reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: null,
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
@@ -76,6 +77,58 @@ const baseDetail = (patch: Partial<RunDetail> = {}): RunDetail => ({
   ...patch,
 });
 
+it('shows the actual review number, two automatic fixes and owner requests separately even while held', () => {
+  const piece = basePiece({
+    state: 'in_review', decisionId: 'choice', reviewAttempt: 5, automaticFixesUsed: 2, ownerCycles: 1,
+    openFindings: 0, failedChecks: 1,
+  });
+  const item = {
+    id: 'decision-choice', decisionId: 'choice', type: 'piece_decision', kind: 'decision', label: '1 failed check',
+    detail: 'Piece 1', pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T10:00:00.000Z',
+    actionLabel: 'Review evidence', externalUrl: null,
+  } as const;
+  const held = baseDetail({
+    run: { ...baseDetail().run, state: 'needs_attention' }, attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+    pendingItems: [item], pieces: [piece],
+  });
+  const description = 'Review 5 · 2 of 2 automatic fixes used · 1 owner-requested cycle';
+  expect(buildStations(held, [], [item])[3]).toMatchObject({ state: 'decision', fact: `piece 1 · ${description}` });
+  expect(activePieceProgress([piece], held.run.state).round).toBe(description);
+  expect(activePieceProgress([{ ...piece, ownerCycles: 2 }], held.run.state).round).toContain('2 owner-requested cycles');
+  expect(pendingCopy(item, null)).toContain('credits');
+  expect(pendingCopy({ ...item, type: 'phase_hold', kind: 'action' }, 'Correct the changes on the run branch.'))
+    .toContain('Correct the changes');
+});
+
+it('distinguishes accepted risk from approval, including checks-only and incomplete reviews', () => {
+  const ready = basePiece({
+    state: 'ready', review: { verdict: 'approve', findings: [] }, acceptedRisk: true, failedChecks: 1, openFindings: 0,
+  });
+  const detail = baseDetail({ pieces: [ready], run: { ...baseDetail().run, state: 'ready_for_review' } });
+  const review = buildStations(detail, [], [])[3]!;
+  expect(review.fact).toBe('Risk accepted on 1 piece');
+  expect(review.fact).not.toMatch(/approved/i);
+  const alsoAccepted = { ...ready, id: 'p2', ordinal: 2 };
+  expect(buildStations({ ...detail, pieces: [ready, alsoAccepted] }, [], [])[3]?.fact).toBe('Risk accepted on 2 pieces');
+  const incomplete = basePiece({ state: 'ready', review: { verdict: 'approve', findings: [], truncated: true } });
+  expect(buildStations({ ...detail, pieces: [incomplete] }, [], [])[3]?.fact).toContain('incomplete');
+});
+
+it('keeps approved reviews in the count when checks time out without calling unknown evidence clean', () => {
+  const pending = basePiece({
+    state: 'ready', review: { verdict: 'approve', findings: [] }, openFindings: 0, checks: 'pending', failedChecks: null,
+  });
+  const passed = basePiece({ ...pending, id: 'p2', ordinal: 2, checks: 'passed', failedChecks: 0 });
+  const review = (...pieces: Piece[]) => buildStations(baseDetail({
+    pieces, run: { ...baseDetail().run, state: 'ready_for_review' },
+  }), [], [])[3]!;
+  expect(review(pending, passed)).toMatchObject({ state: 'done', fact: '2 of 2 approved · checks pending' });
+  expect(review(pending, { ...passed, acceptedRisk: true, checks: 'failed', failedChecks: 1 }).fact)
+    .toBe('1 of 2 approved · Risk accepted on 1 piece · checks pending');
+  expect(review({ ...pending, openFindings: null }).state).not.toBe('done');
+  expect(review({ ...pending, checks: null }).fact).toBe('Review evidence incomplete');
+});
+
 it('never counts skipped pieces as delivered or shows work running after a stop', () => {
   const pieces = [basePiece({ state: 'ready' }), basePiece({ id: 'skipped', ordinal: 2, state: 'skipped' })];
   const ready = baseDetail({ run: { ...baseDetail().run, state: 'ready_for_review' }, pieces });
@@ -131,7 +184,7 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
   expect(buildStations(d4, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'future', 'active', 'future', 'future']);
 
   // Ready for review and completed
-  const readyPiece = basePiece({ state: 'ready', review: { verdict: 'approve', findings: [] } });
+  const readyPiece = basePiece({ state: 'ready', review: { verdict: 'approve', findings: [] }, openFindings: 0, failedChecks: 0 });
   const d5 = baseDetail({ ...d3, run: { ...d3.run, state: 'ready_for_review' }, pieces: [readyPiece], conflictStage: {
     outcome: 'skipped', attempts: 0, maxAttempts: 3, expectedBaseSha: null, expectedHeadSha: 'abc',
     startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
@@ -248,9 +301,9 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
   expect(activePieceProgress([], 'planning')).toEqual({ active: false, label: '—', round: '—' });
   expect(activePieceProgress([basePiece({ state: 'ready', ordinal: 1, round: 1 })], 'ready_for_review'))
     .toEqual({ active: false, label: '1 ready', round: '—' });
-  const unfinished = [basePiece({ state: 'blocked' }), basePiece({ state: 'in_review', ordinal: 2, round: 1 })];
+  const unfinished = [basePiece({ state: 'blocked' }), basePiece({ state: 'in_review', ordinal: 2, round: 1, reviewAttempt: 1 })];
   expect(activePieceProgress(unfinished, 'working'))
-    .toEqual({ active: true, label: '2 of 2', round: '1 of 2 used' });
+    .toEqual({ active: true, label: '2 of 2', round: 'Review 1 · 0 of 2 automatic fixes used · 0 owner-requested cycles' });
   expect(activePieceProgress(unfinished, 'stopped')).toMatchObject({ active: false, round: '—' });
 });
 

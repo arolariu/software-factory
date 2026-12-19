@@ -504,6 +504,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/phase.ts
 !src/server/slices/runs/phase-handoffs.ts
 !src/server/slices/runs/phase-handoffs.test.ts
+!src/server/slices/runs/piece-decision-reads.ts
 !src/server/slices/runs/plan.test.ts
 !src/server/slices/runs/plan.ts
 !src/server/slices/runs/pull-checks.test.ts

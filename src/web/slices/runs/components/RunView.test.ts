@@ -81,6 +81,7 @@ function piece(id: string, title: string, patch: Partial<Piece> = {}): Piece {
   return {
     id, ordinal: 1, title, state: 'filed', blocker: null, dependsOn: [], label: null, issue: null, pr: null, checks: null,
     checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
+    reviewAttempt: patch.round ?? 0, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: null,
     actions: { retryPiece: unavailable('NOT_NEEDED'), retryReview: unavailable('NOT_NEEDED') }, ...patch,
   };
 }

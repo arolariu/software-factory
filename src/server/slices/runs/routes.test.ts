@@ -21,6 +21,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createActivityEventBus } from './activity/bus.js';
 import type { RunActivityStreamHandle } from './activity-stream-route.js';
 import { checkedRun, pendingPiece } from './commands/checked-run.test-helper.js';
+import { createRunReads } from './reads.js';
 import { registerRunRoutes, type RunRoutesPort } from './routes.js';
 
 const origin = 'https://factory.example';
@@ -196,6 +197,41 @@ describe('registerRunRoutes', () => {
     return app;
   }
 
+  it('serves no-store evidence only to the signed-in owner and refuses unbound paths or query parameters', async () => {
+    const db = openMigratedTestDb();
+    try {
+      const { runId, store, effects, ports, fix, head, code } = await pendingPiece(db, requester.id);
+      const reads = createRunReads({
+        store, effects, access: () => 'valid', cursorKey: new Uint8Array(32), openRepository: async () => ports.github,
+      });
+      let owner = requester;
+      const app = await buildTestApp(makePort({ pieceDecision: reads.pieceDecision }), undefined, () => owner);
+      const url = `/api/runs/${runId}/piece-decisions/${fix.decisionId}`;
+      const read = (path = url, headers = authHeaders) => app.inject({ method: 'GET', url: path, headers });
+      expect((await app.inject({ method: 'GET', url })).statusCode).toBe(401);
+      expect((await read(url, { cookie: otherCookie })).statusCode).toBe(404);
+      expect((await read(`${url}-other`)).statusCode).toBe(404);
+      expect((await read(`${url}?headSha=${head}`)).statusCode).toBe(400);
+      expect((await read(`${url}%2Fother`)).statusCode).toBe(400);
+      expect(ports.calls).toEqual([]);
+      const response = await read();
+      expect(response.statusCode).toBe(200);
+      expect(response.headers['cache-control']).toContain('no-store');
+      expect(response.json()).toMatchObject({
+        runId, decisionId: fix.decisionId, reviewedSha: code, branchHeadSha: head, findings: [{ criterionIndex: 1 }],
+      });
+      expect(response.body).not.toMatch(/digest|providerRef|guidance|sessionId/i);
+      const check = ports.github.checkRuns;
+      ports.github.checkRuns = async (sha) => {
+        owner = otherRequester;
+        return check(sha);
+      };
+      expect((await read()).statusCode).toBe(401);
+    } finally {
+      db.close();
+    }
+  });
+
   it('binds the three owner actions to the full review and only allows guidance on one fix', async () => {
     const app = await buildTestApp(makePort());
     const send = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run/actions', headers: writeHeaders, payload });
@@ -336,6 +372,7 @@ describe('registerRunRoutes', () => {
       { method: 'GET', url: '/api/runs' },
       { method: 'GET', url: '/api/runs/run-1/activity' },
       { method: 'GET', url: '/api/runs/run-1/activity/stream' },
+      { method: 'GET', url: '/api/runs/run-1/piece-decisions/decision-1' },
       { method: 'GET', url: '/api/runs/run-1/pull' },
       {
         method: 'GET',

@@ -113,6 +113,9 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   const roundRows = db.prepare<[string, string], RoundRow>(
     'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt',
   );
+  const latestRound = db.prepare<[string, string], RoundRow>(
+    'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt DESC LIMIT 1',
+  );
   const roundRow = db.prepare<[string, string, number], RoundRow>(
     'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? AND attempt=?',
   );
@@ -499,6 +502,10 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
     updateSession: updateSession.immediate,
     rounds(runId: string, pieceId: string): RoundRecord[] {
       return roundRows.all(runId, pieceId).map(toRound);
+    },
+    latestRound(runId: string, pieceId: string): RoundRecord | undefined {
+      const row = latestRound.get(runId, pieceId);
+      return row && toRound(row);
     },
     addRound: addRoundTxn.immediate,
     updateRound,

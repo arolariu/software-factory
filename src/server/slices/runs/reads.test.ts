@@ -5,7 +5,10 @@ import { join } from 'node:path';
 import Value from 'typebox/value';
 import { afterEach, expect, it, vi } from 'vitest';
 import { OperationResponse } from '../../../shared/slices/repositories/schemas.js';
-import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, RunsResponse, type RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
+import {
+  PieceDecisionEvidenceResponse, RunActivityResponse, RunDetailResponse, RunsOverviewResponse, RunsResponse,
+  type RunActivityLevelDto,
+} from '../../../shared/slices/runs/schemas.js';
 import { ActiveSessionsResponse, StatisticsResponse, type ActiveSessionSummary } from '../../../shared/slices/tasks/schemas.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
@@ -14,9 +17,12 @@ import { createCursorCodec } from '../repositories/cursors.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { gateNotes } from './pull-checks.js';
 import { createRunReads } from './reads.js';
+import { pendingPiece } from './commands/checked-run.test-helper.js';
+import { nativeFeedbackBinding, readReviewEvidence } from './review-evidence.js';
+import { reviewPath } from './instructions/document-contracts.js';
 import { captureCost } from './costs.js';
 import { hydrateCosts } from './hydrate-costs.js';
-import type { Plan, RunAccess, SessionRecord } from './types.js';
+import type { CopilotReviewFeedback, Plan, RunAccess, SessionRecord } from './types.js';
 
 const databases: SQLite.Database[] = [];
 const directories: string[] = [];
@@ -251,7 +257,248 @@ it('shows pieces waiting to be filed without an issue or a pull request', () => 
   ]);
 });
 
-it('describes the pieces with their labels, review rounds and actions', () => {
+it.each([true, false])('separates open findings from failed checks and counts a request before any fix runs (%s)', async (finding) => {
+  const { db, reads } = fixture();
+  const { runId, ports, commands, fix, pieceId, store } = await pendingPiece(db, alice.id, finding);
+  const detail = reads.detail(alice, runId);
+  const overview = reads.overview(alice, { repoId: 'other' });
+  for (const view of [detail, overview.runs[0]!]) {
+    expect(view.pendingItems?.map((item) => item.type)).toEqual(['piece_decision']);
+    expect(view.pendingItems?.[0]).toMatchObject({
+      kind: 'decision', pieceId, decisionId: fix.decisionId, externalUrl: null,
+      label: finding ? '1 finding and 1 failed check' : '1 failed check',
+    });
+    expect(view.pieces[0]).toMatchObject({
+      reviewAttempt: 1, automaticFixesUsed: 2, ownerCycles: 0,
+      openFindings: finding ? 1 : 0, failedChecks: 1, acceptedRisk: false, decisionId: fix.decisionId,
+    });
+  }
+  expect(Value.Check(RunDetailResponse, detail) && Value.Check(RunsOverviewResponse, overview)).toBe(true);
+  expect(ports.calls).toEqual([]);
+  const receipt = await commands.act(alice, runId, fix);
+  expect(await commands.act(alice, runId, fix)).toEqual(receipt);
+  expect(store.activeSession(runId, 'implementer', pieceId)).toBeUndefined();
+  expect(reads.detail(alice, runId).pieces[0]).toMatchObject({
+    ownerCycles: 1, reviewAttempt: 1, automaticFixesUsed: 2, decisionId: null, acceptedRisk: false,
+  });
+  expect(reads.overview(alice).runs[0]?.pendingItems).toEqual([]);
+});
+
+it('does not show an inconsistent approval when a mirrored decision has no local ID', async () => {
+  const { db, reads } = fixture();
+  const { runId, pieceId, store } = await pendingPiece(db, alice.id, false);
+  store.updatePiece(runId, pieceId, { openFindings: 2 });
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(runId);
+  const detail = reads.detail(alice, runId);
+  for (const view of [detail, reads.overview(alice).runs[0]!]) {
+    expect(view.pieces[0]).toMatchObject({ decisionId: null, openFindings: null, failedChecks: 1 });
+  }
+  expect(detail.pieces[0]?.review).toBeNull();
+});
+
+async function disclosureFixture(native = false) {
+  const { db, grants } = fixture();
+  const f = await pendingPiece(db, alice.id, !native);
+  const { runId, store, pieceId, ports, head, verdict, control, effects, pull, fix } = f;
+  const { state } = ports;
+  const feedback: CopilotReviewFeedback[] = [
+    { source: 'inline_comment', path: 'src/p1.ts', line: 8, body: '<script>ignored()</script>' },
+    { source: 'pull_comment', body: 'Check the boundary.' },
+  ];
+  if (native) {
+    const review = { headSha: head, providerRef: 'RR_pinned', feedback, findings: [] };
+    state.copilotReviews.push({ ...review, state: 'completed', pullNumber: pull.number });
+    store.updateRound(runId, pieceId, 1, {
+      apiReviewStatus: 'completed', apiReviewHeadSha: head, apiReviewProviderRef: review.providerRef,
+      apiReviewFindingCount: 2, apiReviewReason: nativeFeedbackBinding(pull.number, { ...review, status: 'completed' }),
+    });
+  } else {
+    verdict.findings = Array.from({ length: 20 }, (_, index) => ({
+      path: 'src/p1.ts', line: index + 1, severity: 'medium', summary: `Issue ${index + 1}`,
+      suggestion: '<img src=x onerror=ignored()>', ...(index !== 0 && { criterionIndex: 1 }),
+    }));
+    store.updateRound(runId, pieceId, 1, { verdict });
+    state.files.get(head)!.set(reviewPath(42, pieceId, 1), `Checked offsets.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``);
+  }
+  state.statuses.set(head, [{ context: 'status', state: 'error', url: 'javascript:ignored()' }]);
+  state.checkRuns.set(head, [{
+    id: 2, name: 'unit', status: 'completed', conclusion: 'timed_out', url: 'https://checks.example/2',
+  }]);
+  const evidence = await readReviewEvidence(
+    ports.github, store.run(runId)!, store.pieces(runId)[0]!, store.rounds(runId, pieceId)[0]!, control.pieceStartSha,
+  );
+  if (evidence.kind !== 'current') throw new Error(evidence.reason);
+  store.saveReviewControl(runId, pieceId, control.version, {
+    ...control, version: control.version + 1, decision: {
+      ...control.decision!, evidenceDigest: evidence.digest, failingChecks: evidence.checks.failing,
+      nativeReview: native ? { pullNumber: pull.number, headSha: head, providerRef: 'RR_pinned', findingCount: 2 } : null,
+    },
+  });
+  store.updatePiece(runId, pieceId, { openFindings: native ? 4 : 22 });
+  const reads = createRunReads({
+    store, effects, access: (id) => grants.get(id) ?? 'denied', cursorKey, openRepository: async () => ports.github,
+  });
+  ports.calls.length = 0;
+  return { ...f, reads, grants, read: () => reads.pieceDecision(alice, runId, fix.decisionId) };
+}
+
+it('shows all 20 findings with their own location, linked criterion and suggestion and only safe failure links', async () => {
+  const { read, reads, runId } = await disclosureFixture();
+  const result = await read();
+  expect(Value.Check(PieceDecisionEvidenceResponse, result)).toBe(true);
+  expect(result.status).toBe('current');
+  expect(result.findings).toHaveLength(20);
+  expect(result.findings?.[0]).toMatchObject({ summary: 'Issue 1', line: 1, criterion: null, evidence: null });
+  expect(result.findings?.at(-1)).toMatchObject({
+    severity: 'medium', summary: 'Issue 20', line: 20, path: 'src/p1.ts', criterionIndex: 1, criterion: 'No skipped rows.',
+    evidence: 'First row missing.', suggestion: '<img src=x onerror=ignored()>', source: 'review',
+  });
+  expect(result.failedChecks).toMatchObject([
+    { source: 'check', name: 'unit', outcome: 'timed_out', url: 'https://checks.example/2' },
+    { source: 'check', name: 'status', outcome: 'error', url: null },
+  ]);
+  expect(reads.detail(alice, runId).pendingItems?.[0]?.label).toBe('20 findings and 2 failed checks');
+});
+
+it('loads native items only on demand and never treats lost or edited provider evidence as clean', async () => {
+  const { read, reads, runId, ports, head } = await disclosureFixture(true);
+  const overview = reads.overview(alice);
+  expect(overview.runs[0]?.pieces[0]).toMatchObject({ openFindings: 2, failedChecks: 2 });
+  expect(JSON.stringify([overview, reads.detail(alice, runId)])).not.toContain('ignored()');
+  expect(ports.calls).toEqual([]);
+  const result = await read();
+  expect(Value.Check(PieceDecisionEvidenceResponse, result)).toBe(true);
+  expect(result).toMatchObject({
+    status: 'current', nativeHeadSha: head, findings: [], nativeFeedback: [
+      { source: 'inline_comment', line: 8, path: 'src/p1.ts', body: '<script>ignored()</script>' },
+      { source: 'pull_comment', body: 'Check the boundary.' },
+    ],
+  });
+  expect(ports.calls.filter((call) => call === 'github.observeCopilotReview')).toHaveLength(1);
+  ports.state.copilotReviews[0]!.feedback![0]!.body = 'Edited.';
+  expect(await read()).toMatchObject({
+    status: 'stale', reasonCode: 'NATIVE_REVIEW_CHANGED', nativeFeedback: null,
+    actions: { acceptPieceRisk: { available: false }, requestFixReview: { available: false }, recheckPiece: { available: true } },
+  });
+  ports.state.copilotReviews.length = 0;
+  const unavailable = await read();
+  expect(unavailable).toMatchObject({
+    status: 'unavailable', reasonCode: 'NATIVE_REVIEW_UNAVAILABLE', nativeFeedback: null, nativeFindingCount: 2,
+    actions: { acceptPieceRisk: { available: false }, requestFixReview: { available: false }, recheckPiece: { available: true } },
+  });
+  expect(unavailable.failedChecks).toHaveLength(2);
+  expect(ports.calls).not.toContain('github.requestCopilotReview');
+});
+
+it('keeps accepted native evidence anchored to the original publication even when the PR moved', async () => {
+  const { read, runId, ports, pull, store, commands, accept, head } = await disclosureFixture(true);
+  await commands.act(alice, runId, accept);
+  ports.copilot.commit(pull.number, { 'src/change.ts': 'later' });
+  store.setPull(runId, pull);
+  ports.calls.length = 0;
+  const result = await read();
+  expect(result).toMatchObject({ status: 'accepted', acceptedRisk: true, nativeHeadSha: head, branchHeadSha: head });
+  expect(result.nativeFeedback).toHaveLength(2);
+  expect(ports.calls).toEqual(['github.observeCopilotReview']);
+  ports.state.copilotReviews.length = 0;
+  const unavailable = await read();
+  expect(unavailable).toMatchObject({
+    status: 'unavailable', reasonCode: 'NATIVE_REVIEW_UNAVAILABLE', acceptedRisk: true, nativeFeedback: null,
+    actions: { recheckPiece: { available: false } },
+  });
+  expect(unavailable.failedChecks).toHaveLength(2);
+});
+
+it.each(['missing', 'truncated', 'inconsistent', 'wrong head'] as const)(
+  'does not present a %s stored review as a clean or actionable disclosure', async (problem) => {
+    const { read, runId, reads, pieceId, store, verdict, ports } = await disclosureFixture();
+    if (problem === 'truncated') verdict.findings.pop();
+    if (problem === 'inconsistent') verdict.verdict = 'approve';
+    if (problem === 'wrong head') verdict.headSha = '1'.repeat(40);
+    store.updateRound(runId, pieceId, 1, { verdict: problem === 'missing' ? null : verdict });
+    const disclosure = await read();
+    expect(disclosure).toMatchObject({
+      status: 'unavailable', findings: null, criteriaChecks: null,
+      actions: { requestFixReview: { available: false }, acceptPieceRisk: { available: false }, recheckPiece: { available: false } },
+    });
+    const detail = reads.detail(alice, runId);
+    expect(detail.pieces[0]).toMatchObject({ review: null, openFindings: null, failedChecks: 2 });
+    expect(detail.pendingItems?.[0]?.label).toMatch(/unavailable/i);
+    expect(reads.overview(alice).runs[0]?.pendingItems).toEqual(detail.pendingItems);
+    expect(ports.calls).toEqual([]);
+  },
+);
+
+it('does not disclose an edited body for an accepted native count without its original binding', async () => {
+  const { read, store, runId, ports, pieceId, commands, accept } = await disclosureFixture(true);
+  await commands.act(alice, runId, accept);
+  store.updateRound(runId, pieceId, 1, { apiReviewReason: null });
+  ports.state.copilotReviews[0]!.feedback![0]!.body = 'No proof for this edit.';
+  const evidence = await read();
+  expect(evidence).toMatchObject({
+    acceptedRisk: true, status: 'unavailable', reasonCode: 'NATIVE_REVIEW_INCOMPLETE', nativeFeedback: null,
+  });
+});
+
+it.each(['pending', 'accepted'] as const)('reports missing native proof on a %s disclosure instead of an empty list', async (status) => {
+  const { db } = fixture();
+  const { commands, runId, ports, store, effects, pieceId, accept, head } = await pendingPiece(db);
+  if (status === 'accepted') await commands.act(alice, runId, accept);
+  store.updateRound(runId, pieceId, 1, { apiReviewStatus: 'pending', apiReviewHeadSha: head });
+  const reads = createRunReads({
+    store, effects, cursorKey, access: () => 'valid', openRepository: async () => ports.github,
+  });
+  expect(await reads.pieceDecision(alice, runId, accept.decisionId)).toMatchObject({
+    status: 'unavailable', reasonCode: 'NATIVE_REVIEW_INCOMPLETE', nativeFeedback: null,
+    actions: { requestFixReview: { available: false }, acceptPieceRisk: { available: false } },
+  });
+});
+
+it('shows unrelated failure proof only on the rechecked disclosure, not a same-name status', async () => {
+  const { reads, runId, store, ports, head, initial, pieceId, commands, recheck } = await disclosureFixture();
+  const failure = {
+    name: 'style', appId: 5, checkRunId: 23, diagnosticDigest: 'f'.repeat(64), sourceRule: 'trailing_whitespace',
+    path: 'src/legacy.ts', location: { startLine: 1, endLine: 1, startColumn: null, endColumn: null },
+  } as const;
+  for (const tree of ports.state.files.values()) tree.set(failure.path, 'trailing \n');
+  ports.state.statuses.delete(head);
+  ports.state.checkRuns.set(head, [{ id: 23, name: 'style', appId: 5, status: 'completed', conclusion: 'failure', url: null }]);
+  ports.state.failureEvidence.set(initial, [{ ...failure, checkRunId: 15 }]);
+  ports.state.failureEvidence.set(head, [failure]);
+  await commands.act(alice, runId, recheck);
+  const changed = store.reviewControl(runId, pieceId)!.decision!;
+  const result = await reads.pieceDecision(alice, runId, changed.id);
+  expect(result.failedChecks).toEqual([{
+    source: 'check', name: 'style', outcome: 'failure', url: null, attribution: 'unrelated',
+    unrelated: { beforeRef: `${initial}:15`, afterRef: `${head}:23` },
+  }]);
+  expect(JSON.stringify(result)).not.toContain(failure.diagnosticDigest);
+  ports.state.statuses.set(head, [{ context: 'style', state: 'failure', url: null }]);
+  expect((await reads.pieceDecision(alice, runId, changed.id)).status).toBe('stale');
+});
+
+it.each(['grant', 'signed out', 'review', 'control', 'effect'] as const)(
+  'checks %s again after reading provider evidence, never returning stale authority', async (change) => {
+    const { read, store, runId, ports, grants, effects, reviewer, pieceId } = await disclosureFixture();
+    const statuses = ports.github.statuses;
+    ports.github.statuses = async (sha) => {
+      if (change === 'grant') grants.set('conn', 'unverified');
+      if (change === 'signed out') grants.set('conn', 'denied');
+      if (change === 'review') store.updateSession(reviewer.id, { active: true });
+      if (change === 'control') {
+        const current = store.reviewControl(runId, pieceId)!;
+        store.saveReviewControl(runId, pieceId, current.version, { ...current, version: current.version + 1 });
+      }
+      if (change === 'effect') effects.begin(effects.reserve({
+        runId, generation: 1, pieceId, kind: 'post_comment', subject: 'pending',
+      }).id);
+      return statuses(sha);
+    };
+    await expect(read()).rejects.toThrow(change === 'grant' ? 'ACCESS_UNVERIFIED' : change === 'signed out' ? 'NOT_FOUND' : 'SNAPSHOT_CHANGED');
+  },
+);
+
+it('describes the pieces with their labels, review attempts and actions', () => {
   const { store, reads, create } = fixture();
   const runId = create(42, 1_000);
   working(store, runId);
@@ -263,7 +510,8 @@ it('describes the pieces with their labels, review rounds and actions', () => {
       id: 'p1', ordinal: 1, title: 'Page cursor encoding', state: 'in_review', blocker: null, dependsOn: [], label: null,
       issue: { number: 57, url: 'https://github.com/org/repo/issues/57' },
       pr: { number: 61, url: 'https://github.com/org/repo/pull/61', headSha: 'abc123' }, checks: 'pending', checkCounts: null,
-      round: 1, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
+      round: 1, reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, decisionId: null, acceptedRisk: false,
+      openFindings: null, failedChecks: null, review: null, blockerNote: null, note: null, previousPrs: [],
       actions: {
         retryPiece: { available: false, reasonCode: 'NOT_NEEDED' },
         retryReview: { available: false, reasonCode: 'SESSION_ACTIVE' },
@@ -273,7 +521,9 @@ it('describes the pieces with their labels, review rounds and actions', () => {
     {
       id: 'p2', ordinal: 2, title: 'Docs for large imports', state: 'blocked', blocker: null, dependsOn: ['p1'],
       label: 'Waiting · blocked by #57 (merge PR #61)', issue: { number: 58, url: 'https://github.com/org/repo/issues/58' },
-      pr: null, checks: null, checkCounts: null, round: 0, openFindings: null, review: null, blockerNote: null, note: null, previousPrs: [],
+      pr: null, checks: null, checkCounts: null, round: 0, reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0,
+      decisionId: null, acceptedRisk: false, openFindings: null, failedChecks: null,
+      review: null, blockerNote: null, note: null, previousPrs: [],
       actions: {
         retryPiece: { available: false, reasonCode: 'NOT_NEEDED' },
         retryReview: { available: false, reasonCode: 'NOT_NEEDED' },
@@ -293,7 +543,9 @@ it('describes the pieces with their labels, review rounds and actions', () => {
   store.addRound({ runId, pieceId: 'p1', headSha: 'fed789', reviewerSession: reviewer.id });
   store.updatePiece(runId, 'p1', { roundsUsed: 2, headSha: 'fed789', blocker: 'reviewer_failed' });
   store.updateRound(runId, 'p1', 3, { state: 'posted' });
-  expect(pieces()[0]).toMatchObject({ round: 2, actions: { retryReview: { available: true } } });
+  expect(pieces()[0]).toMatchObject({
+    round: 3, reviewAttempt: 3, automaticFixesUsed: 2, ownerCycles: 0, actions: { retryReview: { available: true } },
+  });
 
   store.addSession(session(runId, 'p2', 'implementer', 'implementer-2'));
   store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
@@ -317,6 +569,7 @@ it("shows a piece's check counts, its latest verdict with up to 20 findings, and
   const pieces = () => reads.detail(alice, runId).pieces;
   expect(Value.Check(RunDetailResponse, reads.detail(alice, runId))).toBe(true);
   expect(pieces()[0]).toMatchObject({ checkCounts: { passed: 3, total: 4 }, review: { verdict: 'changes_requested' }, blockerNote: null });
+  expect(pieces()[0]?.review?.truncated).toBe(true);
   expect(pieces()[0]?.review?.findings).toHaveLength(20);
   expect(pieces()[0]?.review?.findings.slice(0, 2)).toEqual([
     { severity: 'low', path: 'src/file-0.ts', line: 7, summary: 'Finding 0' }, { severity: 'low', path: 'src/file-1.ts', summary: 'Finding 1' },

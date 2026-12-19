@@ -2,11 +2,11 @@ import { isDeepStrictEqual } from 'node:util';
 import type { RunActionDto } from '../../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { PhaseContext } from '../phase.js';
-import { decisionReviewer, resumeAfterPieceHold } from '../phase-handoffs.js';
+import { pendingPieceReview, resumeAfterPieceHold } from '../phase-handoffs.js';
 import { checkSummary } from '../pull-checks.js';
 import { matchesDecisionEvidence, readReviewEvidence } from '../review-evidence.js';
-import { currentPiece, nextReviewStep, reviewFacts } from '../review-policy.js';
-import { isPieceDecision } from '../states.js';
+import { nextReviewStep, reviewFacts } from '../review-policy.js';
+import { decisionFits } from '../states.js';
 import type { RunStore } from '../store/store.js';
 import type { PieceDecision, RunRecord } from '../types.js';
 
@@ -17,20 +17,10 @@ function unavailable(): never {
 }
 
 function pending(store: RunStore, run: RunRecord, input: PieceAction) {
-  const { id, pull } = run;
-  const { pieceId, decisionId, expectedHeadSha, reviewAttempt } = input;
-  if (!isPieceDecision(run) || run.resumeState !== 'working' || store.scopeHold(id) ||
-      !pull || pull.headSha !== expectedHeadSha) unavailable();
-  const piece = currentPiece({ run, store });
-  const control = store.reviewControl(id, pieceId);
-  const decision = control?.decision;
-  const round = store.rounds(id, pieceId).at(-1);
-  if (piece?.pieceId !== pieceId || piece.state !== 'in_review' || piece.blocker !== null ||
-      !control?.automaticClosed || decision?.disposition !== 'pending' || decision.id !== decisionId ||
-      decision.reviewAttempt !== reviewAttempt || round?.state !== 'posted') unavailable();
-  const reviewer = decisionReviewer({ run, store }, piece, round, decision);
-  if (!reviewer) unavailable();
-  return { piece, round, reviewer, control, decision };
+  const bound = pendingPieceReview({ store, run }, input.pieceId);
+  if (!bound || bound.decision.id !== input.decisionId || bound.decision.reviewAttempt !== input.reviewAttempt ||
+      bound.decision.branchHeadSha !== input.expectedHeadSha) unavailable();
+  return bound;
 }
 
 /** Read provider facts outside SQLite. Only the returned synchronous operation may consume the disclosure. */
@@ -45,10 +35,7 @@ export async function preparePieceDecision(ctx: PhaseContext, input: PieceAction
   const evidence = await readReviewEvidence(github, run, piece, round, control.pieceStartSha);
 
   function save(next: PieceDecision | null) {
-    // addSession generates a UUID. Reserve room for that row before acknowledging the request.
-    const largest = next?.disposition === 'requested'
-      ? { ...next, disposition: 'claimed', claimedSessionId: '0'.repeat(36) } : next;
-    if ((largest && Buffer.byteLength(JSON.stringify(largest)) > 65_536) ||
+    if ((next && !decisionFits(next)) ||
         !store.saveReviewControl(runId, pieceId, control.version, {
           ...control, version: control.version + 1, decision: next,
           ownerCycles: control.ownerCycles + Number(next?.disposition === 'requested'),
