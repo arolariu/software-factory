@@ -12,7 +12,7 @@
   import { onMount, tick } from 'svelte';
   import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -26,12 +26,8 @@
   import InsightsAnalytics from './components/InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './components/InsightsRunsDrawer.svelte';
   import { attributionTables, summaryToCsv } from './export-data.js';
-  import {
-    INSIGHTS_API_PATH,
-    INSIGHTS_POLL_INTERVAL_MS,
-    INSIGHTS_REQUEST_TIMEOUT_MS,
-    INSIGHTS_RUNS_API_PATH,
-  } from './constants.js';
+  import type { readInsights } from './api.js';
+  import { INSIGHTS_POLL_INTERVAL_MS, INSIGHTS_RUNS_API_PATH } from './constants.js';
   import {
     attributionSplit,
     filterChips,
@@ -47,6 +43,7 @@
 
   type Snapshot = { summary: InsightsSummary; range: TimeRange; scope: string | null };
 
+  const { read }: { read: typeof readInsights } = $props();
   const shell = useShell();
   const uid = $props.id();
   const metricOptions = [
@@ -79,13 +76,10 @@
   let pageElement = $state<HTMLDivElement>();
   let deferredRefresh = $state<'paused' | 'available' | null>(null);
   let refreshMode: 'poll' | 'apply' | undefined;
-  let summaryInFlight: number | null = null;
   let drillRevision = 0;
   const drillReads = requestVersion();
   let currentDrill: AbortController | undefined;
   let lastTrigger: HTMLElement | SVGElement | null = null;
-  const summaryReads = requestVersion();
-  let authEpoch = 0;
 
   function resetDrill() {
     currentDrill?.abort();
@@ -102,51 +96,31 @@
     hasPage = false;
   }
 
-  const loader = createPageLoader<Snapshot>(
-    async (signal) => {
-      const ticket = summaryReads.next();
-      const startedAuthEpoch = authEpoch;
+  function summarySource() {
+    const request = read;
+    return async (signal: AbortSignal) => {
       const startedDrillRevision = drillRevision;
       const selectedRange = range;
       const scope = shell.scope;
       const mode = refreshMode;
       refreshMode = undefined;
       deferredRefresh = null;
-      const params = new URLSearchParams({ range: selectedRange });
-      if (scope !== null) params.set('repoId', scope);
-      summaryInFlight = ticket;
-      const request = new AbortController();
-      let timeout: ReturnType<typeof setTimeout>;
-      try {
-        const summary = await Promise.race([
-          readPortal<InsightsSummary>(
-            `${INSIGHTS_API_PATH}?${params}`,
-            AbortSignal.any([signal, request.signal]),
-          ),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => {
-              request.abort();
-              reject(new Error('Insights request timed out'));
-            }, INSIGHTS_REQUEST_TIMEOUT_MS);
-          }),
-        ]);
-        if (startedAuthEpoch !== authEpoch) throw new PortalReadError('AUTH_REQUIRED', 401);
-        if (summaryReads.current(ticket) && selectedRange === range && scope === shell.scope && !signal.aborted) {
-          if (mode === 'poll' && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
-            deferredRefresh = 'available';
-            return { deferred: true };
-          }
-          if (drillRevision === startedDrillRevision) {
-            if (mode === 'apply' && activeDrill && filter) void applyFilter(filter, false);
-            else if (!mode) resetDrill();
-          }
-        }
-        return { data: { summary, range: selectedRange, scope } };
-      } finally {
-        clearTimeout(timeout!);
-        if (summaryInFlight === ticket) summaryInFlight = null;
+      const summary = await request(selectedRange, scope)(signal);
+      signal.throwIfAborted();
+      if (mode === 'poll' && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
+        deferredRefresh = 'available';
+        return { deferred: true as const };
       }
-    },
+      if (drillRevision === startedDrillRevision) {
+        if (mode === 'apply' && activeDrill && filter) void applyFilter(filter, false);
+        else if (!mode) resetDrill();
+      }
+      return { data: { summary, range: selectedRange, scope } };
+    };
+  }
+
+  const loader = createPageLoader<Snapshot>(
+    { key: 'factory:insights', source: summarySource },
     'Insights could not be loaded. Try again.',
     { watchScope: true, onBeforeLoad: () => { if (!refreshMode) resetDrill(); } },
   );
@@ -195,7 +169,7 @@
     };
     window.addEventListener('keydown', onKey);
     const timer = setInterval(() => {
-      if (document.visibilityState !== 'visible' || loader.signedOut || summaryInFlight !== null) return;
+      if (document.visibilityState !== 'visible' || loader.signedOut || loader.pending) return;
       if (activeDrill || drawerOpen || pageElement?.contains(document.activeElement)) {
         deferredRefresh ??= 'paused';
         return;
@@ -239,7 +213,6 @@
     } catch (error) {
       if (loader.signal.aborted || !drillReads.current(ticket) || selectedRange !== range || scope !== shell.scope) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
-        authEpoch += 1;
         resetDrill();
         loader.markSignedOut();
       } else if (

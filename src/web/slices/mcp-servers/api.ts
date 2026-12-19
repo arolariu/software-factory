@@ -1,13 +1,21 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { McpServerPage } from '../../../shared/slices/mcp-servers/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import {
   MCP_LISTING_REASON_MESSAGES,
   MCP_PLACE_FIELD_MESSAGES,
+  MCP_SERVERS_API_PATH,
   MCP_STATIC_FIELD_MESSAGES,
   MCP_TEXT_INVALID_SUFFIX,
 } from './constants.js';
+
+export function listMcpServers(archived: boolean, cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<McpServerPage> {
+  const query = new URLSearchParams({ archived: String(archived) });
+  if (cursor) query.set('cursor', cursor);
+  return readStore(`${MCP_SERVERS_API_PATH}?${query}`, signal, traceContext);
+}
 
 /** Performs a traced JSON GET against an MCP servers store endpoint. */
 export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {

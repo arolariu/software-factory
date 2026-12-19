@@ -15,7 +15,7 @@ import type {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { PluginRow } from '../../../shared/slices/plugins/schemas.js';
 import type { SkillRow } from '../../../shared/slices/skills/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { fieldMessage, hiddenCharactersLabel } from './api.js';
 

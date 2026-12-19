@@ -1,12 +1,10 @@
 import type { BuildDto } from '../../shared/core/schemas.js';
-import type { ControlRoomRunDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js';
+import type { RunPulseDto } from '../../shared/slices/runs/schemas.js';
 import { RUNNERS_POLL_MS } from './constants.js';
 import { requestVersion } from './http/client.js';
 import { tracedFetch } from './telemetry/fetch.js';
 
-type Row = Pick<ControlRoomRunDto, 'repoId' | 'repoName' | 'runId' | 'workItemKey' | 'title' | 'state'>;
-type Attention = { kind: string; label: string; id: string; since: string };
-type Snapshot = { runs?: (Row & { pendingItems: Attention[] })[]; summary?: RunsOverviewDto['summary']; unchecked?: unknown[] };
+type Row = Omit<RunPulseDto['runs'][number], 'pending'>;
 
 /** Compact navigation target; no plans, activity or instructions are cached here. */
 export interface PulseRunItem extends Row {
@@ -19,11 +17,11 @@ export interface PulseRunItem extends Row {
 export interface RepoPulseCount { inFlight: number; needsYou: number; hasDecision: boolean }
 
 /** Project the existing summary read into global attention and navigation state. */
-export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
+export function createShellPulse() {
   const lifetime = new AbortController();
   const { signal } = lifetime;
   const reads = requestVersion(), probes = requestVersion(), builds = requestVersion(), runners = requestVersion();
-  let summary = $state.raw<RunsOverviewDto['summary'] | null>(null);
+  let summary = $state.raw<RunPulseDto['summary'] | null>(null);
   let unchecked = $state(0);
   let activeRuns = $state.raw<PulseRunItem[]>([]);
   let repoCounts = $state.raw<ReadonlyMap<string, RepoPulseCount>>(new Map());
@@ -35,30 +33,29 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
   let dismissed = $state<string | null>(null);
   let authRescue = $state.raw<{ unsavedText?: string } | null>(null);
   let runnersOnline = $state<number | null>(null);
+  let runnerRead: AbortController | undefined;
+  let pulseRead: AbortController | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   const needsYouQueue = $derived(activeRuns.filter((run) => run.since).sort((a, b) =>
     Number(!!b.decisionLabel) - Number(!!a.decisionLabel) || a.since!.localeCompare(b.since!)));
 
-  function recordOverview(data: Snapshot) {
-    summary = data.summary ?? null;
-    unchecked = data.unchecked?.length ?? 0;
+  function recordPulse(data: RunPulseDto | null) {
+    summary = data?.summary ?? null;
+    unchecked = data?.uncheckedCount ?? 0;
     const counts = new Map<string, RepoPulseCount>();
     const active: PulseRunItem[] = [];
-    for (const run of data.runs ?? []) {
-      const { runId, repoId, repoName, workItemKey, title, state } = run;
-      if (isTerminal(state)) continue;
+    for (const { pending, ...run } of data?.runs ?? []) {
+      const { runId, repoId } = run;
       const count = counts.get(repoId) ?? { inFlight: 0, needsYou: 0, hasDecision: false };
-      const pending = run.pendingItems ?? [];
-      const decision = pending.find((item) => item.kind === 'decision');
-      const item = decision ?? pending[0];
+      const decision = pending?.kind === 'decision';
       count.inFlight++;
-      if (item) count.needsYou++;
-      count.hasDecision ||= !!decision;
+      if (pending) count.needsYou++;
+      count.hasDecision ||= decision;
       counts.set(repoId, count);
       active.push({
-        runId, repoId, repoName, workItemKey, title, state, decisionLabel: decision?.label ?? null,
-        href: `/runs/${encodeURIComponent(runId)}${item ? `#pending-${encodeURIComponent(item.id)}` : ''}`,
-        ...(item && { since: item.since }),
+        ...run, decisionLabel: decision ? pending.label : null,
+        href: `/runs/${encodeURIComponent(runId)}${pending ? `#pending-${encodeURIComponent(pending.id)}` : ''}`,
+        ...(pending && { since: pending.since }),
       });
     }
     repoCounts = counts;
@@ -101,36 +98,45 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
     }
   }, { signal });
 
-  async function loadSummary(session: AbortSignal) {
+  async function loadSummary(session: AbortSignal, poll = false) {
+    if (poll && pulseRead) return;
+    pulseRead?.abort();
+    pulseRead = new AbortController();
     const ticket = reads.next();
     try {
-      const response = await tracedFetch('/api/runs?range=7d', { signal: session });
+      const response = await tracedFetch('/api/run-pulse', { signal: AbortSignal.any([session, pulseRead.signal]) });
       if (session.aborted || !reads.current(ticket)) return;
       if (!response.ok) {
-        if (response.status === 401) recordOverview({});
+        if (response.status === 401) recordPulse(null);
         if (response.status >= 500) void checkHealth();
         return;
       }
-      const data: RunsOverviewDto = await response.json();
+      const data: RunPulseDto = await response.json();
       if (!session.aborted && reads.current(ticket) && data.summary) {
-        recordOverview(data);
+        recordPulse(data);
         if (serverUnreachable) void checkHealth();
       }
     } catch {
       if (!session.aborted && reads.current(ticket) && !offline) void checkHealth();
+    } finally {
+      if (reads.current(ticket)) pulseRead = undefined;
     }
   }
 
   function stopRunners() {
+    runnerRead?.abort();
+    runnerRead = undefined;
     clearInterval(timer);
     timer = undefined;
     runnersOnline = null;
     runners.next();
   }
   async function loadRunners(session: AbortSignal) {
+    runnerRead?.abort();
+    runnerRead = new AbortController();
     const ticket = runners.next();
     try {
-      const response = await tracedFetch('/api/runners', { signal: session });
+      const response = await tracedFetch('/api/runners', { signal: AbortSignal.any([session, runnerRead.signal]) });
       if (session.aborted || !runners.current(ticket)) return;
       if (response.status === 401) return stopRunners();
       if (!response.ok) return;
@@ -139,13 +145,17 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
         runnersOnline = data.runners.filter((runner) => runner.online === true).length;
       }
     } catch {
-      if (!session.aborted && !offline) void checkHealth();
+      if (!session.aborted && runners.current(ticket) && !offline) void checkHealth();
+    } finally {
+      if (runners.current(ticket)) runnerRead = undefined;
     }
   }
   function clearSession() {
     stopRunners();
+    pulseRead?.abort();
+    pulseRead = undefined;
     reads.next();
-    recordOverview({});
+    recordPulse(null);
     authRescue = null;
   }
   return {
@@ -164,10 +174,10 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
       const other = scope ? needsYouQueue.filter((item) => item.repoId !== scope) : [];
       return { count: other.length, hasDecision: other.some((item) => !!item.decisionLabel) };
     },
-    recordOverview, loadSummary, loadRunners, checkHealth, checkBuildNow, clearSession,
+    recordPulse, loadSummary, loadRunners, checkHealth, checkBuildNow, clearSession,
     startRunners(session: AbortSignal) {
       clearInterval(timer);
-      timer = setInterval(() => { if (!document.hidden && !session.aborted) void loadRunners(session); }, RUNNERS_POLL_MS);
+      timer = setInterval(() => { if (!document.hidden && !session.aborted && !runnerRead) void loadRunners(session); }, RUNNERS_POLL_MS);
     },
     recordInitialBuild(value: string | null) { revision = value; },
     dismissUpdate() { dismissed = update; },

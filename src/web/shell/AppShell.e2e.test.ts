@@ -42,6 +42,7 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await rail.getByRole('link', { name: 'Insights', exact: true }).click();
   await expect(page).toHaveURL(/\/insights$/);
   await expect(page).toHaveTitle('Insights · Software Factory');
+  expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
   await expect(page.locator('body')).not.toContainText('Welcome to Vite');
   await fitsEachWidth(page, 'Insights');
   await page.setViewportSize({ width: 390, height: 720 });
@@ -63,6 +64,27 @@ test('serves the signed-out shell at a direct link without fixtures or horizonta
   await expect(page).toHaveURL(/\/insights$/);
 });
 
+test('hover does not pair or start a flow, and direct setup reads its status once', async ({ page }) => {
+  let setupReads = 0;
+  let flowStarts = 0;
+  page.on('request', (request) => {
+    const path = new URL(request.url()).pathname;
+    if (path === '/api/setup/status') setupReads++;
+    if (request.method() === 'POST' && (path === '/api/authorization/flows' || path === '/api/setup/pair')) flowStarts++;
+  });
+  await page.goto('/information');
+  const settings = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings', exact: true });
+  await settings.hover();
+  await page.evaluate(() => new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve()))));
+  expect(setupReads).toBe(0);
+  expect(flowStarts).toBe(0);
+  await page.goto('/setup');
+  await page.getByLabel('Host pairing code').fill('fixture');
+  await expect(page.getByRole('button', { name: 'Pair this browser' })).toBeEnabled();
+  expect(setupReads).toBe(1);
+  expect(flowStarts).toBe(0);
+});
+
 test('keeps shortcuts, pairing and alternate entry points usable without signing in', async ({ page }) => {
   await page.goto('/setup');
   await expect(page.getByLabel('Host pairing code')).toBeVisible();
@@ -80,7 +102,40 @@ test('keeps shortcuts, pairing and alternate entry points usable without signing
   }
 });
 
-async function reviewedQueue(page: Page) {
+test('maps direct, legacy and invalid portal URLs without issuing invalid run reads', async ({ page }) => {
+  test.setTimeout(60_000);
+  const details: string[] = [];
+  page.on('request', (request) => {
+    const { pathname } = new URL(request.url());
+    if (/^\/api\/runs\//.test(pathname)) details.push(pathname);
+  });
+  const cases: [string, string[]][] = [
+    ['Overview', ['/', '/overview']], ['Runs', ['/runs']], ['Issues', ['/issues', '/connections', '/connections/r.1',
+      '/connections/r.1/issues', '/connections/r.1/tasks', '/connections/github%3A123/issues']],
+    ['Pull requests', ['/pull-requests', '/connections/r.1/pull-requests?state=active']],
+    ['Insights', ['/insights', '/statistics']], ['Active Sessions', ['/active-sessions']],
+    ['Active runs', ['/connections/r.1/runs?run=x']], ['Information', ['/information', '/information/']],
+    ['Jobs', ['/jobs', '/settings/jobs']], ['Plugins', ['/plugins', '/settings/plugins']],
+    ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot', '/settings/repository']],
+    ['Agents', ['/settings/agents']], ['Skills', ['/settings/skills']], ['MCP servers', ['/settings/mcp-servers']],
+    ['Runners', ['/settings/runners']],
+    ['Page not found', ['/nowhere', '/connections/github%2F123/issues', '/connections/a/b/c',
+      '/connections/a/settings', '/runs/run%2Fbad']],
+  ];
+  for (const [heading, paths] of cases) {
+    for (const path of paths) {
+      await page.goto(path);
+      await expect(page, path).toHaveTitle(`${heading} · Software Factory`);
+      await expect(page.getByRole('heading', { level: 1, name: heading, exact: true }), path).toBeVisible();
+    }
+  }
+  expect(details).toEqual([]);
+  await page.goto('/runs/run-1');
+  await expect(page.getByRole('heading', { name: 'Sign in to open this run' })).toBeVisible();
+  expect(details).toEqual(['/api/runs/run-1']);
+});
+
+async function reviewedQueue(page: Page, measured = 0) {
   const head = 'a'.repeat(40);
   const at = '2026-12-10T09:00:00.000Z';
   const repositoryUrl = 'https://github.com/contoso/catalog-api';
@@ -94,7 +149,7 @@ async function reviewedQueue(page: Page) {
     title: `Check manifest ${'longIdentifier'.repeat(10)}`, repoId: 'r1', connectionId: 'c1', repoName: connection.name,
     state: 'working', stage: 'build', workMode: 'github_managed', liveSessions: 1, attention: null, pendingItems: [],
     plannerModel: 'gpt-5', pull: { ...pull, status: 'draft' }, pieces: [], createdAt: at, updatedAt: at,
-    usage: { measured: 0, unmeasuredSessions: 1, premiumRequests: null },
+    usage: { measured, unmeasuredSessions: 1, premiumRequests: null },
     hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
   };
   const overview: RunsOverview = {
@@ -137,15 +192,22 @@ async function reviewedQueue(page: Page) {
       case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
       case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
       case '/api/connections': return json({ items: [connection] });
-      case '/api/connections/c1/issues': return json({ ...snapshot, items: [issue] });
+      case '/api/connections/c1/issues': return json({ ...snapshot, items: [{ ...issue, state: url.searchParams.get('state') }] });
       case '/api/connections/c1/issues/42': return json({
         issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
+        edit: { available: true, revision: 'rev-1', fields: [{ name: 'title', required: true, value: issue.title }] },
       });
       case '/api/connections/c1/pull-requests': return json({ ...snapshot, items: [{
-        key: '84', title: run.title, url: pull.url, state: 'active', draft: true, origin: 'factory',
+        key: '84', title: run.title, url: pull.url, state: url.searchParams.get('state'), draft: true, origin: 'factory',
         sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
       }] });
       case '/api/runs': return json(overview);
+      case '/api/run-pulse': return json({
+        uncheckedCount: 0,
+        runs: [{ runId: run.runId, repoId: run.repoId, repoName: run.repoName, workItemKey: run.workItemKey,
+          title: run.title, state: run.state, pending: null }],
+        summary: { runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured, unmeasuredSessions: 1 } },
+      });
       case '/api/insights': return json({
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
         models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
@@ -175,8 +237,234 @@ async function reviewedQueue(page: Page) {
       default: return route.fulfill({ status: 401 });
     }
   });
-  return { path, advance: () => { headSha = 'b'.repeat(40); } };
+  return { path, detail, advance: () => { headSha = 'b'.repeat(40); } };
 }
+
+test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {
+  await page.clock.install();
+  await reviewedQueue(page, 12);
+  await page.route('**/api/setup/status', (route) => route.fulfill({ json: {
+    state: 'claimed', paired: true, pairingAvailable: false, signInAvailable: false,
+  } }));
+  await page.route('**/api/settings/instance', (route) => route.fulfill({ json: {
+    version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Factory',
+  } }));
+  const reports: string[] = [];
+  const release = Promise.withResolvers<void>();
+  let pulseCount = 0;
+  await page.route('**/api/run-pulse', (route) =>
+    ++pulseCount === 2 ? route.fulfill({ status: 503 }) : route.fallback());
+  await page.route('**/api/runs?*', async (route) => {
+    reports.push(new URL(route.request().url()).search);
+    if (reports.length === 2) await release.promise;
+    await route.fallback();
+  });
+  await page.goto('/settings');
+  const credits = page.getByRole('link', { name: /12 AI credits this week/ });
+  await expect(credits).toBeVisible();
+  await expect(page.getByRole('tab', { name: 'Connections' })).toBeVisible();
+  expect([pulseCount, reports.length]).toEqual([1, 0]);
+
+  // Headless Chromium doesn't reliably background a page when another tab is opened.
+  await page.evaluate(() => {
+    Object.defineProperty(document, 'hidden', { configurable: true, value: true });
+    Object.defineProperty(document, 'visibilityState', { configurable: true, value: 'hidden' });
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+  const checked = page.waitForResponse('**/healthz');
+  await page.clock.fastForward(30_001);
+  await checked;
+  expect([pulseCount, reports.length]).toEqual([2, 0]);
+  await expect(credits).toBeVisible();
+  await page.evaluate(() => {
+    Reflect.deleteProperty(document, 'hidden');
+    Reflect.deleteProperty(document, 'visibilityState');
+    document.dispatchEvent(new Event('visibilitychange'));
+  });
+
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Overview' }).click();
+  const stage = page.getByRole('button', { name: /^Build 1/ });
+  await expect(stage).toBeVisible();
+  expect(reports).toEqual(['?range=7d']);
+  await page.clock.fastForward(30_001);
+  await expect.poll(() => reports.length).toBe(2);
+  await page.clock.fastForward(30_001);
+  await expect.poll(() => pulseCount).toBe(4);
+  expect(reports).toEqual(['?range=7d', '?range=7d']);
+  const settled = page.waitForResponse('**/api/runs?*');
+  release.resolve();
+  await settled;
+  await stage.click();
+  const run = page.getByRole('link', { name: /Check manifest/ });
+  await run.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.goBack();
+  await expect(run).toBeFocused();
+  expect(reports).toEqual(['?range=7d', '?range=7d', '?range=7d']);
+  expect(pulseCount).toBe(4);
+});
+
+test('cancels and replays a dirty multi-entry traversal without losing the forward entry', async ({ page, context }) => {
+  await reviewedQueue(page);
+  await page.goto('/overview');
+  const rail = page.getByRole('navigation', { name: 'Factory' });
+  await rail.getByRole('link', { name: 'Information' }).click();
+  await expect(page).toHaveURL(/\/information$/);
+  await rail.getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const input = page.getByRole('dialog').getByLabel('Title', { exact: true });
+  await input.fill('private-draft');
+  const size = await page.evaluate(() => history.length);
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(input).toHaveValue('private-draft');
+  await expect(page).toHaveURL(/\/issues$/);
+  expect(await page.evaluate(() => window.dispatchEvent(new Event('beforeunload', { cancelable: true })))).toBe(false);
+  const other = await context.newPage();
+  await other.bringToFront();
+  await other.close();
+  expect(await page.evaluate(() => JSON.stringify([history.state, sessionStorage, localStorage]))).not.toContain('private-draft');
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page).toHaveURL(/\/overview$/);
+  expect(await page.evaluate(() => history.length)).toBe(size);
+  await page.goForward();
+  await expect(page).toHaveURL(/\/information$/);
+});
+
+test('guards traversal between two Issues entries with the same URL', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.goto('/issues');
+  const search = page.getByRole('searchbox');
+  await search.fill('manifest');
+  await page.getByRole('button', { name: /Check manifest/ }).click();
+  const link = page.getByRole('link', { name: 'Open run', exact: true });
+  await link.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Edit work item #42' }).click();
+  const title = page.getByRole('dialog').getByLabel('Title', { exact: true });
+  await title.fill('An unsaved title');
+  const size = await page.evaluate(() => history.length);
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(title).toHaveValue('An unsaved title');
+  await page.evaluate(() => history.go(-2));
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(search).toHaveValue('manifest');
+  await expect(link).toBeFocused();
+  expect(await page.evaluate(() => history.length)).toBe(size);
+  await page.goForward();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+});
+
+test('discards approved run feedback even when the new queue records its scope', async ({ page }) => {
+  const { detail } = await reviewedQueue(page);
+  const review: RunDetail = {
+    ...detail, run: { ...detail.run, state: 'awaiting_approval' },
+    plan: { revision: 1, summary: 'Review manifest', pieces: [], decision: null, feedback: null, documents: null, outsideFiles: null },
+    pendingItems: [{ id: 'plan', kind: 'decision', type: 'plan_approval', label: 'Plan approval', detail: 'Plan v1',
+      pieceId: null, pieceOrdinal: null, since: detail.run.updatedAt, actionLabel: 'Review plan', externalUrl: null }],
+    actions: { ...detail.actions, requestChanges: { available: true } },
+  };
+  await page.route('**/api/runs/run-42', (route) => route.fulfill({ json: review }));
+  await page.goto('/runs/run-42');
+  await expect(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  const request = page.getByRole('button', { name: 'Request changes…' });
+  await request.click();
+  const feedback = page.getByLabel('What should the planner change?');
+  await feedback.fill('Review the edge case');
+  await page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues' }).click();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page.getByRole('button', { name: /Check manifest/ })).toBeVisible();
+  await page.goBack();
+  await expect(request).toBeVisible();
+  await request.click();
+  await expect(feedback).toHaveValue('');
+});
+
+test('restores Overview filters chosen before connection discovery', async ({ page }) => {
+  await reviewedQueue(page);
+  const connections = Promise.withResolvers<void>();
+  await page.route('**/api/connections', async (route) => { await connections.promise; await route.fallback(); });
+  await page.goto('/overview');
+  await expect(page.getByRole('button', { name: 'Account: Owner' })).toBeVisible();
+  const range = page.getByLabel('Date range');
+  await range.selectOption('30d');
+  await page.getByRole('button', { name: /^Build 1/ }).click();
+  const run = page.getByRole('link', { name: /Check manifest/ });
+  await run.click();
+  await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  const reports: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/runs') reports.push(url.search);
+  });
+  connections.resolve();
+  await page.goBack();
+  await expect(range).toHaveValue('30d');
+  await expect(run).toBeFocused();
+  expect(reports).toEqual(['?range=30d']);
+});
+
+test('applies Needs you on the already-open Runs page', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/run-pulse', (route) => route.fulfill({ json: {
+    uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true, credits: { measured: null, unmeasuredSessions: 0 },
+    },
+  } }));
+  await page.goto('/runs');
+  const search = page.getByRole('searchbox', { name: 'Search runs' });
+  await search.fill('filter that hides decisions');
+  await page.getByRole('button', { name: '1 needs you', exact: true }).click();
+  await expect(page).toHaveURL(/\/runs\?needs=1$/);
+  await expect(search).toHaveValue('');
+  await expect(page.getByRole('button', { name: /^Needs you \d/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+test('opens New work item from the palette on the already-open Issues page', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/connections/c1/issue-create-options', (route) => route.fulfill({ json: { labels: [] } }));
+  await page.goto('/issues');
+  await expect(page.getByRole('button', { name: 'New work item', exact: true })).toBeVisible();
+  await page.keyboard.press('Control+k');
+  const search = page.getByRole('combobox', { name: 'Go to a page or repository' });
+  await search.fill('New work item');
+  await search.press('Enter');
+  await expect(page).toHaveURL(/\/issues\?new=1$/);
+  await expect(page.getByLabel('Title', { exact: true })).toBeVisible();
+});
+
+test('switches runs without retaining a pending pull or reloading the new detail', async ({ page }) => {
+  await reviewedQueue(page);
+  const opened = Promise.withResolvers<void>();
+  const release = Promise.withResolvers<void>();
+  const requested: string[] = [];
+  await page.route('**/api/runs/run-42/pull', async (route) => {
+    opened.resolve();
+    await release.promise;
+    await route.fallback();
+  });
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (/^\/api\/runs\/(?:run-43|[^/]+\/merge)$/.test(url.pathname)) requested.push(url.pathname);
+  });
+  await page.goto('/runs/run-42');
+  await opened.promise;
+  await page.evaluate(() => {
+    const link = document.createElement('a');
+    link.href = '/runs/run-43';
+    document.body.append(link);
+    link.click();
+    link.remove();
+  });
+  await expect(page.getByRole('heading', { name: 'Sign in to open this run' })).toBeVisible();
+  release.resolve();
+  await expect(page.getByRole('dialog')).toHaveCount(0);
+  await expect(page.getByText('First revision')).toHaveCount(0);
+  expect(requested).toEqual(['/api/runs/run-43']);
+});
 
 test('returns from a reviewed file to the same scoped queue', async ({ page }) => {
   const fixture = await reviewedQueue(page);
@@ -218,10 +506,16 @@ test('returns to the chosen Overview range and stage', async ({ page }) => {
   const trigger = page.getByRole('link', { name: /Check manifest/ });
   await trigger.press('Enter');
   await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+  const urls: string[] = [];
+  page.on('request', (request) => {
+    const url = new URL(request.url());
+    if (url.pathname === '/api/runs') urls.push(url.pathname + url.search);
+  });
   await page.goBack();
   await expect(range).toHaveValue('30d');
   await expect(stage).toHaveAttribute('aria-pressed', 'true');
   await expect(trigger).toBeFocused();
+  expect(urls).toEqual(['/api/runs?range=30d&repoId=r1']);
 });
 
 test('reopens the selected Insights contributions when returning from a run', async ({ page }) => {
@@ -261,6 +555,30 @@ test('keeps the focused report control visible above the evidence grid at high z
 });
 
 for (const queue of ['issues', 'pull-requests']) {
+  test(`closed ${queue} restores without a default request or stealing focus`, async ({ page }) => {
+    await reviewedQueue(page);
+    await page.goto(`/${queue}?repo=r1`);
+    const closed = page.getByRole('button', { name: 'Closed', exact: true });
+    await closed.click();
+    await page.getByRole('button', { name: /Check manifest/ }).click();
+    await page.getByRole('link', { name: 'Open run', exact: true }).click();
+    await expect(page.getByRole('tab', { name: 'Overview' })).toBeVisible();
+    const requestedStates: (string | null)[] = [];
+    const release = Promise.withResolvers<void>();
+    await page.route(`**/api/connections/c1/${queue}?*`, async (route) => {
+      requestedStates.push(new URL(route.request().url()).searchParams.get('state'));
+      await release.promise;
+      await route.fallback();
+    });
+    await page.goBack();
+    const palette = page.getByRole('button', { name: 'Go to a page or repository' });
+    await palette.focus();
+    release.resolve();
+    await expect(page.getByRole('link', { name: 'Open run', exact: true })).toBeVisible();
+    await expect(palette).toBeFocused();
+    expect(requestedStates).toEqual(['closed']);
+  });
+
   test(`restores the filtered ${queue} disclosure and its run link on Back`, async ({ page }) => {
     await reviewedQueue(page);
     await page.goto(`/${queue}?repo=r1`);

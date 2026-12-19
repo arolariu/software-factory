@@ -1,28 +1,39 @@
-import { onMount } from 'svelte';
+import { onDestroy, untrack } from 'svelte';
 import type { ActiveSessionSummary } from '../../../shared/slices/tasks/schemas.js';
 import { useShell } from '../../shell/context.js';
-import { accessProblem, readPortal, requestVersion } from '../../shell/http/client.js';
+import { accessProblem, readPortal } from '../../shell/http/client.js';
+import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
+
+export function readSessionReport(signal: AbortSignal): Promise<ActiveSessionSummary> {
+  return readPortal('/api/active-sessions', signal);
+}
 
 /**
  * Reactive report loader for `/api/active-sessions` managing freshness reporting,
  * access-loss resets, and automatic refreshes when `shell.accessVersion` increments.
  */
-export function readActiveSessions(onRefresh: () => void) {
+export function readActiveSessions(source: () => Source<ActiveSessionSummary>, onRefresh: () => void) {
   const shell = useShell();
-  const controller = new AbortController();
-  const version = requestVersion();
   let data = $state<ActiveSessionSummary>();
   let checkedAt = $state('');
   let notice = $state('');
-  let pending = $state(true);
+  const binding = bindRouteRead('factory:active-sessions', source, (outcome) => {
+    if (outcome.ok) {
+      data = outcome.value;
+      checkedAt = new Date().toISOString();
+      shell.reportFreshness({ kind: 'read', at: checkedAt });
+    } else if (!clearAccess(outcome.error)) {
+      notice = data ? 'Showing the last successful read. Refresh to retry.' : 'Active Sessions are unavailable. Try again later.';
+      shell.reportFreshness(data ? { kind: 'stale', since: checkedAt } : { kind: 'unavailable' });
+    }
+  });
 
   function clearAccess(error: unknown) {
     const problem = accessProblem(error);
     if (!problem) return false;
-    version.next();
+    binding.cancel();
     data = undefined;
     checkedAt = '';
-    pending = false;
     notice =
       problem === 'ACCESS_UNVERIFIED'
         ? 'Repository access could not be verified. Check access from the repository picker.'
@@ -32,42 +43,20 @@ export function readActiveSessions(onRefresh: () => void) {
     return true;
   }
 
-  async function refresh() {
-    const ticket = version.next();
-    pending = true;
+  function refresh() {
     notice = '';
     onRefresh();
-    try {
-      const current = await readPortal<ActiveSessionSummary>('/api/active-sessions', controller.signal);
-      if (version.current(ticket)) {
-        data = current;
-        checkedAt = new Date().toISOString();
-        shell.reportFreshness({ kind: 'read', at: checkedAt });
-      }
-    } catch (error) {
-      if (!clearAccess(error) && version.current(ticket)) {
-        notice = data ? 'Showing the last successful read. Refresh to retry.' : 'Active Sessions are unavailable. Try again later.';
-        shell.reportFreshness(data ? { kind: 'stale', since: checkedAt } : { kind: 'unavailable' });
-      }
-    } finally {
-      if (version.current(ticket)) pending = false;
-    }
+    return binding.refresh();
   }
 
   let seenAccess: number | undefined;
   $effect(() => {
     const current = shell.accessVersion;
-    if (seenAccess !== undefined && seenAccess !== current) void refresh();
+    if (seenAccess !== undefined && seenAccess !== current) untrack(() => void refresh());
     seenAccess = current;
   });
 
-  onMount(() => {
-    void refresh();
-    return () => {
-      controller.abort();
-      shell.reportFreshness(null);
-    };
-  });
+  onDestroy(() => shell.reportFreshness(null));
 
   return {
     get data() {
@@ -80,9 +69,9 @@ export function readActiveSessions(onRefresh: () => void) {
       return notice;
     },
     get pending() {
-      return pending;
+      return binding.pending;
     },
-    signal: controller.signal,
+    signal: binding.signal,
     refresh,
     clearAccess,
   };

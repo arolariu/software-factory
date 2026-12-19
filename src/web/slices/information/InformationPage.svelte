@@ -29,7 +29,7 @@
   const matches = $derived(topics.filter(({ terms }) => terms.includes(term)));
 
   function readAddress() {
-    const params = new URLSearchParams(location.search);
+    const params = shell.url.searchParams;
     return {
       record: records.find(({ id }) => id === params.get('record'))?.id ?? DEFAULT_INFORMATION_RECORD,
       short: params.get('short') === '1',
@@ -51,19 +51,17 @@
 
   onMount(() => {
     if (location.hash === '#information-report' && new URLSearchParams(location.search).has('record')) focusRecord();
-    const restore = () => {
-      const next = readAddress();
-      selectedRecord = next.record;
-      short = next.short;
-    };
-    window.addEventListener('popstate', restore);
-    return () => window.removeEventListener('popstate', restore);
+  });
+
+  $effect(() => {
+    const next = readAddress();
+    selectedRecord = next.record;
+    short = next.short;
   });
 
   function selectRecord(record: InformationRecordId): void {
     selectedRecord = record;
-    history.replaceState(history.state, '', informationHref(record, short) + location.hash);
-    shell.locationChanged();
+    shell.replaceView(informationHref(record, short) + location.hash);
   }
 
   function selectSection(section: InformationSectionId): void {

@@ -23,6 +23,7 @@ import {
   RunPullFileQuery,
   RunPullFileResponse,
   RunPullResponse,
+  RunPulseResponse,
   RunQuery,
   RunsOverviewQuery,
   RunsOverviewResponse,
@@ -45,6 +46,7 @@ import {
   type RunPullDto,
   type RunPullFileDto,
   type RunPullFileQueryDto,
+  type RunPulseDto,
   type RunQueryDto,
   type RunsDto,
   type RunsOverviewDto,
@@ -72,6 +74,7 @@ import {
   RUN_PLAN_DECISIONS_ROUTE_PATH,
   RUN_PULL_FILE_ROUTE_PATH,
   RUN_PULL_ROUTE_PATH,
+  RUN_PULSE_ROUTE_PATH,
   RUN_QUESTION_ANSWER_ROUTE_PATH,
   RUN_REFRESH_ROUTE_PATH,
   RUN_STOP_ROUTE_PATH,
@@ -88,6 +91,7 @@ export interface RunRoutesPort {
   start(requester: Requester, connectionId: string, input: StartRunDto): MaybePromise<RunAcceptedDto>;
   list(requester: Requester, connectionId: string, query: RunQueryDto): MaybePromise<RunsDto>;
   overview?: ((requester: Requester, query: RunsOverviewQueryDto) => MaybePromise<RunsOverviewDto>) | undefined;
+  pulse?(requester: Requester): MaybePromise<RunPulseDto>;
   detail(requester: Requester, runId: string): MaybePromise<RunDetailDto>;
   activity?:
     | ((requester: Requester, runId: string, query: RunActivityQueryDto) => MaybePromise<RunActivityDto>)
@@ -211,6 +215,12 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
     },
   );
 
+  registrar.route('GET', RUN_PULSE_ROUTE_PATH, {}, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const { pulse } = requireRuns();
+    if (!pulse) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return registrar.sendJson(reply, 200, RunPulseResponse, await pulse(requester));
+  });
   registrar.route(
     'GET',
     RUNS_OVERVIEW_ROUTE_PATH,

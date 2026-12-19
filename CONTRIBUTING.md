@@ -40,7 +40,8 @@ TypeBox. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
 promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')`
 in suites that need real process deadlines.
 
-`npm test` works without a build. Playwright starts a separate loopback server
+`npm test` uses [the test TypeScript project](tsconfig.test.json) and needs
+neither a build nor generated SvelteKit types. Playwright starts a separate loopback server
 with a temporary data directory and builds if the output is missing. Rebuild
 after editing: existing output is reused. Set `FACTORY_SMOKE_URL` only for a
 disposable instance. [Live proofs](docs/live-proofs.md) are separate, can spend
@@ -53,8 +54,11 @@ credits and may write to GitHub. They are never required for routine changes.
    functions and lines. Keep browser flows in `*.e2e.test.ts`.
 2. Use Bash for scripts and locked Cargo commands for the Rust workspaces. Keep
    dependency pins exact. Update the explicit [container allowlist](.containerignore)
-   for every added, moved or removed build input, including tests. Follow the
-   [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
+   for every added, moved or removed build input, including tests. In SvelteKit
+   route patterns, write a literal `[` as `[[]` and a literal `+` as `[+]`.
+   For example, allow `runs/[runId=opaque]/+page.ts` with
+   `!src/web/routes/runs/[[]runId=opaque]/[+]page.ts`.
+   Follow the [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
 3. Update the affected guides and links. For behavior or structure changes,
    update the architecture overview, ADR register and relevant
    [Mermaid views](docs/architecture/diagrams/README.md). Preserve accepted

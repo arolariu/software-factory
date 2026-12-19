@@ -31,6 +31,7 @@ import {
   type RunMaterial,
 } from './control-room.js';
 import { gateNotes } from './pull-checks.js';
+import { buildRunPulse } from './pulse.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
@@ -739,6 +740,9 @@ export function createRunReads(deps: RunReadsDeps) {
           }),
         dispose: releaseBus,
       };
+    },
+    pulse(requester: Requester) {
+      return buildRunPulse(deps, requester, visibleRuns(requester, true), now());
     },
     overview(requester: Requester, query: RunsOverviewQueryDto = {}): RunsOverviewDto {
       const { range, spec } = resolveTimeRange(query);

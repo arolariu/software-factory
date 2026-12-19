@@ -8,7 +8,7 @@
 <script lang="ts">
   import When from '../../shell/ui/When.svelte';
   import {
-    activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, type readOverview, runProgressRank, scopeOverview,
     stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -40,9 +40,11 @@
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
 
   const {
+    read,
     connectionsCount = null,
     copilotCount = null,
   }: {
+    read: typeof readOverview;
     connectionsCount?: number | null;
     copilotCount?: number | null;
   } = $props();
@@ -57,7 +59,10 @@
   let range = $state<TimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
   let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
   const loader = createPageLoader<RunsOverview>(
-    async (signal) => ({ data: await readRunsOverview(range, signal, shell.scope) }),
+    { key: 'factory:overview', source: () => {
+      const request = read;
+      return async (signal) => ({ data: await request(range, shell.scope)(signal) });
+    } },
     'Overview data could not be loaded. Try again.',
     { watchScope: true, pollMs: OVERVIEW_POLL_MS },
   );

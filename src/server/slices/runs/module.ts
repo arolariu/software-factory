@@ -383,6 +383,7 @@ export function createRuns(deps: CreateRunsDeps) {
       return reads.list(requester, connectionId, query);
     },
     overview: reads.overview,
+    pulse: reads.pulse,
     detail: reads.detail,
     activity: reads.activity,
     activityStream: reads.activityStream,

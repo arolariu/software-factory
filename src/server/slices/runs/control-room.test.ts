@@ -1,10 +1,11 @@
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
-import { RunDetailResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
+import { RunDetailResponse, RunPulseResponse, RunsOverviewResponse } from '../../../shared/slices/runs/schemas.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
+import { usageCandidatesSql } from './store/telemetry-costs-queries.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
@@ -44,8 +45,8 @@ const newSession = (runId: string, pieceId: string | null, role: 'planner' | 'im
   sessionId: `${runId}-${role}-${pieceId ?? 'plan'}`, headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: null,
 });
 
-function fixture() {
-  const db = openMigratedTestDb();
+function fixture(verbose?: () => void) {
+  const db = openMigratedTestDb({ verbose });
   databases.push(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
@@ -78,7 +79,7 @@ function fixture() {
     cursorKey,
     now: () => clock.now,
   });
-  return { clock, store, grants, reads };
+  return { db, clock, store, grants, reads };
 }
 
 it('computes run stages and pull statuses across lifecycle states', () => {
@@ -192,6 +193,15 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   expect(overview.summary.prsOpened).toBe(3);
   expect(overview.summary.prsMerged).toBe(1);
   expect(overview.summary.credits).toEqual({ measured: 8.8, unmeasuredSessions: 1, premiumRequests: 3 });
+  const pulse = reads.pulse(alice);
+  expect(Value.Check(RunPulseResponse, pulse)).toBe(true);
+  expect(pulse.uncheckedCount).toBe(1);
+  expect(pulse.summary).toEqual({
+    runsInFlight: 2, needsYouRuns: 2, needsYouHasDecision: true,
+    credits: { measured: 8.8, unmeasuredSessions: 1 },
+  });
+  expect(pulse.runs.map((r) => r.runId)).toEqual([workingId, awaitingId]);
+  expect(pulse.runs[1]?.pending?.id).toBe('plan');
   expect(overview.summary.medianCreditsPerMergedPr).toEqual({ value: 6.4, sampleSize: 1 });
   expect(overview.summary.dailyCredits).toHaveLength(7);
   expect(overview.summary.dailyCredits.at(-1)?.partial).toBe(true);
@@ -243,10 +253,72 @@ it('does not assign unattributed cumulative credits to a recent period or day', 
   const week = reads.overview(alice, { range: '7d' });
   expect(week.runs[0]?.usage).toMatchObject({ measured: 4, unmeasuredSessions: 2 });
   expect(week.summary.credits).toMatchObject({ measured: null, unmeasuredSessions: 1 });
+  expect(reads.pulse(alice).summary.credits).toEqual({ measured: null, unmeasuredSessions: 1 });
   expect(week.summary.dailyCredits.at(-1)?.credits).toBeNull();
   const month = reads.overview(alice, { range: '30d' });
   expect(month.summary.credits.measured).toBe(4);
   expect(month.summary.dailyCredits.at(-1)?.credits).toBeNull();
+});
+
+it('counts one decision per visible run and retains a stopping mirror without disclosing its details', () => {
+  const { db, store, grants, reads } = fixture();
+  const id = store.createRun(newRun(51));
+  store.createPieces(id, plan);
+  store.updatePiece(id, 'p1', { blocker: 'agent_waiting' });
+  store.updatePiece(id, 'p2', { blocker: 'workflow_approval' });
+  store.transition(id, ['planning'], 'working');
+  const row = reads.pulse(alice);
+  expect(row.summary.needsYouRuns).toBe(1);
+  expect(row.runs[0]?.pending).toEqual({
+    id: 'piece-p1-question', kind: 'decision', label: 'Question', since: new Date(baseTime).toISOString(),
+  });
+  store.transition(id, ['working'], 'stopping');
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(id);
+  expect(reads.pulse(alice).runs).toMatchObject([{ runId: id, state: 'stopping', pending: null }]);
+  grants.set('conn', 'denied');
+  expect(reads.pulse(alice).runs).toEqual([]);
+});
+
+it('counts a finished session at UTC midnight as measured zero and excludes inaccessible usage', () => {
+  const { clock, store, reads, grants } = fixture();
+  const id = store.createRun(newRun(52));
+  const start = Date.parse('2026-11-27T00:00:00Z');
+  for (const [i, at] of [start - 1, start, clock.now + 1].entries()) {
+    const session = store.addSession({ ...newSession(id, null, 'planner', 'model'), sessionId: `s${i}` });
+    store.updateSession(session.id, { active: false, observedAt: at });
+    captureCost(store, session, 'sdk', `s${i}`, { aiCredits: i === 1 ? 0 : 3, premiumRequests: null }, baseTime);
+  }
+  store.transition(id, ['planning'], 'completed');
+  expect(reads.pulse(alice).summary.credits).toEqual({ measured: 0, unmeasuredSessions: 0 });
+  grants.set('conn', 'unverified');
+  expect(reads.pulse(alice).summary.credits).toEqual({ measured: null, unmeasuredSessions: 0 });
+  expect(reads.pulse({ id: 'other' }).summary.credits.measured).toBeNull();
+});
+
+it('keeps pulse work independent of 1,000 old finished runs', () => {
+  let statements = 0;
+  const { db, clock, store, reads } = fixture(() => { statements++; });
+  const current = store.createRun(newRun(11));
+  store.addSession(newSession(current, null, 'planner', 'model'));
+  const measure = () => {
+    statements = 0;
+    const payload = reads.pulse(alice);
+    return { payload, statements };
+  };
+  const before = measure();
+  clock.now -= 10 * dayMs;
+  db.transaction(() => {
+    for (let i = 0; i < 1000; i++) {
+      const id = store.createRun(newRun(i + 100));
+      store.addSession(newSession(id, null, 'planner', 'model'));
+      store.transition(id, ['planning'], 'completed');
+    }
+  })();
+  clock.now = baseTime;
+  const after = measure();
+  expect(after).toEqual(before);
+  const queryPlan = db.prepare(`EXPLAIN QUERY PLAN ${usageCandidatesSql}`).all(alice.id, baseTime - dayMs, baseTime);
+  expect(queryPlan).toContainEqual(expect.objectContaining({ detail: expect.stringMatching(/SEARCH .*run_sessions_insights_window/) }));
 });
 
 it('projects conflict-stage state separately from merge readiness', () => {

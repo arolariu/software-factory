@@ -1,3 +1,4 @@
+import { readInsights } from './api.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ const run: InsightsRunsDto['items'][number] = {
 const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
-function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
+function render(ports = {}) { instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
 it('traces a family and day into matching runs, retaining the intersection while resizing and folding', async () => {
@@ -221,9 +222,11 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
 });
 
 it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
-  const pulse = createShellPulse(() => false);
-  pulse.recordOverview({ runs: [{ runId: 'other', repoId: 'r2', repoName: 'other', title: 'Action', workItemKey: '7',
-    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] }] });
+  const pulse = createShellPulse();
+  pulse.recordPulse({ uncheckedCount: 0, summary: {
+    runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
+  }, runs: [{ runId: 'other', repoId: 'r2', repoName: 'other', title: 'Action', workItemKey: '7',
+    state: 'working', pending: { kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' } }] });
   const setScope = vi.fn();
   vi.stubGlobal('fetch', async () => Response.json(summary));
   try {
@@ -618,7 +621,7 @@ it('clears the old scope and ignores its pending drill when repository scope cha
     return Response.json({ ...summary, models: params(url).get('repoId') === 'r2' ? [] : summary.models });
   });
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context });
+  instance = mount(InsightsPage, { target, props: { read: readInsights }, context });
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/runs?') && params(url).get('repoId') === 'r1')).toBe(true));
   scope = 'r2';
@@ -1163,7 +1166,7 @@ it('tracks InsightsPage drawer open, InsightsRunsDrawer filter reload, and range
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    instance = mount(InsightsPage, { target, context: shellContext({ scope: null, scopeName: null }) });
+    instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext({ scope: null, scopeName: null }) });
 
     const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
     await expect.element(inspectBtn).toBeVisible();

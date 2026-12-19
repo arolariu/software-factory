@@ -23,7 +23,7 @@
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
-    extractReferencedReceipts, isValidWholeDraftResponse, validateComposerFieldDraftResult,
+    composerDraftFields, extractReferencedReceipts, isValidWholeDraftResponse, validateComposerFieldDraftResult,
   } from '../model.js';
   import type { ComposerDraftField, ComposerDraftState, WholeDraftAppliedResult } from '../types.js';
   import AttachmentStrip from './AttachmentStrip.svelte';
@@ -355,8 +355,7 @@
           if (signedOut || lifetime.aborted) return;
           pendingCreate = undefined;
           shell.pulse?.dismissAuthRescue();
-          composer.prompt = ''; composer.title = ''; composer.body = ''; composer.receipts = [];
-          composer.batch = crypto.randomUUID(); composer.connectionId = ''; composer.labels = [];
+          Object.assign(composer, composerDraftFields());
           wholeEdit = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
           await onIssueCreated(
             { connection: conn, issue: created.issue, description: created.description, requestId, launch },

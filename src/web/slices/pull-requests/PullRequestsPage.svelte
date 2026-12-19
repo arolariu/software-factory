@@ -1,9 +1,7 @@
 <script module lang="ts">
-  import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
-  import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+  import type { fetchScopedPullsSnapshot, PullRow, PullsData, ScopedPull } from './api.js';
   import { defineQueue } from '../../shell/context.js';
 
-  type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
   type PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title';
   const usePullQueue = defineQueue<{
     sort: PullSortKey;
@@ -18,7 +16,7 @@
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { useShell } from '../../shell/context.js';
-  import { readPortal, requestVersion } from '../../shell/http/client.js';
+  import { requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
@@ -33,8 +31,8 @@
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
-    loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
-    type Connection, type TruncatedSnapshot,
+    loadMoreSnapshotPages, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
+    type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
     ACTIVE_PULL_REQUEST_STATUS_FILTERS,
@@ -45,17 +43,7 @@
     PULL_REQUESTS_POLL_MS,
   } from './constants.js';
 
-  interface ScopedPull { connection: Connection; item: PullRow }
-  interface PullsData {
-    connections: Connection[];
-    rows: ScopedPull[];
-    runs: ControlRoomRun[];
-    unsynced: Connection[];
-    syncing: Connection[];
-    failed: Connection[];
-    truncated: TruncatedSnapshot[];
-  }
-
+  const { read }: { read: typeof fetchScopedPullsSnapshot } = $props();
   const shell = useShell();
   const uid = $props.id();
   const runReads = requestVersion();
@@ -88,8 +76,7 @@
   let runsRead: Promise<void> | null = null;
   const pages = requestVersion();
 
-  let expandedKey = $state<string | null>(null);
-  let reopen = saved?.expandedKey;
+  let expandedKey = $state<string | null>(saved?.expandedKey ?? null);
 
   function loadRuns(signal: AbortSignal) {
     if (runsRead !== null) return;
@@ -109,32 +96,21 @@
   }
 
   const loader = createPageLoader<PullsData>(
-    async (signal) => {
-      const connections = readPortal<ConnectionsDto>('/api/connections', signal);
-      loadRuns(signal);
-      const { items } = await connections;
-      const targets = splitScopeConnections(items, shell.scope).checked;
-      if (targets.length === 0) return { data: { connections: items, rows: [], runs, unsynced: [], syncing: [], failed: [], truncated: [] }, freshness: null };
-      const loaded = await loadScopedSnapshots<PullRow>(
-        targets,
-        (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
-        signal,
-      );
-      rowsOverride = null;
-      remainingTruncated = null;
-      return {
-        data: { connections: items, rows: loaded.entries, runs, unsynced: loaded.unsynced, syncing: loaded.syncing, failed: loaded.failed, truncated: loaded.truncated },
-        freshness: loaded.freshness,
+    { key: 'factory:pulls', source: () => {
+      const request = read;
+      return (signal) => {
+        const snapshot = request(shell.scope, stateFilter, signal);
+        loadRuns(loader.signal);
+        return snapshot;
       };
-    },
+    } },
     'Pull requests could not be loaded. Try again.',
     {
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
       onBeforeLoad: () => {
-        expandedKey = reopen ?? null;
-        reopen = null;
+        expandedKey = null;
         pages.next();
         loadingMore = false;
         rowsOverride = null;

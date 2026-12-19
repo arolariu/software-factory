@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
   import type { RunsDto } from '../../../../shared/slices/runs/schemas.js';
+  import { resolveRead, type Outcome } from '../../../shell/http/pending.js';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { isMirroredRun, mirroredDeviceLabel } from '../control-room-client.js';
@@ -11,8 +12,9 @@
 
   type Row = RunsDto['items'][number];
 
-  let { connectionId, lifetime, focusRunId, onAccessLost }: {
+  let { connectionId, lifetime, focusRunId, firstPage, onAccessLost }: {
     connectionId: string; lifetime: AbortSignal; focusRunId: string | null; onAccessLost: (error: unknown) => boolean;
+    firstPage: Promise<Outcome<RunsDto>>;
   } = $props();
 
   const uid = $props.id();
@@ -26,30 +28,32 @@
   let expanded = $state<string | null>(null);
 
   onMount(() => {
-    expanded = focusRunId;
-    void load(null);
+    void load(null, firstPage);
     return () => pane.abort();
   });
 
-  async function load(cursor: string | null) {
+  $effect(() => {
+    const id = focusRunId;
+    expanded = id;
+    if (id && loaded) void tick().then(() => document.getElementById(`${uid}-${id}`)?.focus());
+  });
+
+  async function load(cursor: string | null, source = resolveRead((signal) => readRuns(connectionId, cursor, signal), pane.signal)) {
     loading = true;
     failed = false;
-    try {
-      const page = await readRuns(connectionId, cursor, pane.signal);
-      rows = cursor ? [...rows, ...page.items] : page.items;
-      nextCursor = page.nextCursor;
-      loaded = true;
-      if (!cursor && focusRunId) {
-        await tick();
-        document.getElementById(`${uid}-${focusRunId}`)?.focus();
+    const result = await source;
+    if (pane.signal.aborted) return;
+    loading = false;
+    if (!result.ok) {
+      if (!onAccessLost(result.error)) {
+        failed = true;
+        retryCursor = cursor;
       }
-    } catch (error) {
-      if (pane.signal.aborted || onAccessLost(error)) return;
-      failed = true;
-      retryCursor = cursor;
-    } finally {
-      loading = false;
+      return;
     }
+    rows = cursor ? [...rows, ...result.value.items] : result.value.items;
+    nextCursor = result.value.nextCursor;
+    loaded = true;
   }
 </script>
 

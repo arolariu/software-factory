@@ -193,6 +193,27 @@ describe('registerRunRoutes', () => {
     return app;
   }
 
+  it('serves only the authenticated global pulse and leaves the run named pulse addressable', async () => {
+    const snapshot = { uncheckedCount: 1, runs: [], summary: {
+      runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
+    } };
+    const pulse = vi.fn(() => snapshot);
+    const app = await buildTestApp(makePort({ pulse }));
+    const url = '/api/run-pulse';
+    expect((await app.inject(url)).statusCode).toBe(401);
+    expect((await app.inject({ url: `${url}?repoId=r1`, headers: authHeaders })).statusCode).toBe(400);
+    expect(pulse).not.toHaveBeenCalled();
+    const response = await app.inject({ url, headers: authHeaders });
+    expect(response.statusCode).toBe(200);
+    expect(response.headers['cache-control']).toBe('no-store');
+    expect(response.json()).toEqual(snapshot);
+    expect(pulse).toHaveBeenCalledWith(requester);
+    pulse.mockReturnValueOnce({ ...snapshot, uncheckedCount: -1 });
+    expect((await app.inject({ url, headers: authHeaders })).statusCode).toBe(500);
+    const detail = await app.inject({ url: '/api/runs/pulse', headers: authHeaders });
+    expect(detail.json()).toEqual(sampleDetail);
+  });
+
   it('returns 409 CAPABILITY_UNAVAILABLE when runs port or optional capabilities are absent', async () => {
     const unconfigured = await buildTestApp(undefined);
     const bare = await buildTestApp(makePort());
@@ -234,6 +255,7 @@ describe('registerRunRoutes', () => {
     }
 
     const optionalChecks: InjectOptions[] = [
+      { method: 'GET', url: '/api/run-pulse' },
       { method: 'GET', url: '/api/runs' },
       { method: 'GET', url: '/api/runs/run-1/activity' },
       { method: 'GET', url: '/api/runs/run-1/activity/stream' },

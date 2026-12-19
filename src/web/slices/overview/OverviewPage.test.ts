@@ -1,7 +1,8 @@
+import { readOverview } from '../runs/control-room-client.js';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import type { RunsOverview } from '../runs/control-room-client.js';
 import { shellContext } from '../../shell/context.js';
 import OverviewPage from './OverviewPage.svelte';
@@ -129,11 +130,33 @@ it('distinguishes a zero-credit measurement from a day with no measurement', asy
       { date: '2026-12-03', credits: null, unmeasuredSessions: 1, partial: true },
     ] },
   }));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   const chart = page.getByRole('group', { name: /2026-12-02 0, 2026-12-03 unmeasured/ });
   await expect.element(chart).toBeVisible();
   expect(chart.element().querySelectorAll('rect')).toHaveLength(0);
   await expect.element(page.getByText(/latest observation\. Last period is partial\./)).toBeVisible();
+});
+
+it('keeps the last usable report and retries only that range when a poll and its plan read are unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    requests.push(url);
+    if (url === '/api/runs/run-1' || requests.length === 3) return new Response(null, { status: 503 });
+    return Response.json(sampleOverview);
+  });
+  try {
+    instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-1' }) });
+    await expect.element(page.getByText(/Revision unavailable/)).toBeVisible();
+    await vi.advanceTimersByTimeAsync(30_000);
+    const retry = page.getByRole('alert').getByRole('button', { name: 'Retry' });
+    await expect.element(retry).toBeVisible();
+    await expect.element(page.getByRole('link', { name: 'Review plan', exact: true })).toBeVisible();
+    await retry.click();
+    await expect.element(retry).not.toBeInTheDocument();
+    const report = '/api/runs?range=7d&repoId=repo-1';
+    expect(requests).toEqual([report, '/api/runs/run-1', report, report]);
+  } finally { vi.useRealTimers(); }
 });
 
 it('rejects mismatched plan evidence and shows the actual recovery work when priorities change', async () => {
@@ -158,7 +181,7 @@ it('rejects mismatched plan evidence and shows the actual recovery work when pri
     ] });
     return Response.json(sampleOverview);
   });
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByText('Loading the plan…')).toBeVisible();
   const range = page.getByLabelText('Date range');
   await range.selectOptions('30d');
@@ -186,7 +209,7 @@ it('keeps the first decision above the fold and shows only the selected revision
       { ...first, runId: 'other', repoId: 'repo-2' },
     ] }));
   const navigate = vi.fn();
-  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-1', navigate }) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-1', navigate }) });
   const decision = page.getByRole('region', { name: 'Next decision', exact: true });
   await expect.element(decision.getByText('Validate token lifetime')).toBeVisible();
   await expect.element(decision.getByText('Bound search')).toBeVisible();
@@ -214,7 +237,7 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   const fetchMock = vi.fn(async (url: string) => Response.json(url.includes('range=30d') ? { ...sampleOverview, days: 30, range: '30d' } : sampleOverview));
   const checkAccess = vi.fn(async () => {});
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(OverviewPage, { target, context: shellContext({ checkAccess }) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ checkAccess }) });
 
   await expect.element(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect.element(page.getByText('Fix pagination on large imports').first()).toBeVisible();
@@ -340,7 +363,7 @@ it('distinguishes configured and unknown resolver models from provider reports',
       ],
     },
   })));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByText('· resolver · configured')).toBeVisible();
   await expect.element(page.getByText('· resolver · source unknown')).toBeVisible();
   await expect.element(page.getByText('· resolver · picked by GitHub')).toBeVisible();
@@ -398,7 +421,7 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(data)));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
 
   await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Reconnect', { exact: true }).first()).toBeVisible();
@@ -416,14 +439,14 @@ it('steps to the next distinct run when several decisions belong to the current 
   const current = { ...first, pendingItems: [pending, { ...pending, id: 'other' }] };
   const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, id: 'later' }] };
   vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [current, next] }));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
   await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);
 });
 
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to open your control room')).toBeVisible();
   await unmount(instance);
 
@@ -435,7 +458,7 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
       medianCreditsPerMergedPr: { value: null, sampleSize: 0 }, dailyCredits: [], models: [],
     },
   })));
-  instance = mount(OverviewPage, { target, props: { connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: 1, copilotCount: 0 }, context: shellContext({}) });
   await expect.element(page.getByText('Connected')).toBeVisible();
   await page.getByRole('button', { name: 'Collapse setup steps' }).click();
   await expect.element(page.getByText('Connected')).not.toBeInTheDocument();
@@ -446,15 +469,15 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
   await expect.element(page.getByText(/Nothing needs you right now/)).toBeVisible();
   await unmount(instance);
 
-  instance = mount(OverviewPage, { target, props: { connectionsCount: null, copilotCount: 0 }, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: null, copilotCount: 0 }, context: shellContext({}) });
   await expect.element(page.getByText('Connect', { exact: true })).toBeVisible();
   await unmount(instance);
 
-  instance = mount(OverviewPage, { target, props: { connectionsCount: 0, copilotCount: null }, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: 0, copilotCount: null }, context: shellContext({}) });
   await expect.element(page.getByText('Link Copilot')).toBeVisible();
   await unmount(instance);
 
-  instance = mount(OverviewPage, { target, props: { connectionsCount: 0, copilotCount: 1 }, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: 0, copilotCount: 1 }, context: shellContext({}) });
   await expect.element(page.getByText('Linked')).toBeVisible();
 });
 
@@ -462,7 +485,7 @@ it('surfaces cross-repository needs-you notice when narrowed and retries on serv
   let calls = 0;
   vi.stubGlobal('fetch', vi.fn(async () => ++calls === 1 ? new Response(null, { status: 503 }) : Response.json(sampleOverview)));
   const setScope = vi.fn();
-  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-2', scopeName: 'contoso/web-portal', setScope }) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-2', scopeName: 'contoso/web-portal', setScope }) });
   await expect.element(page.getByText('Overview is unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
@@ -498,7 +521,7 @@ it('renders Active on <deviceName> badges for active mirrored runs in Needs you 
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(mirroredOverview)));
-  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true }).first()).toBeVisible();
   await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();

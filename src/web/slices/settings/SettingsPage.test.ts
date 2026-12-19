@@ -3,10 +3,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { shellContext } from '../../shell/context.js';
+import { beginRead } from '../../shell/http/pending.js';
+import { startSessionReads } from '../../shell/session.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { checkDeviceFlowAction } from './api.js';
+import { checkDeviceFlowAction, readSettings } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
 import '../../portal.css';
 
@@ -529,6 +531,38 @@ it('retries a failed BYOC read and saves the account limit separately from unsav
   expect(writes).toEqual([{ version: 0, relayMode: 'none', relayUrl: null, accountSessionLimit: 8 }]);
   await openTab('Factory');
   await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
+});
+
+it('keeps fresh owner and account requests alive when a disconnect resolves first', async () => {
+  const wire = signedInOwner(() => json({ workMode: null }));
+  const base = wire.getMockImplementation()!;
+  const release = Promise.withResolvers<void>();
+  const signals: (AbortSignal | null | undefined)[] = [];
+  let disconnected = false;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
+      disconnected = true;
+      return noContent();
+    }
+    if (url === '/api/connections') return json({ items: [{
+      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+    }] });
+    if (disconnected && (url === '/api/me' || url === '/api/copilot/accounts')) {
+      signals.push(init?.signal);
+      await release.promise;
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  release.resolve();
+  expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Reconnect Sample' })).toBeEnabled();
 });
 
 it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
@@ -1689,9 +1723,10 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
     return json({});
   }));
 
+  const read = (signal: AbortSignal) => readSettings(startSessionReads(), signal);
   let direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '', onSignOut: async () => {} },
     context: shellContext({}),
   });
   cleanup = async () => {
@@ -1705,7 +1740,7 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
   signedInOwner();
   direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '#connections', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '#connections', onSignOut: async () => {} },
     context: shellContext({}),
   });
   await expect.element(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');

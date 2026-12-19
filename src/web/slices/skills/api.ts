@@ -1,6 +1,6 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
-import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
+import type { SkillFile, SkillPage } from '../../../shared/slices/skills/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { isDirectory } from '../../shell/ui/file-drop.js';
@@ -11,8 +11,15 @@ import {
   SKILL_PICKER_CLUTTER_NAMES,
   SKILL_STATIC_FIELD_MESSAGES,
   SKILL_SUBJECT_FIELD_MESSAGES,
+  SKILLS_API_PATH,
   SKILLS_GENERATE_API_PATH,
 } from './constants.js';
+
+export function listSkills(archived: boolean, cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<SkillPage> {
+  const query = new URLSearchParams({ archived: String(archived) });
+  if (cursor) query.set('cursor', cursor);
+  return readStore(`${SKILLS_API_PATH}?${query}`, signal, traceContext);
+}
 
 /** Raw file bytes read from a browser `<input type="file">` selection. */
 export interface SelectedFile {

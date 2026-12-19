@@ -45,7 +45,7 @@ scratch=$(mktemp -d "$PWD/.smoke.XXXXXX")
 token="sf-smoke-${scratch##*.}"
 token=${token,,}
 tag="localhost/software-factory:$token"
-fixture=src/server/core/persistence/open.image.test.ts
+fixture=src/server/core/composition/portal.image.test.ts
 podman_names=("$token" "$token-fail")
 moby_names=("$token" "$token-job")
 volumes=("$token-data" "$token-restore")
@@ -207,8 +207,12 @@ verify_engine() {
   expect_bad_storage
   portal "$data"
   html=$(curl_portal -fsS -H 'Accept: text/html' "$origin/connections/example/issues")
-  script_path=$(grep -oE '/assets/[^" ]+\.js' <<< "$html")
-  [[ -n $(curl_portal -fsS "$origin$script_path") ]]
+  local -a entries
+  mapfile -t entries < <(grep -oE '/assets/immutable/entry/[a-zA-Z0-9._-]+\.js' <<< "$html" | sort -u)
+  [[ ${#entries[@]} -gt 0 ]]
+  for script_path in "${entries[@]}"; do
+    [[ -n $(curl_portal -fsS "$origin$script_path") ]]
+  done
   curl_portal -fsS "$origin/api/build" | grep -q '"revision":null,"builtAt":null,"runUrl":null'
   for path in /api/missing /auth/github/missing /assets/missing.js "/$token.txt"; do
     code=$(curl_portal -sS -o "$null_device" -w '%{http_code}' -H 'Accept: text/html' "$origin$path")
