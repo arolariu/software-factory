@@ -3,7 +3,7 @@ import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helpe
 import { ApiFailure } from '../../../core/http/problems.js';
 import { prepareIssueCandidate } from '../mutations.js';
 import { runDiscussion } from './discussion.js';
-import type { Peer, PeerReply, PeerRequest } from './peer.js';
+import { createSdkWorkerFactory, type Peer, type PeerReply, type PeerRequest } from './peer.js';
 import { createBrainstormStore } from './store.js';
 
 function scenario(agents: 2 | 3, object = false) {
@@ -79,13 +79,39 @@ it('keeps measured credits and a persistent gap when a middle round omits a read
   ]);
 });
 
+it('keeps the measured cost of a malformed SDK reply without publishing it to the board', async () => {
+  const f = scenario(2);
+  let calls = 0;
+  const worker = await createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      return {
+        async sendAndWait() {
+          const content = ++calls === 1 ? '{"text":"Check limits"}' : '```json\n' + ' '.repeat(99_980) + 'invalid';
+          return { data: { content } };
+        },
+        async disconnect() {}, async abort() {},
+        rpc: { usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: calls * 250_000_000 }) } },
+      };
+    },
+  }))();
+  try {
+    await worker.ping();
+    f.peers[0] = await worker.open(f.read().roster[0]!, 'fixture', new AbortController().signal, () => {});
+    await f.run();
+    expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null });
+    expect(f.read().roster[0]).toMatchObject({ credits: 0.5, usageIncomplete: false });
+    expect(f.read().posts).toHaveLength(3);
+  } finally { await worker.close(); }
+});
+
 it.each(['post', 'pause', 'archive'] as const)('honors %s across live replies and discards a late agreement', async action => {
   const f = scenario(2);
   const delayed = Promise.withResolvers<PeerReply>();
   const reached = Promise.withResolvers<void>();
   const first = f.peers[0]!.ask;
-  f.peers[0]!.ask = (request, signal) => {
-    if (request.stage !== 'review' || request.round !== 1) return first(request, signal);
+  f.peers[0]!.ask = async (request, signal) => {
+    if (request.stage !== 'review' || request.round !== 1) return { ...await first(request, signal), credits: 0.5 };
     reached.resolve();
     return delayed.promise;
   };
@@ -101,6 +127,7 @@ it.each(['post', 'pause', 'archive'] as const)('honors %s across live replies an
   delayed.resolve({ stage: 'review', verdict: 'agree', explanation: 'Obsolete', credits: null });
   await done;
   expect(f.read().posts.some(p => p.text === 'Obsolete')).toBe(false);
+  expect(f.read().roster[0]).toMatchObject({ credits: action === 'post' ? 2 : 1, usageIncomplete: true });
   expect(f.read().state).toBe(action === 'post' ? 'ready' : action === 'pause' ? 'paused' : 'archived');
   expect(() => f.store.command(f.binding, f.id, { action: 'archive', requestId: 'late', expectedSequence }))
     .toThrow('BRAINSTORM_CHANGED');
@@ -114,6 +141,7 @@ it('pauses without further requests on lost access or mandatory context overflow
   const f = scenario(2);
   await f.run(() => { throw new ApiFailure('ACCESS_DENIED'); });
   expect(f.read()).toMatchObject({ state: 'paused', problem: 'ACCESS_DENIED' });
+  expect(f.read().roster.every(peer => !peer.usageIncomplete)).toBe(true);
   for (let n = 0; n < 9; n++) {
     f.store.command(f.binding, f.id, { action: 'post', text: 'x'.repeat(4000), requestId: `add${n}`, expectedSequence: f.read().sequence });
   }
@@ -132,6 +160,7 @@ it('ends an unresponsive round at three minutes and releases all workers', async
     await vi.advanceTimersByTimeAsync(180_000);
     await pending;
     expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT' });
+    expect(f.read().roster[0]).toMatchObject({ credits: null, usageIncomplete: true });
     expect(f.release).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }
 });
@@ -144,9 +173,10 @@ it('never settles a partial team, a reply for the wrong stage, or a draft exceed
   expect(missing.calls).toHaveLength(0);
 
   const wrong = scenario(2);
-  wrong.peers[0]!.ask = async () => ({ stage: 'review', verdict: 'agree', explanation: 'Premature', credits: null });
+  wrong.peers[0]!.ask = async () => ({ stage: 'review', verdict: 'agree', explanation: 'Premature', credits: 0.75 });
   await wrong.run();
   expect(wrong.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', votes: [] });
+  expect(wrong.read().roster[0]).toMatchObject({ credits: 0.75, usageIncomplete: false });
 
   const oversize = scenario(2);
   const original = oversize.peers[0]!.ask;

@@ -9,6 +9,7 @@ import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.j
 import { deadline } from '../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
+import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import type { IssueDraftCoordinator } from '../drafting/coordinator.js';
 import type { IssueIdentityPort } from '../types.js';
 import { discussionProblem, runDiscussion } from './discussion.js';
@@ -35,7 +36,7 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
   const pool = createBrainstormPool(deps.workerFactory ?? createSdkWorkerFactory());
   const active = new Map<string, { controller: AbortController; done: Promise<void> }>();
   let closed = false;
-  let pruneTimer: ReturnType<typeof setInterval> | undefined;
+  let pruneTimer: ReturnType<typeof setTimeout> | undefined;
 
   function bindingFor(owner: Requester, connectionId: string): BoardBinding {
     const connection = identity.repositoryContext(connectionId, owner);
@@ -101,8 +102,9 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     }, 5_000).unref();
     try {
       checkAccess();
-      const context = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
+      const { missingContext, ...context } = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
       checkAccess();
+      store.setMissingContext(id, missingContext);
       const token = await deadline(identity.readCopilotToken(accountId, owner), 20_000, signal);
       checkAccess();
       await lease.open(store.read(binding, id).roster, token, signal, checkAccess);
@@ -117,13 +119,10 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
   function launch(binding: BoardBinding, id: string, lease: PeerLease) {
     const controller = new AbortController();
     const done = work(binding, id, lease, controller)
-      .catch((error: unknown) => store.pause(id, discussionProblem(error)))
+      .catch((error: unknown) => store.pauseIfDiscussing(id, discussionProblem(error)))
       .finally(async () => {
         try { await lease.release(); }
-        catch {
-          recordSafeFailure('BRAINSTORM_CLEANUP_FAILED');
-          store.pause(id, 'DRAFT_UNKNOWN');
-        }
+        catch { recordSafeFailure('BRAINSTORM_CLEANUP_FAILED'); }
         active.delete(id);
       });
     active.set(id, { controller, done });
@@ -149,7 +148,13 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
   }
 
   function prune() {
-    store.prunePublished(now() - retention);
+    let delay = 3_600_000;
+    try {
+      if (store.prunePublished(now() - retention) === BRAINSTORM_PRUNE_BATCH_SIZE) delay = 0;
+    } catch {
+      recordSafeFailure('BRAINSTORM_PRUNE_FAILED');
+    }
+    pruneTimer = setTimeout(prune, delay).unref();
   }
   return {
     options: (owner: Requester, connectionId: string) => optionsFor(owner, bindingFor(owner, connectionId)),
@@ -201,12 +206,11 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     },
     recoverInterrupted() {
       store.recoverInterrupted();
-      prune();
-      pruneTimer ??= setInterval(prune, 3_600_000).unref();
+      if (!pruneTimer && !closed) prune();
     },
     async close() {
       closed = true;
-      clearInterval(pruneTimer);
+      clearTimeout(pruneTimer);
       for (const job of active.values()) job.controller.abort();
       await Promise.all([pool.close(), ...[...active.values()].map(job => job.done)]);
     },

@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { DRAFT_SESSION_START_TIMEOUT_MS } from '../constants.js';
 import { createSdkWorkerFactory } from './peer.js';
 import { createBrainstormPool, type WorkerFactory } from './pool.js';
 import { rosterFor } from './store.js';
@@ -107,6 +108,51 @@ it('keeps a failed SDK startup in its slot until shutdown can confirm terminatio
     expect(() => pool.acquire(3)).toThrow('BRAINSTORM_BUSY');
   } finally { await pool.close(); }
   expect(live.size).toBe(0);
+});
+
+it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late startup and a second stop (%s)', async outcome => {
+  vi.useFakeTimers();
+  const starting = Promise.withResolvers<void>();
+  const stopping = Promise.withResolvers<void>();
+  let spawned = 0, stops = 0;
+  const pool = createBrainstormPool(createSdkWorkerFactory(async () => {
+    const id = ++spawned;
+    return {
+      async start() { if (id === 1) await starting.promise; },
+      async ping() {},
+      async forceStop() {
+        if (id !== 1) return;
+        stops++;
+        if (stops === 2) await stopping.promise;
+        if (outcome === 'unconfirmed' && stops < 3) throw new Error('Stop not confirmed');
+      },
+      async createSession() { throw new Error('No model calls expected'); },
+    };
+  }));
+  try {
+    const warm = pool.warm();
+    await vi.advanceTimersByTimeAsync(DRAFT_SESSION_START_TIMEOUT_MS);
+    await warm;
+    expect(stops).toBe(1);
+    await pool.warm();
+    expect(spawned).toBe(3);
+    starting.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(stops).toBe(2);
+    await pool.warm();
+    expect(pool.available()).toBe(2);
+    stopping.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    await pool.warm();
+    expect(spawned).toBe(outcome === 'confirmed' ? 4 : 3);
+    expect(pool.available()).toBe(outcome === 'confirmed' ? 3 : 2);
+  } finally {
+    starting.resolve();
+    stopping.resolve();
+    await pool.close();
+    vi.useRealTimers();
+  }
+  expect(stops).toBe(outcome === 'confirmed' ? 2 : 3);
 });
 
 it('drains late workers during shutdown even if another slot never started', async () => {

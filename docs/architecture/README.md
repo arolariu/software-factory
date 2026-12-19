@@ -237,7 +237,9 @@ Pasted and dropped files stay in a [local review](../../src/web/slices/issues/co
 until confirmed. The file picker remains a direct upload. A confirmed receipt can be
 reinserted without uploading again. Only images referenced by the description are submitted.
 
-**Brainstorm with AI** is a separate, text-only path for new work items.
+**Brainstorm with AI** is a separate, text-only path for new GitHub.com
+and Classic Git work items. The board distinguishes failed GitHub context
+reads from empty results and flags gaps in measured usage.
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
 leases two or three isolated Copilot peers. The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
 runs on the server, independently of the owner's dialog. The browser reads
@@ -245,7 +247,9 @@ the private board after post-commit notices. If a notice arrives but the read
 fails, it polls from the last applied sequence, not the last event ID. Each peer
 reviews the same version; guidance invalidates its votes. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an
-active round even if a peer posted since the last read. Only owner approval invokes the
+active round even if a peer posted since the last read. A timed-out client
+keeps its pool slot until shutdown is confirmed. Cleanup does not invalidate
+consensus. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

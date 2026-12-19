@@ -21,9 +21,9 @@ it('requires enabled, supported, distinct families and gives all seats to peers'
 it('warms an isolated client, confines the session and accepts only the requested public response', async () => {
   let home = '';
   const replies = [
-    '{\n  "text": "Consider all pages."\n}', '{"verdict":"object","explanation":"Page limit missing"}',
+    '```JSON\n{\n  "text": "Consider all pages."\n}\n```', '{"verdict":"object","explanation":"Page limit missing"}',
     '{"summary":"Covers pagination","draft":{"title":"Export","body":"All pages","labels":["UI"]}}',
-    JSON.stringify({ text: '{ "limit": 25 }' }),
+    JSON.stringify({ text: '{ "headers": { "Accept": "application/json" } }' }),
     '{"text":"Extra field","private":"excluded"}', 'not json',
     '{"text":"fixture-sensitive-value"}', 'x'.repeat(100_001),
     '{"summary":"Changed","draft":{"title":"Export","body":"All pages","labels":["unavailable"]}}',
@@ -39,7 +39,7 @@ it('warms an isolated client, confines the session and accepts only the requeste
       async start() {}, async ping() {}, forceStop: stopped,
       async createSession(choice) {
         expect(choice).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high', availableTools: [], enableSkills: false, enableConfigDiscovery: false });
-        expect(choice.onPermissionRequest().kind).toBe('reject');
+        expect(choice.onPermissionRequest()).toEqual({ kind: 'reject', feedback: expect.stringMatching(/\S/) });
         return { sendAndWait: send, async disconnect() {}, async abort() {},
           rpc: { usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: 500_000_000 }) } } };
       },
@@ -58,7 +58,9 @@ it('warms an isolated client, confines the session and accepts only the requeste
     expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({ text: 'Consider all pages.', credits: 0.5 });
     expect(await peer.ask({ ...common, stage: 'review' }, signal)).toMatchObject({ verdict: 'object', credits: 0 });
     expect(await peer.ask({ ...common, stage: 'revise' }, signal)).toMatchObject({ draft: { labels: ['ui'] } });
-    expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({ text: '{ "limit": 25 }' });
+    expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({
+      text: '{ "headers": { "Accept": "application/json" } }',
+    });
     for (const stage of ['contribute', 'contribute', 'contribute', 'contribute', 'revise', 'review'] as const) {
       await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
     }

@@ -149,6 +149,24 @@ it('reconciles a lost acknowledgement only from a unique verified issue, never a
   expect(f.writes()).toBe(1);
 });
 
+it('recovers the exact marker after a body append and reports the edit without dispatching again', async () => {
+  const f = hosted();
+  f.control.lost = true;
+  await f.publisher.approve(f.binding, f.id, f.approve);
+  const check = (requestId: string) => f.publisher.recheck(f.binding, f.id, {
+    action: 'recheck', requestId, expectedSequence: f.read().sequence,
+  });
+  const issue = f.sent()!;
+  const body = String(issue['body']);
+  issue['body'] = body.replace(' -->', '-different -->');
+  await check('wrong-marker');
+  expect(f.read().state).toBe('uncertain');
+  issue['body'] = `${body}\n\nUpdated after publication.`;
+  await check('edited-body');
+  expect(f.read()).toMatchObject({ state: 'published', publication: { key: '42', unverified: ['body'] } });
+  expect(f.writes()).toBe(1);
+});
+
 it('rejects stale votes and never dispatches a changed payload or a new connection generation', async () => {
   const f = hosted();
   await expect(f.publisher.approve(f.binding, f.id, { ...f.approve, version: 2 })).rejects.toThrow('BRAINSTORM_NO_CONSENSUS');

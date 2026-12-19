@@ -139,12 +139,10 @@
   const retryTargets = $derived(lastSync && loader.currentAccess ? failedSyncTargets(lastSync, manualSyncTargets) : []);
   const automaticScopeSyncing = $derived(scopeParts.checked.some((c) => automaticSyncConnections.includes(c.id)));
   const automaticScopeTargets = $derived(scopeParts.checked.filter((c) => automaticSyncConnections.includes(c.id)));
-  const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
-  const selectedCreateConn = $derived(createTargets.find((c) => c.id === composer.targetConnectionId) ?? createTargets[0] ?? null);
   const session = createComposerSession({
     get composer() { return composer; },
-    get connection() { return selectedCreateConn; },
     get connections() { return loader.data?.connections; },
+    get checked() { return scopeParts.checked; },
     get signedOut() { return loader.signedOut; },
     get runStartBusy() { return runStartBusy; },
     get hasPendingStarts() { return pendingStarts.size > 0; },
@@ -152,14 +150,12 @@
     signal: loader.signal, resetTransientState: () => composerPanel?.resetTransientState(),
     clearAiRequest: () => composerPanel?.clearAiRequest(),
   });
-  let brainstorm = $state.raw<{ connection: Connection; origin?: ReturnType<typeof session.capture> }>();
-  function openBrainstorm(connection: Connection, fromComposer = false) {
-    brainstorm = { connection, ...(fromComposer && { origin: session.capture() }) };
-  }
-  function brainstormPublished(result: IssueCreatedDto) {
-    if (!brainstorm || !inCheckedScope(brainstorm.connection)) return;
-    const { connection, origin } = brainstorm;
-    if (origin) session.discardIfUnchanged(connection, origin);
+  const brainstorm = $derived(session.brainstorm);
+  const brainstormTargets = $derived(session.brainstormTargets);
+  function brainstormPublished(connection: Connection, boardId: string, result?: IssueCreatedDto) {
+    if (!brainstorm || !sameConnectionBinding(brainstorm.connection, connection) || !inCheckedScope(connection)) return;
+    session.discardIfUnchanged(connection, boardId);
+    if (!result) return;
     recordCreated({ connection, ...result });
     shell.refreshSummary?.();
   }
@@ -184,7 +180,7 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
-    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) brainstorm = undefined;
+    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) session.closeBrainstorm();
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
@@ -392,8 +388,12 @@
         <button type="button" data-sync onclick={() => void syncScope()} disabled={manualSyncTargets.length === 0}>
           {scopeSyncing ? 'Syncing…' : 'Sync'}
         </button>
-        {#if createTargets.length > 0}
-          <button type="button" onclick={() => selectedCreateConn && openBrainstorm(selectedCreateConn)}>Brainstorms</button>
+        <button type="button" disabled={!brainstormTargets.length} aria-describedby={brainstormTargets.length ? undefined : `${uid}-brainstorms-reason`}
+          onclick={() => session.browseBrainstorms()}>Brainstorms</button>
+        {#if !brainstormTargets.length}
+          <span class="muted" id={`${uid}-brainstorms-reason`}>Connect or select a GitHub.com or Classic Git repository to view brainstorms.</span>
+        {/if}
+        {#if session.createTargets.length > 0}
           <button type="button" class="primary" data-new-issue aria-expanded={composer.creating} bind:this={composerToggle}
             disabled={composer.createBusy || runStartBusy || scopedStarts.length > 0}
             onclick={session.toggle}>
@@ -425,11 +425,11 @@
   {/each}
 
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
-    <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
+    <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer createTargets={session.createTargets}
+      selectedCreateConn={session.connection} onBrainstorm={session.brainstormFromDraft}
       candidates={stateFilter === 'open' && loader.currentAccess ? rows : []}
       editingKey={session.editingKey} composerKey={session.composerKey} unsafeToLeave={session.unsafeToLeave} {runStartBusy}
       discarding={session.discarding} localCreateRequestId={session.localCreateRequestId}
-      onBrainstorm={() => selectedCreateConn && openBrainstorm(selectedCreateConn, true)}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={session.discard} onIssueCreated={handleIssueCreated} />
@@ -437,9 +437,9 @@
 
   {#if brainstorm && !loader.signedOut && inCheckedScope(brainstorm.connection)}
     {#key brainstorm}
-      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.origin?.seed} targets={createTargets}
-        lifetime={loader.signal} onClose={() => { brainstorm = undefined; }}
-        onRepository={openBrainstorm} onPublished={brainstormPublished} />
+      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.origin?.seed} targets={brainstormTargets}
+        lifetime={loader.signal} onClose={session.closeBrainstorm}
+        onRepository={session.browseBrainstorms} onStarted={brainstorm.origin?.started} onPublished={brainstormPublished} />
     {/key}
   {/if}
 

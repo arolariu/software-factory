@@ -99,8 +99,13 @@
       <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
     {/each}
   </div>
+  {#if board.missingContext?.length}
+    <p class="notice" role="status" aria-label="Missing repository context">
+      The factory could not load repository {board.missingContext.join(' and ')}. Check the draft for missing context.
+    </p>
+  {/if}
   {#if board.problem}
-    <p class="notice" role="alert">{boardProblem(board.problem)}</p>
+    <p class="notice" role="alert">{boardProblem(board.problem, ready && !local ? 'github-publication' : undefined)}</p>
   {:else if paused}
     <p role="status">No agents are running. Review the remaining objections or add guidance before continuing.</p>
   {:else if active}

@@ -16,7 +16,7 @@ import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { fenceUntrusted, neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import { readCopilotUsage } from '../../tasks/module.js';
-import { DRAFT_SESSION_START_TIMEOUT_MS, FIRST_TURN_TIMEOUT_MS, MAX_FIELD_REPLY_LENGTH } from '../constants.js';
+import { DRAFT_SESSION_START_TIMEOUT_MS, FIRST_TURN_TIMEOUT_MS, MARKDOWN_CODE_FENCE, MAX_FIELD_REPLY_LENGTH } from '../constants.js';
 import { parseDraftResponse, type DraftContext, type OfflineDraftSession } from '../drafting/drafter.js';
 import type { WorkerFactory } from './pool.js';
 import { rosterFor } from './store.js';
@@ -39,6 +39,9 @@ export interface Peer {
 }
 
 export function resolveRoster(options: BrainstormOptionsDto, input: StartBrainstormDto): BrainstormMember[] {
+  if (!options.availability.available && options.availability.reasonCode === 'COPILOT_REAUTH_REQUIRED') {
+    throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
+  }
   if (!options.availability.available || options.accountId !== input.accountId) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
   const validate = (choice: StartBrainstormDto['primary']) => {
     const match = options.models.find(m => m.id === choice.model);
@@ -81,12 +84,24 @@ function promptFor(peer: number, input: PeerRequest) {
   ].join('\n');
 }
 
-function parseReply(raw: string, request: PeerRequest, credits: number | null, token: string): PeerReply {
-  const invalid = new ApiFailure('DRAFT_INVALID_RESPONSE');
-  if (raw.length > MAX_FIELD_REPLY_LENGTH) throw invalid;
+export class InvalidPeerReply extends ApiFailure {
+  readonly credits: number | null;
+
+  constructor(credits: number | null) {
+    super('DRAFT_INVALID_RESPONSE');
+    this.credits = credits;
+  }
+}
+
+function parseReply(raw: unknown, request: PeerRequest, credits: number | null, token: string): PeerReply {
+  const invalid = new InvalidPeerReply(credits);
+  if (typeof raw !== 'string' || raw.length > MAX_FIELD_REPLY_LENGTH) throw invalid;
   let value: unknown;
   try {
-    value = JSON.parse(raw.trim().replace(/^```json\s+([\s\S]*?)\s*```$/i, '$1'));
+    const text = raw.trim();
+    const opening = /^```json\s/i.exec(text);
+    value = JSON.parse(opening && text.endsWith(MARKDOWN_CODE_FENCE)
+      ? text.slice(opening[0].length, -MARKDOWN_CODE_FENCE.length) : text);
   } catch (error) {
     if (error instanceof SyntaxError) throw invalid;
     throw error;
@@ -123,7 +138,7 @@ interface BlankClient {
   createSession(config: {
     model: string; reasoningEffort?: string; gitHubToken: string; availableTools: [];
     enableConfigDiscovery: false; enableSkills: false; mcpServers: Record<string, never>;
-    onPermissionRequest(): { kind: 'reject' };
+    onPermissionRequest(): { kind: 'reject'; feedback: string };
   }): Promise<Session>;
 }
 type BlankConfig = Omit<RuntimeOptions, 'gitHubToken'>;
@@ -147,26 +162,36 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
       home.remove();
       throw error;
     }
+    let starting: Promise<void> | undefined;
     let session: Session | undefined;
     let closed = false;
     async function disconnect(active: Session) {
       try { await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
       catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
     }
+    const stop = () => deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
+    async function finish() {
+      try { await stop(); }
+      finally { home.remove(); }
+    }
     return {
       async ping() {
         // The pool must own the shutdown handle before startup can spawn a process.
-        await deadline(client.start(), DRAFT_SESSION_START_TIMEOUT_MS);
+        starting = client.start().finally(() => { starting = undefined; });
+        await deadline(starting, DRAFT_SESSION_START_TIMEOUT_MS);
         await deadline(client.ping(), COPILOT_FORCE_STOP_TIMEOUT_MS);
       },
       async close() {
         closed = true;
-        try {
-          if (session) { await disconnect(session); session = undefined; }
-          await deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
-        } finally {
-          home.remove();
+        if (session) { await disconnect(session); session = undefined; }
+        const pending = starting;
+        if (pending) {
+          // A stop before start settles cannot rule out a subsequent spawn, even on rejection.
+          try { await stop(); }
+          catch { recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED'); }
+          return { stopped: pending.then(finish, finish) };
         }
+        return finish();
       },
       async open(member, token, signal, checkAccess) {
         signal.throwIfAborted();
@@ -174,7 +199,7 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
           gitHubToken: token, model: member.model,
           ...(member.reasoningEffort && { reasoningEffort: member.reasoningEffort }),
           availableTools: [], enableConfigDiscovery: false, enableSkills: false, mcpServers: {},
-          onPermissionRequest: () => ({ kind: 'reject' }),
+          onPermissionRequest: () => ({ kind: 'reject', feedback: 'Brainstorming sessions cannot use tools.' }),
         }).then(async opened => {
           if (closed || signal.aborted) {
             await disconnect(opened);
@@ -218,9 +243,7 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
               recordSafeFailure('BRAINSTORM_USAGE_UNAVAILABLE');
             }
             turnSignal.throwIfAborted();
-            const raw = response?.data?.content;
-            if (typeof raw !== 'string') throw new ApiFailure('DRAFT_INVALID_RESPONSE');
-            return parseReply(raw, input, credits, token);
+            return parseReply(response?.data?.content, input, credits, token);
           },
         };
       },

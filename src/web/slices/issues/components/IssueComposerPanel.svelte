@@ -19,6 +19,7 @@
   import {
     fetchIssueCreateOptions, runTracedFieldDraft, runTracedIssueCreate, runTracedWholeDraft,
   } from '../api.js';
+  import { brainstormRepositoryHint, supportsBrainstorm } from '../brainstorm-api.js';
   import ChoicePicker from '../ChoicePicker.svelte';
   import {
     COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
@@ -108,11 +109,14 @@
   const waiting = $derived(pending || composer.recoveries.length > 0);
   const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
   const submitDisabled = $derived(waiting || !!blocked);
-  const brainstormBlocked = $derived(composer.receipts.length
-    ? 'Brainstorming needs a text-only draft. Your uploaded screenshots stay here.'
-    : composer.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH || composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS
-      ? 'Brainstorming accepts up to 20,000 description characters and 10 labels.'
-      : !validLabels ? 'Remove unavailable labels.' : null);
+  const brainstormBlocked = $derived.by(() => {
+    if (selectedCreateConn && !supportsBrainstorm(selectedCreateConn)) return brainstormRepositoryHint;
+    if (composer.receipts.length) return 'Brainstorming needs a text-only draft. Your uploaded screenshots stay here.';
+    if (composer.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH || composer.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS) {
+      return 'Brainstorming accepts up to 20,000 description characters and 10 labels.';
+    }
+    return !validLabels ? 'Remove unavailable labels.' : null;
+  });
 
   function selection() {
     return bodyInput

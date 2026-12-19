@@ -164,9 +164,12 @@ export function containsSecrets(value: unknown, knownSecrets?: readonly string[]
     }
     if (item === null || typeof item !== 'object') return false;
     if (depth >= MAX_ACTIVITY_SANITIZE_DEPTH) return true;
-    return Object.entries(item).some(([key, entry]) =>
-      isDisallowedPayloadKey(key) || isCredentialValueKey(key) ||
-      redactRawString(key, knownSecrets) !== key || check(entry, depth + 1));
+    return Object.entries(item).some(([key, entry]) => {
+      const normalized = normalizeKey(key);
+      const headerMap = normalized === 'headers' && entry !== null && typeof entry === 'object' && !Array.isArray(entry);
+      return (!headerMap && isDisallowedPayloadKey(key)) || normalized === 'proxyauthorization' ||
+        isCredentialValueKey(key) || redactRawString(key, knownSecrets) !== key || check(entry, depth + 1);
+    });
   }
   return check(value, 0);
 }

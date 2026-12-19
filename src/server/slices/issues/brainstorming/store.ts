@@ -11,6 +11,7 @@ import {
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { containsSecrets } from '../../../core/security/activity-redact.js';
+import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { createPublicationStore } from './publication-store.js';
 
@@ -22,8 +23,10 @@ export interface BoardBinding {
   repositoryId: string;
 }
 export interface RoundKey { id: string; round: number; guidanceSequence: number }
-type BoardChange =
+type StoredSeed = StartBrainstormDto['seed'] & Pick<BrainstormDetailDto, 'missingContext'>;
+export type BoardChange =
   | { kind: 'pause'; problem: ProblemCode }
+  | { kind: 'usage'; peer: number; credits: number | null }
   | { kind: 'proposal'; peer: number; text: string; credits?: number | null }
   | { kind: 'candidate'; peer: number; draft: DraftedIssueDto; summary: string; credits?: number | null }
   | ({ kind: 'vote'; version: number; credits?: number | null } & BrainstormVote);
@@ -185,8 +188,10 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   const recordChange = db.transaction((key: RoundKey, change: BoardChange) => {
     const row = byId.get(key.id);
-    if (!row || row.state !== 'discussing' || row.round !== key.round ||
-      row.guidanceSequence !== key.guidanceSequence) return false;
+    if (!row) return false;
+    // A cancelled turn can still cost credits, but must never post or vote on a newer round.
+    if (change.kind !== 'usage' && (row.state !== 'discussing' || row.round !== key.round ||
+      row.guidanceSequence !== key.guidanceSequence)) return false;
     row.sequence++;
     if (change.kind === 'pause') {
       row.problem = change.problem;
@@ -195,6 +200,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       const roster: BrainstormMember[] = JSON.parse(row.roster);
       const member = roster[change.peer - 1];
       if (!member) return false;
+      if (change.kind === 'usage' && change.credits === null && member.usageIncomplete) return false;
       if (change.credits == null) member.usageIncomplete = true;
       else member.credits = (member.credits ?? 0) + change.credits;
       row.roster = JSON.stringify(roster);
@@ -235,12 +241,14 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     'SELECT sequence,round,peer,version,kind,text,posted_at AS postedAt FROM issue_brainstorm_posts WHERE board_id=? AND sequence>? ORDER BY sequence LIMIT ?');
   function read(binding: BoardBinding, id: string, afterSeq = 0): BrainstormDetailDto {
     const row = requireBoard(binding, id);
+    const seed: StoredSeed | null = row.seed && JSON.parse(row.seed);
     const [current, previous] = versions.all(id).map<BrainstormCandidate>(v => JSON.parse(v.candidate));
     const posts = page.all(id, afterSeq, BRAINSTORM_PAGE_SIZE + 1);
     const result = db.prepare<[string], { result: string }>(
       "SELECT result FROM issue_brainstorm_publications WHERE board_id=? AND state='confirmed'").get(id);
     return {
       ...summary(row), roster: JSON.parse(row.roster), guidanceSequence: row.guidanceSequence,
+      ...(seed?.missingContext?.length && { missingContext: seed.missingContext }),
       round: row.round, remaining: row.remaining, problem: row.problem, current: current ?? null,
       previous: previous ?? null, votes: votes(row), publication: result ? JSON.parse(result.result) : null,
       nextCursor: posts.length > BRAINSTORM_PAGE_SIZE ? posts[BRAINSTORM_PAGE_SIZE - 1]!.sequence : null,
@@ -249,15 +257,23 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound,
-    pause(id: string, problem: ProblemCode) {
+    pauseIfDiscussing(id: string, problem: ProblemCode) {
       const result = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?
-        WHERE id=? AND state IN ('discussing','ready')`).run(problem, now(), id);
+        WHERE id=? AND state='discussing'`).run(problem, now(), id);
+      if (result.changes) notify(id);
+    },
+    setMissingContext(id: string, missing: BrainstormDetailDto['missingContext'] = []) {
+      // Keep the read status with the private seed, not in a post or a transient problem code.
+      const result = db.prepare(`UPDATE issue_brainstorms SET seed=json_set(seed,'$.missingContext',json(@missing)),
+        sequence=sequence+1,updated_at=@now WHERE id=@id AND state='discussing'
+        AND coalesce(json_extract(seed,'$.missingContext'),'[]')<>@missing`).run({ id, missing: JSON.stringify(missing), now: now() });
       if (result.changes) notify(id);
     },
     seed(binding: BoardBinding, id: string): { accountId: string; input: StartBrainstormDto['seed'] } {
       const row = requireBoard(binding, id);
       if (!row.seed) throw new ApiFailure('BRAINSTORM_CHANGED');
-      return { accountId: row.accountId, input: JSON.parse(row.seed) };
+      const { missingContext: _, ...input }: StoredSeed = JSON.parse(row.seed);
+      return { accountId: row.accountId, input };
     },
     list(binding: BoardBinding, cursor?: string): BrainstormListDto {
       const before = cursor ? requireBoard(binding, cursor).updatedAt : null;
@@ -288,8 +304,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       publication.recover();
     }).immediate,
     prunePublished: db.transaction((before: number) => {
-      const rows = db.prepare<[number], { id: string }>(`SELECT id FROM issue_brainstorms
-        WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT 50`).all(before);
+      const rows = db.prepare<[number, number], { id: string }>(`SELECT id FROM issue_brainstorms
+        WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT ?`).all(before, BRAINSTORM_PRUNE_BATCH_SIZE);
       for (const { id } of rows) {
         for (const table of ['votes', 'versions', 'posts']) {
           db.prepare(`DELETE FROM issue_brainstorm_${table} WHERE board_id=?`).run(id);

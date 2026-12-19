@@ -21,6 +21,7 @@ import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
 import { createIssuesModule } from './module.js';
 import { logDraftFailure, registerIssueRoutes, type IssueRoutesPort } from './routes.js';
+import type { RepositoryDocumentationPort } from './types.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './updates-store.js';
 
 const origin = 'https://factory.example';
@@ -655,6 +656,35 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     } finally {
       db.close();
     }
+  });
+
+  it('distinguishes unavailable GitHub context from successful empty documentation and label reads', async () => {
+    const noDraft = async (): Promise<never> => { throw new Error('No draft expected'); };
+    let labelsAvailable = true;
+    const index = vi.fn<RepositoryDocumentationPort['index']>(async () => ({ entries: [], cache: 'hit', durationMs: 1 }));
+    const readTokens = vi.fn(async () => ({ accessToken: 'fixture' }));
+    const coordinator = createIssueDraftCoordinator({
+      identity: {
+        repositoryContext: () => ({ id: 'c1', repoId: 'repo', provider: 'github', grantId: 'g',
+          repositoryId: '9', generation: 1, scope: 'sample',
+          target: { host: 'github.com', scope: 'sample', name: 'app', project: null } }),
+        readGrant: () => 'valid', readTokens,
+      },
+      repositories: { issues: () => sampleSnapshot, issue: async () => sampleDetail },
+      documentation: { index },
+      fetcher: async () => labelsAvailable ? Response.json([]) : new Response(null, { status: 403 }),
+      issueCreateOptions: noDraft, workItemDrafter: noDraft, workItemFieldDrafter: noDraft,
+    });
+    const read = () => coordinator.loadDraftContext(requester, 'c1', { prompt: 'Export' });
+    expect((await read()).missingContext ?? []).toEqual([]);
+    index.mockResolvedValueOnce({ entries: [], cache: 'unavailable', durationMs: 1 });
+    expect((await read()).missingContext).toEqual(['documentation']);
+    index.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation']);
+    labelsAvailable = false;
+    expect((await read()).missingContext).toEqual(['labels']);
+    readTokens.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation', 'labels']);
   });
 
   it('drafts Classic Git issues and individual labels from the same committed context without a hosted grant', async () => {

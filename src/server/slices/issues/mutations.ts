@@ -372,7 +372,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           maxPages: 3,
         });
         const matches = items.filter(item => !item.pull_request && capturedConnection.subject &&
-          String(item.user?.id) === capturedConnection.subject && item.body?.endsWith(`\n\n${publication.marker}`));
+          String(item.user?.id) === capturedConnection.subject && item.body?.includes(publication.marker));
         if (!complete || matches.length !== 1) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
         return toIssueResult(matches[0]!);
       }

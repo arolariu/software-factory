@@ -1,4 +1,5 @@
 import type { Requester } from '../../../../shared/core/types.js';
+import type { DraftContextSource } from '../../../../shared/slices/issues/brainstorm.js';
 import { ISSUE_LABEL_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
 import type {
   DraftedIssueDto,
@@ -104,11 +105,14 @@ export function createIssueDraftCoordinator(
 
     let availableLabels: string[] = [];
     let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
+    const missingContext = new Set<DraftContextSource>();
     if (connection.grantId === null && deps.localDocumentation && access === 'valid') {
       const documents = await deps.localDocumentation(connectionId, requester, signal);
       repositoryDocuments = selectRepositoryDocumentation(documents, [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
       availableLabels = (await issueCreateOptions(requester, connectionId, {}, signal)).labels;
     } else if (connection.provider === 'github' && access === 'valid') {
+      missingContext.add('documentation');
+      missingContext.add('labels');
       try {
         const { accessToken } = await untilAborted(signal, () =>
           identity.readTokens(connection.grantId, requester),
@@ -143,6 +147,7 @@ export function createIssueDraftCoordinator(
               .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
               .filter((name) => name.length > 0 && name.length <= ISSUE_LABEL_MAX_LENGTH)
               .slice(0, GITHUB_LABELS_PER_PAGE);
+            missingContext.delete('labels');
           }
         } catch {
           // Labels are optional.
@@ -168,6 +173,7 @@ export function createIssueDraftCoordinator(
             index.entries,
             [input.prompt, input.title, input.body].filter(Boolean).join('\n'),
           );
+          if (cache !== 'unavailable') missingContext.delete('documentation');
         } catch {
           // Documentation is optional.
         }
@@ -186,6 +192,7 @@ export function createIssueDraftCoordinator(
     const repoName = `${connection.target.scope}/${connection.target.name}`;
     return {
       repoName, recentIssues, availableLabels, repositoryDocuments,
+      ...(missingContext.size > 0 && { missingContext: [...missingContext] }),
       visualEvidenceEnabled: deps.isVisualEvidenceEnabled?.() === true, input,
     };
   }

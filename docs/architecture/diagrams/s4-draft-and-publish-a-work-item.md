@@ -49,6 +49,9 @@ sequenceDiagram
     Owner->>Portal: Choose peers and start
     Portal->>Factory: Copy draft and reserve the requested team
     Factory->>Repo: Read bounded context
+    opt GitHub documentation or labels unavailable
+      Factory-->>Portal: Name missing sources in the private board detail
+    end
     loop Up to three automatic rounds
       Factory->>SDK: Each peer proposes independently
       SDK-->>Factory: Validated contributions
@@ -57,13 +60,14 @@ sequenceDiagram
       Factory->>Factory: Save immutable version
       Factory->>SDK: All peers review that version
       SDK-->>Factory: Individual votes and objections
+      Factory->>Factory: Account for calls even if replies are invalid or cancelled
       Factory-->>Portal: After each commit, send ID, sequence and state
       Portal->>Factory: Read new posts and current version
       opt Owner steers during discussion
         Portal->>Factory: Save guidance, cancel stale work and invalidate votes
       end
     end
-    Factory->>Factory: Release team at consensus or pause
+    Factory->>Factory: Release team without changing saved consensus
     opt Owner approves unanimous version
       Portal->>Factory: Approve version and sequence
       Factory->>Factory: Reserve one creation and recheck content
@@ -112,6 +116,7 @@ submitted fields and request ID. An explicit retry compares the trimmed title an
 body, labels and any attachment batch and referenced receipt IDs sent to the factory.
 Matching submissions reuse the ID even after edits or navigation. A different submission,
 successful publication, discarding the draft or losing access retires that ID.
+A brainstorm receipt does not settle a separate pending Classic Git submission.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.

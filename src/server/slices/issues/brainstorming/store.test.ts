@@ -24,7 +24,7 @@ function setup() {
 
 it('preserves formatted JSON in the seed and guidance but rejects nested credentials', () => {
   const { store } = setup();
-  const body = '{ "limit": 25 }';
+  const body = '{ "limit": 25, "headers": { "Accept": "application/json" } }';
   const seed = { ...input, requestId: 'with-json', seed: { body } };
   const { id, sequence } = store.start(binding, seed);
   expect(store.seed(binding, id).input.body).toBe(body);
@@ -104,6 +104,7 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
   const db = openMigratedFileTestDb(file);
   const store = createBrainstormStore(db);
   const { id } = store.start(binding, input);
+  store.setMissingContext(id, ['labels']);
   const archived = store.start(binding, { ...input, requestId: 'another' });
   store.command(binding, archived.id, { action: 'archive', requestId: 'save', expectedSequence: 1 });
   db.close();
@@ -112,7 +113,8 @@ it('recovers an interrupted discussion, leaves archives private and resumes only
   const recovered = createBrainstormStore(reopened);
   recovered.recoverInterrupted();
   expect(recovered.prunePublished(Date.now() + 1)).toBe(0);
-  expect(recovered.read(binding, id).state).toBe('paused');
+  expect(recovered.read(binding, id)).toMatchObject({ state: 'paused', missingContext: ['labels'] });
+  expect(recovered.seed(binding, id).input).toEqual(input.seed);
   expect(recovered.read(binding, archived.id).state).toBe('archived');
   recovered.command(binding, archived.id, { action: 'resume', requestId: 'open', expectedSequence: 2 });
   expect(recovered.read(binding, archived.id)).toMatchObject({ state: 'paused', posts: [{ kind: 'idea' }] });

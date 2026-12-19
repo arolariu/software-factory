@@ -7,9 +7,9 @@ import { raceWithAbort } from '../../../core/copilot/runtime.js';
 import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { DRAFT_PROBLEM_CODES } from '../constants.js';
 import type { DraftContext } from '../types.js';
-import type { PeerRequest } from './peer.js';
+import { InvalidPeerReply, type PeerReply, type PeerRequest } from './peer.js';
 import type { PeerLease } from './pool.js';
-import type { BoardBinding, BrainstormStore, RoundKey } from './store.js';
+import type { BoardBinding, BoardChange, BrainstormStore, RoundKey } from './store.js';
 
 interface DiscussionInput {
   id: string;
@@ -59,31 +59,41 @@ function roundContext({ store, binding, id, context }: DiscussionInput, key: Rou
 
 async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSignal) {
   const { store, lease, checkAccess } = input;
-  const ask = async (peer: number, request: PeerRequest) => {
-    signal.throwIfAborted();
-    checkAccess();
-    const reply = await raceWithAbort(lease.peers[peer - 1]!.ask(request, signal), signal);
-    signal.throwIfAborted();
-    checkAccess();
+  const acceptedChange = (peer: number, request: PeerRequest, reply: PeerReply): BoardChange => {
     if (reply.stage !== request.stage) throw new ApiFailure('DRAFT_INVALID_RESPONSE');
     const { credits } = reply;
     switch (reply.stage) {
       case 'contribute':
-        store.record(key, { kind: 'proposal', peer, text: reply.text, credits });
-        break;
+        return { kind: 'proposal', peer, text: reply.text, credits };
       case 'revise': {
         const draft = input.prepareCandidate(reply.draft);
         if (!Value.Check(DraftedIssueResponse, draft)) throw new ApiFailure('DRAFT_INVALID_RESPONSE');
-        store.record(key, { kind: 'candidate', peer, draft, summary: reply.summary, credits });
-        break;
+        return { kind: 'candidate', peer, draft, summary: reply.summary, credits };
       }
       case 'review':
-        store.record(key, {
+        return {
           kind: 'vote', peer, version: request.current!.version, credits,
           verdict: reply.verdict, explanation: reply.explanation,
-        });
-        break;
+        };
     }
+  };
+  const ask = async (peer: number, request: PeerRequest) => {
+    signal.throwIfAborted();
+    checkAccess();
+    let credits: number | null = null;
+    let change: BoardChange;
+    try {
+      const reply = await raceWithAbort(lease.peers[peer - 1]!.ask(request, signal), signal);
+      credits = reply.credits;
+      signal.throwIfAborted();
+      checkAccess();
+      change = acceptedChange(peer, request, reply);
+    } catch (error) {
+      if (error instanceof InvalidPeerReply) credits = error.credits;
+      store.record(key, { kind: 'usage', peer, credits });
+      throw error;
+    }
+    if (!store.record(key, change)) store.record(key, { kind: 'usage', peer, credits });
   };
   const all = (stage: 'contribute' | 'review') => {
     const request = { ...roundContext(input, key), stage };

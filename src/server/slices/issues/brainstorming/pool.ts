@@ -7,7 +7,7 @@ import type { Peer } from './peer.js';
 interface Worker {
   ping(): Promise<void>;
   open(member: BrainstormMember, token: string, signal: AbortSignal, checkAccess: () => void): Promise<Peer>;
-  close(): Promise<void>;
+  close(): Promise<void | { stopped: Promise<void> }>;
 }
 export type WorkerFactory = () => Promise<Worker>;
 export interface PeerLease {
@@ -26,10 +26,18 @@ export function createBrainstormPool(factory: WorkerFactory) {
 
   async function retire(worker: Worker) {
     // An unconfirmed stop still consumes capacity. Never replace a possibly live worker.
-    try { await worker.close(); }
-    catch (error) { unconfirmed.add(worker); throw error; }
-    unconfirmed.delete(worker);
-    size--;
+    const confirmed = () => {
+      unconfirmed.delete(worker);
+      size--;
+    };
+    try {
+      const pending = await worker.close();
+      if (!pending) confirmed();
+      else void pending.stopped.then(confirmed, () => {
+        unconfirmed.add(worker);
+        recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
+      });
+    } catch (error) { unconfirmed.add(worker); throw error; }
   }
 
   async function prepare() {

@@ -28,11 +28,14 @@ stateDiagram-v2
 - A dispatched round counts even if guidance interrupts it. Posting while
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
+  A cleanup failure after consensus leaves the board ready for approval.
 - The owner can return through **Issues > Brainstorms**. The original
   connection generation must still have access. Closing a view is not Pause.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub
   marker evidence or the Classic Git operation receipt; it never sends a
-  second create. A failed receipt for the original binding permits fresh
+  second create. A unique issue from the expected author with the exact
+  marker still counts after a body edit; the receipt flags the difference.
+  A failed receipt for the original binding permits fresh
   approval. Missing or mismatched receipts leave creation uncertain. The
   published board is read-only. See [retention](../data-model.md#work-item-brainstorming).
 - This applies only to **Brainstorm with AI**. Persistent conversations for

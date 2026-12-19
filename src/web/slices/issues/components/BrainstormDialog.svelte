@@ -17,13 +17,14 @@
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
   import BrainstormBoard from './BrainstormBoard.svelte';
 
-  const { connection, targets, seed, lifetime, onClose, onPublished, onRepository }: {
+  const { connection, targets, seed, lifetime, onClose, onStarted, onPublished, onRepository }: {
     connection: Connection;
     targets: readonly Connection[];
     seed?: DraftIssueDto | undefined;
     lifetime: AbortSignal;
     onClose: () => void;
-    onPublished: (result: IssueCreatedDto) => void;
+    onStarted: ((id: string) => void) | undefined;
+    onPublished: (connection: Connection, boardId: string, result?: IssueCreatedDto) => void;
     onRepository: (connection: Connection) => void;
   } = $props();
   const uid = $props.id();
@@ -62,7 +63,7 @@
   const canStart = $derived(options?.availability.available && options.accountId && main && proposedSeed &&
     (!cross || other) && !effortUnavailable && capacity && !busy);
 
-  function fail(problem: unknown) {
+  function fail(problem: unknown, source?: 'repository') {
     if (signal.aborted) return;
     if (accessProblem(problem) || problemCode(problem) === 'NOT_FOUND') {
       revoked = true;
@@ -73,7 +74,7 @@
       idea = '';
       attempt = undefined;
     }
-    error = boardProblem(problemCode(problem));
+    error = boardProblem(problemCode(problem), source);
   }
 
   async function load(more = false) {
@@ -92,7 +93,7 @@
         history = more ? [...history, ...result.items.filter(item => !history.some(old => old.id === item.id))] : result.items;
         cursor = result.nextCursor;
       }
-    } catch (problem) { fail(problem); }
+    } catch (problem) { fail(problem, 'repository'); }
     finally { busy = false; }
   }
 
@@ -110,15 +111,18 @@
           stopWatching?.();
           polling = false;
           error = '';
-          if (!publishRequested) return;
-          publishRequested = false;
-          try {
-            const result = await fetchIssueDetail(connection.id, next.publication.key, signal);
-            if (!signal.aborted) onPublished({ issue: result.issue, description: result.description });
-          } catch (problem) {
-            if (accessProblem(problem)) throw problem;
-            error = 'The issue was created. Sync the repository to refresh the Issues list.';
+          let result: IssueCreatedDto | undefined;
+          if (publishRequested) {
+            publishRequested = false;
+            try {
+              const { issue, description } = await fetchIssueDetail(connection.id, next.publication.key, signal);
+              result = { issue, description };
+            } catch (problem) {
+              if (accessProblem(problem)) throw problem;
+              error = 'The issue was created. Sync the repository to refresh the Issues list.';
+            }
           }
+          if (!signal.aborted) onPublished(connection, next.id, result);
           return;
         }
       } while (dirty && !signal.aborted);
@@ -138,7 +142,7 @@
     busy = true;
     error = '';
     try { await enter(key); }
-    catch (problem) { fail(problem); }
+    catch (problem) { fail(problem, 'repository'); }
     finally { busy = false; }
   }
 
@@ -167,7 +171,9 @@
     error = '';
     try {
       const receipt = await startBrainstorm(connection.id, { ...config, requestId: attempt.requestId }, signal);
-      if (!signal.aborted) await enter(receipt.id);
+      if (signal.aborted) return;
+      onStarted?.(receipt.id);
+      await enter(receipt.id);
     } catch (problem) { fail(problem); }
     finally { busy = false; }
   }
@@ -281,7 +287,7 @@
       {:else if busy}
         <p role="status">Checking agents and available models…</p>
       {:else}
-        {#if options}<p role="alert">{boardProblem(options.availability.available ? undefined : options.availability.reasonCode)}</p>{/if}
+        {#if options}<p role="alert">{boardProblem(options.availability.available ? undefined : options.availability.reasonCode, 'repository')}</p>{/if}
         <button type="button" onclick={() => void load()}>Retry setup</button>
       {/if}
       <p class="muted">Copilot receives your draft and available repository context. More agents and higher effort can use more credits. The board stays private to this Factory.</p>

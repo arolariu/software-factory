@@ -5,12 +5,19 @@ import type {
 } from '../../../shared/slices/issues/brainstorm.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
+import type { Connection } from '../workbench/scope-sync.js';
 import { fetchCsrfToken } from './api.js';
 
 const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/brainstorms`;
 const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
 
 export type BoardCommandOutcome = 'accepted' | 'rejected' | 'uncertain';
+
+export function supportsBrainstorm(connection: Connection) {
+  return connection.provider === 'local_git' || (connection.provider === 'github' && connection.host === 'github.com');
+}
+
+export const brainstormRepositoryHint = 'Choose a GitHub.com or Classic Git repository to brainstorm.';
 
 async function post<T>(url: string, input: object, signal: AbortSignal) {
   const ctx = context.active();
@@ -89,15 +96,20 @@ export const boardStatuses: Record<BrainstormSummaryDto['state'], Status> = {
   archived: { family: 'stopped', label: 'Archived' },
 };
 
-export function boardProblem(code?: string): string {
+export function boardProblem(code?: string, source?: 'github-publication' | 'repository'): string {
+  if (code === 'INVALID_REQUEST' && source === 'github-publication') {
+    return 'GitHub rejected the issue. Check the title, description and labels, then use Refine to correct the draft before approving again.';
+  }
   switch (code) {
     case 'COPILOT_REAUTH_REQUIRED': case 'DRAFT_AUTH':
       return 'Connect your Copilot account in Settings, then try again.';
-    case 'CAPABILITY_UNAVAILABLE': case 'MODELS_UNAVAILABLE': case 'INVALID_REQUEST':
+    case 'CAPABILITY_UNAVAILABLE':
+      return source === 'repository' ? brainstormRepositoryHint : 'Check your Copilot account and model availability, then try again.';
+    case 'MODELS_UNAVAILABLE': case 'INVALID_REQUEST':
       return 'Check the selected Copilot models and reasoning effort, then try again.';
     case 'DRAFT_QUOTA': case 'DRAFT_RATE_LIMIT': case 'RATE_LIMITED':
       return 'Check your Copilot quota and try again later.';
-    case 'BRAINSTORM_BUSY': return 'Not enough agents are available. Wait for a discussion to pause and refresh availability.';
+    case 'BRAINSTORM_BUSY': return 'Not enough agents are available. Some may still be running or restarting. Try again shortly.';
     case 'BRAINSTORM_CHANGED': case 'BRAINSTORM_NO_CONSENSUS':
       return 'The discussion changed. Review the latest version before continuing.';
     case 'BRAINSTORM_CONTEXT_FULL':

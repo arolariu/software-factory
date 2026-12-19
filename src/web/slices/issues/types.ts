@@ -37,6 +37,7 @@ export interface ComposerSnapshot {
   receipts: AttachmentUploadResponse[];
   uploads: UploadView[];
   pendingCreate: { id: string; payload: Readonly<CreateIssueDto> } | null;
+  brainstormOrigins: Map<string, string>;
 }
 
 /** Nominal wrapper stored in `ownerDrafts.forConnection(id)` for type-safe composer draft recovery. */
