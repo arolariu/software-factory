@@ -1,9 +1,16 @@
 import type { TakeoverPreviewDto } from '../../../shared/slices/runs/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
+import { PortalReadError } from '../../shell/http/client.js';
 import { isMirroredRun, isRunTerminal, type ControlRoomRun, type RunDetail, type RunOwnership, type RunsOverview } from './control-room-client.js';
 
 export type StopTarget = Pick<ControlRoomRun, 'runId' | 'connectionId' | 'repoId' | 'workItemKey' | 'repoName' | 'ownership'>;
+export type StopResult = { target: StopTarget; state: 'accepted' | 'refused' | 'unconfirmed' | 'not_sent' };
+
+export function stopFailure(error: unknown): 'refused' | 'unconfirmed' {
+  return error instanceof PortalReadError && (error.effectFailed ||
+    (error.status >= 400 && error.status < 500 && error.status !== 408)) ? 'refused' : 'unconfirmed';
+}
 
 export type CollisionChoice = {
   repo: string;

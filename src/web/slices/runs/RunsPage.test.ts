@@ -218,6 +218,52 @@ async function reviewSelection(...keys: string[]) {
   await button('Stop runs').click();
 }
 
+it('reports per-run stop acceptance, refusal, lost replies and skipped work without replaying a batch', async () => {
+  const { data, submit, writes } = stopQueue('42', '43', '44', '45');
+  const second = Promise.withResolvers<Response>();
+  const third = Promise.withResolvers<Response>();
+  submit.mockResolvedValueOnce(Response.json({ operationId: 'first' }, { status: 202 }))
+    .mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await reviewSelection('42', '43', '44', '45');
+  await button('Confirm stop (4)').click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(target.textContent).toContain('1 of 4');
+  second.resolve(Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 }));
+  await expect.poll(() => writes.length).toBe(3);
+  data.runs[3]!.state = 'stopping';
+  await button('Refresh').click();
+  await expect.element(page.getByLabelText('Select run #45')).toBeDisabled();
+  third.reject(new TypeError('Connection lost'));
+  const results = page.getByRole('region', { name: 'Stop requests' });
+  await expect.element(results).toMatchTextContent('4 of 4');
+  for (const [id, outcome] of [['42', 'Accepted'], ['43', 'Refused'], ['44', 'Unconfirmed'], ['45', 'Not sent']]) {
+    const link = results.getByRole('link', { name: new RegExp(`#${id}`) });
+    await expect.element(link).toHaveAttribute('href', `/runs/run-${id}`);
+    expect(link.element().closest('li')?.textContent).toContain(outcome);
+  }
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await expect.element(page.getByLabelText('Select run #44')).not.toBeChecked();
+  await button('Refresh').click();
+  expect(writes).toHaveLength(3);
+  data.unchecked.push(data.repositories.shift()!);
+  data.runs = [];
+  await button('Refresh').click();
+  await expect.element(results).not.toBeInTheDocument();
+});
+
+it('does not submit a stop after CSRF fails or report an ambiguous receipt as accepted', async () => {
+  const { submit, csrf, writes } = stopQueue('42', '43');
+  csrf.mockRejectedValueOnce(new TypeError('No reply'));
+  submit.mockResolvedValueOnce(Response.json({}, { status: 202 }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  const results = page.getByRole('region', { name: 'Stop requests' });
+  await expect.element(results).toMatchTextContent(/Not sent.*Unconfirmed/);
+  expect(writes).toEqual(['POST /api/runs/run-43/stop']);
+});
+
 it.each(['access', 'scope'])('requires a successful overview read before bulk review after %s changes', async (change) => {
   const { data, read, writes, csrf } = stopQueue('42');
   const access = fromStore(writable(0));
@@ -277,7 +323,7 @@ it('hidden selections are named and mirrored targets invalidate consent', async 
   await expect.element(button('Stop runs')).toHaveFocus();
   await button('Stop runs').click();
   await button('Confirm stop (1)').click();
-  await expect.element(page.getByText('Stopping 1 run.')).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Stop requests' })).toMatchTextContent(/1 of 1.*Accepted/);
   expect(writes).toHaveLength(1);
   expect(writes).toEqual(['POST /api/runs/run-42/stop']);
 });
@@ -827,7 +873,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
   await page.getByRole('button', { name: 'Confirm stop (1)' }).click();
-  await expect.element(page.getByText(/could not be stopped/)).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Stop requests' })).toMatchTextContent(/Unconfirmed/);
   await unmount(instance);
 
   instance = mount(RunsPage, { target, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });

@@ -39,7 +39,7 @@
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import { shortcuts } from '../../shell/ui/preferences.svelte.js';
   import { createBufferedData } from './stable-snapshot.svelte.js';
-  import { sameTargets, stopTargets, type StopTarget } from './stop-review.js';
+  import { sameTargets, stopFailure, stopTargets, type StopResult, type StopTarget } from './stop-review.js';
   import { workModeText } from './labels.js';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import { stopRun } from './api.js';
@@ -109,6 +109,11 @@
   let refreshButton = $state<HTMLButtonElement>();
   let stopping = $state(false);
   let bulkNote = $state('');
+  let batch = $state.raw<StopReview>();
+  let results = $state.raw<StopResult[]>([]);
+  const outcomes = { accepted: 'Accepted', refused: 'Refused', unconfirmed: 'Unconfirmed', not_sent: 'Not sent' };
+  const uncertain = new SvelteSet<string>();
+  let recheckAfter = $state.raw<RunsOverview | null>(null);
   let anchor: string | undefined;
   function viewLink() {
     const url = new URL('/runs', location.origin);
@@ -158,6 +163,16 @@
   }
 
   $effect(() => {
+    if (batch && (!batch.hasAccess() || batch.access.scope !== shell.scope || loader.signedOut)) {
+      batch = undefined;
+      results = [];
+      uncertain.clear();
+      recheckAfter = null;
+    }
+    if (recheckAfter && loader.currentAccess && loader.data !== recheckAfter) {
+      uncertain.clear();
+      recheckAfter = null;
+    }
     if (!loader.data && !loader.signedOut) return;
     if (review && !isCurrent(review)) invalidateReview(review);
     for (const id of selectedIds) {
@@ -250,7 +265,7 @@
 
   function selectable(run: ControlRoomRun) {
     const current = eligible.get(run.runId);
-    return !!current && run.state !== 'stopping' && (!buffered.hasBufferedUpdate || sameTargets([run], [current]));
+    return !!current && !uncertain.has(run.runId) && run.state !== 'stopping' && (!buffered.hasBufferedUpdate || sameTargets([run], [current]));
   }
 
   function toggleSelect(runId: string, visible: readonly ControlRoomRun[], range = false) {
@@ -346,49 +361,48 @@
     if (!isCurrent(request)) return invalidateReview(request);
     stopping = true;
     bulkNote = '';
-    let stoppedCount = 0;
-    let failedCount = 0;
+    batch = request;
+    results = [];
     await trackAction('ui.action.run.bulk_stop', { 'ui.component': 'RunsPage' }, async (ctx) => {
-      for (const { runId } of request.targets) {
+      for (const target of request.targets) {
         if (!isCurrent(request)) break;
+        const { runId } = target;
+        let state: StopResult['state'];
         try {
-          await stopRun(runId, loader.signal, ctx, () => {
+          const receipt = await stopRun(runId, loader.signal, ctx, () => {
             if (!isCurrent(request)) throw new DOMException('Stop review expired', 'AbortError');
             // A subsequent poll may now report this run as stopping.
             request.sent.add(runId);
           });
-          if (loader.signal.aborted || !request.hasAccess()) break;
-          stoppedCount += 1;
-          selectedIds.delete(runId);
+          state = typeof receipt?.operationId === 'string' && receipt.operationId.trim() ? 'accepted' : 'unconfirmed';
         } catch (error) {
           if (loader.signal.aborted || !request.hasAccess()) break;
           const problem = accessProblem(error);
           if (problem) {
             if (problem === 'AUTH_REQUIRED') loader.markSignedOut();
-            review = undefined;
+            batch = review = undefined;
+            results = [];
             clearSelection();
             break;
           }
-          if (!isCurrent(request)) break;
-          failedCount += 1;
+          state = request.sent.has(runId) ? stopFailure(error) : 'not_sent';
         }
+        if (loader.signal.aborted || batch !== request || !request.hasAccess()) break;
+        if (state === 'accepted' || state === 'unconfirmed') selectedIds.delete(runId);
+        if (state === 'unconfirmed') uncertain.add(runId);
+        results = [...results, { target, state }];
       }
     });
     if (loader.signal.aborted) return;
     stopping = false;
     if (loader.signedOut) return;
-    if (!request.hasAccess()) return invalidateReview(request);
+    if (batch !== request || !request.hasAccess()) return invalidateReview(request);
     const changed = !isCurrent(request);
     void closeReview();
-    if (changed && !stoppedCount && !failedCount) {
-      bulkNote = changedNote;
-      return;
-    }
-    bulkNote =
-      failedCount === 0
-        ? `Stopping ${plural(stoppedCount, 'run', 'runs')}.`
-        : `Stopping ${stoppedCount} runs; ${failedCount} could not be stopped.`;
-    if (changed) bulkNote += ` ${changedNote}`;
+    if (changed) bulkNote = changedNote;
+    results = [...results, ...request.targets.slice(results.length).map((target) => ({ target, state: 'not_sent' as const }))];
+    if (!request.sent.size) return;
+    if (uncertain.size) recheckAfter = loader.data;
     await loader.load();
     if (!loader.signal.aborted && !loader.signedOut && request.hasAccess()) shell.refreshSummary?.();
   }
@@ -435,6 +449,25 @@
     {/if}
     {#if bulkNote}
       <p class="notice" role="status">{bulkNote}</p>
+    {/if}
+    {#if batch && batch.hasAccess() && batch.access.scope === shell.scope}
+      <section class="sheet" aria-label="Stop requests">
+        <p class="notice" role="status" data-numeric>Stop requests: {results.length} of {batch.targets.length} processed.
+          Acceptance does not mean the run has stopped.</p>
+        {#if results.length}
+          <ul class="stop-targets">
+            {#each results as { target, state } (target.runId)}
+              <li>
+                <a href={`/runs/${encodeURIComponent(target.runId)}`} use:remember={target.runId}>
+                  Inspect <bdi>{target.repoName}</bdi> #<bdi>{target.workItemKey}</bdi> · <bdi>{target.runId}</bdi>
+                </a>
+                <strong>{outcomes[state]}</strong>
+                {#if state === 'unconfirmed'}<span>Check the run before requesting another stop.</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
     {/if}
     {#if scoped.otherNeedsYouRuns > 0}
       {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}

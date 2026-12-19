@@ -11,6 +11,9 @@ flowchart LR
   Work --> P["Pull requests · /pull-requests"]
   Work --> A["Insights · /insights · export summary or loaded runs"]
   R --> Detail["Run · /runs/:runId"]
+  R -->|Review and confirm selection| Stops["Stop requests · individual outcomes"]
+  Stops -->|Inspect attempt| Detail
+  O -->|Next distinct run with decisions| Detail
   O & I & P & A --> Detail
   Work -->|Narrowed queue| Elsewhere["Elsewhere · waiting runs in other repositories"]
   Elsewhere -->|Open without changing scope| Detail

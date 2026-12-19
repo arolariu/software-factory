@@ -66,6 +66,10 @@ shared schema does not by itself make a capability available.
   normal navigation and closing the tab still protect unsaved work.
 - The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
   [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
+  Confirmations describe the short consequence separately from longer details.
+  Help closes when its anchor leaves the scroll area. Native scrollbars and
+  system-color borders distinguish selection, focus and unsaved files in contrast
+  themes. A splitter saves only the final size of a completed drag.
   [Notification countdowns](../../src/web/shell/feedback/ToastHost.svelte)
   pause while the tab is hidden or any modal is open, even for new arrivals.
   Hover and keyboard focus pause just that notification. Its action runs at most once.
@@ -77,6 +81,13 @@ shared schema does not by itself make a capability available.
   `record` identifier and optional `short=1`, not the text used to find it.
   While online with a connected repository, the shell keeps its existing
   30-second run summary poll active in a background tab for decision badges.
+- [Overview](../../src/web/slices/overview/OverviewPage.svelte) separates current
+  requests and runs from period metrics, qualifying totals by repository coverage.
+  Its decision stepper counts requests but visits each run once. The
+  [Runs queue](../../src/web/slices/runs/RunsPage.svelte) can sort by oldest pending
+  request. Copied views exclude searches and selections. A bulk stop reports each
+  request as accepted, refused, unconfirmed or not sent, never as proof that a run
+  stopped. A refresh reads state without retrying the command.
 - **Remove** in MCP servers and **Clear** in Plugins use the same
   [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
   It names the reference, server, remote origin or local transport, and known
