@@ -17,6 +17,8 @@ sequenceDiagram
     opt Review finding on a matching head and exact path
       Portal->>Factory: Read file by head, base snapshot, file ID and proof
       Portal->>Portal: Locate the finding or explain missing coordinates
+      Owner->>Portal: Optionally mark a file viewed at this revision
+      Note over Portal: Local marks do not approve the change
     end
   end
   opt Unsent feedback

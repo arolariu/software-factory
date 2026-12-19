@@ -13,6 +13,7 @@ flowchart LR
   P --> Lookup["Retry run lookup · read only"]
   I & P --> Sync["Manual sync · retry confirmed failures only"]
   Work --> A["Insights · /insights · export summary or loaded runs"]
+  A --> CompareRuns["Compare two loaded runs from the same result"]
   R --> Detail["Run · /runs/:runId"]
   R -->|Review and confirm selection| Stops["Stop requests · individual outcomes"]
   Stops -->|Inspect attempt| Detail
@@ -26,6 +27,9 @@ flowchart LR
   Shell --> Palette["Command palette · pages, runs, repositories and actions"]
   Palette -->|Select a run| Detail
   Shell --> Shortcuts["Keyboard shortcuts dialog · current page, portal and navigation"]
+  Shell --> Guide["G chord guide · current shortcut policy"]
+  Shell --> Away["While you were away · changes between checks"]
+  Away --> Detail
   Shell --> Banners["Banners · unconfirmed write, connection health, build update"]
   Banners --> Build["Reload when ready"]
   Banners -->|Open sign-in in a new tab| Settings
@@ -36,6 +40,7 @@ flowchart LR
   Shell --> Factory["Factory · unscoped"]
   Factory --> Info["Information · /information · optional record and short"]
   Factory --> Jobs["Jobs · /jobs"]
+  Jobs --> JobCompare["Compare a pinned execution with the latest"]
   Factory --> Agents["Agents · /settings/agents"]
   Factory --> Plugins["Plugins · /plugins"]
   Factory --> Skills["Skills · /settings/skills"]

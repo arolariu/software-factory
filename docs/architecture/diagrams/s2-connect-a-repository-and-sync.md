@@ -14,6 +14,9 @@ sequenceDiagram
     Portal->>Factory: Inspect expiring selection ID and target
     Factory->>Repo: Verify root and committed refs
     Factory-->>Portal: Label, branches and tips
+    opt Selection expired
+      Portal-->>Owner: Register or select again and reinspect refs before confirmation
+    end
     Owner->>Portal: Confirm creation or adoption
     Portal->>Factory: Send request ID and reviewed tips
     Factory->>Repo: Create orphan tracker or validate existing records

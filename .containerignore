@@ -1025,6 +1025,7 @@ src/web/slices/agents/**
 !src/web/slices/agents/AgentSource.svelte
 !src/web/slices/agents/AgentsPage.svelte
 !src/web/slices/agents/AgentsPage.test.ts
+!src/web/slices/agents/NameCompletion.svelte
 !src/web/slices/agents/api.ts
 !src/web/slices/agents/constants.ts
 !src/web/slices/information/

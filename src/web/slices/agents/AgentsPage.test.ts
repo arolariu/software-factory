@@ -235,6 +235,7 @@ it.each(['raw', 'structured'])('recovers invalid %s agent edits parked before a 
   const posts: unknown[] = [];
   const current = () => ({ ...auditor, latestVersion });
   serve({
+    'GET /api/settings/skills': () => json({ items: [], nextCursor: null }),
     'GET /api/settings/agents': () => json({ items: [reviewer, current()], nextCursor: null }),
     'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
     'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
@@ -384,6 +385,69 @@ it('displays the 4 read-only factory defaults with factory-configured models, fi
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await page.getByRole('button', { name: 'Delete permanently' }).click();
   await expect.element(page.getByRole('status')).toHaveTextContent('Deleted security-auditor from software-factory/agents.');
+});
+
+it('completes only the active reference token and never grants or invokes a tool', async () => {
+  const wire = serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => json({ items: [{ name: 'first' }, { name: 'second' }, { name: 'second' }], nextCursor: 'more' }),
+    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {
+      planner: { tools: [{ name: 'get_issue', source: 'listed' }] },
+      reviewer: { tools: [{ name: 'get_issue', source: 'listed' }, { name: 'get_old', source: 'missing' }] },
+    } }),
+  });
+  const root = await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const tools = page.getByLabelText('Tools (comma-separated)');
+  expect(wire.mock.calls.some(([url]) => url === '/api/settings/skills')).toBe(false);
+  await skills.fill('first, sec, third');
+  const input = skills.element() as HTMLInputElement;
+  input.setSelectionRange(10, 10);
+  await userEvent.keyboard('{ArrowDown}');
+  const option = page.getByRole('option', { name: 'second' });
+  await expect.element(option).toBeVisible();
+  expect(input.getAttribute('aria-activedescendant')).toBe(option.element().id);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(option).not.toBeInTheDocument();
+  await expect.element(skills).toHaveValue('first, sec, third');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.element(skills).toHaveValue('first, second, third');
+  expect(input.selectionStart).toBe(13);
+  expect(root.textContent).toMatch(/Unverified: third/);
+  await tools.fill('get');
+  await expect.element(page.getByRole('option', { name: 'get_issue' })).toBeVisible();
+  await expect.element(page.getByRole('option', { name: 'get_old' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{ArrowUp}');
+  (tools.element() as HTMLInputElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+  await expect.element(tools).toHaveValue('get');
+  await page.getByRole('option', { name: 'get_issue' }).click();
+  await expect.element(tools).toHaveValue('get_issue');
+  await skills.click();
+  expect(wire.mock.calls.filter(([url]) => url === '/api/settings/skills')).toHaveLength(1);
+  expect(wire.mock.calls.some(([, init]) => init?.method && init.method !== 'GET')).toBe(false);
+});
+
+it('supports manual references through failed reads and cancels an outstanding lookup on editor retirement', async () => {
+  let signal: AbortSignal | null | undefined;
+  const held = Promise.withResolvers<Response>();
+  serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => problem(503, 'UNAVAILABLE'),
+    'GET /api/copilot/default-loadouts/preview': (_, init) => { signal = init?.signal; return held.promise; },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  await skills.fill('manual');
+  await expect.element(page.getByText(/Suggestions unavailable/)).toBeVisible();
+  await expect.element(skills).toHaveValue('manual');
+  await page.getByLabelText('Tools (comma-separated)').click();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+  await cleanup!();
+  cleanup = undefined;
+  expect(signal?.aborted).toBe(true);
+  held.resolve(json({ roles: {} }));
 });
 
 it('shows empty custom agents guidance, supports dual-mode structured/raw editor, AI generation with undo, and saving', async () => {

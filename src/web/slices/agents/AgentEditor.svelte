@@ -28,7 +28,8 @@
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { readFrontmatter } from '../skills/frontmatter.js';
   import FrontmatterNotice from '../skills/FrontmatterNotice.svelte';
-  import { fieldMessage, generateAgent } from './api.js';
+  import { fieldMessage, generateAgent, referenceNames, type ReferenceKind } from './api.js';
+  import NameCompletion from './NameCompletion.svelte';
   import { AGENT_PHASE_EDITOR_LABELS, AGENT_STARTER_BODY } from './constants.js';
 
   const {
@@ -100,6 +101,9 @@
   let generationFields = $state<string[]>([]);
   let previousDraft = $state<AgentFields>();
   let destroyed = false;
+  const references = new AbortController();
+  const names: Partial<Record<ReferenceKind, Promise<string[]>>> = {};
+  const lookup = (kind: ReferenceKind) => names[kind] ??= referenceNames(kind, references.signal);
 
   const generationProblems: Record<string, string> = {
     AUTH_REQUIRED: 'Sign in again, then try generating. Your description and draft are unchanged.',
@@ -114,6 +118,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    references.abort();
     generationController?.abort();
     onleave?.(new AgentBuffer({
       mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,
@@ -396,23 +401,9 @@
 
       <div class="field">
         <label for={`${uid}-skills`}>Attached skills (comma-separated)</label>
-        <input
-          id={`${uid}-skills`}
-          class="mono"
-          bind:value={skillsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="threat-model, vault-audit"
-        />
+        <NameCompletion id={`${uid}-skills`} kind="skills" {lookup} bind:value={skillsText} disabled={saving} />
         <label class="sub-label" for={`${uid}-tools`}>Tools (comma-separated)</label>
-        <input
-          id={`${uid}-tools`}
-          class="mono"
-          bind:value={toolsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="get_run_context, submit_review"
-        />
+        <NameCompletion id={`${uid}-tools`} kind="tools" {lookup} bind:value={toolsText} disabled={saving} />
       </div>
 
       <div class="field full">

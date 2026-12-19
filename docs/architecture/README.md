@@ -22,7 +22,8 @@ shared schema does not by itself make a capability available.
   `/api/statistics` endpoint still serves task and run summaries.
 - The [scope picker](../../src/web/shell/layout/ScopePicker.svelte) shows runs
   needing the owner and runs in flight separately. An unchecked repository or an
-  unavailable count is not a zero. On a narrowed page, [Elsewhere](../../src/web/shell/ui/CrossScopeNotice.svelte)
+  unavailable count is not a zero. **Only repositories needing me** intersects
+  the name filter without selecting a scope. On a narrowed page, [Elsewhere](../../src/web/shell/ui/CrossScopeNotice.svelte)
   lists waiting runs from the [shared summary](../../src/web/shell/shell-pulse.svelte.ts)
   that the page can still verify. It flags incomplete lists and leaves the
   queue and its totals alone. **Show all repositories** widens the scope.
@@ -44,6 +45,7 @@ shared schema does not by itself make a capability available.
 - The [shortcut reference](../../src/web/shell/feedback/ShortcutsDialog.svelte)
   lists commands for the current queue, editor or Files tab first. The dialog
   uses the current shortcut policy and the shell's [destination map](../../src/web/shell/ui/keys.ts).
+  The same map supplies a temporary guide after **G**, without taking focus.
   Help, navigation and the mode selector remain available before sign-in.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. History records scope and an opaque return key, not
@@ -73,14 +75,22 @@ shared schema does not by itself make a capability available.
   [Notification countdowns](../../src/web/shell/feedback/ToastHost.svelte)
   pause while the tab is hidden or any modal is open, even for new arrivals.
   Hover and keyboard focus pause just that notification. Its action runs at most once.
+  **More notifications** reveals overflow beyond three. Concealed actions and
+  errors keep their remaining time.
   Copy failures inside a modal are announced in that dialog, not behind it.
   A screenshot viewer handles arrow keys only in its own dialog.
+  [Compare](../../src/web/shell/ui/ImageComparison.svelte) uses distinct images
+  from the same allowed gallery and maps scroll progress between them. The
+  document outline tracks the current heading separately from the jump origin.
   [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
   Search terms, draft text, scroll positions and selected file paths do not.
   Run links can name a tab by fragment. Information links use a published
   `record` identifier and optional `short=1`, not the text used to find it.
   While online with a connected repository, the shell keeps its existing
   30-second run summary poll active in a background tab for decision badges.
+  **While you were away** compares stages and pending requests at departure
+  and return for runs observed under the same connection. It does not infer
+  completion from absence or fetch extra history.
 - [Overview](../../src/web/slices/overview/OverviewPage.svelte) separates current
   requests and runs from period metrics, qualifying totals by repository coverage.
   Its decision stepper counts requests but visits each run once. The
@@ -112,6 +122,8 @@ shared schema does not by itself make a capability available.
   phase defaults separately from unsaved loadouts. The role budget counts distinct
   server/tool pairs; 25 is guidance, not a limit. Filtering a pending MCP listing
   only changes the view. Acceptance still covers the complete listing ID.
+  [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
+  skill page or saved loadout preview on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline. Runner readiness
   describes observed capacity; copying an active runner code grants no access.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
@@ -180,7 +192,9 @@ concurrent reconnect: the API takes a connection ID, not a generation.
 
 ### Draft and publish
 
-The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generate or enhance an
+The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) suggests up to three
+similar titles among loaded open issues in the checked target. Typing does not
+send a search query or block publication. The composer can generate or enhance an
 issue before the owner publishes it. **Minimize draft** cancels pending suggestions
 and keeps the editor available. The [draft store](../../src/web/slices/issues/composer-drafts.svelte.ts)
 parks editable fields and confirmed upload receipts per connection, never pending
@@ -318,7 +332,9 @@ around the [GitHub read](../../src/server/slices/runs/github/github-port.ts) or
 the selected path disappears from the listing. An unchanged revision returns
 `NOT_FOUND` for a missing path. A changed revision returns `SNAPSHOT_CHANGED`
 and invalidates the cached live PR. The portal clears both the
-preview and any open merge confirmation when the revision changes. See the
+preview, explicit local file marks and any open merge confirmation when the
+revision changes. Source and Diff align only on an exact new-side line number.
+No mark authorizes a merge. See the
 [evidence boundary](threat-model.md#boundaries).
 
 The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
@@ -354,6 +370,10 @@ tables or the loaded run rows; a nonfinal page is marked `loaded_rows_only`.
 Each sparkline has one keyboard entry point. Cost bands open the paged run list;
 dots are a sample. Selected, range and whole-run credits overlap. Tiny measured
 amounts and incomplete lower bounds remain distinct from zero.
+[Compare](../../src/web/slices/insights/components/RunComparison.svelte) holds two
+loaded rows in the same result, including across page appends. Changing the
+query or replacing the snapshot clears the comparison. Differences require
+complete readings with the same session count.
 
 ### Share state across the owner's installations
 
@@ -379,10 +399,15 @@ staged issue is a separate owner action. A [GitHub-managed job](../../src/server
 instead opens a tracking issue with the job instructions and assigns it to Copilot
 to request a draft PR. It does not wait for a separate **Publish** action.
 BYOC is a valid contract value, not an available scheduled-job executor yet.
+The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
+formats the same three occurrences in job and browser time, including each
+instant's offset. An identical zone appears once.
 
 In the [job workspace](../../src/web/slices/jobs/JobsPage.svelte), **Last Run** follows
 the newest execution. **Last job runs** can pin an older result while the job
-continues to update. Output search and copy include both the execution summary
+continues to update. **Compare with latest** holds both observed executions.
+A newer execution offers **Update comparison** without moving the pin.
+Output search and copy include both the execution summary
 and its report. Search and auto-follow belong to one connection, job and
 execution. Publishing and discarding target that execution, not whichever
 one happened to finish most recently. Discard requires confirmation and rechecks

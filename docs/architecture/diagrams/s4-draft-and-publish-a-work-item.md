@@ -10,6 +10,7 @@ sequenceDiagram
   participant SDK as Tool-less Copilot session
   participant Repo as GitHub or Classic Git
   Owner->>Portal: Enter idea or edit fields
+  Portal->>Portal: Match titles against loaded open issues in the checked target
   opt Upload screenshots
     opt Paste or drop
       Portal->>Owner: Preview locally and identify repository and readers
@@ -18,6 +19,9 @@ sequenceDiagram
     Portal->>Factory: Upload attachments
     Factory->>Repo: Write validated artifacts
     Factory-->>Portal: Per-image receipt or recovery status
+    opt Compare screenshots
+      Portal->>Portal: Select two allowed previews and synchronize zoom and pan
+    end
   end
   opt Generate or enhance
     Portal->>Factory: Request issue or field suggestion
