@@ -125,6 +125,32 @@ function render(
   return onSelect;
 }
 
+it('offers a single Tab stop per sparkline with arrow-key inspection and one explicit drill', async () => {
+  await page.viewport(540, 360);
+  const select = render();
+  const charts = target.querySelectorAll('svg.interactive-spark');
+  expect(charts).toHaveLength(3);
+  for (const chart of charts) expect(chart.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  const first = page.getByRole('button', { name: /AI credits on Dec 11/ });
+  const last = page.getByRole('button', { name: /AI credits on Dec 12/ });
+  (first.element() as SVGElement).focus();
+  await userEvent.keyboard('{End}');
+  await expect.element(last).toHaveFocus();
+  const tip = page.getByText('Click to filter this time bucket');
+  await expect.element(tip).toBeVisible();
+  expect(tip.element().closest('[role=status]')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(tip).not.toBeInTheDocument();
+  await userEvent.keyboard('{Home}');
+  await expect.element(first).toHaveFocus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(select).not.toHaveBeenCalled();
+  await userEvent.keyboard('{Enter}');
+  expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeLabel: 'Dec 12' }));
+  await userEvent.keyboard('{ArrowLeft}{Tab}');
+  expect(charts[0]!.contains(document.activeElement)).toBe(false);
+});
+
 it('renders the timeline, sankey, distribution, provider table and measured run shares', async () => {
   const onInspectRun = vi.fn();
   const onScopeRepo = vi.fn();
