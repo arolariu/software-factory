@@ -8,6 +8,7 @@
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
+  import { hiddenMatch } from '../../workbench/queue-filters.svelte.js';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -59,6 +60,7 @@
     remember,
     onToggleIssue,
     onEditIssue,
+    onClearFilters,
     onLocalChange,
     onRunStarted,
     onLoadMore,
@@ -96,6 +98,7 @@
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onToggleIssue: (entry: ScopedIssue) => void;
     onEditIssue: (entry: ScopedIssue) => void;
+    onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
     onRunStarted: (runId: string) => void;
     onLoadMore: () => void;
@@ -221,6 +224,9 @@
   <div class="sheet state-panel">
     <p class="state-heading">{`No ${stateFilter} issues match`}</p>
     <p class="muted">{query || factoryOnly || hasRunOnly || unassignedOnly ? 'Clear or adjust the filters to see more issues.' : `No ${stateFilter} issues found in the synced snapshots.`}</p>
+    {#if query || factoryOnly || hasRunOnly || unassignedOnly}
+      <button type="button" onclick={() => { onClearFilters(); searchInput?.focus(); }}>Clear filters</button>
+    {/if}
   </div>
 {:else}
   <section class="sheet" aria-label="Issues list">
@@ -240,6 +246,7 @@
         <tbody use:listKeys>
           {#each filtered as entry (issueRowId(entry.connection.id, entry.item.key))}
             {@const issue = entry.item}
+            {@const reason = hiddenMatch(query, [`#${issue.key}`, issue.title, entry.connection.name], { Author: issue.author?.displayName })}
             {@const rowKey = issueRowId(entry.connection.id, issue.key)}
             {@const isOpen = expandedKey === rowKey}
             <tr class:open-row={isOpen}>
@@ -256,6 +263,7 @@
                 {#if issue.state === 'open'}
                   <button type="button" class="quiet-action edit" aria-label={`Edit work item #${issue.key}`} onclick={() => onEditIssue(entry)}>Edit</button>
                 {/if}
+                {#if reason}<div class="muted">{reason.label}: <HighlightText text={reason.text} {query} /></div>{/if}
               </td>
               {#if scope === null}
                 <td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>

@@ -1,4 +1,5 @@
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
@@ -107,6 +108,51 @@ it('sorts ready pull requests before drafts and copies the full source branch of
     await page.getByRole('button', { name: 'Copy branch' }).click();
     expect(write).toHaveBeenCalledWith('copilot/issue-42');
   } finally { write.mockRestore(); }
+});
+
+it('explains a branch-only match, hidden filters and incompatible PR conditions; scopes Undo to this view', async () => {
+  let undo: (() => void) | undefined;
+  const scope = fromStore(writable<string | null>(null));
+  const read = vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  vi.stubGlobal('fetch', read);
+  const context = shellContext({ pushToast: ({ action }) => { undo = action?.onAction; return 1; } });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(PullRequestsPage, { target, context });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('main');
+  expect(target.querySelector('tbody mark')?.parentElement?.textContent).toContain('Target branch: main');
+  const filters = page.getByRole('button', { name: 'Filters' });
+  await filters.click();
+  const draft = page.getByRole('button', { name: 'Draft', exact: true });
+  await draft.click();
+  await page.getByLabelText('PR status').selectOptions('Open');
+  await filters.click();
+  const remove = page.getByRole('button', { name: 'Remove PR status: Open' });
+  await expect.element(page.getByRole('button', { name: 'Filters (1)' })).toBeVisible();
+  await expect.element(remove).toBeVisible();
+  expect(target.textContent).toMatch(/draft.*cannot.*open/i);
+  const clear = page.getByRole('button', { name: 'Clear filters' });
+  const calls = read.mock.calls.length;
+  await clear.click();
+  await expect.element(search).toHaveValue('');
+  undo!();
+  await expect.element(search).toHaveValue('main');
+  await remove.click();
+  await expect.element(draft).toHaveAttribute('aria-pressed', 'true');
+  await clear.click();
+  await search.fill('other');
+  undo!();
+  await expect.element(search).toHaveValue('other');
+  await clear.click();
+  expect(read).toHaveBeenCalledTimes(calls);
+  scope.current = 'r1';
+  await expect.poll(() => read.mock.calls.length).toBeGreaterThan(calls);
+  undo!();
+  await expect.element(search).toHaveValue('');
 });
 
 it('combines filters and closes a PR in place', async () => {

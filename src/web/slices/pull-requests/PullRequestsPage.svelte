@@ -30,6 +30,7 @@
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
+  import { createFilterReset, hiddenMatch } from '../workbench/queue-filters.svelte.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
@@ -198,11 +199,18 @@
     }
   }
 
-  function clearFilters() {
-    repository = runFilter = checkFilter = prFilter = query = '';
-    draftOnly = false;
-    originFilter = 'all';
-  }
+  let searchInput = $state<HTMLInputElement>();
+  const clearFilters = createFilterReset(() => stateFilter,
+    () => ({ query, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter }),
+    (values) => { ({ query, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter } = values); },
+    { query: '', originFilter: 'all', draftOnly: false, repository: '', runFilter: '', checkFilter: '', prFilter: '' });
+  const extras = $derived([
+    { label: 'Origin', value: originFilter === 'other' || originFilter === 'unknown' ? origins[originFilter] : '', remove: () => { originFilter = 'all'; } },
+    { label: 'Repository', value: scopeParts.checked.find((c) => c.id === repository)?.name, remove: () => { repository = ''; } },
+    { label: 'PR status', value: prFilter, remove: () => { prFilter = ''; } },
+    { label: 'Run', value: runFilter === 'pending' ? 'Needs you' : runFilter === 'none' ? 'No run' : runFilter ? 'Linked' : '', remove: () => { runFilter = ''; } },
+    { label: 'Checks', value: checkFilter, remove: () => { checkFilter = ''; } },
+  ].filter(({ value }) => value));
 
   function prChip(pull: PullRow): Status {
     if (pull.state === 'merged') return { family: 'done', label: 'Merged' };
@@ -261,7 +269,7 @@
         <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
       </div>
       {#if loader.data?.connections.length}
-        <input class="search-input" aria-label="Search pull requests" type="search" bind:value={query} placeholder="Filter by #number, title, branch, or repository…" />
+        <input class="search-input" aria-label="Search pull requests" type="search" bind:this={searchInput} bind:value={query} placeholder="Filter by #number, title, branch, or repository…" />
         <div class="facets" role="group" aria-label="Pull request filters">
           <button type="button" class="facet" aria-pressed={originFilter === 'factory'}
             onclick={() => { originFilter = originFilter === 'factory' ? 'all' : 'factory'; }}>Factory</button>
@@ -270,7 +278,7 @@
           <button type="button" class="facet" aria-pressed={draftOnly} onclick={() => { draftOnly = !draftOnly; }}>Draft</button>
           <button type="button" class="facet" aria-expanded={filtersOpen} aria-controls={`${uid}-filters`}
             onclick={() => { filtersOpen = !filtersOpen; }}>
-            Filters
+            Filters{!filtersOpen && extras.length ? ` (${extras.length})` : ''}
             <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.chevron}/></svg>
           </button>
         </div>
@@ -346,45 +354,47 @@
         <option value="default">Default order</option><option value="active_run">Needs you / Active run first</option>
         <option value="ready_first">Ready before Draft</option><option value="title">Title A–Z</option>
       </select>
-      {#if filtersOpen || originFilter === 'other' || originFilter === 'unknown'}
+      {#if filtersOpen}
         <select aria-label="Origin" bind:value={originFilter}>
           <option value="all">Any origin</option>
           {#each Object.entries(origins) as [key, name]}<option value={key}>{name}</option>{/each}
         </select>
-      {/if}
-      {#if filtersOpen || repository}
         <select aria-label="Repository" bind:value={repository}>
           <option value="">All repositories</option>
           {#each scopeParts.checked as connection (connection.id)}<option value={connection.id}>{connection.name}</option>{/each}
         </select>
-      {/if}
-      {#if filtersOpen || prFilter}
         <select aria-label="PR status" bind:value={prFilter}>
           <option value="">Any PR status</option>
           {#each stateFilter === 'active' ? ACTIVE_PULL_REQUEST_STATUS_FILTERS : CLOSED_PULL_REQUEST_STATUS_FILTERS as status}
             <option>{status}</option>
           {/each}
         </select>
-      {/if}
-      {#if filtersOpen || runFilter}
         <select aria-label="Run association" bind:value={runFilter}>
           <option value="">Any run</option><option value="linked">Linked</option>
           <option value="pending">Needs you</option><option value="none">No run</option>
         </select>
-      {/if}
-      {#if filtersOpen || checkFilter}
         <select aria-label="Recorded checks" bind:value={checkFilter}>
           <option value="">Any checks</option>
           {#each PULL_REQUEST_CHECK_FILTERS as check}<option>{check}</option>{/each}
         </select>
+      {:else}
+        {#each extras as extra (extra.label)}
+          <button type="button" class="quiet-action" onclick={extra.remove}>Remove {extra.label}: {extra.value}</button>
+        {/each}
       {/if}
-      {#if filtering}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}
+      {#if filtering && filtered.length}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}
     </div>
+    {#if draftOnly && prFilter && prFilter !== 'Draft'}
+      <div class="notice">A draft cannot have the status {prFilter}.
+        <button type="button" onclick={() => { prFilter = ''; }}>Clear PR status</button>
+      </div>
+    {/if}
 
     {#if filtered.length === 0}
       <div class="sheet state-panel">
         <p class="state-heading">{`No ${stateFilter} pull requests match`}</p>
         <p class="muted">{filtering ? 'Adjust or clear the filters to see more pull requests.' : `No ${stateFilter} pull requests found in the synced snapshots.`}</p>
+        {#if filtering}<button type="button" onclick={() => { clearFilters(); searchInput?.focus(); }}>Clear filters</button>{/if}
       </div>
     {:else}
       <section class="sheet" aria-label="Pull requests list">
@@ -411,6 +421,8 @@
                 {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
+                {@const reason = hiddenMatch(query, [`#${pull.key}`, pull.title, entry.connection.name],
+                  { 'Source branch': pull.sourceBranch, 'Target branch': pull.targetBranch })}
                 {@const { run, checks, pieces } = entry}
                 {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
                   : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
@@ -423,6 +435,7 @@
                       <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
                       <HighlightText text={pull.title} {query} />
                     </button>
+                    {#if reason && !isOpen}<div class="muted">{reason.label}: <HighlightText text={reason.text} {query} /></div>{/if}
                   </td>
                   {#if shell.scope === null}<td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>{/if}
                   <td class="muted">{origins[pull.origin]}</td>

@@ -29,6 +29,37 @@ afterEach(async () => {
   target.remove();
 });
 
+it('reveals author-only matches and undoes an issue filter reset only in its original view', async () => {
+  let undo: (() => void) | undefined;
+  const read = vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [sampleIssue], nextCursor: null });
+    return Response.json({ runs: [] });
+  });
+  vi.stubGlobal('fetch', read);
+  instance = mount(IssuesPage, { target, context: shellContext({ pushToast: ({ action }) => { undo = action?.onAction; return 1; } }) });
+  const search = page.getByLabelText('Search issues');
+  await search.fill('alice');
+  expect(target.querySelector('tbody mark')?.parentElement?.textContent).toContain('Author: Alice');
+  const facet = page.getByRole('button', { name: /Created in Factory/ });
+  await facet.click();
+  await search.fill('absent');
+  const clear = page.getByRole('button', { name: 'Clear filters' });
+  const calls = read.mock.calls.length;
+  await clear.click();
+  await expect.element(search).toHaveValue('');
+  await expect.element(facet).toHaveAttribute('aria-pressed', 'false');
+  undo!();
+  await expect.element(search).toHaveValue('absent');
+  await expect.element(facet).toHaveAttribute('aria-pressed', 'true');
+  await clear.click();
+  expect(read).toHaveBeenCalledTimes(calls);
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(search).toBeVisible();
+  undo!();
+  await expect.element(search).toHaveValue('');
+});
+
 it('adds the first label to a Classic Git issue with no existing choices', async () => {
   const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
   const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', author: null };

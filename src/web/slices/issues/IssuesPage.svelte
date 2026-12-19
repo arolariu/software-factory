@@ -13,6 +13,7 @@
   import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
+  import { createFilterReset } from '../workbench/queue-filters.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
@@ -53,13 +54,14 @@
 
   const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey, elsewhere }));
   let sort = $state<IssueSortKey>(saved?.sort ?? 'newest'), elsewhere = $state.raw(saved?.elsewhere ?? null);
-  const initialQueue = saved ?? {
-    stateFilter: 'open' as const, query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false, expandedKey: null,
-  };
+  const emptyFilters = { query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false };
+  const initialQueue = saved ?? { ...emptyFilters, stateFilter: 'open' as const, expandedKey: null };
   let stateFilter = $state<IssueStateFilter>(initialQueue.stateFilter);
   const currentEpisode = $derived(`${shell.scope ?? 'all'}:${stateFilter}`);
   let query = $state(initialQueue.query), factoryOnly = $state(initialQueue.factoryOnly);
   let hasRunOnly = $state(initialQueue.hasRunOnly), unassignedOnly = $state(initialQueue.unassignedOnly);
+  const clearFilters = createFilterReset(() => stateFilter, () => ({ query, factoryOnly, hasRunOnly, unassignedOnly }),
+    (values) => { ({ query, factoryOnly, hasRunOnly, unassignedOnly } = values); }, emptyFilters);
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
   let syncNote = $state<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
@@ -68,8 +70,7 @@
   let composer = $state<ComposerDraftState>({
     creating: new URLSearchParams(location.search).get('new') === '1',
     targetConnectionId: '', prompt: '', title: '', body: '', labels: [],
-    receipts: [], recoveries: [], uploadsPending: 0,
-    batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
+    receipts: [], recoveries: [], uploadsPending: 0, batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
   let startingConnection = $state<string | null>(null);
@@ -464,8 +465,7 @@
     {@const filtered = filterIssueRows(rows, { query, sort, factoryOnly, hasRunOnly, unassignedOnly })}
     {@const automaticSyncProgressLabel = formatAutomaticSyncProgressLabel({
       automaticScopeSyncing, scopeSyncing, failedRepos: loader.data.failed, syncingRepos: loader.data.syncing,
-      automaticSyncAttempted: autoSync.automaticSyncAttempted, automaticSyncTargets: autoSync.automaticSyncTargets,
-      automaticScopeTargets,
+      automaticSyncAttempted: autoSync.automaticSyncAttempted, automaticSyncTargets: autoSync.automaticSyncTargets, automaticScopeTargets,
     })}
     {#if editing}
       <IssueEditDialog connectionId={editing.connection.id} issueKey={editing.item.key} lifetime={loader.signal}
@@ -474,7 +474,7 @@
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} {stateFilter} {rows} {filtered}
-      bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly
+      bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
       {expandedKey} {detail} {detailLoading} {detailError} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
