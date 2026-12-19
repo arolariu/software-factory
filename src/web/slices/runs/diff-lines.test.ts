@@ -1,6 +1,15 @@
 import { expect, it } from 'vitest';
 import { parseDiffLines } from './diff-lines.js';
-import { hunks, matchesInFile, pageFor } from './file-position.js';
+import { correspondingIndex, hunks, matchesInFile, pageFor } from './file-position.js';
+
+it('maps only actual new-side coordinates, not deletions, hunk offsets or nearby lines', () => {
+  const source = parseDiffLines(`@@ -1,801 +1,801 @@\n${' source\n'.repeat(801)}`).slice(1);
+  const patch = parseDiffLines('@@ -1,2 +800,2 @@\n-first\n next\n+last');
+  expect(correspondingIndex(source, 801)).toBe(800);
+  expect(correspondingIndex(patch, 801)).toBe(3);
+  expect(correspondingIndex(patch, null)).toBeNull();
+  expect(correspondingIndex(patch, 799)).toBeNull();
+});
 
 it('maps zero-based evidence lines at and across the 500-line boundary', () => {
   expect([499, 500, 800, 1000].map(pageFor)).toEqual([0, 1, 1, 2]);

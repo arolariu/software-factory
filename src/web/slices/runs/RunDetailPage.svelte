@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
+  import { SvelteSet } from 'svelte/reactivity';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
@@ -52,6 +53,7 @@
   const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
   let selectedPath = $state<string | null>(savedPath ?? null);
   let jump = $state.raw<FileJump>();
+  const viewed = new SvelteSet<string>();
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
   let comparison = $state.raw<{ revision: number }>();
@@ -76,7 +78,13 @@
   const reviewed = createReviewedPull(untrack(() => runId), (before, after, detail) => {
     const baseChanged = after?.baseSnapshot !== before?.baseSnapshot || after?.baseRef !== before?.baseRef ||
       after?.baseSha !== before?.baseSha;
-    if (!after || baseChanged || after.headSha !== before?.headSha) jump = undefined;
+    if (!after || baseChanged || after.headSha !== before?.headSha) {
+      jump = undefined;
+      viewed.clear();
+    } else {
+      const available = new Set(after.files.filter((file) => file.fileProof).map((file) => file.fileId));
+      for (const id of viewed) if (!available.has(id)) viewed.delete(id);
+    }
     if (confirming === 'merge' && localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch) {
       problem = 'Run ownership changed. Review the pull request again before merging.';
       return clearMerge();
@@ -117,6 +125,9 @@
 
   const inputs = createRunInputs(shell, untrack(() => runId), () => loader.data);
   const repoId = $derived(loader.data?.meta?.repoId);
+  $effect.pre(() => {
+    if (!loader.currentAccess || loader.data?.run.runId !== runId) viewed.clear();
+  });
   $effect.pre(() => {
     mergeMethod = preferences.getMergeMethod(repoId ?? null);
   });
@@ -396,9 +407,9 @@
           <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc {comparison} />
         {:else if activeTab === 'files'}
           <RunFiles
-            {runId}
+            {runId} {viewed}
             local={!!detail.localGit}
-            pull={livePull}
+            pull={loader.currentAccess ? livePull : null}
             {selectedPath}
             {jump}
             onSelect={(path) => { jump = undefined; selectedPath = path; }}

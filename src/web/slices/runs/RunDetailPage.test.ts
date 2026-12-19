@@ -1364,6 +1364,58 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await expect.element(explorer.getByText('No changed files.')).toBeVisible();
 });
 
+it('follows line 801 between views and keeps explicit marks only within the same verified revision', async () => {
+  const headSha = 'a'.repeat(40), fileProof = 'b'.repeat(64);
+  let baseSnapshot = 'c'.repeat(64);
+  const files = ['src/a.ts', 'logo.png', 'src/b.ts'].map((path, i) => ({ path, fileProof, fileId: String(i + 1).repeat(64) }));
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method && init.method !== 'GET') writes.push(url);
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...sampleDetail.pull, headSha, baseSnapshot, files, filesComplete: false,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      const fileId = new URL(url, location.origin).searchParams.get('fileId');
+      const patch = fileId === files[0]!.fileId ? '@@ -0,0 +801 @@\n+Located' : '@@ -1 +0,0 @@\n-Deleted';
+      return Response.json({ headSha, fileId, source: { state: 'text', text: `${'row\n'.repeat(800)}Located\n${'tail\n'.repeat(100)}` },
+        diff: { state: 'text', text: patch } });
+    }
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const filesTab = page.getByRole('tab', { name: 'Files' });
+  await filesTab.click();
+  const panel = page.getByRole('region', { name: 'Changed files' });
+  const action = (name: string) => panel.getByRole('button', { name, exact: true });
+  const mark = panel.getByRole('checkbox', { name: 'Viewed this revision' });
+  await expect.element(panel.getByText('+Located')).toBeVisible();
+  await action('Wrap lines').click();
+  await action('Source').click();
+  const located = panel.getByText('Located', { exact: true });
+  await expect.element(located).toHaveFocus();
+  const top = located.element().closest('pre')!.getBoundingClientRect().top;
+  expect(located.element().previousElementSibling!.getBoundingClientRect().bottom - top).toBeLessThanOrEqual(0);
+  await action('Diff').click();
+  await expect.element(panel.getByText('+Located')).toHaveFocus();
+  await expect.element(mark).not.toBeChecked();
+  await mark.click();
+  await page.getByRole('tab', { name: 'Plan', exact: false }).click();
+  await filesTab.click();
+  await expect.element(mark).toBeChecked();
+  await panel.getByRole('searchbox', { name: 'Filter changed files' }).fill('src/');
+  await action('Next unviewed').click();
+  await expect.element(panel.getByText('-Deleted')).toBeVisible();
+  await action('Source').click();
+  await expect.element(panel.getByText(/deleted line/i)).toBeVisible();
+  await expect.element(mark).not.toBeChecked();
+  expect(panel.element().textContent).toContain('1 viewed');
+  expect(writes).toEqual([]);
+  baseSnapshot = 'e'.repeat(64);
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(panel.getByText(/0 viewed/)).toBeVisible();
+  expect(writes).toEqual(['/api/runs/run-43/refresh']);
+  expect(JSON.stringify([history.state, location.href, sessionStorage, localStorage])).not.toContain('src/b.ts');
+});
+
 it('navigates patch sections and literal matches across 500-line pages without fetching again', async () => {
   const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64);
   const patch = `@@ -1 +1 @@ first\n+[x]\n${' context\n'.repeat(798)}@@ -90 +92 @@ check\n+[x]`;

@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { hunks, matchesInFile, pageFor, type FileJump } from '../file-position.js';
+  import { correspondingIndex, hunks, matchesInFile, pageFor, type FileJump } from '../file-position.js';
   import type { RunPullFileDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
@@ -14,7 +14,8 @@
   import { RUN_FILES_LINES_PER_PAGE } from '../constants.js';
   import type { LivePull } from '../model.js';
 
-  const { runId, pull, selectedPath, onSelect, onRevisionChanged, local = false, jump }: {
+  const { runId, pull, selectedPath, onSelect, onRevisionChanged, local = false, jump, viewed }: {
+    viewed: Set<string>;
     jump?: FileJump | undefined;
     local?: boolean;
     runId: string; pull: LivePull | null; selectedPath: string | null; onSelect: (path: string) => void;
@@ -31,6 +32,12 @@
   let query = $state('');
   const filtered = $derived(paths.filter((path) => path.toLowerCase().includes(query.trim().toLowerCase())));
   const position = $derived(selected ? filtered.indexOf(selected.path) : -1);
+  const nextUnviewed = $derived.by(() => {
+    if (!pull?.baseSnapshot) return;
+    const available = new Set(pull.files.filter((file) => file.fileId && file.fileProof && !viewed.has(file.fileId))
+      .map((file) => file.path));
+    return [...filtered.slice(position + 1), ...filtered.slice(0, Math.max(0, position))].find((path) => available.has(path));
+  });
   let width = $state(0), treeWidth = $state(240);
   const split = $derived(width > 684);
   const { flat, wrap, numbers } = $derived(preferences.runFiles);
@@ -68,7 +75,7 @@
     if (hit) void revealLine(hit.index, false);
   }
 
-  async function revealLine(index: number, focus = true) {
+  async function revealLine(index: number, focus = true, alignTop = false) {
     const snapshot = evidence;
     page = pageFor(index);
     change = changes.findLastIndex((start) => start <= index);
@@ -78,6 +85,10 @@
     if (row instanceof HTMLElement) {
       if (focus) row.focus({ preventScroll: true });
       (row.querySelector('mark') ?? row).scrollIntoView({ block: 'nearest', inline: 'nearest' });
+      if (alignTop && viewer) {
+        // A fractional line height can otherwise leave the preceding line inside the viewport.
+        viewer.scrollTop = Math.ceil(viewer.scrollTop + row.getBoundingClientRect().top - viewer.getBoundingClientRect().top);
+      }
     }
   }
 
@@ -96,11 +107,24 @@
   }
 
   function changeView(showDiff: boolean) {
+    if (showDiff === diff) return;
+    const top = viewer?.getBoundingClientRect().top ?? 0;
+    const first = viewer && [...viewer.children].findIndex((row, i) => {
+      const kind = lines[page * perPage + i]?.kind;
+      return kind !== 'hunk' && kind !== 'meta' && row.getBoundingClientRect().bottom > top;
+    });
+    const anchor = first !== undefined && first >= 0 ? lines[page * perPage + first] : undefined;
     temporaryView = undefined;
     locationNote = '';
     preferences.setRunFiles({ diff: showDiff });
     explicitDiff = showDiff;
     resetPosition();
+    if (!evidence) return;
+    const index = correspondingIndex(lines, anchor?.newLine ?? null);
+    if (index !== null) void revealLine(index, true, true);
+    else if (anchor?.kind === 'del') locationNote = 'A deleted line has no source position. Showing the start.';
+    else if (lines.length) locationNote = 'No matching line in the loaded view. Showing the start.';
+    else locationNote = 'No corresponding lines are available in this view.';
   }
   function fileKey(event: KeyboardEvent) {
     if (shortcuts.mode === 'off' || event.altKey !== (shortcuts.mode === 'modifier') || event.ctrlKey || event.metaKey ||
@@ -150,6 +174,7 @@
     {#if pull}
       <code>{pull.headSha.slice(0, 8)}</code>
       {#if !pull.filesComplete}<span class="muted">Partial file list</span>{/if}
+      {#if paths.length}<span data-numeric>{viewed.size} viewed in loaded files</span>{/if}
       {#if !local}<a href={pull.url} target="_blank" rel="noreferrer">Open PR #{pull.number} on GitHub</a>{/if}
     {/if}
   </div>
@@ -179,6 +204,7 @@
           <button type="button" aria-pressed={wrap} onclick={() => preferences.setRunFiles({ wrap: !wrap })}>Wrap lines</button>
           <button type="button" disabled={position <= 0} onclick={() => onSelect(filtered[position - 1]!)}>Previous file</button>
           <button type="button" disabled={position >= filtered.length - 1} onclick={() => onSelect(filtered[position + 1]!)}>Next file</button>
+          <button type="button" disabled={!nextUnviewed} onclick={() => nextUnviewed && onSelect(nextUnviewed)}>Next unviewed</button>
           {#if position >= 0}<span data-numeric>File {position + 1} of {filtered.length}</span>
           {:else if selected}
             <span>Current file outside filter</span>
@@ -188,6 +214,11 @@
         {#if selected}
           <div class="bar path">
             <MiddleTruncate text={selected.path} mono maxChars={60} />
+            {#if preview}
+              {@const id = preview.fileId}
+              <label><input type="checkbox" checked={viewed.has(id)}
+                onchange={(event) => event.currentTarget.checked ? viewed.add(id) : viewed.delete(id)} /> Viewed this revision</label>
+            {/if}
             <CopyButton text={selected.path} label="Copy path" quiet />
             {#if content?.state === 'text' && content.text}
               <CopyButton text={content.text} label={diff ? 'Copy patch' : 'Copy source'} quiet />
@@ -270,7 +301,8 @@
   [data-kind=del] { background: var(--red-fill); }
   [data-kind=hunk] { background: var(--slate-fill); color: var(--blue-ink); font-weight: 600; }
   [data-kind=meta] { color: var(--muted); }
-  input { inline-size: 100%; }
+  input[type=search] { inline-size: 100%; }
+  label { display: inline-flex; align-items: center; min-block-size: var(--target); gap: var(--space-1); font-size: var(--text-label); }
   .find { font-size: var(--text-label); }
   .find input { flex: 1 1 12rem; min-inline-size: 0; }
   mark { background: var(--selection); color: var(--action-hover); text-decoration: underline; }

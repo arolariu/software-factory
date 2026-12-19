@@ -9,6 +9,12 @@ export function pageFor(index: number) {
   return Math.floor(index / RUN_FILES_LINES_PER_PAGE);
 }
 
+export function correspondingIndex(lines: readonly ParsedDiffLine[], newLine: number | null): number | null {
+  if (newLine === null) return null;
+  const index = lines.findIndex((line) => line.newLine === newLine);
+  return index < 0 ? null : index;
+}
+
 export function hunks(lines: readonly ParsedDiffLine[]) {
   return lines.flatMap((line, index) => line.kind === 'hunk' ? [index] : []);
 }
