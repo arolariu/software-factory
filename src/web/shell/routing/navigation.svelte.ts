@@ -68,10 +68,10 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     const original = router.url;
     const approved = replay?.href === next.href && replay.delta === delta;
     replay = null;
-    // Kit handles shallow history itself. A nonzero traversal can restore a different
-    // queue (and destroy this editor) even when the two URLs are identical.
+    // A link back to the base page re-enters it, even from a shallow tab.
+    // A scoped history traversal can restore a different queue at the same URL.
     const fragment = next.pathname === original.pathname && next.search === original.search &&
-      next.hash !== original.hash && (!delta || !router.route.scoped);
+      next.hash !== original.hash && (delta ? !router.route.scoped : !!next.hash);
     const allowed = approved || fragment || confirmLeave();
     if (allowed !== true) {
       // Kit reverses a cancelled traversal asynchronously. Wait for the original entry before replay.
@@ -92,17 +92,15 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
       return false;
     }
     scrollTarget = scroll ?? null;
-    intent = { href: next.href, replace: false, remount: !delta, discard: approved ? discards() : [] };
+    intent = { href: next.href, replace: false, remount: !delta && !fragment, discard: approved ? discards() : [] };
     return true;
   }, (from, pop) => {
     const next = router.url;
     const committed = intent?.href === next.href ? intent : null;
     intent = null;
     for (const discard of committed?.discard ?? []) discard();
-    // Kit reuses the component for a command targeting the current path. Only
-    // restart that view, never a shallow scope update or a fragment change.
-    if (committed?.remount && from.pathname === next.pathname &&
-      (from.search !== next.search || from.hash === next.hash)) reentry++;
+    // Kit's `from` omits shallow changes. Reuse the decision made by the guard.
+    if (committed?.remount && from.pathname === next.pathname) reentry++;
     if (committed?.remount || (pop && from.pathname === next.pathname && from.search !== next.search &&
       queues?.().has(`queue:${router.state?.queue}`))) visit++;
     const source = routeTemplateOf(from);

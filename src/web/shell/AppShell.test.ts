@@ -752,6 +752,38 @@ it('keeps sign-in usable when the session expires before entering Settings', asy
   expect(wire.mock.calls.some(([url, init]) => url === '/api/authorization/flows' && init?.method === 'POST')).toBe(false);
 });
 
+it.each(['unavailable', 'changed', 'signed out'])('reconciles the layout when returning to Settings after an account was %s', async (state) => {
+  let returned = false;
+  const wire = show('/settings', undefined, (url) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true, signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (url === '/api/me') {
+      if (state === 'signed out') return new Response(null, { status: 401 });
+      if (!returned && state === 'unavailable') return new Response(null, { status: 503 });
+      const name = returned ? 'Second' : 'First';
+      return Response.json({ user: { id: name, displayName: name, avatarUrl: null }, accounts: [] });
+    }
+    if (url === '/api/settings/instance') return Response.json({
+      version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Factory',
+    });
+    return Response.json({ items: [] });
+  });
+  const settings = page.getByRole('region', { name: 'Settings workspace' });
+  const signIn = settings.getByRole('button', { name: 'Sign in with GitHub' });
+  await expect.element(state === 'changed' ? settings.getByText('Signed in as First') : signIn).toBeVisible();
+  await railLink('Information').click();
+  await expect.element(page.getByRole('heading', { name: 'Information', level: 1 })).toBeVisible();
+  returned = true;
+  await railLink('Settings').click();
+  if (state === 'signed out') {
+    await expect.element(signIn).toBeEnabled();
+    expect(reads(wire, '/api/setup/status')).toBe(2);
+  } else {
+    await expect.element(settings.getByText('Signed in as Second')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Account: Second' })).toBeVisible();
+  }
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];

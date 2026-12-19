@@ -57,6 +57,7 @@
   const detailVersion = requestVersion();
   const origins = WORKBENCH_PR_ORIGIN_LABELS;
   let listSignal: AbortSignal;
+  let capability: AbortController | undefined;
   let syncPoll: ReturnType<typeof setTimeout> | undefined;
   let previousView: string | undefined;
   let previousAccess: number | undefined;
@@ -113,6 +114,9 @@
     }
     if (!repo || selected?.id === repo.id || code === 'AUTH_REQUIRED') {
       lifetime.cancel();
+      capability?.abort();
+      previousView = undefined;
+      runsOffered.clear();
       clearTimeout(syncPoll);
       paging = false;
       firstRuns = undefined;
@@ -157,6 +161,9 @@
         runsOffered.clear();
       }
       if (changed) {
+        // The capability check belongs to this view, not to an individual sync poll.
+        capability?.abort();
+        capability = tab === 'runs' ? undefined : new AbortController();
         selected = undefined;
         firstRuns = undefined;
         snapshot = undefined;
@@ -164,7 +171,7 @@
       }
       previousView = selection;
       previousAccess = access;
-      return load(id, tab, showClosed, scope, signal, repos.length ? repos : undefined, changed);
+      return load(id, tab, showClosed, scope, signal, repos.length ? repos : undefined, changed ? capability?.signal : undefined);
     };
   }, async (outcome) => {
     if (!outcome.ok) return listFailed(outcome.error);
@@ -173,8 +180,9 @@
     selected = repo;
     listSignal = signal;
     if (!repo) return;
+    const runsSignal = capability?.signal ?? signal;
     const probe = runs?.then((result) => {
-      if (signal.aborted) return;
+      if (runsSignal.aborted) return;
       if (result.ok) runsOffered.set(repo.id, true);
       else if (problemCode(result.error) === 'CAPABILITY_UNAVAILABLE') runsOffered.set(repo.id, false);
       else clearAccess(result.error, repo);
@@ -195,7 +203,7 @@
     }
   });
   const busy = $derived(lifetime.pending || paging);
-  onDestroy(() => clearTimeout(syncPoll));
+  onDestroy(() => { capability?.abort(); clearTimeout(syncPoll); });
 
   async function loadMore(repo: Connection, cursor: string) {
     if (kind === 'runs') return;

@@ -13,7 +13,7 @@ import type {
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
 import { accessProblem, readPortal } from '../../shell/http/client.js';
-import { resolveRead } from '../../shell/http/pending.js';
+import { resolveRead, type Outcome } from '../../shell/http/pending.js';
 import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
@@ -23,31 +23,48 @@ import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults, SettingsSna
 
 export async function readSettings(session: SessionReads, signal: AbortSignal): Promise<SettingsSnapshot> {
   signal.throwIfAborted();
-  const setup = await fetchSetupStatus(signal);
-  const flow = setup.signInAvailable ? (await fetchActiveDeviceFlow(signal)).flow ?? undefined : undefined;
+  const initial = session.takeBootstrap();
+  const unavailable: string[] = [];
+  function part<T>(label: string, result: Outcome<T>) {
+    if (result.ok) return result.value;
+    unavailable.push(label);
+    return undefined;
+  }
+  const setup = part('setup status', await resolveRead(fetchSetupStatus, signal));
+  const flow = setup?.signInAvailable
+    ? part('device approval', await resolveRead(fetchActiveDeviceFlow, signal))?.flow ?? undefined
+    : undefined;
+  const base = { setup, flow, unavailable };
+  signal.throwIfAborted();
   // A confirmed logout retires the layout before navigating back to Settings.
-  if (session.owner.signal.aborted) return { setup, flow, owner: null };
-  const identity = await session.owner.result;
-  if (!identity.ok) throw identity.error;
-  const owner = identity.value;
-  if (!owner) return { setup, flow, owner };
+  if (session.owner.signal.aborted) return { ...base, owner: null };
+  const owner = part('owner account', await (initial?.owner ?? resolveRead(session.owner.read, signal)));
+  if (owner === undefined) return { ...base, owner };
+  if (!initial) {
+    const previous = await session.owner.result;
+    if (!previous.ok || previous.value?.user.id !== owner?.user.id) {
+      // Let the layout retire the old owner's drafts before showing another owner's data.
+      return owner ? { ...base, owner: undefined, refreshSession: true } : { ...base, owner, expired: true };
+    }
+  }
+  if (!owner) return { ...base, owner };
   signal.throwIfAborted();
   const instance = await resolveRead(fetchInstanceSettings, signal);
-  if (!instance.ok) {
-    if (accessProblem(instance.error) === 'AUTH_REQUIRED') return { setup, flow, owner: null, expired: true };
-    throw instance.error;
+  if (!instance.ok && accessProblem(instance.error) === 'AUTH_REQUIRED') {
+    return { ...base, owner: null, expired: true };
   }
-  const settings = instance.value;
-  const connections = await session.connections.result;
-  if (!connections.ok) throw connections.error;
+  const settings = part('instance settings', instance);
+  if (!settings) return { ...base, owner: undefined };
   signal.throwIfAborted();
   const runners = resolveRead(readRunners, signal);
-  const snapshot = { setup, flow, owner, settings, connections: connections.value.items, runners };
-  if (!settings.copilotEnabled) return snapshot;
-  const accounts = await session.accounts.result;
-  if (!accounts.ok) throw accounts.error;
-  signal.throwIfAborted();
-  return { ...snapshot, accounts: accounts.value, defaults: await resolveRead(fetchRunDefaults, signal) };
+  const [connections, accounts, defaults] = await Promise.all([
+    initial?.connections ?? resolveRead(session.connections.read, signal),
+    settings.copilotEnabled ? initial?.accounts ?? resolveRead(session.accounts.read, signal) : undefined,
+    settings.copilotEnabled ? resolveRead(fetchRunDefaults, signal) : undefined,
+  ]);
+  const snapshot = { ...base, owner, settings, runners, connections: part('repository connections', connections)?.items };
+  if (!accounts || !defaults) return snapshot;
+  return { ...snapshot, accounts: part('Copilot accounts', accounts), defaults };
 }
 
 /**

@@ -26,7 +26,7 @@ export function readSnapshot(id: string, kind: Exclude<WorkbenchView, 'runs'>, c
 
 export async function readWorkbench(
   id: string | null, kind: WorkbenchView, closed: boolean, scope: string | null, signal: AbortSignal,
-  known?: Connection[], probe = true,
+  known?: Connection[], probe?: AbortSignal,
 ): Promise<WorkbenchData> {
   const connections = known ?? (await readPortal<ConnectionsDto>('/api/connections', signal)).items;
   signal.throwIfAborted();
@@ -34,7 +34,8 @@ export async function readWorkbench(
     : connections.find((repo) => repo.repoId === scope) ?? connections[0];
   const data: WorkbenchData = { connections, selected, signal };
   if (selected?.state === 'connected') {
-    if (kind === 'runs' || probe) data.runs = resolveRead((s) => readRuns(selected.id, null, s), signal);
+    const runsSignal = kind === 'runs' ? signal : probe;
+    if (runsSignal) data.runs = resolveRead((s) => readRuns(selected.id, null, s), runsSignal);
     if (kind !== 'runs') data.snapshot = resolveRead((s) => readSnapshot(selected.id, kind, closed, s), signal);
   }
   return data;

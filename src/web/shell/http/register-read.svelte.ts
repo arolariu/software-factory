@@ -1,10 +1,14 @@
 import type { Context } from '@opentelemetry/api';
 import { onDestroy } from 'svelte';
+import type { AgentPage } from '../../../shared/slices/agents/schemas.js';
+import type { McpServerPage } from '../../../shared/slices/mcp-servers/schemas.js';
+import type { PluginPage } from '../../../shared/slices/plugins/schemas.js';
+import type { SkillPage } from '../../../shared/slices/skills/schemas.js';
 import { useShell } from '../context.js';
 import { bindRouteRead, createReadController } from './route-read.svelte.js';
 
 export type RegisterId = 'agents' | 'skills' | 'plugins' | 'mcp-servers';
-export type RegisterPage = { items: readonly object[]; nextCursor: string | null };
+export type RegisterPage = AgentPage | McpServerPage | PluginPage | SkillPage;
 export type RegisterRead<T> = (
   archived: boolean, cursor: string | undefined, signal: AbortSignal, context?: Context,
 ) => Promise<T>;

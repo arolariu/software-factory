@@ -202,6 +202,7 @@
   }
 
   function loadSession() {
+    if (shellController.signal.aborted) return;
     retireReads();
     sessionController.abort();
     return invalidate('factory:session');

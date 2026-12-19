@@ -67,6 +67,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Merger**, **resolver** | The model setting and the session role used to resolve conflicts. Neither authorizes the final merge. |
 | **Conflict attempt** | One automatic or owner-guided pass at resolving conflicts on the run's PR. A retry is not a new run. |
 | **Needs you** | The portal's pending decisions and actions, such as approving a plan, retrying a piece or confirming a merge. |
+| **Run pulse** | The portal-wide summary of active **runs**, **Needs you** items and credit usage over the last seven days. Unlike **Activity** or a historical report, it does not list past events or completed runs. |
 | **Stage totals** | A snapshot of **runs** in flight in the selected repositories, grouped by current stage. **Held** means the run has no current production stage. These are not cumulative milestones. |
 | **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
 | **Blocker**, **resume state** | What prevents work from continuing and where it can return after the hold clears. |

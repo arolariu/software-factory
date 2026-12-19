@@ -237,18 +237,72 @@ async function reviewedQueue(page: Page, measured = 0) {
       default: return route.fulfill({ status: 401 });
     }
   });
-  return { path, detail, advance: () => { headSha = 'b'.repeat(40); } };
+  return { path, detail, connection, advance: () => { headSha = 'b'.repeat(40); } };
 }
 
-test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {
-  await page.clock.install();
-  await reviewedQueue(page, 12);
+async function connectedSettings(page: Page) {
+  const { connection } = await reviewedQueue(page, 12);
   await page.route('**/api/setup/status', (route) => route.fulfill({ json: {
     state: 'claimed', paired: true, pairingAvailable: false, signInAvailable: false,
   } }));
   await page.route('**/api/settings/instance', (route) => route.fulfill({ json: {
     version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Factory',
   } }));
+  return connection;
+}
+
+test('guards Settings reentry after a shallow tab change', async ({ page }) => {
+  await connectedSettings(page);
+  await page.goto('/settings');
+  await page.getByRole('tab', { name: 'Managed Runtimes' }).click();
+  await page.getByRole('tab', { name: 'Factory', exact: true }).click();
+  const name = page.getByLabel('Device name');
+  await name.fill('Edited device');
+  await expect(page).toHaveURL(/\/settings#runtimes$/);
+  const settings = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Settings', exact: true });
+  await settings.click();
+  await expect(page.getByRole('dialog', { name: 'Discard unsaved changes?' })).toBeVisible();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect(page).toHaveURL(/\/settings#runtimes$/);
+  await expect(name).toHaveValue('Edited device');
+  await settings.click();
+  await page.getByRole('button', { name: 'Discard changes' }).click();
+  await expect(page).toHaveURL(/\/settings$/);
+  await expect(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');
+  await expect(name).toHaveValue('Factory');
+});
+
+test('returning to Settings does not restore an acknowledged branch warning', async ({ page }) => {
+  const connection = await connectedSettings(page);
+  let drifted = true;
+  let writes = 0;
+  await page.route('**/api/connections', (route) => route.fulfill({ json: { items: [{ ...connection, artifactBranch: {
+    connectionId: connection.id, branchName: 'software-factory-artifacts-owner', ownerAlias: 'owner',
+    state: drifted ? 'drifted' : 'ready', reasonCode: drifted ? 'EXTERNAL_COMMITS_DETECTED' : null,
+    rootCommitSha: 'a'.repeat(40), lastFactoryCommitSha: 'b'.repeat(40), observedHeadSha: 'c'.repeat(40),
+    lastVerifiedAt: '2026-12-09T10:00:00.000Z',
+  } }] } }));
+  await page.route('**/api/connections/c1/artifacts/branch/acknowledge-drift', (route) => {
+    writes++;
+    drifted = false;
+    return route.fulfill({ status: 204 });
+  });
+  await page.goto('/settings');
+  const acknowledge = page.getByRole('button', { name: /Acknowledge drift for/ });
+  await acknowledge.click();
+  await expect(acknowledge).toHaveCount(0);
+  const rail = page.getByRole('navigation', { name: 'Factory' });
+  await rail.getByRole('link', { name: 'Information' }).click();
+  await expect(page).toHaveURL(/\/information$/);
+  await rail.getByRole('link', { name: 'Settings', exact: true }).click();
+  await expect(page.getByRole('button', { name: `Disconnect ${connection.name}` })).toBeVisible();
+  await expect(acknowledge).toHaveCount(0);
+  expect(writes).toBe(1);
+});
+
+test('portal read budgets survive navigation and a hidden tab', async ({ page }) => {
+  await page.clock.install();
+  await connectedSettings(page);
   const reports: string[] = [];
   const release = Promise.withResolvers<void>();
   let pulseCount = 0;

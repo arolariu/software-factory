@@ -7,13 +7,14 @@ import type { Outcome } from '../../shell/http/pending.js';
 import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
 
 export type SettingsSnapshot = {
-  setup: SetupStatus;
+  setup: SetupStatus | undefined;
   flow: DeviceApprovalFlow | undefined;
-} & ({ owner: null; expired?: true } | {
+  unavailable: readonly string[];
+} & ({ owner: undefined; refreshSession?: true } | { owner: null; expired?: true } | {
   owner: MeDto;
   settings: InstanceSettings;
-  connections: ConnectionsDto['items'];
-  accounts?: CopilotAccountsDto;
+  connections: ConnectionsDto['items'] | undefined;
+  accounts?: CopilotAccountsDto | undefined;
   defaults?: Outcome<RunDefaults | 'unsupported'>;
   runners: Promise<Outcome<RunnersResponseDto>>;
 });

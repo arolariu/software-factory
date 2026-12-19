@@ -8,6 +8,7 @@
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
+  import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import {
     formatJobsError, loadDriftPages, JobsApiError,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
@@ -56,7 +57,7 @@
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
   let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
   let driftReview = $state<DriftReviewState | null>(null);
-  let listError = $state('');
+  let listError = $state(''), listed = $state(false);
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
   let syncedBaseKey = '', syncedJobKey = '';
@@ -158,7 +159,8 @@
     if (error instanceof JobsApiError && (error.status === 401 || error.status === 403)) {
       for (const repo of repositories) ownerDrafts.retireConnection(repo.connectionId);
       driftReview = null;
-      applySnapshot({ items: [], repositories: [] });
+      listed = false; jobs = []; repositories = []; selectedJobKey = null;
+      creating = false; newJob = createInitialNewJobForm(); statusNotice = ''; errorNotice = '';
       listError = 'Check your sign-in and repository access to load scheduled jobs.';
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
@@ -172,7 +174,7 @@
   });
 
   function applySnapshot({ items: nextJobs, repositories: nextRepos }: JobsListResponse) {
-    listError = '';
+    listError = ''; listed = true;
     jobs = nextJobs; repositories = nextRepos;
     if (selectedJobKey === null || !nextJobs.some((job) => jobKey(job) === selectedJobKey)) {
       selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
@@ -372,30 +374,28 @@
     ? 'Scheduled Copilot sessions stored on repository artifact branches'
     : `${activeCount} active · ${pausedCount} paused${decisionCount > 0 ? ` · ${decisionCount} awaiting publish` : ''}`}>
     {#snippet actions()}
-      <button type="button" disabled={syncing || busy} onclick={handleSync}>
+      <button type="button" disabled={!listed || syncing || busy} onclick={handleSync}>
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.refresh} vector-effect="non-scaling-stroke" /></svg>
         {syncing ? 'Syncing…' : 'Sync'}
       </button>
-      <button type="button" class="primary" data-primary-action disabled={creating} onclick={openNewJobForm}>
+      <button type="button" class="primary" data-primary-action disabled={!listed || creating} onclick={openNewJobForm}>
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
         New job
       </button>
     {/snippet}
   </PageHeader>
 
-  {#if errorNotice || listError}
-    <p class="notice status-banner error-banner" role="alert">
-      <span>{errorNotice || listError}</span>
-      <button type="button" class="quiet-action" onclick={() => { errorNotice = ''; listError = ''; }}>Dismiss</button>
-    </p>
+  {#if listError}
+    <NoticeBanner variant="alert" message={listError} actionLabel={list.pending ? '' : 'Retry jobs'} onAction={() => void list.refresh()} />
+  {:else if !listed}
+    <p class="notice" role="status">Loading scheduled jobs...</p>
   {/if}
-  {#if statusNotice}
-    <p class="notice status-banner" role="status">
-      <span>{statusNotice}</span>
-      <button type="button" class="quiet-action" onclick={() => { statusNotice = ''; }}>Dismiss</button>
-    </p>
-  {/if}
+  {#if errorNotice}<NoticeBanner variant="alert" message={errorNotice} onDismiss={() => { errorNotice = ''; }} />{/if}
+  {#if statusNotice}<NoticeBanner variant="status" message={statusNotice} onDismiss={() => { statusNotice = ''; }} />{/if}
+  {#if listed}{@render workbench()}{/if}
+</div>
 
+{#snippet workbench()}
   <BranchDriftDialog {attentionRepos} {driftReview} {busy} {errorNotice}
     onOpenDriftReview={(repo) => void handleOpenDriftReview(repo)}
     onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')}
@@ -475,13 +475,11 @@
       {/if}
     </section>
   </div>
-</div>
+{/snippet}
 
 <style>
   .jobs-page { display: flex; flex-direction: column; gap: var(--space-4); min-block-size: calc(100dvh - 76px); }
   .btn-icon { inline-size: 14px; block-size: 14px; }
-  .status-banner { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); border: 1px solid var(--line); border-radius: var(--radius); }
-  .error-banner { background: var(--red-fill); color: var(--red-ink); border-color: color-mix(in srgb, var(--red-mark) 35%, transparent); }
   .workbench { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; row-gap: var(--space-3); overflow-wrap: anywhere; flex: 1; }
   .inspector { display: flex; flex-direction: column; min-inline-size: 0; }
   .jobs-page.docked { block-size: calc(100dvh - 76px); }

@@ -32,7 +32,11 @@ export async function shareGet(path: string, signal: AbortSignal, read: Read<Res
   let flight = pending.get(path);
   if (!flight) {
     const controller = new AbortController();
-    const response = read(controller.signal).finally(() => {
+    // Fetch resolves at headers. Keep the shared transport cancellable until
+    // the entire JSON body is available for independent consumers.
+    const response = read(controller.signal).then(async (result) =>
+      result.body ? new Response(await result.arrayBuffer(), result) : result,
+    ).finally(() => {
       active.delete(controller);
       if (pending.get(path)?.controller === controller) pending.delete(path);
     });

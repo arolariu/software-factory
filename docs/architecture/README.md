@@ -27,8 +27,16 @@ shared schema does not by itself make a capability available.
   operation that the mounted view calls with its restored scope and filters.
   [Read bindings](../../src/web/shell/http/route-read.svelte.ts) invalidate only
   the relevant `factory:` dependency and cancel superseded reads. Matching
-  [in-flight GETs](../../src/web/shell/http/shared-get.ts) can share transport
-  in the same tab. Hover can preload code, not data or commands.
+  [in-flight GETs](../../src/web/shell/http/shared-get.ts) share transport in the
+  same tab until the response body has arrived. Leaving one view does not cancel
+  another subscriber's read. Leaving the last subscriber or retiring the session
+  cancels the download. Hover can preload code, not data or commands.
+- [Settings](../../src/web/slices/settings/api.ts) can reuse the initial layout
+  reads once. Later visits read fresh account and connection data. A failed
+  lookup offers a retry without hiding a usable sign-in or unrelated controls.
+  The repository workbench keeps its Active runs check across list refreshes
+  but cancels it on access loss. Jobs distinguishes an unavailable list from
+  an authorized empty list; retrying the read does not run Sync.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
   selections in memory. Kit owns history; the [navigation adapter](../../src/web/shell/routing/navigation.svelte.ts)
   adds scope and an opaque return key, not filters, file contents or drafts.
@@ -56,7 +64,8 @@ shared schema does not by itself make a capability available.
   The [navigation fallback](../../src/server/core/http/navigation.ts) never
   captures `/api`, `/auth`, `/assets` or `/healthz` errors.
   `/healthz` checks schema readiness and drain state;
-  `/api/build` identifies the artifact.
+  `/api/build` identifies the artifact. The portal compares revisions against
+  the first known build for the loaded document, even after a session refresh.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
 import { tracedFetch } from '../telemetry/fetch.js';
+import { readPortal } from './client.js';
 import { retireReads, supersedeGet } from './shared-get.js';
 import { beginRead } from './pending.js';
 
@@ -28,6 +29,27 @@ it('lets one subscriber leave without cancelling another or sharing a consumed b
   }
   fetch.mockResolvedValueOnce(Response.json({ items: ['new'] }));
   await expect(read(new AbortController().signal).then((r) => r.json())).resolves.toEqual({ items: ['new'] });
+});
+
+it.each(['last subscriber', 'session'] as const)('cancels a stalled response body on loss of the %s', async (reason) => {
+  const stream = new TransformStream<Uint8Array, Uint8Array>();
+  const writer = stream.writable.getWriter();
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response(stream.readable));
+  vi.stubGlobal('fetch', fetch);
+  const read = (signal: AbortSignal) => readPortal('/api/connections', signal);
+  const first = beginRead(read);
+  const second = beginRead(read);
+  await writer.write(new TextEncoder().encode('{"items":'));
+  const transport = fetch.mock.calls[0]![1].signal!;
+  first.cancel();
+  expect(transport.aborted).toBe(false);
+  if (reason === 'session') retireReads();
+  else second.cancel();
+  expect(transport.aborted).toBe(true);
+  await expect(Promise.all([first.result, second.result])).resolves.toMatchObject([
+    { ok: false, error: { name: 'AbortError' } }, { ok: false, error: { name: 'AbortError' } },
+  ]);
+  await writer.close();
 });
 
 it('cancels the last subscriber and prevents an old 401 from clearing the new owner', async () => {

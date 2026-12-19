@@ -43,8 +43,8 @@
     active: boolean;
     me: MeDto;
     settings: InstanceSettings;
-    connections: ConnectionsDto['items'];
-    copilotAccounts: CopilotAccountsDto['items'];
+    connections: ConnectionsDto['items'] | undefined;
+    copilotAccounts: CopilotAccountsDto['items'] | undefined;
     defaultCopilotAccount: string | null;
     catalog: CopilotCatalogInspection | undefined;
     runDefaultsReady: boolean;
@@ -147,7 +147,9 @@
       <button class="primary" type="submit" disabled={busy || !settings.repositoryEnabled || !repo}>Connect repository</button>
     </form>
     <LocalGitConnect bind:this={localGit} disabled={busy} onConnected={onLocalConnected} />
-    {#if connections.length > 0}
+    {#if !connections}
+      <p class="muted empty-note">Repository connections unavailable.</p>
+    {:else if connections.length > 0}
       <ul class="wire-list">
         {#each connections as connection (connection.id)}
           <li class="wire-row">
@@ -221,7 +223,9 @@
       {/if}
     </div>
     {#if settings.copilotEnabled}
-      {#if copilotAccounts.length > 0}
+      {#if !copilotAccounts}
+        <p class="muted empty-note">Copilot accounts unavailable.</p>
+      {:else if copilotAccounts.length > 0}
         <div class="copilot-list">
           {#each copilotAccounts as account (account.id)}
             <div class="copilot-account">

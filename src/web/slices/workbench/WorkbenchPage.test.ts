@@ -858,6 +858,39 @@ it('reports synced, stale, unavailable, and null freshness to the shell', async 
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'unavailable' }));
 });
 
+it('keeps a slow Active runs check through same-view sync recovery', async () => {
+  const result = Promise.withResolvers<Response>();
+  const probe = vi.fn(() => result.promise);
+  let reads = 0;
+  browse('/connections/r.1/issues', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (++reads === 1) return Response.json({ freshness: 'syncing', items: null, nextCursor: null, fetchedAt: null });
+    return Response.json(snapshot([issue]));
+  }, probe);
+  await expect.element(page.getByText(issue.title)).toBeVisible();
+  expect(reads).toBe(2);
+  result.resolve(Response.json({ items: [], nextCursor: null }));
+  await expect.element(page.getByRole('link', { name: 'Active runs' })).toBeVisible();
+  expect(probe).toHaveBeenCalledOnce();
+});
+
+it('retires the pending Active runs check on access loss and checks again on recovery', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const probe = vi.fn<() => Reply>(runsUnavailable).mockReturnValueOnce(pending.promise);
+  let denied = true;
+  browse('/connections/r.1/issues', (url) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    return denied ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }) : Response.json(snapshot([issue]));
+  }, probe);
+  await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
+  pending.resolve(Response.json({ items: [], nextCursor: null }));
+  denied = false;
+  await press('Refresh list');
+  await expect.element(page.getByText(issue.title)).toBeVisible();
+  expect(page.getByRole('link', { name: 'Active runs' }).elements()).toHaveLength(0);
+  expect(probe).toHaveBeenCalledTimes(2);
+});
+
 it('re-reads a syncing snapshot until automatic recovery completes', async () => {
   const reportFreshness = vi.fn();
   let reads = 0;

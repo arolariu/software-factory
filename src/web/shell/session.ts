@@ -9,8 +9,16 @@ export function startSessionReads() {
   const accounts = beginRead((signal) => readPortal<CopilotAccountsDto>('/api/copilot/accounts', signal));
   const connections = beginRead((signal) => readPortal<ConnectionsDto>('/api/connections', signal));
   const build = beginRead((signal) => readPortal<BuildDto>('/api/build', signal));
+  let initial = true;
   return {
     owner, accounts, connections, build,
+    // The first Settings load can join layout startup. Later visits and retries
+    // must not reuse settled results after a write or a failed read.
+    takeBootstrap() {
+      if (!initial) return;
+      initial = false;
+      return { owner: owner.result, accounts: accounts.result, connections: connections.result };
+    },
     cancel() {
       owner.cancel();
       accounts.cancel();

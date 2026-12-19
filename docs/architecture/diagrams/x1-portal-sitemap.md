@@ -24,6 +24,7 @@ flowchart LR
   Factory --> MCP["MCP servers · /settings/mcp-servers"]
   Factory --> Runner["Runners · /settings/runners"]
   Factory --> Settings["Settings · /settings"]
+  Settings --> Recovery["Retry unavailable reads without starting authorization"]
   Settings --> Connections["Connections"]
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory / BYOC"]
@@ -45,6 +46,8 @@ fragments open the matching section; shortcut fragments open the rail dialog.
 Run links can select a tab by fragment and keep the originating queue's scope
 on its history entry. Back to a run URL without a fragment restores Overview.
 Unrelated fragments such as `#workspace` leave the selected tab unchanged.
+Selecting Settings in the rail from a Settings tab re-enters the page and
+asks before discarding unsaved edits. Switching tabs alone keeps those edits.
 Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,
 drafts, queue filters and selected file paths stay in memory. Kit may save numeric

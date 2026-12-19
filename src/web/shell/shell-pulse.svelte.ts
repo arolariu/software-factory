@@ -40,6 +40,11 @@ export function createShellPulse() {
     Number(!!b.decisionLabel) - Number(!!a.decisionLabel) || a.since!.localeCompare(b.since!)));
 
   function recordPulse(data: RunPulseDto | null) {
+    if (!data) {
+      pulseRead?.abort();
+      pulseRead = undefined;
+      reads.next();
+    }
     summary = data?.summary ?? null;
     unchecked = data?.uncheckedCount ?? 0;
     const counts = new Map<string, RepoPulseCount>();
@@ -152,9 +157,6 @@ export function createShellPulse() {
   }
   function clearSession() {
     stopRunners();
-    pulseRead?.abort();
-    pulseRead = undefined;
-    reads.next();
     recordPulse(null);
     authRescue = null;
   }
@@ -179,7 +181,7 @@ export function createShellPulse() {
       clearInterval(timer);
       timer = setInterval(() => { if (!document.hidden && !session.aborted && !runnerRead) void loadRunners(session); }, RUNNERS_POLL_MS);
     },
-    recordInitialBuild(value: string | null) { revision = value; },
+    recordInitialBuild(value: string | null) { revision ??= value; },
     dismissUpdate() { dismissed = update; },
     reportAuthWriteBlocked(unsavedText?: string) { authRescue = unsavedText ? { unsavedText } : {}; },
     dismissAuthRescue() { authRescue = null; },

@@ -17,6 +17,7 @@
   import { logUiEvent } from '../../shell/telemetry/logger.js';
   import { icons } from '../../shell/ui/icons.js';
   import { tabKeys } from '../../shell/ui/keys.js';
+  import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import {
     cancelDeviceFlowAction, checkDeviceFlowAction, disconnectRepositoryAction, fetchConnections,
     fetchSetupStatus, inspectCatalogAction,
@@ -55,8 +56,8 @@
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
   let me = $state<MeDto>();
-  let connections = $state<ConnectionsDto['items']>([]);
-  let copilotAccounts = $state<CopilotAccountsDto['items']>([]);
+  let connections = $state<ConnectionsDto['items']>();
+  let copilotAccounts = $state<CopilotAccountsDto['items']>();
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<CopilotCatalogInspection>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
@@ -71,9 +72,9 @@
   let runModelsState = $state<RunModelsState>('loading');
   const runModelLoads = requestVersion();
   const runModelsAccount = $derived(
-    copilotAccounts.find((account) => account.id === defaultCopilotAccount)
-      ?? copilotAccounts.find((account) => account.state !== 'needs_auth')
-      ?? copilotAccounts[0],
+    copilotAccounts?.find((account) => account.id === defaultCopilotAccount)
+      ?? copilotAccounts?.find((account) => account.state !== 'needs_auth')
+      ?? copilotAccounts?.[0],
   );
   const modelAccountId = $derived(runModelsAccount?.id);
   const modelAccountState = $derived(runModelsAccount?.state);
@@ -90,8 +91,9 @@
   let paired = $state(false);
   let acting = $state(false);
   let message = $state('');
+  let unavailable = $state<readonly string[]>([]);
   const lifetime = bindRouteRead('factory:settings', () => read, (outcome) => {
-    if (!outcome.ok) { message = SETTINGS_ACTION_ERROR_MESSAGE; return; }
+    if (!outcome.ok) { unavailable = ['settings']; return; }
     applySettings(outcome.value);
   });
   const busy = $derived(acting || (!settings && lifetime.pending));
@@ -113,6 +115,7 @@
   ));
 
   const connectionsTabBadge = $derived.by((): StatusBadge => {
+    if (!connections || !copilotAccounts) return { text: 'Unavailable', family: 'failed' };
     const branchAttention = connections.some((c) => c.provider === 'github' && (c.artifactBranch?.state === 'drifted' || c.artifactBranch?.state === 'needs_recovery'));
     if (branchAttention || copilotAccounts.some((a) => a.state === 'needs_auth')) return { text: 'Action needed', family: 'action' };
     const pendingMeta = connections.reduce((sum, conn) => sum + (conn.artifactBranch?.pendingMetadataCount ?? 0), 0);
@@ -127,10 +130,16 @@
     return loadoutsSummary ? { text: 'Ready', family: 'ready' } : { text: 'Loading', family: 'waiting' };
   });
 
+  const copilotLabel = $derived.by(() => {
+    if (!settings?.copilotEnabled) return 'Copilot off';
+    if (!copilotAccounts) return 'Copilot unavailable';
+    return copilotAccounts.length ? `${copilotAccounts.length} Copilot` : 'Copilot unlinked';
+  });
+
   const tabItems = $derived([
     {
       id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'], badge: connectionsTabBadge,
-      meta: `${plural(connections.length, 'repo')} · ${!settings?.copilotEnabled ? 'Copilot off' : copilotAccounts.length > 0 ? `${copilotAccounts.length} Copilot` : 'Copilot unlinked'}`,
+      meta: `${connections ? plural(connections.length, 'repo') : 'Repositories unavailable'} · ${copilotLabel}`,
     },
     {
       id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills, badge: crewTabBadge,
@@ -227,11 +236,20 @@
   }
 
   function applySettings(next: SettingsSnapshot) {
+    if (next.owner === undefined && next.refreshSession) {
+      void shell.refreshSession?.();
+      return;
+    }
     message = '';
-    setup = next.setup;
-    paired = setup.paired;
+    unavailable = next.unavailable;
+    if (next.setup) {
+      setup = next.setup;
+      paired = setup.paired;
+    }
     if (next.flow?.flowId !== flow?.flowId) flowState = 'pending';
     flow = next.flow;
+    // A failed lookup is not evidence of sign-out. Keep the current editors.
+    if (next.owner === undefined) return;
     const sameOwner = next.owner !== null && me?.user.id === next.owner.user.id;
     if (!sameOwner) {
       runnerReads.next();
@@ -253,7 +271,7 @@
     }
     connections = next.connections;
     void loadRunnersSummary(next.runners);
-    copilotAccounts = next.accounts?.items ?? [];
+    copilotAccounts = next.settings.copilotEnabled ? next.accounts?.items : [];
     defaultCopilotAccount = next.accounts?.defaultAccountId ?? null;
     if (!runDefaultsDirty) {
       if (next.defaults && !next.defaults.ok) runDefaultsStatus = 'failed';
@@ -278,7 +296,7 @@
 
   $effect(() => {
     if (busy) return;
-    const needsPoll = connections.some((c) =>
+    const needsPoll = connections?.some((c) =>
       c.provider === 'github'
       && (c.artifactBranch?.state === 'provisioning'
         || (postConnectPoll && (!c.artifactBranch || c.artifactBranch.state === 'pending'))));
@@ -302,8 +320,9 @@
   async function loadRunModels(id: string | undefined, state: CopilotAccountsDto['items'][number]['state'] | undefined) {
     const ticket = runModelLoads.next();
     runModels = [];
-    runModelsState = !id ? 'unlinked' : state === 'needs_auth' ? 'reauth' : 'loading';
-    if (!id || state === 'needs_auth') return;
+    if (!id) { runModelsState = copilotAccounts ? 'unlinked' : 'failed'; return; }
+    if (state === 'needs_auth') { runModelsState = 'reauth'; return; }
+    runModelsState = 'loading';
     const models = await readCopilotCatalog(id, lifetime.signal).then((data) => data.models, () => null);
     if (!runModelLoads.current(ticket)) return;
     runModels = models?.filter((model) => model.policy === 'enabled') ?? [];
@@ -385,6 +404,11 @@
 
   <section class="settings" aria-label="Settings workspace">
     {#if message}<p class="notice banner-notice" role="alert">{message}</p>{/if}
+    {#if unavailable.length}
+      <NoticeBanner variant="alert" message={`Could not load ${unavailable.join(', ')}.`}
+        actionLabel={busy || lifetime.pending ? '' : 'Retry settings'}
+        onAction={() => void (shell.refreshSession ? shell.refreshSession() : lifetime.refresh())} />
+    {/if}
 
     {#if flow || !(me && settings)}
       <SetupClaimPanel {flow} {flowState} bind:code {setup} {paired} {busy}
@@ -412,8 +436,10 @@
           onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
           onLocalConnected={async () => {
             await shell.refreshSession?.();
+            if (lifetime.signal.aborted) return;
             const refreshed = await read.result;
             if (!refreshed.ok) throw refreshed.error;
+            if (!refreshed.value.owner || !refreshed.value.connections) throw new Error('Repository connections unavailable');
           }}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />

@@ -50,6 +50,9 @@ it('distinguishes offline, draining, recovery and a real build revision change',
   revision = 'b';
   await pulse.checkBuildNow();
   expect(pulse.buildUpdateAvailable).toBe(true);
+  pulse.recordInitialBuild('b');
+  await pulse.checkBuildNow();
+  expect(pulse.buildUpdateAvailable).toBe(true);
   pulse.dismissUpdate();
   await pulse.checkBuildNow();
   expect(pulse.buildUpdateAvailable).toBe(false);
@@ -118,6 +121,24 @@ it('recovers health on visibility and shows only a changed, undismissed build', 
     await page.getByRole('button', { name: 'Retry now' }).click();
     await expect.element(page.getByText(/factory is restarting/)).not.toBeInTheDocument();
   } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('retires a pending pulse when the last repository becomes unavailable', async () => {
+  const pulse = createShellPulse();
+  const late = Promise.withResolvers<Response>();
+  const fetch = vi.fn((_url: string, _init: RequestInit) => late.promise);
+  vi.stubGlobal('fetch', fetch);
+  try {
+    const pending = pulse.loadSummary(new AbortController().signal);
+    pulse.recordPulse(null);
+    late.resolve(Response.json({
+      uncheckedCount: 0, runs: [],
+      summary: { runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 10, unmeasuredSessions: 0 } },
+    }));
+    await pending;
+    expect(pulse.summary).toBeNull();
+    expect(fetch.mock.calls[0]![1].signal?.aborted).toBe(true);
+  } finally { pulse.dispose(); }
 });
 
 it('skips overlapping badge ticks but supersedes a slow pulse after an explicit action', async () => {

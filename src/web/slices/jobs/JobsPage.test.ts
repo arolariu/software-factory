@@ -1007,10 +1007,11 @@ it('retires the running job and its editor if a poll loses authorization', async
   await vi.advanceTimersByTimeAsync(10_000);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/sign-in and repository access/);
   expect(editor.elements()).toHaveLength(0);
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
   expect(calls.filter(({ url }) => url === '/api/jobs')).toHaveLength(2);
-  await unmount(app);
-  app = mount(JobsPage, { target, props, context });
+  await page.getByRole('button', { name: 'Retry jobs' }).click();
   await expect.element(editor).toHaveValue(job.versions[1]!.instructions);
+  expect(calls.filter(({ url }) => url === '/api/jobs').map(({ method }) => method)).toEqual(['GET', 'GET', 'GET']);
 });
 
 it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s until completion, and surfaces CAPABILITY_UNAVAILABLE', async () => {
@@ -1188,8 +1189,22 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-rec/artifacts/branch/recheck')).toBe(true);
 });
 
-it('handles initial 401/500 responses and empty catalogs gracefully', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 401 }))));
+it.each([401, 403])('does not present denied jobs as an empty register (%s)', async (status) => {
+  const { calls } = installMockApi({
+    jobs: [], repositories: [],
+    nextError: { pathMatch: '/api/jobs', method: 'GET', status, code: 'ACCESS_DENIED', title: 'Access denied' },
+  });
+  app = mount(JobsPage, { target, props });
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/sign-in and repository access/);
+  expect(page.getByRole('tab', { name: 'My Jobs (0)' }).elements()).toHaveLength(0);
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
+  await page.getByRole('button', { name: 'Retry jobs' }).click();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+  expect(calls.filter(({ url }) => url.startsWith('/api/jobs')).map(({ method }) => method)).toEqual(['GET', 'GET']);
+});
+
+it('handles empty repositories, initial server errors and empty catalogs gracefully', async () => {
+  installMockApi({ jobs: [], repositories: [] });
   app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
@@ -1206,6 +1221,7 @@ it('handles initial 401/500 responses and empty catalogs gracefully', async () =
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ code: 'INTERNAL_ERROR', title: 'Server down' }, { status: 500 }))));
   app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('Server down')).toBeVisible();
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
   await unmount(app);
   app = undefined;
 

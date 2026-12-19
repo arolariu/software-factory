@@ -11,7 +11,11 @@ sequenceDiagram
   loop Online with connections, every 30 seconds including hidden tabs
     Portal->>Factory: GET /api/run-pulse
     Factory->>Store: Visible active runs and weekly usage candidates
-    Factory-->>Portal: Run links, pending decisions and credits
+    alt Access still current
+      Factory-->>Portal: Run links, pending decisions and credits
+    else Checked access lost
+      Portal->>Portal: Retire pending pulse and clear obsolete links and credits
+    end
   end
   opt A report view needs history
     Portal->>Factory: GET /api/runs with the selected range
