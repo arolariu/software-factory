@@ -1,6 +1,8 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import ImageLightbox from './ImageLightbox.svelte';
+import { mappedScroll } from './ImageComparison.svelte';
 import MarkdownPreview from './MarkdownPreview.svelte';
 import MermaidDiagram from './MermaidDiagram.svelte';
 
@@ -63,6 +65,71 @@ it('steps between mapped screenshots by keyboard, with an unscaled zoom option',
   await expect.element(dialog).not.toBeInTheDocument();
 });
 
+it('compares distinct mapped images, keeps both captions and restores focus on exit', async () => {
+  const images = new Map(['a', 'b', 'c'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
+  const markdown = '![Old](a) ![Duplicate](a) ![New](b) ![Other](c) ![Remote](https://example.com/other.png)';
+  instance = mount(MarkdownPreview, { target, props: { markdown, images } });
+  const trigger = page.getByRole('button', { name: 'Enlarge Old' });
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Screenshot' });
+  const compare = dialog.getByRole('button', { name: 'Compare' });
+  await compare.click();
+  const before = dialog.getByRole('combobox', { name: 'Before' });
+  const after = dialog.getByRole('combobox', { name: 'After' });
+  expect(after.element().textContent).not.toMatch(/Old|Duplicate|Remote/);
+  expect((after.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe('New');
+  await after.selectOptions('Other');
+  await dialog.getByRole('button', { name: 'Swap' }).click();
+  expect((before.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe('Other');
+  expect((after.element() as HTMLSelectElement).selectedOptions[0]?.text).toBe('Old');
+  const comparison = dialog.getByRole('region', { name: 'Screenshot comparison' }).element() as HTMLElement;
+  comparison.style.inlineSize = '719px';
+  const afterSide = dialog.getByRole('button', { name: 'Show After' });
+  await afterSide.click();
+  expect(comparison.querySelectorAll('figure:not([hidden])')).toHaveLength(1);
+  await expect.element(dialog.getByText(/After image unavailable/)).toBeVisible();
+  comparison.style.inlineSize = '720px';
+  await vi.waitFor(() => expect(comparison.querySelectorAll('figure:not([hidden])')).toHaveLength(2));
+  expect(comparison.textContent).toMatch(/Before · Other.*After · Old/s);
+  await dialog.getByRole('button', { name: 'Back to single' }).click();
+  await expect.element(compare).toHaveFocus();
+  await compare.click();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+});
+
+it('synchronizes actual-size scrolling as a proportion of each image overflow', async ({ onTestFinished }) => {
+  const original = [innerWidth, innerHeight] as const;
+  onTestFinished(() => page.viewport(...original));
+  await page.viewport(1080, 720);
+  expect(mappedScroll(50, 100, 400)).toBe(200);
+  expect(mappedScroll(50, 0, 400)).toBe(0);
+  expect(mappedScroll(105, 100, 400)).toBe(400);
+  const images = [1600, 2800].map((width) => ({
+    alt: `Example ${width}`,
+    url: URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="900"/>`], { type: 'image/svg+xml' })),
+  }));
+  onTestFinished(() => images.forEach(({ url }) => URL.revokeObjectURL(url)));
+  instance = mount(ImageLightbox, { target, props: { images, index: 0 } });
+  await page.getByRole('button', { name: 'Compare' }).click();
+  await page.getByRole('button', { name: '100%' }).click();
+  await expect.element(page.getByRole('region', { name: 'After preview' })).toBeVisible();
+  const pane = (side: string) => page.getByRole('region', { name: `${side} preview` }).element() as HTMLElement;
+  const left = pane('Before'), right = pane('After');
+  const ratio = (node: HTMLElement) => node.scrollLeft / (node.scrollWidth - node.clientWidth);
+  await vi.waitFor(() => expect(left.scrollWidth).toBeGreaterThan(left.clientWidth));
+  left.focus();
+  await userEvent.keyboard('{ArrowRight}');
+  await vi.waitFor(() => {
+    expect(ratio(left)).toBeGreaterThan(0);
+    expect(ratio(right)).toBeCloseTo(ratio(left), 2);
+  });
+  right.scrollLeft = (right.scrollWidth - right.clientWidth) / 2;
+  await vi.waitFor(() => expect(ratio(left)).toBeCloseTo(0.5, 2));
+  await page.getByRole('button', { name: 'Fit' }).click();
+  await vi.waitFor(() => expect(left.scrollLeft + right.scrollLeft).toBe(0));
+});
+
 it('keeps Classic Git screenshot lightboxes scoped to the current repository', async () => {
   const localRepositoryId = '11111111-1111-4111-8111-111111111111';
   const local = `/api/connectors/local/attachments/${localRepositoryId}/${'a'.repeat(40)}/${'b'.repeat(40)}/${'c'.repeat(64)}.png`;
@@ -78,6 +145,7 @@ it('keeps Classic Git screenshot lightboxes scoped to the current repository', a
   const dialog = page.getByRole('dialog', { name: 'Screenshot' });
   await expect.element(dialog.getByRole('img', { name: 'Local evidence' })).toHaveAttribute('src', local);
   await expect.element(dialog.getByRole('button', { name: 'Next image' })).not.toBeInTheDocument();
+  await expect.element(dialog.getByRole('button', { name: 'Compare' })).not.toBeInTheDocument();
   await userEvent.keyboard('{Escape}');
 });
 
