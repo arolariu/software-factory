@@ -100,7 +100,8 @@
   const chronologicalEvents = $derived(sortActivityEventsChronologically(filtered));
   let contextSeq = $state<number | null>(null);
   const surrounding = $derived(contextSeq === null ? [] : surroundingEvents(events, contextSeq));
-  $effect.pre(() => { void events; void query; contextSeq = null; });
+  $effect.pre(() => { void query; contextSeq = null; });
+  $effect.pre(() => { if (contextSeq !== null && !surrounding.length) contextSeq = null; });
 
   const totalCount = $derived(
     levelCounts.error + levelCounts.warn + levelCounts.info + levelCounts.debug + levelCounts.trace,

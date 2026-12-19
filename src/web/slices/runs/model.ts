@@ -1,4 +1,5 @@
 import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
+import { pullStatus } from './labels.js';
 import type { ConflictRetryPending } from './detail-actions.js';
 import {
   conflictStageLabel,
@@ -162,6 +163,10 @@ export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): stri
 }
 
 export function runMergeLabel(detail: RunDetail, pull: LivePull | null): string {
+  if (!pull) {
+    const recorded = pullStatus(detail.run.state, detail.attention?.code ?? null);
+    if (recorded === 'Merged' || recorded === 'Closed') return recorded;
+  }
   if (detail.localGit && pull?.state === 'open' && !pull.merged && !mergeHeadSha(detail, pull)) return 'Review required';
   return liveMergeLabel(pull);
 }

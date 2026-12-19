@@ -1,4 +1,5 @@
-import { requestVersion } from '../../shell/http/client.js';
+import { SvelteSet } from 'svelte/reactivity';
+import { accessProblem, PortalReadError, requestVersion } from '../../shell/http/client.js';
 import { readRunPull } from './api.js';
 import type { LivePull, RunDetail } from './types.js';
 
@@ -12,6 +13,27 @@ export function createReviewedPull(
   let pull = $state.raw<LivePull | null>(null);
   let error = $state('');
   let change = $state('');
+  const viewed = new SvelteSet<string>();
+  let viewedRevision: string | undefined;
+  let binding: object | undefined;
+
+  function readFailed(cause: unknown) {
+    const access = accessProblem(cause);
+    if (access === 'AUTH_REQUIRED' || access === 'ACCESS_DENIED' ||
+        (cause instanceof PortalReadError && (cause.status === 404 || cause.code === 'SNAPSHOT_CHANGED' || cause.code === 'PULL_HEAD_CHANGED'))) {
+      viewed.clear();
+    }
+  }
+
+  function verifyViewed(detail: RunDetail, next: LivePull) {
+    const owner = detail.ownership ?? detail.run.ownership;
+    const revision = JSON.stringify([detail.meta?.repoId, owner?.deviceId, owner?.epoch, owner?.syncMode,
+      next.number, next.baseSnapshot, next.baseRef, next.baseSha, next.headSha]);
+    if (revision !== viewedRevision) viewed.clear();
+    viewedRevision = revision;
+    const available = new Set(next.files.filter((file) => file.fileProof).map((file) => file.fileId));
+    for (const id of viewed) if (!available.has(id)) viewed.delete(id);
+  }
 
   function replace(next: LivePull | null, message = '') {
     if (pull && !next) change = 'The previous comparison could not be verified.';
@@ -26,20 +48,30 @@ export function createReviewedPull(
     error = message;
   }
 
-  function invalidate() {
+  function suspend() {
     reads.next();
     request?.abort();
     replace(null);
     source = undefined;
   }
 
-  async function read(detail: RunDetail, signal: AbortSignal) {
+  function invalidate() {
+    viewed.clear();
+    suspend();
+  }
+
+  async function read(detail: RunDetail, signal: AbortSignal, connection: object) {
     if (signal.aborted) return;
+    if (binding !== connection) viewed.clear();
+    binding = connection;
     const previous = source;
     source = detail;
     if (!detail.pull) return invalidate();
     if (pull && (pull.number !== detail.pull.number || previous?.ownership?.epoch !== detail.ownership?.epoch ||
-      previous?.meta?.connectionId !== detail.meta?.connectionId)) replace(null);
+      previous?.meta?.connectionId !== detail.meta?.connectionId)) {
+      viewed.clear();
+      replace(null);
+    }
 
     const ticket = reads.next();
     request?.abort();
@@ -50,10 +82,15 @@ export function createReviewedPull(
     try {
       const { pull: candidate } = await readRunPull(runId, combined);
       if (candidate?.headSha && candidate.number === detail.pull.number) next = candidate;
-    } catch {
+    } catch (cause) {
+      if (!reads.current(ticket) || signal.aborted) return;
+      readFailed(cause);
       message = 'Live pull request details are temporarily unavailable.';
     }
-    if (reads.current(ticket) && !signal.aborted) replace(next, message);
+    if (!reads.current(ticket) || signal.aborted) return;
+    if (next) verifyViewed(detail, next);
+    else if (!message) viewed.clear();
+    replace(next, message);
   }
 
   return {
@@ -61,7 +98,10 @@ export function createReviewedPull(
     acknowledge() { change = ''; },
     get pull() { return pull; },
     get error() { return error; },
+    viewed,
+    readFailed,
     read,
+    suspend,
     invalidate,
   };
 }

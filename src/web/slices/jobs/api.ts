@@ -3,6 +3,7 @@ import type {
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
+import { RUN_KEY_PATTERN } from '../../../shared/slices/jobs/constants.js';
 import type {
   CreateJobRequest,
   DeleteJobRequest,
@@ -212,22 +213,29 @@ export function deleteJob(
   );
 }
 
-/** Triggers an immediate manual job execution (`POST /api/connections/:id/jobs/:jobId/run`). */
-export function triggerJobRun(
+const runKey = new RegExp(RUN_KEY_PATTERN);
+
+/** Reuse the original request ID when the owner confirms an uncertain manual trigger. */
+export async function triggerJobRun(
   connectionId: string,
   jobId: string,
   signal?: AbortSignal,
   traceContext?: Context,
   beforeDispatch?: () => void,
+  requestId = newRequestId(),
 ): Promise<JobExecutionDto> {
-  return mutateJson<JobExecutionDto>(
+  const execution = await mutateJson<JobExecutionDto>(
     `${jobPath(connectionId, jobId)}/run`,
     'POST',
-    { requestId: newRequestId() },
+    { requestId },
     signal,
     traceContext,
     beforeDispatch,
   );
+  if (execution?.trigger !== 'manual' || !runKey.test(execution.runKey) || !execution.runKey.startsWith('manual-')) {
+    throw new TypeError('The manual job execution was not confirmed.');
+  }
+  return execution;
 }
 
 /** Publishes a staged draft from `runKey` to GitHub (`POST .../drafts/:draftId/publish`). */
@@ -401,11 +409,11 @@ export function runToggleJobAction(job: JobDto, nextStatus: 'active' | 'paused')
 }
 
 /** Runs `ui.action.job.run_now` to trigger an immediate manual execution. */
-export function runTriggerJobAction(job: JobDto, signal?: AbortSignal, beforeDispatch?: () => void): Promise<JobExecutionDto> {
+export function runTriggerJobAction(job: JobDto, requestId: string, signal: AbortSignal, beforeDispatch: () => void): Promise<JobExecutionDto> {
   return trackAction(
     'ui.action.job.run_now',
     { 'ui.component': 'JobsPage', 'connection.id': job.connectionId, 'job.id': job.id, 'job.runtime': job.contract.runtime },
-    (ctx) => triggerJobRun(job.connectionId, job.id, signal, ctx, beforeDispatch),
+    (ctx) => triggerJobRun(job.connectionId, job.id, signal, ctx, beforeDispatch, requestId),
   );
 }
 

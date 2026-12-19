@@ -68,6 +68,7 @@
     onSubmitChanges: (event: SubmitEvent, revision: number) => void;
     onRunCommand: (
       action: 'retry_planning' | 'recheck' | 'retry_visual_evidence',
+      itemId: string,
       rawGuidance?: string,
     ) => void;
     onPieceCommand: (
@@ -250,7 +251,7 @@
           </p>
           {#if !mirrored}
             {#if requestingChanges}
-              <form class="feedback-form" onsubmit={(e) => onSubmitChanges(e, currentPlan.revision)}>
+              <form class="feedback-form" onsubmit={(e) => busy ? e.preventDefault() : onSubmitChanges(e, currentPlan.revision)}>
                 <label for={`${uid}-feedback`}>What should the planner change?</label>
                 {@render references(`${uid}-feedback`)}
                 <textarea id={`${uid}-feedback`} rows="3" bind:value={feedback} disabled={busy} onkeydown={feedbackKey} required placeholder="Describe the revision needed before implementation starts…"></textarea>
@@ -335,7 +336,7 @@
                 </div>
               </div>
             {:else}
-              <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); onPieceCommand('retry_piece', targetPiece); }}>
+              <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy) onPieceCommand('retry_piece', targetPiece); }}>
                 <label class="guidance-label" for={`${uid}-guidance-${targetPiece.id}`}>
                   Additional context for Copilot <span class="muted">(optional)</span>
                 </label>
@@ -379,7 +380,7 @@
               </a>
             {:else if !mirrored && item.type === 'retry_planning' && detail.actions.retryPlanning.available}
               {#if detail.run.workMode === 'factory_managed'}
-                <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); onRunCommand('retry_planning'); }}>
+                <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy) onRunCommand('retry_planning', item.id); }}>
                   <label class="guidance-label" for={`${uid}-planning-guidance`}>
                     Answer or additional context for Copilot <span class="muted">(optional)</span>
                   </label>
@@ -397,12 +398,12 @@
                   </div>
                 </form>
               {:else}
-                <button type="button" onclick={() => onRunCommand('retry_planning', '')} disabled={busy}>Retry planning</button>
+                <button type="button" onclick={() => onRunCommand('retry_planning', item.id, '')} disabled={busy}>Retry planning</button>
               {/if}
             {:else if !mirrored && item.type === 'recheck' && (item.id !== 'conflict-recheck' || detail.attention?.code === 'PULL_HEAD_INVALID') && detail.actions.recheck.available}
               {#if item.id === 'visual-evidence' && detail.actions.retryVisualEvidence?.available}
                 {#if detail.run.workMode === 'factory_managed'}
-                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); onRunCommand('retry_visual_evidence'); }}>
+                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy) onRunCommand('retry_visual_evidence', item.id); }}>
                     <label class="guidance-label" for={`${uid}-visual-guidance`}>
                       Answer or additional context for Copilot <span class="muted">(optional)</span>
                     </label>
@@ -417,21 +418,21 @@
                     <div class="inline-actions">
                       <button type="submit" class="primary" disabled={busy}>Retry with Copilot</button>
                       <kbd>{submitKeyLabel}</kbd>
-                      <button type="button" onclick={() => onRunCommand('recheck')} disabled={busy}>Recheck</button>
+                      <button type="button" onclick={() => onRunCommand('recheck', item.id)} disabled={busy}>Recheck</button>
                     </div>
                   </form>
                 {:else}
-                  <button type="button" class="primary" onclick={() => onRunCommand('retry_visual_evidence', '')} disabled={busy}>Retry with Copilot</button>
-                  <button type="button" onclick={() => onRunCommand('recheck')} disabled={busy}>Recheck</button>
+                  <button type="button" class="primary" onclick={() => onRunCommand('retry_visual_evidence', item.id, '')} disabled={busy}>Retry with Copilot</button>
+                  <button type="button" onclick={() => onRunCommand('recheck', item.id)} disabled={busy}>Recheck</button>
                 {/if}
               {:else}
-                <button type="button" onclick={() => onRunCommand('recheck')} disabled={busy}>Recheck</button>
+                <button type="button" onclick={() => onRunCommand('recheck', item.id)} disabled={busy}>Recheck</button>
               {/if}
             {:else if !mirrored && item.type === 'retry_review' && item.pieceId}
               {@const targetPiece = detail.pieces.find((p) => p.id === item.pieceId)}
               {#if targetPiece?.actions.retryReview.available}
                 {#if detail.run.workMode === 'factory_managed'}
-                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); onPieceCommand('retry_review', targetPiece); }}>
+                  <form class="feedback-form" onsubmit={(e) => { e.preventDefault(); if (!busy) onPieceCommand('retry_review', targetPiece); }}>
                     {#if targetPiece.blockerNote}
                       <p class="recovery-reason">{targetPiece.blockerNote}</p>
                     {/if}

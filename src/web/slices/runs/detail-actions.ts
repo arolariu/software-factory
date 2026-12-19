@@ -9,7 +9,7 @@ import {
   stopRemoteRun,
   stopRun,
 } from './api.js';
-import type { RunDetail } from './control-room-client.js';
+import { isRunTerminal, type RunDetail } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
 import type { CollisionGuard } from './stop-review.js';
@@ -26,6 +26,44 @@ export class RunReviewError extends DOMException {
   constructor(message: string) { super(message, 'AbortError'); }
 }
 
+type Target =
+  | { action: 'approve' | 'reject' | 'requestChanges'; revision: number }
+  | { action: 'retryPlanning' | 'recheck' | 'retryVisualEvidence'; itemId: string }
+  | { action: 'retryPiece' | 'retryReview' | 'skipPiece'; pieceId: string }
+  | { action: 'stop' };
+
+// Compare the reviewed subject, not the object replaced by a successful poll.
+function targetKey(detail: RunDetail, target: Target) {
+  const { run, meta, pendingItems, plan } = detail;
+  const owner = detail.ownership ?? run.ownership;
+  if (owner?.syncMode === 'mirrored' || isRunTerminal(run.state) || run.state === 'stopping') return;
+  const key = [run.runId, run.workItemKey, run.workMode, meta?.connectionId, meta?.repoId, owner?.deviceId, owner?.epoch,
+    owner?.syncMode, detail.pull?.number];
+  if ('pieceId' in target) {
+    const piece = detail.pieces.find(({ id }) => id === target.pieceId);
+    if (!piece?.actions[target.action]?.available) return;
+    const type = target.action === 'retryReview' ? 'retry_review' : 'retry_piece';
+    const item = pendingItems?.find((entry) => entry.pieceId === piece.id && entry.type === type);
+    key.push(plan?.revision, piece.id, piece.ordinal, piece.round, piece.state, piece.blocker, piece.pr?.headSha, item?.id, item?.since);
+  } else {
+    if (!detail.actions[target.action]?.available) return;
+    if ('revision' in target) {
+      if (plan?.revision !== target.revision || !pendingItems?.some((item) => item.type === 'plan_approval')) return;
+      key.push(plan.revision, plan.documents?.headSha);
+    } else if ('itemId' in target) {
+      const item = pendingItems?.find(({ id }) => id === target.itemId);
+      if (!item || item.type !== (target.action === 'retryPlanning' ? 'retry_planning' : 'recheck')) return;
+      key.push(item.id, item.since, item.pieceId, detail.attention?.code, plan?.revision);
+    }
+  }
+  return JSON.stringify(key);
+}
+
+export function sameRunTarget(before: RunDetail, after: RunDetail, target: Target) {
+  const key = targetKey(before, target);
+  return key !== undefined && key === targetKey(after, target);
+}
+
 /** Mutable conflict-retry idempotency tracker across uncertain network failures. */
 export interface ConflictRetryPending {
   requestId: string;
@@ -38,6 +76,8 @@ export interface RunDetailActionsHost {
   readonly runId: string;
   readonly signal: AbortSignal;
   getCurrentDetail(): RunDetail | null;
+  getCurrentAccess(): object | undefined;
+  getBinding(detail: RunDetail): object;
   getFeedback(): string;
   clearFeedback(): void;
   getRetryPlanningGuidance(): string;
@@ -67,6 +107,20 @@ export interface RunDetailActionsHost {
 export function createRunDetailActions(host: RunDetailActionsHost) {
   const { runId } = host;
 
+  function guard(target: Target) {
+    const before = host.getCurrentDetail(), access = host.getCurrentAccess();
+    const binding = before && host.getBinding(before);
+    const check = () => {
+      const current = host.getCurrentDetail();
+      if (host.signal.aborted || !before || !current || current.run.runId !== runId || !access ||
+          access !== host.getCurrentAccess() || binding !== host.getBinding(current) || !sameRunTarget(before, current, target)) {
+        throw new RunReviewError('The action was not sent. Refresh and review the current run and access.');
+      }
+    };
+    check();
+    return check;
+  }
+
   function approvePlan(revision: number): void {
     void host.send(
       () =>
@@ -79,6 +133,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               { requestId: crypto.randomUUID(), revision, decision: 'approve' },
               host.signal,
               ctx,
+              guard({ action: 'approve', revision }),
             ),
         ),
       'Plan approved. Software Factory will start piece 1.',
@@ -97,6 +152,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               { requestId: crypto.randomUUID(), revision, decision: 'reject' },
               host.signal,
               ctx,
+              guard({ action: 'reject', revision }),
             ),
         ),
       'Plan rejected. The pull request was left untouched.',
@@ -123,6 +179,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               },
               host.signal,
               ctx,
+              guard({ action: 'requestChanges', revision }),
             ),
         ),
       () => {
@@ -132,7 +189,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
-  function runCommand(action: keyof typeof RUN_COMMAND_NOTICE, rawGuidance?: string): void {
+  function runCommand(action: keyof typeof RUN_COMMAND_NOTICE, itemId: string, rawGuidance?: string): void {
     const attrs = { 'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': action };
     if (action === 'retry_planning' || action === 'retry_visual_evidence') {
       const fallback =
@@ -146,7 +203,9 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
       void host.send(
         () =>
           trackAction('ui.action.run.action', attrs, (ctx) =>
-            runAction(runId, body, host.signal, ctx),
+            runAction(runId, body, host.signal, ctx, guard({
+              action: action === 'retry_planning' ? 'retryPlanning' : 'retryVisualEvidence', itemId,
+            })),
           ),
         () => {
           if (action === 'retry_planning') host.clearRetryPlanningGuidance();
@@ -163,7 +222,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     void host.send(
       () =>
         trackAction('ui.action.run.action', attrs, (ctx) =>
-          runAction(runId, { requestId: crypto.randomUUID(), action }, host.signal, ctx),
+          runAction(runId, { requestId: crypto.randomUUID(), action }, host.signal, ctx, guard({ action: 'recheck', itemId })),
         ),
       host.getCurrentDetail()?.localGit ? 'Rechecking local run.' : RUN_COMMAND_NOTICE[action],
     );
@@ -253,7 +312,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
       void host.send(
         () =>
           trackAction('ui.action.run.action', attrs, (ctx) =>
-            runAction(runId, body, host.signal, ctx),
+            runAction(runId, body, host.signal, ctx, guard({ action: 'retryPiece', pieceId: piece.id })),
           ),
         () => {
           host.clearPieceGuidance(piece.id);
@@ -273,6 +332,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               { requestId: crypto.randomUUID(), action, pieceId: piece.id },
               host.signal,
               ctx,
+              guard({ action: 'skipPiece', pieceId: piece.id }),
             ),
           ),
         () => {
@@ -290,7 +350,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     void host.send(
       () =>
         trackAction('ui.action.run.action', attrs, (ctx) =>
-          runAction(runId, body, host.signal, ctx),
+          runAction(runId, body, host.signal, ctx, guard({ action: 'retryReview', pieceId: piece.id })),
         ),
       () => {
         host.clearReviewGuidance(piece.id);
@@ -307,7 +367,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
         trackAction(
           'ui.action.run.stop',
           { 'ui.component': 'RunDetailPage', 'run.id': runId },
-          (ctx) => stopRun(runId, host.signal, ctx),
+          (ctx) => stopRun(runId, host.signal, ctx, guard({ action: 'stop' })),
         ),
       'Stopping the run.',
     );

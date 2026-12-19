@@ -264,7 +264,7 @@
       if (execution === 'changed') { errorNotice = REVIEW_JOB; return; }
       if (execution === 'unknown') { errorNotice = UNKNOWN_RUN; return; }
       poll?.abort(); jobs = includeJobRun(jobs, job, execution);
-      if (selectedJobKey === jobKey(job)) statusNotice = `Started run #${execution.number} for ${job.name}.`;
+      if (selectedJobKey === jobKey(job)) statusNotice = `${guard.retry ? 'Confirmed' : 'Started'} run #${execution.number} for ${job.name}.`;
     });
   }
 

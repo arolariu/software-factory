@@ -15,6 +15,8 @@ sequenceDiagram
     alt From the Runs queue
       Owner->>Portal: Review selected attempts
       Portal-->>Owner: List visible and filtered attempts
+    else From run detail
+      Owner->>Portal: Review stopping the current run
     else Duplicate runs in Issues or run detail
       Owner->>Portal: Choose one attempt to stop
       Portal-->>Owner: Identify the selected and untouched attempts
@@ -25,6 +27,11 @@ sequenceDiagram
         Portal->>Portal: Check scope, access and remaining targets before and after CSRF
         break Review no longer matches
           Portal-->>Owner: Review again before sending more stops
+        end
+      else Single run
+        Portal->>Portal: Recheck scope, binding, ownership and stop availability after CSRF
+        break Target or access changed
+          Portal-->>Owner: Review the current run before stopping
         end
       else Duplicate runs
         Portal->>Portal: Check both IDs, ownership and access before and after CSRF

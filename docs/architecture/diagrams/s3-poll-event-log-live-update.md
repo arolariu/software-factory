@@ -16,6 +16,9 @@ sequenceDiagram
   Factory->>Store: Persist normalized activity
   Store-->>Factory: Commit
   Factory-->>Portal: Server-sent activity
+  opt Surrounding events open
+    Portal->>Portal: Keep the inspected sequence while it stays loaded and the query is unchanged
+  end
   opt Freeze view
     Portal->>Portal: Hold the loaded window and count matching arrivals
     Portal->>Factory: Read a fresh tail on resume

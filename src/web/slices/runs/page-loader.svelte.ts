@@ -14,6 +14,7 @@ export interface PageLoaderOptions<T> {
   /** Retain a scope-independent display while revalidating actions for the new scope. */
   watchScope?: boolean | 'retain';
   onBeforeLoad?: (cause: 'poll' | 'access' | 'scope' | 'explicit') => void;
+  onReadError?: (error: unknown) => void;
   pollMs?: number;
   pollWhile?: (current: T) => boolean;
 }
@@ -60,6 +61,7 @@ export function createPageLoader<T>(
     } catch (error) {
       if (lifetime.signal.aborted || !reads.current(ticket) || requestedFor !== access) return;
       loadedFor = undefined;
+      options.onReadError?.(error);
       if (accessProblem(error) === 'AUTH_REQUIRED') {
         signedOut = true;
         data = null;

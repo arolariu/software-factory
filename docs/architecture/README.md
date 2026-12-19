@@ -242,7 +242,10 @@ The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before sta
 an existing issue. A failed options read can be retried without a write. Typed
 runner answers require **Send** after inserting or replacing a suggestion.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
-its revision and conflict instructions to an attempt. An unconfirmed conflict
+its revision and conflict instructions to an attempt. While access or scope is
+unverified, retained run data is for inspection only. Plan decisions, retries,
+skips and stops recheck the current target, ownership and availability after
+fetching CSRF. An unconfirmed conflict
 retry retains its request ID and payload. The portal checks that the same
 attempt still owns the request after fetching CSRF. An owner can inspect downstream pieces
 without confirming a skip. The [file viewer](../../src/web/slices/runs/components/RunFiles.svelte)
@@ -283,7 +286,8 @@ Operational warnings use neutral labels, reserving amber for decisions.
 4. `ready_for_review` is a run state. A `merge_ready` item is a request for the
    owner's decision, not proof that the PR can merge. Run detail shows the
    [live PR status](../../src/web/slices/runs/reviewed-pull.svelte.ts) and checks
-   separately. A known head alone does not mean **Ready to merge**.
+   separately. If the live read fails, a recorded **Merged** or **Closed** outcome
+   remains visible without granting merge permission. A known head alone does not mean **Ready to merge**.
    The owner may merge on GitHub or choose **Merge pull request** in the portal and
    confirm the reviewed head and method. Before dispatch the portal rechecks
    consent, access and the last observed comparison, including the base. A failed
@@ -345,9 +349,10 @@ around the [GitHub read](../../src/server/slices/runs/github/github-port.ts) or
 [local object read](../../src/server/slices/repo-connectors/local-git/source.ts), even if
 the selected path disappears from the listing. An unchanged revision returns
 `NOT_FOUND` for a missing path. A changed revision returns `SNAPSHOT_CHANGED`
-and invalidates the cached live PR. The portal clears both the
-preview, explicit local file marks and any open merge confirmation when the
-revision changes. Source and Diff align only on an exact new-side line number.
+and invalidates the cached live PR. A failed read withdraws the preview and
+merge confirmation. Local file marks survive a transient outage only for
+files still verified at the same base and head. A revision change or confirmed
+loss of access clears them. Source and Diff align only on an exact new-side line number.
 No mark authorizes a merge. See the
 [evidence boundary](threat-model.md#boundaries).
 
@@ -363,7 +368,9 @@ factory-wide `/api/events` route.
 **Freeze view** pins the [bounded activity window](../../src/web/slices/runs/activity-window.svelte.ts)
 and counts matching arrivals without retaining them. Resume reads a fresh tail.
 Local search can show adjacent loaded events and a parent without changing the
-matches or adding context-only rows to the timestamped JSONL export.
+matches or adding context-only rows to the timestamped JSONL export. Incoming
+events update the open context until the search changes or the inspected
+event leaves the loaded window.
 
 [Cost checkpoints](../../src/server/slices/runs/costs.ts) preserve measured usage. A bounded
 [startup pass](../../src/server/slices/runs/hydrate-costs.ts) can fill gaps without blocking
@@ -441,8 +448,12 @@ issue. **Run saved job** leaves the edits in place. The portal rechecks the
 selection, access, saved revision and availability after confirmation and after
 fetching CSRF. The trigger takes a request ID, not a version lock. If the outcome
 is unknown, leaving Jobs and returning does not allow another launch. The portal
-holds that job for its connection in the current session. Use **Sync** and check
-**Last job runs** before starting another run. A failed repository sync keeps the hold.
+keeps the original request ID for that job and connection in session memory.
+**Sync** never triggers a run. It cannot release an in-flight request or
+substitute another execution for an acknowledged run key. If the response
+was lost, check **Last job runs** after a successful Sync. **Run now** then
+offers **Retry original request** with the same ID, not a fresh launch.
+This can start the saved job if the scheduler has no record of accepting it.
 See [manual and scheduled job claims](diagrams/s15-job-claims.md).
 
 ## Building blocks

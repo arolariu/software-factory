@@ -241,6 +241,30 @@ it('uses the raw status and focus palette without recoloring light controls or T
   await tabTo(log, '--link');
 });
 
+it('keeps surrounding events live until the query changes or the inspected event leaves the window', async () => {
+  const events = [makeEvent({ seq: 1, eventId: 'a', title: 'Inspect step' }), makeEvent({ seq: 2, eventId: 'b', title: 'Later' })];
+  vi.stubGlobal('fetch', async () => Response.json(makeActivityResponse({ events })));
+  instance = mount(RunActivityTab, {
+    target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions, maxEvents: 3 },
+  });
+  const search = page.getByLabelText('Search loaded activity');
+  const show = page.getByRole('button', { name: 'Show surrounding events' });
+  const context = page.getByRole('region', { name: 'Surrounding events' });
+  await search.fill('Inspect');
+  await show.click();
+  await expect.element(context).toMatchTextContent('Later');
+  const stream = FakeEventSource.instances[0]!;
+  stream.emit('activity', makeEvent({ seq: 3, eventId: 'c', title: 'New neighbor' }));
+  await expect.element(context).toMatchTextContent('New neighbor');
+  await search.fill('Inspect step');
+  await expect.element(context).not.toBeInTheDocument();
+  await show.click();
+  await expect.element(context).toBeVisible();
+  stream.emit('activity', makeEvent({ seq: 4, eventId: 'd', title: 'Last event' }));
+  await expect.element(context).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Export 0 matching events' })).toBeDisabled();
+});
+
 it('exports only 18 matches from 200 loaded events even when the context includes a distant parent', async () => {
   const events = Array.from({ length: 200 }, (_, index) => makeEvent({
     seq: index + 1, eventId: `event:${index}`, parentEventId: index === 9 ? 'event:1' : null,

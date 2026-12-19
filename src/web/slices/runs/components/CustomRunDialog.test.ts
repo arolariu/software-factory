@@ -125,7 +125,7 @@ it('shows notices when run options fail, runs are unavailable, defaults are miss
   const cases = [
     { response: () => new Response(null, { status: 500 }), notice: 'Could not load run options. Try again.' },
     { response: () => Response.json({ ...options, start: { available: false, reasonCode: 'RUN_DISABLED' } }), notice: 'Runs are not available for this repository right now.' },
-    { response: () => Response.json({ ...options, defaults: null }), notice: 'Runs are not available for this repository right now.' },
+    { response: () => Response.json({ ...options, defaults: null }), notice: 'Runs are not available for this repository right now.', href: '/settings#agentic' },
     { response: () => Response.json({ ...options, models: { availability: { available: true }, items: [{ id: 'm1', name: 'M1', family: 'openai', supportedEfforts: [], workModes: ['factory_managed'] }] } }), notice: 'No models are available for this run.' },
   ];
   for (const entry of cases) {
@@ -134,6 +134,7 @@ it('shows notices when run options fail, runs are unavailable, defaults are miss
       target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
     });
     await expect.element(page.getByRole('alert')).toHaveTextContent(entry.notice);
+    if (entry.href) await expect.element(page.getByRole('link', { name: /settings/i })).toHaveAttribute('href', entry.href);
     const confirmBtn = target.querySelector('button.primary') as HTMLButtonElement;
     expect(confirmBtn.getAttribute('aria-disabled')).toBe('true');
     confirmBtn.click();

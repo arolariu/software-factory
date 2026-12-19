@@ -8,7 +8,7 @@ import {
 
 export const REVIEW_JOB = 'The job, selection or access changed. Sync and review the saved job again.';
 export const STALE_JOB = 'The saved job may be out of date. Sync and review the saved job again.';
-export const UNKNOWN_RUN = 'Run outcome unknown. Sync and check Last job runs before starting another run.';
+export const UNKNOWN_RUN = 'Run outcome unknown. Sync and check Last job runs. If still unconfirmed, choose Run now to review the original request.';
 
 export function discardNewJobPrompt(name: string): ConfirmRequest {
   return {
@@ -33,16 +33,25 @@ export function savedJobForReview(job: ScheduledJob | null, repo: JobRepositoryS
   return job;
 }
 
-// The connection store's identity survives navigation even before owner discovery permits parking edits.
-const runHolds = new WeakMap<JobDraftStore, Set<string>>();
+type RunHold =
+  | { requestId: string; state: 'sending' | 'unknown' | 'retryable' }
+  | { requestId: string; state: 'accepted'; runKey: string };
+
+// A synced definition alone cannot prove that a manual request was or was not claimed.
+const runHolds = new WeakMap<JobDraftStore, Map<string, RunHold>>();
 
 export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: AbortSignal) {
   const result = await runSyncJobsAction();
   signal.throwIfAborted();
   const repos = new Map(result.repositories.map((repo) => [repo.connectionId, repo]));
   for (const job of result.items) {
-    if (savedJobForReview(job, repos.get(job.connectionId) ?? null)) {
-      runHolds.get(drafts.forConnection(job.connectionId))?.delete(job.id);
+    const held = runHolds.get(drafts.forConnection(job.connectionId));
+    const request = held?.get(job.id);
+    if (!held || !request || !savedJobForReview(job, repos.get(job.connectionId) ?? null)) continue;
+    if (request.state === 'accepted' && job.executions.some((run) => run.runKey === request.runKey)) {
+      held.delete(job.id);
+    } else if (request.state === 'unknown') {
+      held.set(job.id, { ...request, state: 'retryable' });
     }
   }
   return result;
@@ -74,39 +83,55 @@ export async function reviewJobRun(
 ) {
   const { drafts, accessVersion } = shell;
   const store = drafts.forConnection(job.connectionId);
-  const held = runHolds.get(store) ?? new Set<string>();
+  const held = runHolds.get(store) ?? new Map<string, RunHold>();
   runHolds.set(store, held);
+  const previous = held.get(job.id);
+  if (previous && previous.state !== 'retryable') return 'unknown';
   const revision = jobRevisionKey(job);
   const hasAccess = () => !signal.aborted && shell.drafts === drafts && shell.accessVersion === accessVersion &&
     drafts.forConnection(job.connectionId) === store;
   const valid = () => {
-    if (!hasAccess() || held.has(job.id)) return false;
+    if (!hasAccess() || held.get(job.id) !== previous) return false;
     const next = current();
     return !!next && jobRevisionKey(next) === revision && next.repositoryId === job.repositoryId &&
       next.targetRepo === job.targetRepo && next.name === job.name && contractsEqual(next.contract, job.contract) &&
       next.versions.at(-1)?.version === next.currentVersion && !hasRunningExecution([next]);
   };
-  if (held.has(job.id)) return 'unknown';
   if (!valid()) return 'changed';
-  if (needsReview && !await shell.confirm?.(savedJobPrompt(job))) return 'cancel';
+  if (needsReview || previous) {
+    const prompt = savedJobPrompt(job);
+    if (previous) {
+      prompt.title = 'Retry the original run request?';
+      prompt.detail = `This reuses the original request ID. If it was not accepted, this may start the saved job.\n${prompt.detail}`;
+      prompt.confirmLabel = 'Retry original request';
+    }
+    if (!await shell.confirm?.(prompt)) return 'cancel';
+  }
   return {
-    valid,
+    valid, retry: !!previous,
     async trigger() {
+      const requestId = previous?.requestId ?? crypto.randomUUID();
       let sent = false;
       try {
-        const execution = await runTriggerJobAction(job, signal, () => {
+        const execution = await runTriggerJobAction(job, requestId, signal, () => {
           if (!valid()) throw new DOMException(REVIEW_JOB, 'AbortError');
-          // Navigation may abort the response after the server has accepted the run.
-          held.add(job.id);
+          held.set(job.id, { requestId, state: 'sending' });
           sent = true;
         });
-        if (!hasAccess()) return 'unknown';
+        if (!hasAccess()) {
+          held.set(job.id, { requestId, state: 'accepted', runKey: execution.runKey });
+          return 'unknown';
+        }
         held.delete(job.id);
         return execution;
       } catch (error) {
         if (!sent && !valid()) return 'changed';
-        if (sent && (!(error instanceof JobsApiError) || error.status >= 500 || error.status === 408)) return 'unknown';
-        if (sent && hasAccess()) held.delete(job.id);
+        if (sent && (!(error instanceof JobsApiError) || error.status >= 500 || error.status === 408 || error.code === 'ATTACHMENT_UNCERTAIN')) {
+          held.set(job.id, { requestId, state: 'unknown' });
+          return 'unknown';
+        }
+        if (sent && previous) held.set(job.id, { requestId, state: 'unknown' });
+        else if (sent) held.delete(job.id);
         throw error;
       }
     },

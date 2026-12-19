@@ -178,16 +178,20 @@
       {run.workMode === 'factory_managed' || run.workMode === 'byoc' ? 'Refresh run' : 'Check GitHub status'}
     </button>
     {#if !mirrored && detail.actions.stop.available}
-      <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
+      <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy || !currentDetail}>Stop run</button>
     {/if}
   </div>
 </header>
+
+{#if !currentDetail}
+  <p class="sheet notice" role="status">Actions paused. Refresh this run to check access and the latest state.</p>
+{/if}
 
 {#if mirroredActive}
   <div class="sheet notice mirrored-notice" role="status">
     <p>{`${mirroredDeviceLabel(ownership)} — read-only on this device`}</p>
     <div class="inline-actions">
-      <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy}>
+      <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy || !currentDetail}>
         {detail.localGit ? 'Recover or retire run' : 'Take over on this device'}
       </button>
     </div>
@@ -240,7 +244,7 @@
     </p>
     <div class="inline-actions">
       <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
-      <button type="button" class="danger-solid" onclick={onConfirmStop} disabled={busy}>Stop run</button>
+      <button type="button" class="danger-solid" onclick={onConfirmStop} disabled={busy || !currentDetail || !detail.actions.stop.available}>Stop run</button>
     </div>
   </div>
 {/if}

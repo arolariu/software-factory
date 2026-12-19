@@ -1,6 +1,5 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import { SvelteSet } from 'svelte/reactivity';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
@@ -22,7 +21,7 @@
   import TakeoverDialog from './components/TakeoverDialog.svelte';
   import { RUN_DETAIL_POLL_MS, TERMINAL_RUN_STATE_SET } from './constants.js';
   import { isMirroredRun, type RunDetail } from './control-room-client.js';
-  import { createRunDetailActions, RunReviewError } from './detail-actions.js';
+  import { createRunDetailActions, RunReviewError, sameRunTarget } from './detail-actions.js';
   import { createRunInputs } from './run-inputs.svelte.js';
   import { reasonText } from './labels.js';
   import {
@@ -53,7 +52,6 @@
   const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
   let selectedPath = $state<string | null>(savedPath ?? null);
   let jump = $state.raw<FileJump>();
-  const viewed = new SvelteSet<string>();
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
   let comparison = $state<number>();
@@ -78,13 +76,7 @@
   const reviewed = createReviewedPull(untrack(() => runId), (before, after, detail) => {
     const baseChanged = after?.baseSnapshot !== before?.baseSnapshot || after?.baseRef !== before?.baseRef ||
       after?.baseSha !== before?.baseSha;
-    if (!after || baseChanged || after.headSha !== before?.headSha) {
-      jump = undefined;
-      viewed.clear();
-    } else {
-      const available = new Set(after.files.filter((file) => file.fileProof).map((file) => file.fileId));
-      for (const id of viewed) if (!available.has(id)) viewed.delete(id);
-    }
+    if (!after || baseChanged || after.headSha !== before?.headSha) jump = undefined;
     if (confirming === 'merge' && localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch) {
       problem = 'Run ownership changed. Review the pull request again before merging.';
       return clearMerge();
@@ -119,11 +111,13 @@
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
-    { watchScope: 'retain' },
+    { watchScope: 'retain', onReadError: reviewed.readFailed },
   );
 
   const inputs = createRunInputs(shell, untrack(() => runId), () => loader.data);
   const currentDetail = $derived(loader.currentAccess && loader.data?.run.runId === runId ? loader.data : null);
+  const getBinding = (detail: RunDetail) => detail.meta ? shell.drafts.forConnection(detail.meta.connectionId) : shell.drafts;
+  let previousDetail: RunDetail | null = null;
   const livePull = $derived(currentDetail ? reviewed.pull : null);
   const repoId = $derived(loader.data?.meta?.repoId);
   $effect.pre(() => {
@@ -131,10 +125,22 @@
   });
   $effect.pre(() => {
     const detail = currentDetail;
-    if (!detail) return untrack(() => { reviewed.invalidate(); clearMerge(); viewed.clear(); });
+    const previous = previousDetail;
+    previousDetail = detail;
+    if (!detail) return untrack(() => {
+      if (loader.data?.run.runId === runId) reviewed.suspend();
+      else reviewed.invalidate();
+      confirming = confirmingSkipPieceId = null;
+      clearMerge();
+    });
     const pending = detail.pendingItems ?? [];
     untrack(() => {
-      void reviewed.read(detail, loader.signal);
+      if (previous) {
+        if (confirming === 'stop' && !sameRunTarget(previous, detail, { action: 'stop' })) confirming = null;
+        if (confirming === 'reject' && (!previous.plan || !sameRunTarget(previous, detail, { action: 'reject', revision: previous.plan.revision }))) confirming = null;
+        if (confirmingSkipPieceId && !sameRunTarget(previous, detail, { action: 'skipPiece', pieceId: confirmingSkipPieceId })) confirmingSkipPieceId = null;
+      }
+      void reviewed.read(detail, loader.signal, getBinding(detail));
       if (!detail.actions.merge?.available || !pending.some((item) => item.type === 'merge_ready') ||
         (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') clearMerge();
     });
@@ -183,6 +189,8 @@
     get runId() { return runId; },
     get signal() { return loader.signal; },
     getCurrentDetail: () => currentDetail,
+    getCurrentAccess: () => loader.currentAccess,
+    getBinding,
     getFeedback: () => inputs.fields.feedback,
     clearFeedback: () => { inputs.requesting = false; inputs.fields.feedback = ''; },
     getRetryPlanningGuidance: () => inputs.fields.planning,
@@ -316,7 +324,7 @@
       bind:problem
       bind:confirming
       bind:takeoverOpen
-      onCheckGitHubNow={actions.checkGitHubNow}
+      onCheckGitHubNow={() => currentDetail ? actions.checkGitHubNow() : void loader.load()}
       onConfirmStop={actions.confirmStop}
       onStopCollisionLocal={actions.stopCollisionLocal}
       onStopCollisionRemote={actions.stopCollisionRemote}
@@ -338,7 +346,7 @@
       {detail}
       {livePull}
       {mirrored}
-      {busy}
+      busy={busy || !currentDetail}
       bind:requestingChanges={inputs.requesting}
       bind:feedback={inputs.fields.feedback}
       bind:retryGuidanceByPiece={inputs.fields.pieces}
@@ -404,7 +412,7 @@
               {livePull}
               onInspect={(path, location) => { selectedPath = path; jump = location; selectTab('files'); }}
               {mirrored}
-              {busy}
+              busy={busy || !currentDetail}
               bind:expandedPieceId
               bind:confirmingSkipPieceId
               onPieceCommand={(action, piece) => actions.pieceCommand(action, piece)}
@@ -422,7 +430,7 @@
           <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc bind:comparison />
         {:else if activeTab === 'files'}
           <RunFiles
-            {runId} {viewed}
+            {runId} viewed={reviewed.viewed}
             local={!!detail.localGit}
             pull={livePull}
             {selectedPath}

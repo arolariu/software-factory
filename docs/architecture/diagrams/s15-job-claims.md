@@ -68,12 +68,20 @@ sequenceDiagram
       alt Response received
         Factory-->>Portal: Execution or refusal
       else Outcome unknown
-        Portal->>Portal: Keep this connection and job on hold across navigation
+        Portal->>Portal: Keep the original request ID for this job and connection across navigation
         Portal-->>Owner: Sync and check Last job runs, no automatic retry
         Owner->>Portal: Sync
         Portal->>Factory: Refresh jobs
         Factory-->>Portal: Jobs and per-repository sync status
-        Portal->>Portal: Release only holds with a verified saved job
+        alt Still in flight or sync failed
+          Portal->>Portal: Keep the hold
+        else A late acknowledgement supplied an execution key
+          Portal->>Portal: Release only when that execution appears in the verified history
+        else Response lost and saved job verified
+          Owner->>Portal: Explicitly retry the original request
+          Portal->>Factory: Recheck access and saved inputs, then send the same request ID
+          Factory-->>Portal: Return the original execution or process the unclaimed request
+        end
       end
     end
   end

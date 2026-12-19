@@ -206,6 +206,158 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
 });
 
+function actionableDetail(): RunDetail {
+  const plan = sampleDetail.pendingItems![0]!;
+  const action = { ...plan, kind: 'action' as const };
+  return {
+    ...sampleDetail,
+    actions: { ...sampleDetail.actions, retryPlanning: ok, recheck: ok, retryVisualEvidence: ok },
+    pieces: [
+      { ...sampleDetail.pieces[0]!, actions: { retryPiece: off, retryReview: ok } },
+      { ...sampleDetail.pieces[1]!, actions: { retryPiece: ok, retryReview: off, skipPiece: ok } },
+    ],
+    pendingItems: [
+      plan, { ...action, id: 'planning', type: 'retry_planning' }, { ...action, id: 'visual-evidence', type: 'recheck' },
+      { ...action, id: 'retry', type: 'retry_piece', pieceId: 'p2', pieceOrdinal: 2 },
+      { ...action, id: 'review', type: 'retry_review', pieceId: 'p1', pieceOrdinal: 1 },
+    ],
+  };
+}
+
+it.each(['scope', 'access'])('disables retained run actions during and after failed %s revalidation', async (change) => {
+  const scope = fromStore(writable<string | null>(null)), access = fromStore(writable(0));
+  const context = shellContext({});
+  Object.defineProperties([...context.values()][0], {
+    scope: { get: () => scope.current }, accessVersion: { get: () => access.current },
+  });
+  const refresh = Promise.withResolvers<Response>();
+  let reads = 0;
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST' || url.endsWith('/csrf')) writes.push(url);
+    if (url.endsWith('/pull')) return Response.json({});
+    return ++reads === 2 ? refresh.promise : Response.json(actionableDetail());
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await expect.element(button('Approve plan')).toBeEnabled();
+  if (change === 'scope') scope.current = 'r1';
+  else access.current++;
+  await expect.poll(() => reads).toBe(2);
+  for (const name of ['Approve plan', 'Request changes…', 'Reject plan', 'Retry planning', 'Retry review', 'Retry piece',
+    'Retry with Copilot', 'Recheck', 'Skip piece', 'Stop run']) await expect.element(button(name)).toBeDisabled();
+  refresh.resolve(new Response(null, { status: 503 }));
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  const pieces = page.getByRole('region', { name: 'Run pieces' });
+  for (const name of ['Retry piece', 'Retry review', 'Skip']) {
+    await expect.element(pieces.getByRole('button', { name, exact: true })).toBeDisabled();
+  }
+  target.querySelector<HTMLFormElement>('#pending-retry form')!.requestSubmit();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  await button('Check GitHub status').click();
+  await expect.element(button('Approve plan')).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+it.each([
+  'Approve plan', 'Confirm reject', 'Send revision request', 'Retry planning', 'Retry with Copilot',
+  'Recheck', 'Retry piece', 'Retry review', 'Confirm skip', 'Stop run', 'Unchanged plan',
+])('rechecks the reviewed target of %s after the CSRF read', async (name) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const csrf = Promise.withResolvers<Response>(), requested = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let next = actionableDetail();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { requested.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { writes.push(url); return Response.json({ operationId: 'accepted' }); }
+    return Response.json(next);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const button = (label: string) => page.getByRole('button', { name: label, exact: true });
+  if (name === 'Confirm reject') await button('Reject plan').click();
+  if (name === 'Confirm skip') await button('Skip piece').click();
+  if (name === 'Send revision request') {
+    await button('Request changes…').click();
+    await page.getByLabelText('What should the planner change?').fill('Clarify the steps');
+  }
+  if (name === 'Stop run') {
+    await button(name).click();
+    await page.getByRole('alertdialog').getByRole('button', { name }).click();
+  } else await button(name === 'Unchanged plan' ? 'Approve plan' : name).click();
+  await requested.promise;
+  next = { ...actionableDetail(), run: { ...sampleDetail.run, title: 'Refreshed attempt' } };
+  switch (name) {
+    case 'Approve plan': next.plan = { ...next.plan!, revision: 3 }; break;
+    case 'Confirm reject': next.actions.reject = off; break;
+    case 'Send revision request': next.actions.requestChanges = off; break;
+    case 'Retry planning': next.pendingItems = next.pendingItems!.filter((item) => item.type !== 'retry_planning'); break;
+    case 'Retry with Copilot': next.actions.retryVisualEvidence = off; break;
+    case 'Recheck': next.actions.recheck = off; break;
+    case 'Retry piece': next.pieces[1]!.round++; break;
+    case 'Retry review': next.pieces[0]!.actions.retryReview = off; break;
+    case 'Confirm skip': next.pieces[1]!.actions.skipPiece = off; break;
+    case 'Stop run': next.ownership = { syncMode: 'mirrored', deviceId: 'other', deviceName: 'Other device', epoch: 2 }; break;
+  }
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByRole('heading', { name: /Refreshed attempt/ })).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(button('Check GitHub status')).toBeEnabled();
+  expect(writes).toEqual(name === 'Unchanged plan' ? ['/api/runs/run-43/plan-decisions'] : []);
+  if (name !== 'Unchanged plan') await expect.element(page.getByRole('alert')).toMatchTextContent(/not sent/i);
+});
+
+it.each(['new scope', 'failed refresh', 'retired connection'])('does not carry approval through a %s during CSRF', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const scope = fromStore(writable<string | null>(null)), drafts = createDrafts();
+  const context = shellContext({ drafts });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  const csrf = Promise.withResolvers<Response>(), requested = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { requested.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') writes.push(url);
+    if (++reads > 1 && change === 'failed refresh') return new Response(null, { status: 503 });
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  await page.getByRole('button', { name: 'Approve plan' }).click();
+  await requested.promise;
+  if (change === 'retired connection') drafts.retireConnection('c1');
+  else if (change === 'new scope') scope.current = 'r1';
+  else await vi.advanceTimersByTimeAsync(8_000);
+  if (change !== 'retired connection') await expect.poll(() => reads).toBe(2);
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/not sent/i);
+  expect(writes).toEqual([]);
+});
+
+it('expires open reject, skip and stop confirmations when a poll replaces their targets', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const detail = actionableDetail();
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  await button('Reject plan').click();
+  await expect.element(button('Confirm reject')).toBeVisible();
+  detail.plan = { ...detail.plan!, revision: 3 };
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(button('Confirm reject')).not.toBeInTheDocument();
+  await button('Skip piece').click();
+  await expect.element(button('Confirm skip')).toBeVisible();
+  detail.pieces[1]!.round++;
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(button('Confirm skip')).not.toBeInTheDocument();
+  await button('Stop run').click();
+  await expect.element(page.getByRole('alertdialog')).toBeVisible();
+  detail.ownership = { syncMode: 'owned', deviceId: 'local', deviceName: 'Local', epoch: 3 };
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('alertdialog')).not.toBeInTheDocument();
+});
+
 it.each(['new attempt', 'unverified access'])('does not send pending conflict guidance during CSRF after %s', async (change) => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const csrf = Promise.withResolvers<Response>();
@@ -1472,6 +1624,41 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await expect.element(explorer.getByText('No changed files.')).toBeVisible();
 });
 
+it.each([
+  ['detail', 503, 'same', true], ['pull', 503, 'same', true],
+  ['detail', 403, 'same', false], ['pull', 403, 'same', false],
+  ['detail', 503, 'head', false], ['pull', 503, 'base', false], ['pull', 503, 'file', false],
+] as const)('restores viewed marks only for verified files after %s returns %i then %s', async (source, status, change, kept) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let phase: 'initial' | 'failed' | 'restored' = 'initial';
+  vi.stubGlobal('fetch', async (url: string) => {
+    const headSha = (phase === 'restored' && change === 'head' ? 'd' : 'a').repeat(40);
+    const fileId = (phase === 'restored' && change === 'file' ? 'e' : 'b').repeat(64);
+    if (url.includes('/pull/file?')) return Response.json({
+      headSha, fileId, source: { state: 'text', text: 'ok' }, diff: { state: 'text', text: '+ok' },
+    });
+    if (phase === 'failed' && url.endsWith('/pull') === (source === 'pull')) return new Response(null, { status });
+    if (!url.endsWith('/pull')) return Response.json(sampleDetail);
+    return Response.json({ pull: {
+      ...sampleDetail.pull, headSha, baseRef: 'main', baseSnapshot: (phase === 'restored' && change === 'base' ? 'f' : 'c').repeat(64),
+      files: [{ path: 'source.ts', fileId, fileProof: 'a'.repeat(64) }], filesComplete: true, checks: { items: [], total: 0 }, documents: {},
+    } });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Files' }).click();
+  const mark = page.getByRole('checkbox', { name: 'Viewed this revision' });
+  await mark.click();
+  await expect.element(mark).toBeChecked();
+  phase = 'failed';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(mark).not.toBeInTheDocument();
+  phase = 'restored';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(mark).toBeVisible();
+  expect((mark.element() as HTMLInputElement).checked).toBe(kept);
+  expect(target.textContent).toContain(`${kept ? 1 : 0} viewed`);
+});
+
 it('follows line 801 between views and keeps explicit marks only within the same verified revision', async () => {
   const headSha = 'a'.repeat(40), fileProof = 'b'.repeat(64);
   let baseSnapshot = 'c'.repeat(64);
@@ -1864,6 +2051,21 @@ it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent a
   if (change !== 'unchanged') await expect.element(page.getByRole('alert')).toMatchTextContent(/merge.*not sent/i);
   if (change === 'failed detail') expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
 });
+
+it.each([['completed', 'Merged'], ['needs_attention', 'Closed']] as const)(
+  'shows the recorded %s outcome in the header and station without authorizing a merge', async (state, label) => {
+    const detail: RunDetail = {
+      ...sampleDetail, run: { ...sampleDetail.run, state }, pendingItems: [],
+      attention: state === 'needs_attention' ? { code: 'PULL_CLOSED', note: null } : null,
+    };
+    vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull') ? new Response(null, { status: 503 }) : Response.json(detail));
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
+    await expect.element(page.getByRole('banner').getByText(label, { exact: true })).toBeVisible();
+    await expect.element(page.getByText(`PR #84 · ${label}`, { exact: true })).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
+  },
+);
 
 it('distinguishes a pending merge decision from blocked or missing live evidence', async () => {
   const detail: RunDetail = {
@@ -3226,7 +3428,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     return Response.json(currentDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { runId: currentDetail.run.runId }, context: shellContext({}) });
 
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
@@ -3283,7 +3485,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     return Response.json(ghDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-guidance-gh' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { runId: ghDetail.run.runId }, context: shellContext({}) });
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
   });

@@ -278,8 +278,9 @@ export function decidePlan(
   input: PlanDecisionDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/plan-decisions`, input, signal, traceContext);
+  return post(`${runPath(runId)}/plan-decisions`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Submits a run or piece recovery action (`POST /api/runs/:id/actions`). */

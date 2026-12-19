@@ -1415,7 +1415,7 @@ it('requires reconciliation instead of repeating an unconfirmed manual run', asy
   expect(writes).toEqual(['POST /api/connections/conn-1/jobs/pr-digest/run', 'POST /api/jobs/sync']);
 });
 
-it('keeps a lost manual run on its connection across navigation until that repository syncs', async () => {
+it.each([503, 409])('reconciles a lost manual run on its connection with the original ID after a %i response', async (status) => {
   const job = makeSeededJobs()[1]!;
   const other = { ...job, connectionId: 'conn-2', repositoryId: 'repo-2', targetRepo: 'org/repo-b', executions: [] };
   const repo = makeRepo();
@@ -1423,10 +1423,11 @@ it('keeps a lost manual run on its connection across navigation until that repos
     jobs: [job, other], repositories: [repo, makeRepo({
       connectionId: other.connectionId, repositoryId: other.repositoryId, name: other.targetRepo,
     })],
-    nextError: { pathMatch: '/run', method: 'POST', status: 503, code: 'PROVIDER_ERROR', title: 'Unavailable' },
+    nextError: { pathMatch: '/run', method: 'POST', status, code: status === 409 ? 'ATTACHMENT_UNCERTAIN' : 'PROVIDER_ERROR', title: 'Unavailable' },
   };
-  const { writes } = installMockApi(state);
-  const context = shellContext({});
+  const { writes, calls } = installMockApi(state);
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValue(true);
+  const context = shellContext({ confirm });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   const firstRun = 'POST /api/connections/conn-1/jobs/pr-digest/run';
@@ -1453,8 +1454,75 @@ it('keeps a lost manual run on its connection across navigation until that repos
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
   await sync.click();
   await run.click();
-  await expect.element(page.getByText('Started run #2 for pr-digest.')).toBeVisible();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: 'Retry original request' }));
+  expect(writes.filter((write) => write === firstRun)).toHaveLength(1);
+  await run.click();
+  await expect.element(page.getByText('Confirmed run #2 for pr-digest.')).toBeVisible();
   expect(writes).toEqual([firstRun, 'POST /api/connections/conn-2/jobs/pr-digest/run', 'POST /api/jobs/sync', 'POST /api/jobs/sync', firstRun]);
+  const attempts = calls.filter(({ url }) => url === '/api/connections/conn-1/jobs/pr-digest/run');
+  expect(attempts[0]!.body?.['requestId']).toBeTruthy();
+  expect(attempts[1]!.body).toEqual(attempts[0]!.body);
+});
+
+it('does not treat unrelated execution evidence or a failed replay as a manual run receipt', async () => {
+  const state: MockServerState = {
+    jobs: [makeSeededJobs()[1]!], repositories: [makeRepo()],
+    onRun: () => makeExecution({ trigger: 'schedule', runKey: 'sched-20261210T0730Z' }),
+  };
+  const { calls } = installMockApi(state);
+  const run = page.getByRole('button', { name: 'Run now', exact: true });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  app = mount(JobsPage, { target, context: shellContext({ confirm: async () => true }) });
+  await run.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
+  await sync.click();
+  state.nextError = { pathMatch: '/run', status: 409, code: 'JOB_RUN_ALREADY_ACTIVE', title: 'Run active' };
+  await run.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/already active/i);
+  state.onRun = () => makeExecution({ number: 2 });
+  await sync.click();
+  await run.click();
+  await expect.element(page.getByText('Confirmed run #2 for pr-digest.')).toBeVisible();
+  const ids = calls.filter(({ url }) => url.endsWith('/run')).map(({ body }) => body?.['requestId']);
+  expect(ids).toHaveLength(3);
+  expect(new Set(ids).size).toBe(1);
+});
+
+it('does not release a pending manual request on Sync before its execution is claimed', async () => {
+  const job = makeSeededJobs()[1]!;
+  const delayed = Promise.withResolvers<void>();
+  const execution = makeExecution({ outcome: 'succeeded' });
+  const state: MockServerState = {
+    jobs: [job], repositories: [makeRepo()], onRun: () => execution, pendingRun: delayed.promise,
+  };
+  const { calls } = installMockApi(state);
+  const requests = () => calls.filter(({ url }) => url.endsWith('/run')).map(({ body }) => body?.['requestId']);
+  const confirm = vi.fn().mockResolvedValue(true);
+  const context = shellContext({ confirm });
+  const run = page.getByRole('button', { name: 'Run now', exact: true });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  await expect.poll(requests).toHaveLength(1);
+  await unmount(app);
+  state.jobs = [job];
+  app = mount(JobsPage, { target, context });
+  await expect.element(run).toBeEnabled();
+  await sync.click();
+  await run.click();
+  expect(requests()).toHaveLength(1);
+  delayed.resolve();
+  await new Promise(requestAnimationFrame);
+  job.executions = [{ ...execution, runKey: 'manual-20261209T073000Z-999999' }];
+  await sync.click();
+  await run.click();
+  expect(requests()).toHaveLength(1);
+  expect(confirm).not.toHaveBeenCalled();
+  job.executions = [execution];
+  await sync.click();
+  await run.click();
+  await expect.poll(requests).toHaveLength(2);
+  expect(requests()[1]).not.toBe(requests()[0]);
 });
 
 it('holds a dispatched run through a remount before owner discovery and retires it with the connection', async () => {

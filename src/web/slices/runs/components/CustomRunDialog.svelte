@@ -126,7 +126,7 @@
         {#if !options.start.available}
           {@const fix = prerequisiteHref(options.start.reasonCode)}
           <p>{reasonText(options.start.reasonCode)} {#if fix}<a href={fix}>Open settings</a>{/if}</p>
-        {:else}<p>Choose default models in <a href="/settings/factory">Factory settings</a>.</p>{/if}
+        {:else}<p>Choose default models in <a href="/settings#agentic">Agentic Runs settings</a>.</p>{/if}
       {:else}
         {#if availableModes.length > 1}
           <fieldset class="runtime-group">

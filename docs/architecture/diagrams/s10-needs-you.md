@@ -18,7 +18,8 @@ sequenceDiagram
       Portal->>Factory: Read file by head, base snapshot, file ID and proof
       Portal->>Portal: Locate the finding or explain missing coordinates
       Owner->>Portal: Optionally mark a file viewed at this revision
-      Note over Portal: Local marks do not approve the change
+      Note over Portal: Temporary read failures hide evidence, not local progress
+      Portal->>Portal: Restore marks only for verified files at the same revision and binding
     end
   end
   opt Unsent feedback
@@ -28,6 +29,10 @@ sequenceDiagram
     Portal->>Portal: Open and focus the comparison once, not on each poll
   end
   Owner->>Portal: Decide plan or request an available retry
+  Portal->>Portal: Check current access and reviewed target before and after CSRF
+  break Target, ownership or availability changed
+    Portal-->>Owner: Request a fresh review without sending the command
+  end
   opt Conflict retry
     Portal->>Portal: Recheck attempt, pending request and access after CSRF
   end
