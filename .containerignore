@@ -1060,6 +1060,7 @@ src/web/slices/insights/components/**
 !src/web/slices/insights/components/InsightsSankey.svelte
 !src/web/slices/insights/components/InsightsSummaryCards.svelte
 !src/web/slices/insights/components/InsightsTimeline.svelte
+!src/web/slices/insights/components/RunComparison.svelte
 !src/web/slices/issues/
 src/web/slices/issues/**
 !src/web/slices/issues/AiAssistance.svelte

@@ -11,7 +11,7 @@
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
@@ -83,7 +83,7 @@
   let deferredRefresh = $state<'paused' | 'available' | null>(null);
   let refreshMode: 'poll' | 'apply' | undefined;
   let summaryInFlight: number | null = null;
-  let drillRevision = 0;
+  let drillRevision = $state(0);
   const drillReads = requestVersion();
   let currentDrill: AbortController | undefined;
   let lastTrigger: HTMLElement | SVGElement | null = null;
@@ -109,7 +109,7 @@
     async (signal) => {
       const ticket = summaryReads.next();
       const startedAuthEpoch = authEpoch;
-      const startedDrillRevision = drillRevision;
+      const startedDrillRevision = untrack(() => drillRevision);
       const selectedRange = range;
       const scope = shell.scope;
       const mode = refreshMode;
@@ -245,6 +245,12 @@
         authEpoch += 1;
         resetDrill();
         loader.markSignedOut();
+      } else if (accessProblem(error)) {
+        items = [];
+        nextCursor = null;
+        hasPage = false;
+        stale = true;
+        drillError = 'Run access could not be verified. Check repository access and refresh insights.';
       } else if (
         problemCode(error) === 'SNAPSHOT_CHANGED' ||
         (cursor !== null && problemCode(error) === 'INVALID_REQUEST')
@@ -481,6 +487,7 @@
 
       {#if activeDrill && filter}
         <InsightsRunsDrawer
+          queryRevision={drillRevision}
           {remember}
           {chips}
           open={drawerOpen}

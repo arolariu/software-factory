@@ -52,6 +52,65 @@ const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, cr
 function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
+it('compares two loaded runs across pages and clears both selections on a new query', async () => {
+  const measured = (runId: string, credits: number) => ({
+    ...run, runId, title: runId, repoName: 'other', repoId: 'r3', credits, sessions: 1, unmeasuredSessions: 0,
+    selection: { credits, sessions: 1, unmeasuredSessions: 0, byModelStage: [
+      { model: 'model-a', stage: 'review', credits, sessions: 1, unmeasuredSessions: 0 },
+    ] },
+    wholeRun: { credits, sessions: 1, unmeasuredSessions: 0 },
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json({
+      ...summary, repositories: [...summary.repositories, { ...summary.repositories[0], id: 'r3', connectionId: 'c3', name: 'other' }],
+    });
+    const cursor = params(url).get('cursor');
+    if (cursor === 'third') return Response.json({ items: [measured('Third', 4)], nextCursor: null });
+    return Response.json(cursor ? { items: [measured('Second', 0)], nextCursor: 'third' } : { items: [run], nextCursor: 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  const pin = (name: string) => page.getByRole('checkbox', { name: `Compare ${name}` });
+  const more = page.getByRole('button', { name: 'Load more runs' });
+  await pin('Fix pagination').click();
+  await more.click();
+  await pin('Second').click();
+  const comparison = page.getByRole('region', { name: 'Run comparison' });
+  expect(comparison.element().querySelectorAll('[data-compared-run]')).toHaveLength(2);
+  expect(comparison.element().textContent).toMatch(/catalog.*other.*≥ 5\.5.*Not comparable/s);
+  expect(comparison.element().textContent).toContain('model-a · Review');
+  await more.click();
+  await expect.element(pin('Third')).toBeDisabled();
+  await pin('Fix pagination').click();
+  await pin('Third').click();
+  expect(comparison.element().textContent).toContain('+4');
+  expect(comparison.element().textContent).not.toContain('Not comparable');
+  await comparison.getByRole('button', { name: 'Clear comparison' }).click();
+  await expect.element(pin('Second')).not.toBeChecked();
+  await pin('Second').click();
+  await pin('Fix pagination').click();
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  await expect.element(comparison).not.toBeInTheDocument();
+  await expect.element(pin('Fix pagination')).not.toBeChecked();
+});
+
+it('retires a comparison when the next page loses access', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json(summary);
+    return params(url).has('cursor') ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 })
+      : Response.json({ items: [run, { ...run, runId: 'other', title: 'Other' }], nextCursor: 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Fix pagination' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Other' }).click();
+  await expect.element(page.getByRole('region', { name: 'Run comparison' })).toBeVisible();
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  await expect.element(page.getByText(/Run access could not be verified/)).toBeVisible();
+  expect(target.querySelectorAll('[data-compared-run]')).toHaveLength(0);
+  expect(target.textContent).not.toContain('Fix pagination');
+});
+
 it('opens a paged cost band without dropping the model, and explains overlapping credit scopes', async () => {
   const queries: URLSearchParams[] = [];
   vi.stubGlobal('fetch', async (url: string) => {
