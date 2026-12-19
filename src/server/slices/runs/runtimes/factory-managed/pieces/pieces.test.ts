@@ -13,6 +13,7 @@ import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.j
 import { reviewPath } from '../../github-managed/documents.js';
 import { pieceNotes } from '../../github-managed/pieces.js';
 import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
+import { recheckScope } from '../../../phase-handoffs.js';
 import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
@@ -157,7 +158,7 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
       fileAt: forbiddenCall('github.fileAt'),
       fileForScan: forbiddenCall('github.fileForScan'),
       previewPullFile: forbiddenCall('github.previewPullFile'),
-      compare: forbiddenCall('github.compare'),
+      compare: fakePorts.github.compare,
       installationPermissions: forbiddenCall('github.installationPermissions'),
     },
     tasks: {
@@ -226,7 +227,13 @@ function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeo
         files: [...workingTree.keys()].map((path) => ({ path, previousPath: null })),
       };
     }),
-    diffFiles: vi.fn(async () => [] as PullFile[]),
+    diffFiles: vi.fn(async (_ws, baseSha, headSha): Promise<PullFile[]> => {
+      const base = committedTrees.get(baseSha) ?? new Map<string, string>();
+      const head = committedTrees.get(headSha) ?? new Map<string, string>();
+      return [...new Set([...base.keys(), ...head.keys()])]
+        .filter((path) => base.get(path) !== head.get(path))
+        .map((path) => ({ path, previousPath: null }));
+    }),
     readFile: vi.fn(async (_workspacePath, relativePath, ref) => {
       if (ref !== undefined) {
         return committedTrees.get(ref)?.get(relativePath) ?? null;
@@ -352,12 +359,13 @@ function fixture(options: FixtureOptions = {}) {
 
   if (options.withPull !== false) {
     fakePorts.state.branchHeads.set(branchName, planHeadSha);
+    fakePorts.state.files.set(planHeadSha, new Map());
     fakePorts.state.pulls.push({
       number: 7,
       url: 'https://github.com/org/repo/pull/7',
       headSha: planHeadSha,
       headRef: branchName,
-      headRepoId: 'R_repo',
+      headRepoId: run.providerRepoId,
       baseRef: 'main',
       state: 'open',
       merged: false,
@@ -815,10 +823,9 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     expect(f.mockWs.resetCalls.at(-1)!.expectedSha).toBe(planHeadSha);
     expect(f.mockWs.commitCalls).toHaveLength(0);
     expect(f.mockWs.pushCalls).toHaveLength(0);
-    expect(f.piece().blocker).toBe('implementer_failed');
-    const note = f.store.activity(f.run.id, 50).find((a) => a.label.includes('FORBIDDEN_PATH_MODIFIED'));
-    expect(note).toBeDefined();
-    expect(Array.from(note!.label).length).toBeLessThanOrEqual(200);
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.store.scopeHold(f.run.id)?.paths).toHaveLength(20);
+    expect(f.store.localTurn(session.id)?.errorCode).toBe('FORBIDDEN_PATH_MODIFIED');
     expect(f.store.workspace(f.run.id)?.state).toBe('retained');
   });
 
@@ -836,16 +843,35 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     expect(f.store.workspace(f.run.id)?.state).toBe('retained');
   });
 
-  it('persists resultSha before push so transient push retry resumes without re-running LLM or commitAll, and notes plan document changes', async () => {
+  it.each(['worktree', 'commit'] as const)('prevents a %s change to protected reviews before publication', async (stage) => {
+    const f = fixture();
+    await f.tick();
+    const session = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    f.store.updateLocalTurn(session.id, { status: 'completed' });
+    const path = reviewPath(42, 'stream-rows', 1);
+    f.mockWs.workingTree.set('tests/caller.ts', 'caller coverage');
+    if (stage === 'worktree') f.mockWs.workingTree.set(path, 'changed');
+    else vi.mocked(f.mockWs.workspace.diffFiles).mockResolvedValueOnce([{ path: 'tests/caller.ts', previousPath: path }]);
+    const publish = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence');
+    await f.tick();
+    if (stage === 'worktree') expect(publish).not.toHaveBeenCalled();
+    expect(f.mockWs.commitCalls).toHaveLength(stage === 'worktree' ? 0 : 1);
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ startSha: planHeadSha, paths: [path] });
+    expect(f.piece().state).not.toBe('in_review');
+  });
+
+  it('persists resultSha before push so transient push retry resumes without re-running LLM or commitAll', async () => {
     const f = fixture();
     await f.tick();
     const session = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
     f.store.updateLocalTurn(session.id, { status: 'completed', endedAt: f.clock.now });
     f.mockWs.workingTree.set('src/imports/parser.ts', 'export const stream = true;');
-    f.mockWs.workingTree.set('docs/plans/issue-42/plan.md', '# changed plan');
+    f.mockWs.workingTree.set('tests/caller.ts', 'caller coverage');
     f.mockWs.setPushError(new ApiFailure('RATE_LIMITED', 30));
 
-    // Tick 1: commits locally, records resultSha + headSha + planChanged note, then push is deferred.
+    // Tick 1: commits locally, records resultSha + headSha, then push is deferred.
     await f.tick();
     const persistedSha = f.store.localTurn(session.id)!.resultSha!;
     expect(persistedSha).toBeTruthy();
@@ -867,9 +893,6 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     expect(f.store.workspace(f.run.id)?.state).toBe('ready');
     expect(f.store.activeSession(f.run.id, 'implementer', 'stream-rows')).toBeUndefined();
     expect(
-      f.store.activity(f.run.id, 50).filter((a) => a.label === pieceNotes.planChanged),
-    ).toHaveLength(1);
-    expect(
       f.runner.confirmedAt(f.ctx().phaseCtx, 'push_branch', commitSubject(f.branchName, persistedSha)),
     ).not.toBeNull();
   });
@@ -888,6 +911,109 @@ describe('factoryPieces — implementing/revising -> follow implementer', () => 
     expect(f.store.activeSession(f.run.id, 'implementer', 'stream-rows')).toBeUndefined();
     expect(f.store.workspace(f.run.id)?.state).toBe('retained');
     expect(f.store.activity(f.run.id, 50).some((a) => a.label.includes('ACCESS_DENIED'))).toBe(true);
+  });
+
+  it('does not adopt a changed approved plan before the first local turn', async () => {
+    const f = fixture();
+    f.fakePorts.state.pulls[0]!.headSha = 'd'.repeat(40);
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.mockSup.launched).toHaveLength(0);
+  });
+
+  it('does not push over an external edit that landed during a local turn', async () => {
+    const f = fixture();
+    await f.tick();
+    const row = f.store.activeSession(f.run.id, 'implementer', 'stream-rows')!;
+    f.store.updateLocalTurn(row.id, { status: 'completed' });
+    f.mockWs.workingTree.set('src/useful.ts', 'change');
+    f.fakePorts.state.pulls[0]!.headSha = '7'.repeat(40);
+    await f.tick();
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({
+      startSha: planHeadSha, observedHeadSha: '7'.repeat(40), cause: 'PHASE_DIFF_INCOMPLETE',
+    });
+  });
+
+  it('does not allow stale local review evidence to ready a piece if check observation races a push', async () => {
+    const f = fixture();
+    const pieceId = 'stream-rows';
+    f.store.updatePiece(f.run.id, pieceId, { state: 'in_review' });
+    await f.tick();
+    const row = f.store.activeSession(f.run.id, 'reviewer', pieceId)!;
+    f.store.updateLocalTurn(row.id, { status: 'completed' });
+    f.mockWs.workingTree.set(reviewPath(42, pieceId, 1), reviewMarkdown(approveVerdict(pieceId, 1, planHeadSha)));
+    await f.tick();
+    vi.spyOn(f.fakePorts.github, 'statuses').mockImplementationOnce(async () => {
+      f.fakePorts.state.pulls[0]!.headSha = 'a'.repeat(40);
+      return [];
+    });
+    await f.tick();
+    expect(f.piece().state).toBe('in_review');
+  });
+
+  it.each(['implementer', 'reviewer'] as const)('does not commit after stop during %s validation', async (role) => {
+    const f = fixture({ visualEvidenceEnabled: false });
+    const id = f.run.id;
+    const pieceId = 'stream-rows';
+    if (role === 'reviewer') f.store.updatePiece(id, pieceId, { state: 'in_review' });
+    await f.tick();
+    const row = f.store.activeSession(id, role, pieceId)!;
+    const path = role === 'reviewer' ? reviewPath(42, pieceId, 1) : 'src/import.ts';
+    f.mockWs.workingTree.set(path, reviewMarkdown(approveVerdict(pieceId, 1, planHeadSha)));
+    f.store.updateLocalTurn(row.id, { status: 'completed' });
+    vi.mocked(f.mockWs.workspace.validateChanges).mockImplementationOnce(async () => {
+      f.store.transition(id, ['working'], 'stopping');
+      return { ok: true, files: [{ path, previousPath: null }] };
+    });
+    await f.tick();
+    expect(f.current().state).toBe('stopping');
+    expect(f.mockWs.commitCalls).toHaveLength(0);
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+  });
+
+  it('does not reset a divergent committed result before reconciliation settles an uncertain push', async () => {
+    const f = fixture();
+    await f.tick();
+    const id = f.run.id;
+    const pieceId = 'stream-rows';
+    const row = f.store.activeSession(id, 'implementer', pieceId)!;
+    const head = 'a'.repeat(40);
+    const effect = f.effects.reserve({ runId: id, pieceId, generation: 1, kind: 'push_branch', subject: commitSubject(f.branchName, head) });
+    f.effects.begin(effect.id);
+    f.effects.uncertain(effect.id, 'PROVIDER_ERROR');
+    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: head });
+    vi.mocked(f.mockWs.workspace.isAncestor).mockResolvedValueOnce(false);
+    const resets = f.mockWs.resetCalls.length;
+    await f.tick();
+    expect(f.mockWs.resetCalls).toHaveLength(resets);
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+    expect(f.store.activeSession(id, 'implementer', pieceId)?.id).toBe(row.id);
+    expect(f.store.scopeHold(id)).toBeNull();
+  });
+
+  it.each(['implementer', 'reviewer'] as const)('holds a moved PR after a confirmed %s push without pushing it again', async (role) => {
+    const f = fixture();
+    const pieceId = 'stream-rows';
+    if (role === 'reviewer') f.store.updatePiece(f.run.id, pieceId, { state: 'in_review' });
+    await f.tick();
+    const row = f.store.activeSession(f.run.id, role, pieceId)!;
+    if (role === 'implementer') f.mockWs.workingTree.set('src/test.ts', 'edited');
+    else f.mockWs.workingTree.set(reviewPath(42, pieceId, 1), reviewMarkdown(approveVerdict(pieceId, 1, planHeadSha)));
+    f.store.updateLocalTurn(row.id, { status: 'completed' });
+    const push = f.mockWs.workspace.push;
+    const impl = vi.mocked(push).getMockImplementation()!;
+    vi.mocked(push).mockImplementationOnce(async (input) => {
+      const result = await impl(input);
+      f.fakePorts.state.pulls[0]!.headSha = '7'.repeat(40);
+      return result;
+    });
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ startSha: planHeadSha, observedHeadSha: '7'.repeat(40) });
+    await f.tick();
+    expect(f.mockWs.pushCalls).toHaveLength(1);
+    expect(f.store.rounds(f.run.id, pieceId).every((round) => round.verdict === null)).toBe(true);
   });
 });
 
@@ -935,8 +1061,7 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(fDiv.mockSup.launched).toHaveLength(0);
   });
 
-  it('resets workspace and matches useUpRound when reviewer modifies files outside reviewPath (never pushes rogue edits)', async () => {
-    // Case 1: roundsUsed < maxReviewRounds -> increments roundsUsed and discards round as counted.
+  it('resets and holds a reviewer edit without advancing or charging a fix, even at the fix limit', async () => {
     const f1 = fixture();
     f1.store.updatePiece(f1.run.id, 'stream-rows', { state: 'in_review', roundsUsed: 0 });
     await f1.tick();
@@ -952,27 +1077,50 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(f1.mockWs.commitCalls).toHaveLength(0);
     expect(f1.mockWs.pushCalls).toHaveLength(0);
     expect(f1.store.activeSession(f1.run.id, 'reviewer', 'stream-rows')).toBeUndefined();
-    expect(f1.store.rounds(f1.run.id, 'stream-rows')[0]!).toMatchObject({ state: 'discarded', counted: true });
+    expect(f1.store.rounds(f1.run.id, 'stream-rows')[0]!).toMatchObject({ state: 'discarded', counted: false });
     expect(f1.piece().state).toBe('in_review');
-    expect(f1.piece().roundsUsed).toBe(1);
-    expect(f1.piece().blocker).toBeNull();
+    expect(f1.piece().roundsUsed).toBe(0);
+    expect(f1.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    await recheckScope(f1.ctx().phaseCtx, f1.store.scopeHold(f1.run.id)!);
+    await f1.tick();
+    expect(f1.store.rounds(f1.run.id, 'stream-rows')[1]).toMatchObject({ state: 'reviewing', attempt: 2 });
 
-    // Case 2: roundsUsed >= maxReviewRounds -> marks piece ready with openFindings: null and reviewChangedCode note.
+    // At the limit, even a sibling file in the review directory is forbidden.
     const f2 = fixture();
     f2.store.updatePiece(f2.run.id, 'stream-rows', { state: 'in_review', roundsUsed: runLimits.maxReviewRounds });
     await f2.tick();
     const reviewer2 = f2.store.activeSession(f2.run.id, 'reviewer', 'stream-rows')!;
     f2.store.updateLocalTurn(reviewer2.id, { status: 'completed', endedAt: f2.clock.now });
     f2.mockWs.workingTree.set(path1, reviewMarkdown(approveVerdict('stream-rows', 1, planHeadSha)));
-    f2.mockWs.workingTree.set('src/imports/parser.ts', '// rogue reviewer edit');
+    f2.mockWs.workingTree.set(reviewPath(42, 'stream-rows', 2), '# unexpected');
 
     await f2.tick();
 
     expect(f2.mockWs.commitCalls).toHaveLength(0);
     expect(f2.mockWs.pushCalls).toHaveLength(0);
     expect(f2.store.rounds(f2.run.id, 'stream-rows')[0]!).toMatchObject({ state: 'discarded', counted: false });
-    expect(f2.piece()).toMatchObject({ state: 'ready', openFindings: null, blocker: null });
-    expect(f2.store.activity(f2.run.id, 50).map((a) => a.label)).toContain(pieceNotes.reviewChangedCode);
+    expect(f2.piece()).toMatchObject({ state: 'in_review', roundsUsed: 2 });
+    expect(f2.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  });
+
+  it('rechecks the committed reviewer tree and verdict before pushing an interrupted result', async () => {
+    for (const outside of [true, false]) {
+      const f = fixture();
+      f.store.updatePiece(f.run.id, 'stream-rows', { state: 'in_review' });
+      await f.tick();
+      const reviewer = f.store.activeSession(f.run.id, 'reviewer', 'stream-rows')!;
+      const sha = 'e'.repeat(40);
+      const tree = new Map([[reviewPath(42, 'stream-rows', 1), reviewMarkdown(
+        approveVerdict('stream-rows', 1, outside ? planHeadSha : sha),
+      )]]);
+      if (outside) tree.set('tests/unexpected.ts', 'edited');
+      f.mockWs.committedTrees.set(sha, tree);
+      f.store.updateLocalTurn(reviewer.id, { status: 'completed', resultSha: sha });
+      await f.tick();
+      expect(f.mockWs.pushCalls).toHaveLength(0);
+      expect(f.store.rounds(f.run.id, 'stream-rows')[0]?.verdict).toBeNull();
+      expect(f.current().state).toBe('needs_attention');
+    }
   });
 
   it('fails review and resets workspace when review file is missing, forbidden paths changed, or verdict is invalid', async () => {
@@ -1003,7 +1151,7 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
       paths: ['.github/workflows/test.yml'],
     });
     await fForbidden.tick();
-    expect(fForbidden.piece().blocker).toBe('reviewer_failed');
+    expect(fForbidden.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
     expect(fForbidden.mockWs.commitCalls).toHaveLength(0);
 
     // Invalid verdict document.
@@ -1084,6 +1232,30 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
 });
 
 describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () => {
+  it('recovers only the rejected unpublished fix on recheck without re-implementing or charging a third fix', async () => {
+    const f = fixture();
+    const id = f.run.id;
+    const pieceId = 'stream-rows';
+    f.store.updatePiece(id, pieceId, { state: 'in_review', roundsUsed: 1 });
+    await f.tick();
+    const review = f.store.activeSession(id, 'reviewer', pieceId)!;
+    const path = reviewPath(42, pieceId, 1);
+    f.mockWs.workingTree.set(path, reviewMarkdown(changesRequestedVerdict(pieceId, 1, planHeadSha)));
+    f.store.updateLocalTurn(review.id, { status: 'completed' });
+    await f.tick();
+    await f.tick();
+    const fix = f.store.activeSession(id, 'implementer', pieceId)!;
+    f.store.updateLocalTurn(fix.id, { status: 'completed' });
+    f.mockWs.workingTree.set(path, 'rewritten');
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.store.scopeHold(id)).toMatchObject({ pass: 'fix_piece', attempt: 1 });
+    await recheckScope(f.ctx().phaseCtx, f.store.scopeHold(id)!);
+    await f.tick();
+    expect(f.mockSup.launched.map((turn) => turn.passKind)).toEqual(['review_piece', 'fix_piece', 'fix_piece']);
+    expect(f.piece()).toMatchObject({ state: 'revising', roundsUsed: 2 });
+  });
+
   it('discards round without counting when remote PR head moved externally', async () => {
     const f = fixture();
     const rev = f.store.addSession({
@@ -1112,6 +1284,8 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
 
     // External push moves PR headSha.
     const externalSha = '9999999999999999999999999999999999999999';
+    f.fakePorts.state.files.set(externalSha, new Map([['tests/external.ts', 'external']]));
+    f.fakePorts.state.ancestry.set(externalSha, new Set([planHeadSha]));
     f.fakePorts.state.pulls[0]!.headSha = externalSha;
 
     await f.tick();

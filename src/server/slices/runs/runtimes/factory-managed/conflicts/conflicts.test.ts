@@ -12,6 +12,7 @@ import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';
 import type { Plan, PullFile, PullInfo, RequiredCheck, RunPorts } from '../../../types.js';
+import { recheckScope } from '../../../phase-handoffs.js';
 import {
   enterFactoryConflictStage,
   factoryConflicts,
@@ -1060,6 +1061,50 @@ describe('factoryConflicts', () => {
 });
 
 describe('recoverFactoryVisual', () => {
+  it('rejects working-tree edits outside visual staging before publishing any screenshots', async () => {
+    const f = fixture();
+    f.store.block(f.run.id, 'needs_attention', visualEvidenceAttention);
+    f.seedPull({ files: [{ path: 'src/web/Modal.svelte', previousPath: null }] });
+    await recoverFactoryVisual(f.ctx());
+    const active = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.store.updateLocalTurn(active.id, { status: 'completed' });
+    const publish = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence');
+    await recoverFactoryVisual(f.ctx());
+    expect(publish).not.toHaveBeenCalled();
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'fix_visual_evidence', paths: ['src/app.ts'] });
+    expect(f.store.run(f.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    await recheckScope(f.ctx().phaseCtx, f.store.scopeHold(f.run.id)!);
+    expect(f.store.run(f.run.id)?.attentionCode).toBe(visualEvidenceAttention);
+  });
+
+  it.each(['before', 'after', 'forbidden'] as const)('will not resume visual work from a moved or unverified head (%s)', async (mode) => {
+    const f = fixture();
+    f.store.block(f.run.id, 'needs_attention', visualEvidenceAttention);
+    const pull = f.seedPull({ files: [{ path: 'src/web/Modal.svelte', previousPath: null }] });
+    await recoverFactoryVisual(f.ctx());
+    const active = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.store.updateLocalTurn(active.id, { status: 'completed' });
+    const move = () => f.updatePullState(pull.number, { headSha: 'e'.repeat(40) });
+    if (mode === 'before') move();
+    vi.mocked(f.workspace.validateChanges).mockResolvedValueOnce(mode === 'forbidden'
+      ? { ok: false, code: 'WORKSPACE_ESCAPE', paths: ['unsafe'] }
+      : { ok: true, files: [] });
+    const publish = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence').mockImplementationOnce(async () => {
+      move();
+      return { status: 'none' };
+    });
+    await recoverFactoryVisual(f.ctx());
+    expect(publish).toHaveBeenCalledTimes(mode === 'after' ? 1 : 0);
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({
+      pass: 'fix_visual_evidence', startSha: headSha1,
+      observedHeadSha: mode === 'forbidden' ? headSha1 : 'e'.repeat(40),
+    });
+    expect(f.store.run(f.run.id)?.state).toBe('needs_attention');
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    publish.mockRestore();
+  });
+
   it('runs full local fix_visual_evidence cycle, publishes staged screenshots, resets workspace, and resumes to working', async () => {
     const root = resolve(`.test-visual-ws-${Date.now()}`);
     tempDirs.push(root);
@@ -1106,6 +1151,9 @@ describe('recoverFactoryVisual', () => {
     );
     f.liveSessions.delete(resolver!.id);
     f.store.updateLocalTurn(resolver!.id, { status: 'completed', endedAt: f.clock.now });
+    vi.mocked(f.workspace.validateChanges).mockResolvedValueOnce({
+      ok: true, files: [{ path: `${visualEvidenceStagingDir}/manifest.json`, previousPath: null }],
+    });
 
     await recoverFactoryVisual(f.ctx());
 
@@ -1294,6 +1342,7 @@ describe('recoverFactoryVisual', () => {
     f3.liveSessions.delete(s3.id);
     f3.store.updateLocalTurn(s3.id, { status: 'completed', endedAt: f3.clock.now });
 
+    vi.mocked(f3.workspace.validateChanges).mockResolvedValueOnce({ ok: true, files: [] });
     await recoverFactoryVisual(f3.ctx());
     expect(f3.store.activeSession(f3.run.id, 'resolver', null)).toBeUndefined();
     expect(f3.store.run(f3.run.id)?.attentionCode).toBe(visualEvidenceAttention);
@@ -1426,6 +1475,7 @@ describe('recoverFactoryVisual', () => {
     const sPub = fPub.store.activeSession(fPub.run.id, 'resolver', null)!;
     fPub.liveSessions.delete(sPub.id);
     fPub.store.updateLocalTurn(sPub.id, { status: 'completed', endedAt: fPub.clock.now });
+    vi.mocked(fPub.workspace.validateChanges).mockResolvedValue({ ok: true, files: [] });
 
     const publishSpy = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence')
       .mockResolvedValueOnce({ status: 'pending' });
@@ -1447,6 +1497,7 @@ describe('recoverFactoryVisual', () => {
     const sCloseMid = fCloseMid.store.activeSession(fCloseMid.run.id, 'resolver', null)!;
     fCloseMid.liveSessions.delete(sCloseMid.id);
     fCloseMid.store.updateLocalTurn(sCloseMid.id, { status: 'completed', endedAt: fCloseMid.clock.now });
+    vi.mocked(fCloseMid.workspace.validateChanges).mockResolvedValueOnce({ ok: true, files: [] });
     publishSpy.mockResolvedValueOnce({ status: 'none' });
     vi.mocked(fCloseMid.workspace.resetToHead).mockImplementationOnce(async () => {
       fCloseMid.updatePullState(pCloseMid.number, { state: 'closed', merged: false });

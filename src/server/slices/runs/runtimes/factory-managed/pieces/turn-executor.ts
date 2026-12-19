@@ -3,6 +3,7 @@ import { proceed, refusal } from '../../../effects-runner.js';
 import { legacyPlanV1Schema, planDocumentV2Schema } from '../../../instructions/plan-v2.js';
 import { classifyFrontendWorkItem } from '../../../instructions/visual-evidence-policy.js';
 import type { Checks } from '../../../pull-checks.js';
+import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
 import type { PiecePatch } from '../../../store/store.js';
 import {
   runLimits,
@@ -15,16 +16,19 @@ import {
   type SessionRole,
   type Verdict,
 } from '../../../types.js';
-import { classifyChanges, reviewPath } from '../../github-managed/documents.js';
+import { reviewPath } from '../../github-managed/documents.js';
 import { pieceNotes, pieceOrder } from '../../github-managed/pieces.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from '../agent-binding.js';
 import {
   clipNote,
+  checkCommit,
   commitSubject,
   effectivePhaseCtx,
-  formatForbiddenPathsNote,
+  observedPush,
+  publicationBaseCurrent,
   recordLocalHead,
   recordPostTurnValidationFailure,
+  rejectLocalScope,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -272,7 +276,7 @@ async function prepareWorkspace(
     baseSha: ensured.baseSha,
     headSha: ensured.headSha,
   };
-  if (ensured.diverged) return { ok: false, snapshot };
+  if (ensured.diverged || ensured.headSha !== pull.headSha) return { ok: false, snapshot };
 
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
   if (!isWorking(ctx)) return { ok: false };
@@ -552,11 +556,19 @@ export async function followImplementer(
     return null;
   }
 
+  if (!publicationBaseCurrent(ctx, ws, pull, row, turn, revisingRound?.attempt)) return null;
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
   const phaseCtx = effectivePhaseCtx(ctx);
+  const scope = bindScope({ pass: piece.state === 'revising' ? 'fix_piece' : 'implement_piece', issueNumber: run.parentIssueNumber });
   let resultSha = turn.resultSha;
 
   if (resultSha === null) {
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    const draft = valid.ok ? checkPhaseDiff(scope, { complete: true, files: valid.files }) : valid;
+    if ('code' in draft || draft.kind === 'outside') {
+      await rejectLocalScope(ctx, ws, row, turn, draft, revisingRound?.attempt);
+      return null;
+    }
     if (ctx.visualEvidenceEnabled !== false) {
       const published = await publishStagedVisualEvidence({
         run,
@@ -575,15 +587,7 @@ export async function followImplementer(
       }
     }
 
-    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
-    if (!valid.ok) {
-      const note = formatForbiddenPathsNote(valid.code, valid.paths);
-      recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
-      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failImplementer(note);
-      return null;
-    }
-
+    if (!isWorking(ctx)) return null;
     const committed = await ctx.workspace.commitAll({
       workspacePath: wsPath,
       message: implementerCommitMessage(piece, turn.passKind),
@@ -601,15 +605,18 @@ export async function followImplementer(
       return null;
     }
 
-    const planChanged = classifyChanges(committed.files, run.parentIssueNumber).planDocuments.length > 0;
     ctx.store.atomic(() => {
       ctx.store.updateLocalTurn(row.id, { resultSha: committed.sha });
       ctx.store.updateWorkspace(run.id, { headSha: committed.sha });
-      if (planChanged) ctx.store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
     });
     resultSha = committed.sha;
   }
 
+  const diff = await checkCommit(ctx, wsPath, scope, turn.baseSha, resultSha);
+  if (diff.kind !== 'ok') {
+    await rejectLocalScope(ctx, ws, row, turn, diff, revisingRound?.attempt);
+    return null;
+  }
   const pushSubj = commitSubject(ws.branchName, resultSha);
   const pushResult = await ctx.effects.perform(
     phaseCtx,
@@ -633,10 +640,12 @@ export async function followImplementer(
   }
   if (proceed(phaseCtx, pushResult) === null) return null;
 
+  const fresh = await observedPush(ctx, pull, row, turn, resultSha, revisingRound?.attempt);
+  if (!fresh || !isWorking(ctx)) return null;
   ctx.store.atomic(() => {
     ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
     retireLocalSession(ctx, row);
-    recordLocalHead(ctx, { ...pull, headSha: resultSha });
+    recordLocalHead(ctx, fresh);
     ctx.store.updatePiece(run.id, piece.pieceId, {
       state: 'in_review',
       blocker: null,
@@ -800,7 +809,7 @@ export async function requestFix(
     followUpRoundAttempt: round.attempt,
     piecePatch: {
       state: 'revising',
-      roundsUsed: piece.roundsUsed + 1,
+      roundsUsed: round.counted ? piece.roundsUsed : piece.roundsUsed + 1,
       checksWaitStartedAt: null,
       blocker: null,
       retryGuidance: null,

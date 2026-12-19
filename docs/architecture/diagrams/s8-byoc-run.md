@@ -31,8 +31,10 @@ sequenceDiagram
   Byoc-->>Runner: Short-lived repository token
   Runner->>Platform: Isolated host push.git to factory/issue-N-runId8 (never forced)
   Runner->>Byoc: git.pushed + usage.report + session.state (ended)
-  Engine->>Platform: GitHub compare + contents API (verify scoped paths and validatePlanDocuments)
+  Engine->>Platform: Verify the run branch from the original base, both exact paths and both documents
+  Note over Engine,Platform: A scope hold retains the branch and base even before a PR exists
   Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
+  Engine->>Platform: Verify complete file listing and stable head
   Engine->>Portal: Run awaiting_approval
   Owner->>Portal: Approve plan
   Portal->>Engine: Plan approval to create run_pieces
@@ -61,13 +63,13 @@ sequenceDiagram
       end
     end
     Runner->>Platform: Push implementer commits via token.get + git.pushed
-    Engine->>Platform: Verify forbidden paths via GitHub compare API
-    loop Up to 2 review rounds per piece
+    Engine->>Platform: Verify protected paths and turn-start diff via GitHub compare API
+    loop Review with up to 2 automatic fixes per piece
       Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-N/)
       Byoc->>Runner: lease.offer (review_piece)
       Runner->>Session: Reviewer inspects files without shell and writes docs/plans/issue-N/reviews/piece-id-round-r.md
       Runner->>Platform: Push review doc via token.get + git.pushed
-      Engine->>Platform: GitHub compare API + validateReviewDocument (head and failed criterion links) + readChecks
+      Engine->>Platform: Verify only the assigned file changed, validate verdict for the code head and read checks
       alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)

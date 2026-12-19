@@ -1,6 +1,7 @@
 import { classifyMergeability, conflictEvidenceCurrent } from '../../github/mergeability.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
 import { isPullClosed, isTerminal } from '../../states.js';
+import { watchPlanHead } from '../../phase-handoffs.js';
 import { runStates, type PullInfo, type RunRecord, type RunState } from '../../types.js';
 import {
   effectivePhaseCtx,
@@ -84,6 +85,7 @@ export async function watchLocalPull(ctx: LocalPhaseContext): Promise<Watched> {
 export async function factoryWatch(ctx: LocalPhaseContext): Promise<void> {
   const watched = await watchLocalPull(ctx);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (watched.status === 'open' && run.state === 'awaiting_approval') return watchPlanHead(effectivePhaseCtx(ctx), watched.pull);
   if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
 
   const phaseCtx = effectivePhaseCtx(ctx);

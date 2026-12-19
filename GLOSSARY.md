@@ -58,7 +58,8 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Plan files** | `docs/plans/issue-<number>/plan.md` and `adr.md` in the target repository. These are run artifacts, not numbered architecture decisions of Software Factory. |
 | **Piece** | One unit of an approved plan. Multiple pieces can share a branch and PR. |
 | **Phase** | The kind of work being done, such as planning, implementing or reviewing. The run's state says whether it can proceed. |
-| **Phase contract** | **Proposed:** the work a **pass** may do, the evidence it owes and when it must hand off or ask the **owner**. |
+| **Phase contract** | The work a **pass** may do, the evidence it owes and when it must hand off or ask the **owner**. |
+| **Scope hold** | The factory cannot verify a **pass** or found an edit outside its authority. A correction is checked against the original starting commit, not the offending one. |
 | **Session** | A Copilot agent conversation for a specific role or purpose. A run can use many sessions. |
 | **Pass**, **turn** | One instruction and the work performed in response. A local turn is supervised by the factory; a GitHub pass can start with an assignment or PR mention. |
 | **Planner** | Proposes the plan without implementing it. |

@@ -1,25 +1,28 @@
 import { proceed, refusal } from '../../../effects-runner.js';
 import { validateReviewDocument, verdictProblemNote } from '../../../instructions/verdict-v2.js';
+import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
+import { canStartPiece, stillAtHead } from '../../../phase-handoffs.js';
 import { gates, readChecks } from '../../../pull-checks.js';
 import { nextReviewStep } from '../../../review-policy.js';
 import {
-  runLimits,
   type PieceBlocker,
   type PieceRecord,
   type PullInfo,
   type PullRef,
   type RoundRecord,
   type RunRecord,
-  type SessionRecord,
 } from '../../../types.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes, pieceOrder } from '../../github-managed/pieces.js';
+import { pieceOrder } from '../../github-managed/pieces.js';
 import {
+  checkCommit,
   commitSubject,
   effectivePhaseCtx,
-  formatForbiddenPathsNote,
+  observedPush,
+  publicationBaseCurrent,
   recordLocalHead,
   recordPostTurnValidationFailure,
+  rejectLocalScope,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -48,28 +51,6 @@ const currentPiece = (ctx: LocalPhaseContext): PieceRecord | undefined =>
   pieceOrder(ctx.store.pieces(ctx.run.id)).find(
     ({ state }) => state !== 'ready' && state !== 'skipped',
   );
-
-function useUpRound(
-  ctx: LocalPhaseContext,
-  piece: PieceRecord,
-  round: RoundRecord,
-  row: SessionRecord,
-  baseSha: string,
-): void {
-  const { run, store } = ctx;
-  const left = piece.roundsUsed < runLimits.maxReviewRounds;
-  store.atomic(() => {
-    retireLocalSession(ctx, row);
-    store.updateWorkspace(run.id, { headSha: baseSha, state: 'ready', retainUntil: null });
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded', counted: left });
-    if (left) {
-      store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
-      return;
-    }
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
-    store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
-  });
-}
 
 async function followReviewer(
   ctx: LocalPhaseContext,
@@ -129,8 +110,10 @@ async function followReviewer(
     return null;
   }
 
+  if (!publicationBaseCurrent(ctx, ws, pull, row, turn, round.attempt)) return null;
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
+  const scope = bindScope({ pass: 'review_piece', issueNumber: run.parentIssueNumber, pieceId: piece.pieceId, round: round.attempt });
   const expectedVerdict = {
     pieceId: piece.pieceId,
     round: round.attempt,
@@ -141,32 +124,16 @@ async function followReviewer(
 
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
-    if (!valid.ok) {
-      const note = formatForbiddenPathsNote(valid.code, valid.paths);
-      recordPostTurnValidationFailure(ctx, row.id, { code: valid.code, summary: note });
-      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      await failReview(note);
+    const draft = valid.ok ? checkPhaseDiff(scope, { complete: true, files: valid.files }) : valid;
+    if ('code' in draft || draft.kind === 'outside') {
+      await rejectLocalScope(ctx, ws, row, turn, draft, round.attempt);
       return null;
     }
-
-    if (!valid.files.some((file) => file.path === path)) {
+    if (draft.kind === 'empty') {
       const note = verdictProblemNote('REVIEW_FILE_MISSING', path);
       recordPostTurnValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
       await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
       await failReview(note);
-      return null;
-    }
-
-    const elsewhere = valid.files.some(
-      (file) => file.path !== path || (file.previousPath !== null && file.previousPath !== path),
-    );
-    if (elsewhere) {
-      recordPostTurnValidationFailure(ctx, row.id, {
-        code: 'REVIEW_MODIFIED_CODE',
-        summary: pieceNotes.reviewChangedCode,
-      });
-      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      useUpRound(ctx, piece, round, row, turn.baseSha);
       return null;
     }
 
@@ -180,6 +147,7 @@ async function followReviewer(
       return null;
     }
 
+    if (!isWorking(ctx)) return null;
     const committed = await ctx.workspace.commitAll({
       workspacePath: wsPath,
       message: `docs(review): review piece ${piece.pieceId} round ${round.attempt}`,
@@ -204,6 +172,22 @@ async function followReviewer(
 
   const phaseCtx = effectivePhaseCtx(ctx);
   const pushSubj = commitSubject(ws.branchName, resultSha);
+  const diff = turn.baseSha === round.headSha && row.headSha === round.headSha
+    ? await checkCommit(ctx, wsPath, scope, turn.baseSha, resultSha) : { kind: 'incomplete' } as const;
+  if (diff.kind !== 'ok') {
+    await rejectLocalScope(ctx, ws, row, turn, diff, round.attempt);
+    return null;
+  }
+  const committedText = await ctx.workspace.readFile(wsPath, path, resultSha, ctx.signal);
+  const committedRead = validateReviewDocument({ text: committedText, expected: expectedVerdict });
+  if (!committedRead.ok) {
+    if (!ctx.effects.attempted(phaseCtx, 'push_branch', pushSubj)) {
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+      ctx.store.updateWorkspace(run.id, { headSha: turn.baseSha });
+    }
+    await failReview(verdictProblemNote(committedRead.problem, path, committedRead.diagnostics));
+    return null;
+  }
   const pushResult = await ctx.effects.perform(
     phaseCtx,
     { pieceId: piece.pieceId, kind: 'push_branch', subject: pushSubj },
@@ -226,17 +210,12 @@ async function followReviewer(
   }
   if (proceed(phaseCtx, pushResult) === null) return null;
 
-  const committedText = await ctx.workspace.readFile(wsPath, path, resultSha, ctx.signal);
-  const committedRead = validateReviewDocument({ text: committedText, expected: expectedVerdict });
-  if (!committedRead.ok) {
-    await failReview(verdictProblemNote(committedRead.problem, path, committedRead.diagnostics));
-    return null;
-  }
-
+  const fresh = await observedPush(ctx, pull, row, turn, resultSha, round.attempt);
+  if (!fresh || !isWorking(ctx)) return null;
   ctx.store.atomic(() => {
     ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
     retireLocalSession(ctx, row);
-    recordLocalHead(ctx, { ...pull, headSha: resultSha });
+    recordLocalHead(ctx, fresh);
     ctx.store.updateRound(run.id, piece.pieceId, round.attempt, {
       state: 'posted',
       verdict: committedRead.verdict,
@@ -275,7 +254,7 @@ async function actOnVerdict(
   }
 
   const checks = await readChecks(effectivePhaseCtx(ctx), piece, pull);
-  if (!isWorking(ctx)) return;
+  if (!await stillAtHead(ctx.host, run, pull) || !isWorking(ctx)) return;
   const { verdict, findings } = round.verdict;
   const step = nextReviewStep({
     verdict,
@@ -285,7 +264,7 @@ async function actOnVerdict(
     now: ctx.now(),
   });
 
-  if (step === 'follow_up') {
+  if (step === 'follow_up' || (round.counted && step === 'ready_with_findings')) {
     await requestFix(ctx, piece, round, pull, checks.failing);
     return;
   }
@@ -362,6 +341,7 @@ export async function factoryPieces(
   ctx: LocalPhaseContext,
   onAllPiecesReady: (ctx: LocalPhaseContext, pull: PullInfo) => Promise<void>,
 ): Promise<void> {
+  if (ctx.store.scopeHold(ctx.run.id)) return;
   const watched = await watchLocalPull(ctx);
   if (watched.status !== 'open' || !isWorking(ctx)) return;
   const pull = watched.pull;
@@ -376,6 +356,7 @@ export async function factoryPieces(
     return;
   }
 
+  if (!await canStartPiece(effectivePhaseCtx(ctx), piece, pull)) return;
   if (!moving.has(piece.blocker)) {
     settle(ctx);
     return;

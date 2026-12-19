@@ -10,6 +10,7 @@ import type { PhaseContext } from '../../phase.js';
 import type { Plan, PullInfo } from '../../types.js';
 import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocPieces } from './pieces.js';
+import { recheckScope } from '../../phase-handoffs.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -205,6 +206,8 @@ async function makeFixture() {
   };
 
   const setPullHead = (sha: string, files: Record<string, string>) => {
+    const previous = ports.state.pulls[0]!.headSha;
+    ports.state.ancestry.set(sha, new Set([previous, ...(ports.state.ancestry.get(previous) ?? [])]));
     ports.state.files.set(sha, new Map(Object.entries(files)));
     ports.state.branchHeads.set(branch, sha);
     ports.state.pulls[0]!.headSha = sha;
@@ -370,9 +373,88 @@ describe('byocPieces', () => {
     store.updateLocalTurn(impl.id, { status: 'completed', resultSha: badSha });
 
     await byocPieces(makeCtx(), vi.fn(async () => {}));
-    expect(store.pieces(run.id)[0]!.blocker).toBe('implementer_failed');
-    expect(store.run(run.id)!.state).toBe('needs_attention');
-    expect(store.run(run.id)!.attentionCode).toBe('PIECES_BLOCKED');
+    expect(store.pieces(run.id)[0]!.state).not.toBe('in_review');
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+    expect(store.scopeHold(run.id)?.paths).toEqual(['.github/workflows/ci.yml']);
+  });
+
+  it('does not accept a stale result SHA as the observed PR head', async () => {
+    const f = await makeFixture();
+    const tick = () => byocPieces(f.makeCtx(), vi.fn());
+    await tick();
+    const impl = f.store.activeSession(f.run.id, 'implementer', 'p1')!;
+    const sha = '2'.repeat(40);
+    f.setPullHead(sha, { 'README.md': '# repo', 'docs/plans/issue-42/plan.md': '# plan', 'src/test.ts': 'new' });
+    f.leases.get(impl.id)!.state = 'completed';
+    f.store.updateLocalTurn(impl.id, { status: 'completed', resultSha: sha });
+    f.ports.state.pulls[0]!.headSha = '3'.repeat(40);
+    await tick();
+    expect(f.store.run(f.run.id)).toMatchObject({ attentionCode: 'PHASE_DIFF_INCOMPLETE', pull: { headSha: f.planSha } });
+    expect(f.store.scopeHold(f.run.id)?.startSha).toBe(f.planSha);
+  });
+
+  it('does not treat an empty initial tree, a diverted branch, or a replaced history as a completed implementation', async () => {
+    for (const mode of ['empty', 'substituted', 'diverged']) {
+      const f = await makeFixture();
+      const tick = () => byocPieces(f.makeCtx(), vi.fn());
+      await tick();
+      const row = f.store.activeSession(f.run.id, 'implementer', 'p1')!;
+      const sha = '2'.repeat(40);
+      f.setPullHead(sha, {
+        'README.md': '# repo', 'docs/plans/issue-42/plan.md': '# plan',
+        ...(mode !== 'empty' && { 'src/caller.ts': 'outside' }),
+      });
+      if (mode === 'diverged') f.ports.state.ancestry.delete(sha);
+      if (mode === 'substituted') f.ports.state.pulls[0]!.headRepoId = 'unrelated';
+      f.leases.get(row.id)!.state = 'completed';
+      f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: sha });
+      await tick();
+      expect(f.store.run(f.run.id)?.state).toBe('needs_attention');
+      expect(f.store.pieces(f.run.id)[0]?.state).not.toBe('in_review');
+      expect(f.store.activeSession(f.run.id, 'implementer', 'p1')).toBeUndefined();
+    }
+  });
+
+  it.each(['failed', 'completed'] as const)('does not rebase a review retry on a %s turn with an unreported push', async (status) => {
+    const f = await makeFixture();
+    const tick = () => byocPieces(f.makeCtx(), vi.fn());
+    f.store.updatePiece(f.run.id, 'p1', { state: 'in_review' });
+    await tick();
+    const row = f.store.activeSession(f.run.id, 'reviewer', 'p1')!;
+    f.setPullHead('2'.repeat(40), { 'README.md': '# repo', 'docs/plans/issue-42/plan.md': '# plan', 'src/a.ts': 'unexpected' });
+    f.leases.get(row.id)!.state = status;
+    f.store.updateLocalTurn(row.id, { status, resultSha: null });
+    await tick();
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'review_piece', startSha: f.planSha, attempt: 1 });
+    expect(f.store.rounds(f.run.id, 'p1')[0]).toMatchObject({ counted: false, state: 'discarded' });
+    expect(f.store.pieces(f.run.id)[0]?.roundsUsed).toBe(0);
+    await tick();
+    expect(f.byoc.enqueueLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates the exact review-only successor after reading its document, not the earlier pull snapshot', async () => {
+    const f = await makeFixture();
+    const tick = () => byocPieces(f.makeCtx(), vi.fn());
+    f.store.updatePiece(f.run.id, 'p1', { state: 'in_review' });
+    await tick();
+    const row = f.store.activeSession(f.run.id, 'reviewer', 'p1')!;
+    const sha = '3'.repeat(40);
+    f.setPullHead(sha, {
+      'README.md': '# repo', 'docs/plans/issue-42/plan.md': '# plan',
+      'docs/plans/issue-42/reviews/piece-p1-round-1.md': reviewMarkdown({
+        pieceId: 'p1', round: 1, headSha: f.planSha, verdict: 'approve',
+      }),
+    });
+    f.leases.get(row.id)!.state = 'completed';
+    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: sha });
+    const read = f.ports.github.fileAt;
+    vi.spyOn(f.ports.github, 'fileAt').mockImplementationOnce(async (path, ref) => {
+      f.ports.state.pulls[0]!.headSha = '4'.repeat(40);
+      return read(path, ref);
+    });
+    await tick();
+    expect(f.store.run(f.run.id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.rounds(f.run.id, 'p1')[0]?.verdict).toBeNull();
   });
 
   it('rejects a reviewer push that modifies source code outside docs/plans/issue-42/', async () => {
@@ -397,11 +479,11 @@ describe('byocPieces', () => {
     store.updateLocalTurn(rev.id, { status: 'completed', resultSha: badSha });
 
     await byocPieces(makeCtx(), vi.fn(async () => {}));
-    expect(store.pieces(run.id)[0]!.blocker).toBe('reviewer_failed');
-    expect(store.rounds(run.id, 'p1')[0]!.state).toBe('failed');
+    expect(store.run(run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(store.rounds(run.id, 'p1')[0]).toMatchObject({ state: 'discarded', counted: false });
   });
 
-  it('handles reviewer modifying other plan files (useUpRound), missing review file, invalid verdict, implementer no-changes/interrupted/failed, pending checks, head drift, and legacy/incompatible plans', async () => {
+  it('holds protected edits separately from failed turns, pending checks and stale verdicts', async () => {
     // 1. Implementer interrupted & failed & no changes & plan modified note
     const f1 = await makeFixture();
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
@@ -434,7 +516,7 @@ describe('byocPieces', () => {
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
     expect(f1.store.pieces(f1.run.id)[0]!.blocker).toBe('implementer_failed');
 
-    // Clear blocker & retry -> touches plan.md -> records planChanged activity
+    // A successful implementer turn that edits the plan is held until the branch is corrected.
     f1.store.updatePiece(f1.run.id, 'p1', { state: 'pending', blocker: null });
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
     const impl4 = f1.store.activeSession(f1.run.id, 'implementer', 'p1')!;
@@ -447,9 +529,17 @@ describe('byocPieces', () => {
     f1.leases.get(impl4.id)!.state = 'completed';
     f1.store.updateLocalTurn(impl4.id, { status: 'completed', resultSha: shaPlan });
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
+    expect(f1.store.run(f1.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
+    const corrected = 'b'.repeat(40);
+    f1.setPullHead(corrected, {
+      'README.md': '# repo',
+      'docs/plans/issue-42/plan.md': '# plan',
+      'src/cursor.ts': 'export const ok = 1;',
+    });
+    await recheckScope(f1.makeCtx().phaseCtx, f1.store.scopeHold(f1.run.id)!);
     expect(f1.store.pieces(f1.run.id)[0]!.state).toBe('in_review');
 
-    // 2. Reviewer modifies another file inside docs/plans/issue-42/ -> useUpRound
+    // 2. Reviewer modifies another file inside docs/plans/issue-42/.
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
     const rev1 = f1.store.activeSession(f1.run.id, 'reviewer', 'p1')!;
     const shaRevOther = '6'.repeat(40);
@@ -458,14 +548,15 @@ describe('byocPieces', () => {
       'docs/plans/issue-42/plan.md': '# reviewer touched plan too!',
       'src/cursor.ts': 'export const ok = 1;',
       'docs/plans/issue-42/reviews/piece-p1-round-1.md': reviewMarkdown({
-        pieceId: 'p1', round: 1, headSha: shaPlan, verdict: 'approve',
+        pieceId: 'p1', round: 1, headSha: corrected, verdict: 'approve',
       }),
     });
     f1.leases.get(rev1.id)!.state = 'completed';
     f1.store.updateLocalTurn(rev1.id, { status: 'completed', resultSha: shaRevOther });
     await byocPieces(f1.makeCtx(), vi.fn(async () => {}));
     expect(f1.store.rounds(f1.run.id, 'p1')[0]!.state).toBe('discarded');
-    expect(f1.store.pieces(f1.run.id)[0]!.roundsUsed).toBe(1);
+    expect(f1.store.pieces(f1.run.id)[0]!.roundsUsed).toBe(0);
+    expect(f1.store.run(f1.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
 
     // 3. Reviewer interrupted, failed, missing review file, and invalid verdict
     const f2 = await makeFixture();
@@ -515,7 +606,7 @@ describe('byocPieces', () => {
     expect(f3.store.pieces(f3.run.id)[0]!.checksWaitStartedAt).not.toBeNull();
 
     // Head moved externally -> discardRound
-    f3.setPullHead('e'.repeat(40), { 'README.md': '# external push' });
+    f3.setPullHead('e'.repeat(40), { 'README.md': '# external push', 'docs/plans/issue-42/plan.md': '# plan' });
     await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
     expect(f3.store.rounds(f3.run.id, 'p1')[0]!.state).toBe('discarded');
 
@@ -578,7 +669,7 @@ describe('byocPieces', () => {
     await byocPieces(f6.makeCtx(), vi.fn(async () => {}));
     expect(f6.store.rounds(f6.run.id, 'p1')[0]!.state).toBe('failed');
 
-    // Reviewer modifying other file when roundsUsed === maxReviewRounds marks piece ready
+    // Reviewer modifying another file at the automatic limit cannot ready the piece.
     const f7 = await makeFixture();
     f7.store.updatePiece(f7.run.id, 'p1', { state: 'in_review', roundsUsed: 2 });
     await byocPieces(f7.makeCtx(), vi.fn(async () => {}));
@@ -596,14 +687,17 @@ describe('byocPieces', () => {
     f7.leases.get(r7.id)!.state = 'completed';
     f7.store.updateLocalTurn(r7.id, { status: 'completed', resultSha: sha7 });
     await byocPieces(f7.makeCtx(), vi.fn(async () => {}));
-    expect(f7.store.pieces(f7.run.id)[0]!.state).toBe('ready');
+    expect(f7.store.pieces(f7.run.id)[0]).toMatchObject({ state: 'in_review', roundsUsed: 2 });
+    expect(f7.store.run(f7.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
 
     // Parked run with all pieces ready unparks and invokes onAllReady
-    f7.store.transition(f7.run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
+    const parked = await makeFixture();
+    parked.store.updatePiece(parked.run.id, 'p1', { state: 'ready' });
+    parked.store.transition(parked.run.id, ['working'], 'needs_attention', { attentionCode: 'PIECES_BLOCKED', attentionNote: null });
     const onAll = vi.fn(async () => {});
-    await byocPieces(f7.makeCtx(), onAll);
+    await byocPieces(parked.makeCtx(), onAll);
     expect(onAll).toHaveBeenCalledTimes(1);
-    expect(f7.store.run(f7.run.id)!.state).toBe('working');
+    expect(parked.store.run(parked.run.id)!.state).toBe('working');
 
     // Reviewer failed turn & missing review file in diff
     const f8 = await makeFixture();
@@ -626,7 +720,7 @@ describe('byocPieces', () => {
     f8.leases.get(r8b.id)!.state = 'completed';
     f8.store.updateLocalTurn(r8b.id, { status: 'completed', resultSha: sha8b });
     await byocPieces(f8.makeCtx(), vi.fn(async () => {}));
-    expect(f8.store.pieces(f8.run.id)[0]!.blocker).toBe('reviewer_failed');
+    expect(f8.store.run(f8.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
 
     // Missing session/turn guards for followImplementer and followReviewer
     const f9 = await makeFixture();
@@ -661,7 +755,7 @@ describe('byocPieces', () => {
     f10.leases.get(impl10.id)!.state = 'completed';
     f10.store.updateLocalTurn(impl10.id, { status: 'completed', resultSha: 'f'.repeat(40) });
     await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
-    expect(f10.store.pieces(f10.run.id).find((p) => p.pieceId === 'p1')!.blocker).toBe('implementer_failed');
+    expect(f10.store.run(f10.run.id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
 
     // Reviewer missing active session -> blocks reviewer_failed
     const f11 = await makeFixture();
@@ -692,7 +786,7 @@ describe('byocPieces', () => {
     f12.leases.get(incRev.id)!.state = 'completed';
     f12.store.updateLocalTurn(incRev.id, { status: 'completed', resultSha: 'e'.repeat(40) });
     await byocPieces(f12.makeCtx(), vi.fn(async () => {}));
-    expect(f12.store.pieces(f12.run.id)[0]!.blocker).toBe('reviewer_failed');
+    expect(f12.store.run(f12.run.id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
 
     // requestReview & requestFix missing baseSha
     const f13 = await makeFixture();
@@ -775,7 +869,7 @@ describe('byocPieces', () => {
       state: 'posted',
       verdict: { verdict: 'approve', findings: [] },
     });
-    f3.setPullHead('a'.repeat(39) + '1', { 'README.md': '# moved' });
+    f3.setPullHead('a'.repeat(39) + '1', { 'README.md': '# moved', 'docs/plans/issue-42/plan.md': '# plan' });
     await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
     expect(f3.store.sessions(f3.run.id).find((s) => s.id === activeFix.id)!.active).toBe(false);
 

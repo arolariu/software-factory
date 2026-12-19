@@ -7,6 +7,8 @@ import type { PiecePatch } from '../../store/store.js';
 import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../../effects-runner.js';
 import { decisionComment } from '../../instructions/shared-instructions.js';
 import type { Phase, PhaseContext } from '../../phase.js';
+import { bindScope } from '../../instructions/phase-contract.js';
+import { canStartPiece, compareTurn, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { nextReviewStep } from '../../review-policy.js';
 import {
@@ -14,7 +16,7 @@ import {
   type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
 } from '../../types.js';
 import { progressOf, type Progress } from './copilot-sessions.js';
-import { classifyChanges, readVerdict, reviewPath } from './documents.js';
+import { readVerdict, reviewPath } from './documents.js';
 import { renderGitHubInstruction } from './instructions.js';
 import { mention, postComment, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
@@ -23,6 +25,7 @@ import { enterConflictStage } from './conflicts.js';
 
 /** The notes a piece gets, besides those of the requests that fail. */
 export const pieceNotes = {
+  // Older runs can still contain these informational notes.
   planChanged: 'The plan documents changed after approval.',
   reviewChangedCode: 'The last review also changed code.',
   noChanges: 'Copilot made no changes',
@@ -259,8 +262,7 @@ async function requestImplementation(ctx: PhaseContext, piece: PieceRecord, pull
 }
 
 // Follows the session that implements or fixes the piece, then compares the head its request was made at with the head now.
-// A session that changed nothing blocks the piece; otherwise the piece goes to review, with a note when the session changed
-// the plan documents. A comparison that GitHub can't list in full can't tell either.
+// Even a completed provider task needs a complete comparison from the original request head.
 async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
   const { run, store } = ctx;
   const row = store.activeSession(run.id, 'implementer', piece.pieceId);
@@ -275,21 +277,26 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
   // The piece's request always has an active row here. Without one, nothing is left to follow, so Retry piece asks again.
   if (row === undefined) return block(ctx, piece, { blocker: 'implementer_failed' }, {});
   const progress = await observe(ctx, piece, row, pull);
-  if (progress.kind === 'failed') return remediation ? failRemediation(true)
-    : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note, observedFailure: true });
-  if (progress.kind !== 'ended') return;
-  if (remediation) {
+  if (progress.kind !== 'ended' && progress.kind !== 'failed') return;
+  if (remediation && progress.kind === 'ended') {
     const current = await ctx.ports.github.pull(pull.number);
     if (current === null || current.state !== 'open') return;
     pull = current;
   }
-  if (remediation && pull.headSha === row.headSha) return failRemediation();
-  const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
-  if (complete && files.length === 0) {
+  const pass = piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
+  const scope = bindScope({ pass, issueNumber: run.parentIssueNumber });
+  const diff = await compareTurn(ctx.ports.github, scope, row.headSha, pull.headSha, false);
+  if (diff.kind === 'outside' || diff.kind === 'incomplete' || !await stillAtHead(ctx.ports.github, run, pull)) {
+    return holdHandoff(ctx, diff.kind === 'outside' ? diff : { kind: 'incomplete' }, {
+      pass, row, pull, startSha: row.headSha,
+    });
+  }
+  if (progress.kind === 'failed') return remediation ? failRemediation(true)
+    : block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: progress.note, observedFailure: true });
+  if (diff.kind === 'empty') {
     if (remediation) return failRemediation();
     return block(ctx, piece, { blocker: 'implementer_failed' }, { row, note: pieceNotes.noChanges });
   }
-  const planChanged = classifyChanges(files, run.parentIssueNumber).planDocuments.length > 0;
   store.atomic(() => {
     retire(ctx, row);
     recordHead(ctx, pull);
@@ -298,7 +305,6 @@ async function followImplementer(ctx: PhaseContext, piece: PieceRecord, pull: Pu
       store.updateRound(run.id, piece.pieceId, remediation.attempt, { state: 'concluded' });
       store.addActivity(run.id, 'note', 'Copilot remediation: succeeded', piece.pieceId);
     }
-    if (planChanged) store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
   });
 }
 
@@ -359,48 +365,31 @@ async function requestReview(ctx: PhaseContext, piece: PieceRecord, pull: PullIn
   });
 }
 
-// A review that also changed other files doesn't count, and uses up its round: the next round is asked for while one is left.
-// With none left, the piece is ready with a note, its findings unknown, and this round doesn't count.
-function useUpRound(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, row: SessionRecord, pull: PullInfo): void {
-  const { run, store } = ctx;
-  const left = piece.roundsUsed < runLimits.maxReviewRounds;
-  store.atomic(() => {
-    retire(ctx, row);
-    recordHead(ctx, pull);
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded', counted: left });
-    if (left) {
-      store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
-      return;
-    }
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
-    store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
-  });
-}
-
-// Follows the reviewer's session, then compares the head its request was made at with the head now: the session may change
-// the round's review file and nothing else. The file must be among its changes, so an earlier round's file never counts. A
-// comparison that GitHub can't list in full can't tell, so the verdict is read either way.
+// The review document lives on the successor; the verdict names the reviewed code, not its own commit.
 async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): Promise<void> {
   const { run, store } = ctx;
-  const row = store.sessions(run.id).find(({ id }) => id === round.reviewerSession) as SessionRecord;
+  const row = store.sessions(run.id).find(({ id }) => id === round.reviewerSession);
   // A round under way always has its request's active row. Without it, nothing is left to follow, so Retry review asks again.
-  if (!row.active) return block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
+  if (!row?.active) return block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
   const fail = (note: string, observedFailure = false) =>
     block(ctx, piece, { blocker: 'reviewer_failed' }, { row, round: round.attempt, note, observedFailure });
   const progress = await observe(ctx, piece, row, pull);
-  if (progress.kind === 'failed') return fail(progress.note, true);
-  if (progress.kind !== 'ended') return;
+  if (progress.kind !== 'ended' && progress.kind !== 'failed') return;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
-  const { files, complete } = await ctx.ports.github.compare(row.headSha as string, pull.headSha);
-  if (complete && !files.some((file) => file.path === path)) return fail(verdictProblemNote('REVIEW_FILE_MISSING', path));
-  const elsewhere = files.some((file) => [file.path, file.previousPath].some((name) => name !== null && name !== path));
-  if (complete && elsewhere) return useUpRound(ctx, piece, round, row, pull);
+  const scope = bindScope({ pass: 'review_piece', issueNumber: run.parentIssueNumber, pieceId: piece.pieceId, round: round.attempt });
+  const binding = { pass: 'review_piece', row, pull, startSha: round.headSha, attempt: round.attempt } as const;
+  if (round.headSha !== row.headSha) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
+  const diff = await compareTurn(ctx.ports.github, scope, round.headSha, pull.headSha);
+  if (diff.kind === 'outside' || diff.kind === 'incomplete') return holdHandoff(ctx, diff, binding);
+  if (progress.kind === 'failed') return fail(progress.note, true);
+  if (diff.kind === 'empty') return fail(verdictProblemNote('REVIEW_FILE_MISSING', path));
   const read = await readVerdict(ctx, path, pull.headSha, {
     pieceId: piece.pieceId,
     round: round.attempt,
     headSha: round.headSha,
     acceptanceCheckCount: piece.acceptanceChecks.length,
   });
+  if (!await stillAtHead(ctx.ports.github, run, pull)) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
   if (!read.ok) return fail(verdictProblemNote(read.problem, path, read.diagnostics));
   store.atomic(() => {
     retire(ctx, row);
@@ -481,6 +470,7 @@ async function actOnVerdict(ctx: PhaseContext, piece: PieceRecord, round: Review
   if (ctx.effects.attempted(ctx, 'post_comment', fixSubject(piece, round))) return requestFix(ctx, piece, round, pull, []);
   if (pull.headSha !== ((store.run(run.id) as RunRecord).pull as PullRef).headSha) return discard(ctx, piece, round, pull);
   const checks = await readChecks(ctx, piece, pull);
+  if (!await stillAtHead(ctx.ports.github, run, pull)) return;
   const { verdict, findings } = round.verdict;
   const step = nextReviewStep({
     verdict, checks: checks.state, roundsUsed: piece.roundsUsed, checksWaitStartedAt: piece.checksWaitStartedAt, now: ctx.now(),
@@ -564,7 +554,10 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
       return false;
     },
   });
-  if (stalePull !== null) return discard(ctx, piece, round, stalePull);
+  if (stalePull !== null) {
+    if (await canStartPiece(ctx, piece, stalePull)) discard(ctx, piece, round, stalePull);
+    return;
+  }
   if (posted.status === 'failed') {
     return block(ctx, piece, { blocker: 'reviewer_failed', checksWaitStartedAt: null },
       { round: round.attempt, note: 'Copilot remediation: failed; retry review.' });
@@ -667,7 +660,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   const livePull = await github.pull(pull.number);
   if (livePull === null || livePull.state !== 'open') return true;
   if (livePull.headSha !== headSha) {
-    discard(ctx, piece, stored, livePull);
+    if (await canStartPiece(ctx, piece, livePull)) discard(ctx, piece, stored, livePull);
     return true;
   }
   if (stored.apiReviewStatus !== 'completed') {
@@ -696,7 +689,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     const currentPull = await github.pull(pull.number);
     if (currentPull === null || currentPull.state !== 'open') return true;
     if (currentPull.headSha !== headSha) {
-      discard(ctx, piece, current, currentPull);
+      if (await canStartPiece(ctx, piece, currentPull)) discard(ctx, piece, current, currentPull);
       return true;
     }
     store.atomic(() => {
@@ -782,9 +775,12 @@ function settle(ctx: PhaseContext): void {
  * is parked on a blocked piece.
  */
 export const githubPieces: Phase = async (ctx) => {
+  if (ctx.store.scopeHold(ctx.run.id)) return;
   const watched = await watchPull(ctx);
-  if (watched.status !== 'open' || !(await noted(ctx, watched.pull))) return;
+  if (watched.status !== 'open') return;
   const piece = currentPiece(ctx);
+  if (piece && !await canStartPiece(ctx, piece, watched.pull)) return;
+  if (!(await noted(ctx, watched.pull))) return;
   if (piece === undefined) return complete(ctx, watched.pull);
   if (moving.has(piece.blocker)) await advance(ctx, piece, watched.pull);
   settle(ctx);

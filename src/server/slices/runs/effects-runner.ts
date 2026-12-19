@@ -26,6 +26,7 @@ export interface EffectsRunner {
   // Whether the effect may have acted: it is in flight or uncertain, or was confirmed or failed. An effect only reserved never
   // acted: it wasn't begun yet, was deferred, or was released once proven absent.
   attempted(ctx: PhaseContext, kind: EffectKind, subject: string): boolean;
+  hasUncertainWrite(runId: string): boolean;
 }
 type Named = Pick<EffectRecord, 'kind' | 'subject' | 'pieceId'>;
 
@@ -390,6 +391,9 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     attempted(ctx, kind, subject) {
       const state = effects.find(ctx.run.id, kind, subject)?.state;
       return state !== undefined && state !== 'reserved';
+    },
+    hasUncertainWrite(runId) {
+      return effects.unsettled(runId).some(({ state }) => state === 'in_flight' || state === 'uncertain');
     },
   };
 }

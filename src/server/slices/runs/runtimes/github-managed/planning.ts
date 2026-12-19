@@ -2,10 +2,11 @@ import { planProblemNote } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../../evidence.js';
 import type { Phase, PhaseContext } from '../../phase.js';
+import { checkPlanFiles, holdHandoff, planBase, verifyPlanDiff } from '../../phase-handoffs.js';
 import { verifiedSessionUrl } from '../../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
-import { classifyChanges, documentPaths, readPlan } from './documents.js';
+import { readPlan } from './documents.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
 import { mention, reserve, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
@@ -37,10 +38,13 @@ function giveUp(ctx: PhaseContext, row: SessionRecord, code: string, note: strin
 }
 
 // Reserves the planner's assignment of Copilot to the parent issue, its request while the run has no pull request.
-function assignment(ctx: PhaseContext): SessionRecord {
-  return reserve(ctx, {
-    role: 'planner', pieceId: null, subject: `assign:plan:${plannerRows(ctx) + 1}`, model: ctx.run.planner.model, headSha: null,
-  });
+async function assignment(ctx: PhaseContext): Promise<void> {
+  const base = await ctx.ports.github.branch(ctx.run.defaultBranch);
+  if (!base) return hold(ctx, 'PLANNING_FAILED', 'The repository default branch could not be read.');
+  if (ctx.store.run(ctx.run.id)?.state !== 'planning') return;
+  return assign(ctx, reserve(ctx, {
+    role: 'planner', pieceId: null, subject: `assign:plan:${plannerRows(ctx) + 1}`, model: ctx.run.planner.model, headSha: base.sha,
+  }));
 }
 
 // The subject of the planner's next mention on the pull request, numbered by its attempt: a fix of the plan once it was found
@@ -146,7 +150,11 @@ async function ask(ctx: PhaseContext, pull: PullInfo, subject: string): Promise<
     });
   }
   const read = await readPlan(ctx, pull.headSha);
-  if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) return accept(ctx, pull, read.plan);
+  if (read.ok && !ctx.effects.attempted(ctx, 'post_comment', subject)) {
+    const row = ctx.store.activeSession(run.id, 'planner', null);
+    if (await checked(ctx, pull, row, true)) accept(ctx, pull, read.plan);
+    return;
+  }
   await postSpec(ctx, pull, subject, {
     pass: 'planner_fix',
     issueNumber,
@@ -187,14 +195,10 @@ async function discover(ctx: PhaseContext, row: SessionRecord): Promise<{ row: S
   return null;
 }
 
-// The plan becomes the next revision, read at the head, with how many files outside the plan documents the pull request
-// changes. The planner's request ends, if it has a row, and the run awaits approval.
-async function accept(ctx: PhaseContext, pull: PullInfo, plan: Plan): Promise<void> {
+function accept(ctx: PhaseContext, pull: PullInfo, plan: Plan): void {
   const { run, store } = ctx;
-  const { files } = await ctx.ports.github.pullFiles(pull.number);
-  const outsideFiles = classifyChanges(files, run.parentIssueNumber).other.length;
   store.atomic(() => {
-    store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles });
+    store.appendRevision(run.id, plan, { headSha: pull.headSha, outsideFiles: 0 });
     recordHead(ctx, pull);
     const row = store.activeSession(run.id, 'planner', null);
     if (row !== undefined) retire(ctx, row);
@@ -202,14 +206,28 @@ async function accept(ctx: PhaseContext, pull: PullInfo, plan: Plan): Promise<vo
   });
 }
 
-// Whether plan.md changed since the last revision was read (falling back to the request row's head when no revision has one).
-// Comparing from the last revision lets a retry accept a plan that a late session already updated. A comparison that GitHub
-// can't list in full can't tell, so it doesn't hold the plan back.
-async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<boolean> {
-  const base = ctx.store.revisions(ctx.run.id).at(-1)?.headSha ?? (row.headSha as string);
-  const { files, complete } = await ctx.ports.github.compare(base, pull.headSha);
-  const { plan } = documentPaths(ctx.run.parentIssueNumber);
-  return !complete || files.some(({ path, previousPath }) => path === plan || previousPath === plan);
+async function checked(ctx: PhaseContext, pull: PullInfo, row: SessionRecord | undefined, valid: boolean): Promise<boolean> {
+  const { store, run, ports: { github } } = ctx;
+  const subject = row?.pendingTurnId ?? '';
+  const pass = subject.startsWith('assign:') ? 'planner_assignment' : subject.startsWith('mention:revise:')
+    ? 'planner_revise' : subject.startsWith('mention:replan:') ? 'planner_replan' : 'planner_fix';
+  const baseSha = planBase(ctx, pull.baseSha);
+  const latest = store.revisions(run.id).at(-1);
+  const revision = latest?.headSha ? checkPlanFiles(run.parentIssueNumber, await github.compare(latest.headSha, pull.headSha)) : null;
+  const proposal = await verifyPlanDiff(github, run, pull, baseSha);
+  const current = store.run(run.id);
+  if (!current || !planningStates.includes(current.state) || current.ownershipEpoch !== run.ownershipEpoch || current.syncMode !== 'owned') return false;
+  const rejected = [revision, proposal].find((result) => result?.kind === 'outside' || result?.kind === 'incomplete');
+  if (rejected) {
+    holdHandoff(ctx, rejected, { pass, pull, baseSha, startSha: row?.headSha ?? latest?.headSha ?? null, ...(row && { row }) });
+    return false;
+  }
+  if (valid && (revision?.kind === 'empty' || proposal.kind === 'empty')) {
+    if (row) giveUp(ctx, row, 'PLAN_UNCHANGED', null);
+    else hold(ctx, 'PLAN_UNCHANGED', null);
+    return false;
+  }
+  return true;
 }
 
 // Reads the plan at the head once the request's session ended. A revise request whose session left plan.md as it was gives no
@@ -218,10 +236,8 @@ async function planChanged(ctx: PhaseContext, row: SessionRecord, pull: PullInfo
 async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
   const { store } = ctx;
   const run = store.run(ctx.run.id) as RunRecord;
-  if ((row.pendingTurnId as string).startsWith('mention:revise:') && !(await planChanged(ctx, row, pull))) {
-    return giveUp(ctx, row, 'PLAN_UNCHANGED', null);
-  }
   const read = await readPlan(ctx, pull.headSha);
+  if (!await checked(ctx, pull, row, read.ok)) return;
   if (read.ok) return accept(ctx, pull, read.plan);
   if (run.planCorrectionUsed) return giveUp(ctx, row, 'PLAN_INVALID', planProblemNote(read.problem, read.diagnostics));
   const rendered = renderGitHubInstruction({
@@ -247,7 +263,10 @@ async function conclude(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): 
 async function follow(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<void> {
   const progress = await progressOf(ctx, row, pull);
   if (progress.kind === 'agent_waiting') return hold(ctx, 'PLANNER_WAITING', null);
-  if (progress.kind === 'failed') return giveUp(ctx, row, 'PLANNING_FAILED', progress.note, true);
+  if (progress.kind === 'failed') {
+    if (await checked(ctx, pull, row, false)) giveUp(ctx, row, 'PLANNING_FAILED', progress.note, true);
+    return;
+  }
   if (progress.kind === 'ended') return conclude(ctx, row, pull);
   // The session works, or waits to be taken up: a run held while it waited for the requester plans again.
   const run = ctx.store.run(ctx.run.id) as RunRecord;
@@ -262,11 +281,12 @@ async function follow(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Pr
  * effect is confirmed, and its session is then followed until Factory reads plan.md at the pull request's head.
  */
 export const githubPlanning: Phase = async (ctx) => {
+  if (ctx.store.scopeHold(ctx.run.id)) return;
   const watched = await watchPull(ctx);
   if (watched.status === 'settled') return;
   const pull = watched.status === 'open' ? watched.pull : null;
   const row = ctx.store.activeSession(ctx.run.id, 'planner', null);
-  if (row === undefined) return pull === null ? assign(ctx, assignment(ctx)) : ask(ctx, pull, nextMention(ctx));
+  if (row === undefined) return pull === null ? assignment(ctx) : ask(ctx, pull, nextMention(ctx));
   const subject = row.pendingTurnId as string;
   const { kind } = requestEffect(subject);
   const requestedAt = ctx.effects.confirmedAt(ctx, kind, subject);

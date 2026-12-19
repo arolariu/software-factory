@@ -126,7 +126,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 2. All three launchable runtimes use one draft pull request in v1. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
-   check the plan and per-piece review documents.
+   check the plan and per-piece review documents. The
+   [phase handoff checks](../../src/server/slices/runs/phase-handoffs.ts) compare
+   the entire planning proposal from its original base. Only the two assigned
+   documents may change. A different PR head withdraws the pending revision.
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
    [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
    [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
@@ -141,7 +144,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    secrets stay on the factory, enforces scoped planner/reviewer writes (`WriteScope`)
    and pushes from an isolated host `push.git` after `push_branch` effect reservation.
    The factory re-verifies pushed paths via the GitHub compare API with zero local `git`
-   or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
+   or repository code on the factory host. Implementations and fixes protect the
+   issue's plan directory. A review may change only its assigned review file; the
+   verdict covers the code at the start of the review, not the document commit.
+   A reviewer edit outside that file never consumes a fix. Reviews can lead to bounded fixes. Checks,
    visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
    (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
    a run for owner action.
@@ -161,6 +167,16 @@ reserves a write before dispatch. A restart moves interrupted writes to `uncerta
 the engine looks for evidence instead of assuming failure and repeating the write.
 Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
+
+An out-of-phase change (`PHASE_SCOPE_INVALID`) or unverifiable comparison
+(`PHASE_DIFF_INCOMPLETE`) puts the run in `needs_attention`. The store keeps
+the original pass, comparison endpoints and bounded path evidence. The factory
+can reset its own unpublished workspace, never somebody else's branch. Published
+corrections are checked from the saved base or turn start, including a run branch
+without a PR. The check does not launch an agent, approve workflows or merge.
+Only the normal engine tick may publish a verified pre-PR correction through
+the existing effect ledger. A held piece is neither skippable nor a finding the
+owner can accept.
 
 ### Observe and recover
 

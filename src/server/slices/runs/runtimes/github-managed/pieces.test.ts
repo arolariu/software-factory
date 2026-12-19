@@ -13,6 +13,7 @@ import { decisionComment, marker } from '../../instructions/shared-instructions.
 import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../instructions/verdict-v2.js';
 import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import { recheckScope } from '../../phase-handoffs.js';
 import { gateNotes } from '../../pull-checks.js';
 import { checksWaitMs } from '../../review-policy.js';
 import { totalUsage } from '../../usage.js';
@@ -305,19 +306,119 @@ it('blocks a piece whose session made no changes', async () => {
   expect(row('implementer')).toBeUndefined();
   expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
 
-  // A comparison that GitHub can't list in full can't tell, so the piece goes to review.
+  // A comparison that GitHub can't list in full cannot authorize a review.
   const other = fixture();
   vi.spyOn(other.ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
-  await other.step();
-  expect(other.piece()).toMatchObject({ state: 'in_review', blocker: null });
-  expect(other.notes()).toEqual([]);
+  await other.implemented();
+  expect(other.piece().state).not.toBe('in_review');
+  expect(other.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
 });
 
-it('notes plan documents changed after approval', async () => {
-  const { piece, notes, step } = fixture();
+it('holds an implementation that edits the approved plan', async () => {
+  const { current, piece, store, run, step, head, retry } = fixture();
+  const start = head();
   await step({ 'src/a.ts': 'export const a = 1;', [planPath]: '# Specification, edited' });
-  expect(piece()).toMatchObject({ state: 'in_review', blocker: null });
-  expect(notes()).toEqual([[pieceNotes.planChanged, 'a']]);
+  expect(piece().state).not.toBe('in_review');
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(store.scopeHold(run.id)).toMatchObject({
+    pass: 'implement_piece', pieceId: 'a', startSha: start, observedHeadSha: head(), paths: [planPath],
+  });
+  expect(() => retry('retry_piece')).toThrow();
+});
+
+it('holds a fix that changes its own review without spending another fix or starting a reviewer', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  const start = f.head();
+  await f.step({ [reviewPath(42, 'a', 1)]: null, 'tests/caller.ts': 'changed' });
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'fix_piece', startSha: start });
+  expect(f.piece().roundsUsed).toBe(1);
+  expect(f.rounds()).toHaveLength(1);
+});
+
+it('rejects a changed approved head before the first implementer starts', async () => {
+  const f = fixture();
+  const approved = f.head();
+  const original = f.ports.state.files.get(approved)!.get(planPath)!;
+  f.ports.copilot.commit(43, { [planPath]: '# Changed approval' });
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.row('implementer')).toBeUndefined();
+  expect(f.subjects()).toEqual([]);
+  const hold = f.store.scopeHold(f.run.id)!;
+  await recheckScope(f.ctx(), hold);
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  const restored = f.ports.copilot.commit(43, { [planPath]: original });
+  await recheckScope(f.ctx(), hold);
+  expect(f.piece().state).toBe('pending');
+  await f.tick();
+  expect(f.row('implementer')).toMatchObject({ headSha: restored });
+});
+
+it('will not rebase a fresh reviewer on top of a changed plan between passes', async () => {
+  const f = fixture();
+  await f.implemented();
+  const start = f.head();
+  f.ports.copilot.commit(43, { [planPath]: 'different instructions' });
+  await f.tick();
+  expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(f.row('reviewer')).toBeUndefined();
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ startSha: start, paths: [planPath] });
+});
+
+it('does not conclude a posted review when its own file was changed while checks were running', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const path = reviewPath(42, 'a', 1);
+  f.ports.copilot.commit(43, { [path]: 'different' });
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.rounds()[0]?.state).toBe('discarded');
+  expect(f.ports.calls).not.toContain('github.requestCopilotReview');
+});
+
+it('never readies the previous head if a push races the checks read', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  vi.spyOn(f.ports.github, 'statuses').mockImplementationOnce(async () => {
+    f.ports.copilot.commit(43, { [planPath]: 'new plan' });
+    return [];
+  });
+  await f.tick();
+  expect(f.piece().state).not.toBe('ready');
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+});
+
+it('will not follow a substituted PR repository or adopt a divergent head as a fresh review baseline', async () => {
+  for (const mode of ['substitution', 'diverged']) {
+    const f = fixture();
+    await f.implemented();
+    const head = f.ports.copilot.commit(43, { 'tests/new.ts': 'new test' });
+    if (mode === 'substitution') f.ports.state.pulls[0]!.headRepoId = 'unrelated';
+    else f.ports.state.ancestry.delete(head);
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    await f.tick();
+    expect(f.row('reviewer')).toBeUndefined();
+  }
+});
+
+it.each(['review_piece', 'fix_piece'] as const)('retires the correct %s turn when the PR is retargeted', async (pass) => {
+  const f = fixture();
+  await f.implemented();
+  if (pass === 'fix_piece') await f.reviewed(changes);
+  await f.tick();
+  const active = f.row(pass === 'fix_piece' ? 'implementer' : 'reviewer')!;
+  f.ports.state.pulls[0]!.baseRef = 'not-the-bound-base';
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass, sessionRowId: active.id, startSha: active.headSha });
+  expect(f.row(active.role === 'reviewer' ? 'reviewer' : 'implementer')).toBeUndefined();
 });
 
 it('readies an approved piece once its checks pass', async () => {
@@ -1072,8 +1173,8 @@ it('approves held workflow runs on the head, but not when workflows change', asy
 it('fails the round when the review file is missing or invalid, and Retry review asks again under a new round', async () => {
   const { tick, current, piece, rounds, row, posted, notes, implemented, step, reviewed, retry } = fixture();
   await implemented();
-  // The review's session writes its review elsewhere, not to the round's review file.
-  await step({ 'docs/review.md': '# Review\n\nLooks fine.' });
+  // Missing output is a failed review. An edit outside the assigned path is a different, non-skippable hold.
+  await step();
   const first = reviewPath(42, 'a', 1);
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'failed', verdict: null })]);
   expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
@@ -1124,31 +1225,69 @@ it('blocks a piece whose review session fails, and Retry review asks again', asy
   expect(rounds()[1]).toMatchObject({ attempt: 2, state: 'reviewing' });
 });
 
-it('uses up the round when the review also changed code', async () => {
-  const { run, store, current, piece, rounds, row, head, notes, implemented, step } = fixture();
+it('a review that also changed code cannot ready a piece at the automatic fix limit', async () => {
+  const { run, store, current, piece, rounds, row, head, implemented, step } = fixture();
   await implemented();
-  // The piece has no review round left.
+  const codeSha = head();
   store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
   await step({ [reviewPath(42, 'a', 1)]: reviewFile(makeVerdict(approved, 'a', 1, head())), 'src/a.ts': 'export const a = 0;' });
-  expect(piece()).toMatchObject({ state: 'ready', roundsUsed: runLimits.maxReviewRounds, openFindings: null, blocker: null });
+  expect(piece().state).not.toBe('ready');
+  expect(piece().roundsUsed).toBe(2);
   expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'discarded', counted: false, verdict: null })]);
-  expect(notes()).toEqual([[pieceNotes.reviewChangedCode, 'a']]);
+  expect(store.scopeHold(run.id)).toMatchObject({
+    pass: 'review_piece', pieceId: 'a', attempt: 1, startSha: codeSha, observedHeadSha: head(), paths: ['src/a.ts'],
+  });
   expect(row('reviewer')).toBeUndefined();
-  expect(current().pull?.headSha).toBe(head());
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID', pull: { headSha: codeSha } });
 });
 
-it('asks for the next review when a review that changed code leaves a round', async () => {
-  const { tick, current, piece, rounds, row, head, posted, notes, implemented, step } = fixture();
+it('requires correction from the original code head and a fresh review, without charging a fix', async () => {
+  const { tick, current, piece, rounds, row, head, posted, implemented, step, store, run, ports, ctx } = fixture();
   await implemented();
+  const codeHead = head();
+  const code = ports.state.files.get(codeHead)!.get('src/a.ts')!;
   await step({ [reviewPath(42, 'a', 1)]: reviewFile(makeVerdict(approved, 'a', 1, head())), 'src/a.ts': 'export const a = 0;' });
-  expect(piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, blocker: null });
-  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'discarded', counted: true, verdict: null })]);
+  expect(piece()).toMatchObject({ state: 'in_review', roundsUsed: 0, blocker: null });
+  expect(rounds()).toEqual([expect.objectContaining({ attempt: 1, state: 'discarded', counted: false, verdict: null })]);
   expect(row('reviewer')).toBeUndefined();
-  expect(current().pull?.headSha).toBe(head());
-  expect(notes()).toEqual([]);
+  ports.copilot.commit(43, { [reviewPath(42, 'a', 1)]: '# edited' });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(current().state).toBe('needs_attention');
+  ports.copilot.commit(43, { 'src/a.ts': code, [reviewPath(42, 'a', 1)]: null });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(current()).toMatchObject({ state: 'working', pull: { headSha: head() } });
+  expect(posted('mention:review:a:2')).toHaveLength(0);
   await tick();
   expect(posted('mention:review:a:2')).toHaveLength(1);
   expect(rounds()[1]).toMatchObject({ attempt: 2, state: 'reviewing', headSha: head() });
+});
+
+it('rejects a review renamed out of code and an incomplete review comparison', async () => {
+  for (const complete of [true, false]) {
+    const f = fixture();
+    await f.implemented();
+    const path = reviewPath(42, 'a', 1);
+    vi.spyOn(f.ports.github, 'compare').mockResolvedValueOnce({
+      files: [{ path, previousPath: 'src/a.ts' }], complete,
+    });
+    await f.reviewed(approved);
+    expect(f.current().attentionCode).toBe(complete ? 'PHASE_SCOPE_INVALID' : 'PHASE_DIFF_INCOMPLETE');
+    expect(f.rounds()[0]).toMatchObject({ counted: false, verdict: null });
+  }
+});
+
+it('does not accept a review after its head changes during the verdict read', async () => {
+  const f = fixture();
+  await f.implemented();
+  const read = f.ports.github.fileAt;
+  vi.spyOn(f.ports.github, 'fileAt').mockImplementationOnce(async (file, sha) => {
+    const text = await read(file, sha);
+    f.ports.copilot.commit(43, { 'other.ts': 'moved' });
+    return text;
+  });
+  await f.reviewed(approved);
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.rounds()[0]?.verdict).toBeNull();
 });
 
 it('reviews again when the head moved after the verdict', async () => {
@@ -1869,7 +2008,7 @@ it('chooses previousReviewPath skipping failed/discarded rounds and succeeds at 
   await world.reviewed(changes, 1);
   await world.step({ 'src/a.ts': 'export const a = 2;' });
   // Round 2: failed review (missing review file)
-  await world.step({ 'docs/other.md': 'wrong path' });
+  await world.step();
   expect(world.rounds().map(({ attempt, state }) => [attempt, state])).toEqual([
     [1, 'followed_up'],
     [2, 'failed'],

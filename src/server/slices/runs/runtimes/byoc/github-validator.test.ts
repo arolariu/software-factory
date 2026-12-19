@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { createFakePorts, fakeBaseMainSha } from '../../fake-ports.js';
+import { bindScope } from '../../instructions/phase-contract.js';
 import type { Plan } from '../../types.js';
 import { clipNote, formatForbiddenPathsNote } from './context.js';
 import {
@@ -79,6 +80,19 @@ const validReviewMd = [
 ].join('\n\n');
 
 describe('BYOC GitHub pushed-path validator (Review Focus #1)', () => {
+  it('checks both rename paths against the exact phase after the runner write-prefix gate', async () => {
+    const { github } = createFakePorts();
+    const review = 'docs/plans/issue-42/reviews/piece-p1-round-1.md';
+    const sibling = 'docs/plans/issue-42/reviews/piece-p1-round-2.md';
+    const scope = bindScope({ pass: 'review_piece', issueNumber: 42, pieceId: 'p1', round: 1 });
+    const compare = vi.spyOn(github, 'compare');
+    compare.mockResolvedValueOnce({ complete: true, files: [{ path: review, previousPath: sibling }] });
+    const check = () => validatePushedCompare(github, fakeBaseMainSha, 'b'.repeat(40), ['docs/plans/issue-42/'], { scope });
+    expect(await check()).toEqual({ ok: false, code: 'FORBIDDEN_PATH_MODIFIED', paths: [sibling] });
+    compare.mockResolvedValueOnce({ complete: false, files: [{ path: review, previousPath: null }] });
+    expect(await check()).toEqual({ ok: false, code: 'COMPARE_INCOMPLETE', paths: [] });
+  });
+
   it('rejects a planner or reviewer push containing docs/plans/issue-42/plan.md AND src/secret.ts', () => {
     const result = validatePushedPaths(
       [

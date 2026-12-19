@@ -50,6 +50,15 @@ function fixture() {
   return { clock, ports, run, store, ctx, open, to, request };
 }
 
+it('fails closed on a pending plan without a revision or verifiable launch anchor', async () => {
+  const { ctx, run, store, open, to } = fixture();
+  const pull = open();
+  to('awaiting_approval');
+  await githubWatch(ctx());
+  expect(store.run(run.id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(store.scopeHold(run.id)).toMatchObject({ startSha: null, observedHeadSha: pull.headSha, baseSha: null });
+});
+
 it('completes the run when its pull request is merged', async () => {
   const { ctx, run, store, open, to, request } = fixture();
   const pull = open();

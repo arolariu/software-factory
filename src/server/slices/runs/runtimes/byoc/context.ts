@@ -104,15 +104,7 @@ export function formatForbiddenPathsNote(code: string, paths: readonly string[])
   return `${prefix}${clipNote(shown.join(', '), available)}${suffix}`;
 }
 
-/** Builds the `create_pull` effect subject for `branchName`. */
-export function pullSubject(branchName: string): string {
-  return `pull:${branchName}`;
-}
-
-/** Builds the Software Factory marker subject for a pull request on `branchName`. */
-export function pullMarkerSubject(branchName: string): string {
-  return `pull:${branchName.replaceAll('/', '-')}`;
-}
+export { pullSubject, pullMarkerSubject } from '../../phase-handoffs.js';
 
 /** Derives the shared `PhaseContext` for a BYOC run tick. */
 export function effectiveByocPhaseCtx(ctx: ByocPhaseContext): PhaseContext {

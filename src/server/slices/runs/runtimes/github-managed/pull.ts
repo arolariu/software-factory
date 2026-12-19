@@ -1,4 +1,5 @@
 import type { Phase, PhaseContext } from '../../phase.js';
+import { watchPlanHead } from '../../phase-handoffs.js';
 import { classifyMergeability, conflictEvidenceCurrent } from '../../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../../states.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
@@ -50,6 +51,7 @@ export async function watchPull(ctx: PhaseContext): Promise<Watched> {
 export const githubWatch: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (watched.status === 'open' && run.state === 'awaiting_approval') return watchPlanHead(ctx, watched.pull);
   if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
   const problem = await visualEvidenceProblem(ctx, watched.pull);
   if (problem !== null) return holdVisualEvidence(ctx, problem);

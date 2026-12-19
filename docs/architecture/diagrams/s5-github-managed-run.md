@@ -13,7 +13,8 @@ sequenceDiagram
   Factory->>GitHub: Verify access and assign Copilot to the issue
   GitHub->>Agent: Plan only
   Agent->>GitHub: Open draft PR with plan and ADR
-  Factory->>GitHub: Observe task, discover PR and validate plan at head
+  Factory->>GitHub: Compare from assignment base and validate both documents at a stable PR head
+  Note over Factory,Owner: Hold an incomplete diff or unexpected path before approval
   Factory-->>Owner: Present revision
   opt Changes requested
     Owner->>Factory: Request changes with feedback
@@ -24,8 +25,9 @@ sequenceDiagram
   loop Approved pieces
     Factory->>GitHub: Send fenced, size-checked pass Markdown via marked mentions
     GitHub->>Agent: Continue on the same branch
-    Agent->>GitHub: Push changes and review document
-    Factory->>GitHub: Verify verdict, reviewed head, failed criterion links and checks
+    Agent->>GitHub: Push changes, then the assigned file in a separate review pass
+    Factory->>GitHub: Verify each diff from its turn start and the verdict against the reviewed code
+    Factory->>GitHub: Check failed criterion links and checks on the current head
     opt Clean mention verdict
       Factory->>GitHub: Request native Copilot review for this head
     end

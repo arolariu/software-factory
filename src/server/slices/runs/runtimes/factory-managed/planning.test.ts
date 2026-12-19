@@ -23,6 +23,8 @@ import { toPullRequestHostPort } from './host-port.js';
 import * as localInstructions from './instructions/builders.js';
 import type { LocalSessionSupervisor, LocalTurnLaunch } from './sessions/supervisor.js';
 import { factoryPlanning } from './planning.js';
+import { recheckScope } from '../../phase-handoffs.js';
+import { factoryWatch } from './watch.js';
 import { runBranchName, type GitWorkspacePort, type WorkspaceValidation } from './workspace/workspace.js';
 
 const databases: SQLite.Database[] = [];
@@ -292,6 +294,11 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
   const strictPorts = createStrictPorts(fakePorts);
   const workspacesRoot = resolve('test-workspaces-root');
   const mockWs = createMockWorkspace(workspacesRoot, fakePorts);
+  fakePorts.github.pullFiles = async (number) => {
+    const pull = fakePorts.state.pulls.find((item) => item.number === number)!;
+    const files = await mockWs.workspace.diffFiles(run.id, pull.baseSha!, pull.headSha);
+    return { files, complete: true };
+  };
   const mockSup = createMockSupervisor();
 
   const ctx = (): LocalPhaseContext => {
@@ -417,11 +424,10 @@ describe('factoryPlanning', () => {
     expect(mockSup.launched).toHaveLength(1);
     expect(current().state).toBe('planning');
 
-    // Agent finishes writing plan.md, adr.md, plus one extra file.
+    // Agent finishes writing only the two assigned documents.
     mockSup.liveIds.delete(active.id);
     mockWs.workingTree.set(planPath, planMarkdown(planV2));
     mockWs.workingTree.set(adrPath, adrMarkdown);
-    mockWs.setExtraDiffFiles([{ path: 'README.md', previousPath: null }]);
     store.updateLocalTurn(active.id, { status: 'completed', endedAt: clock.now });
 
     // Tick 3: validates, commits locally, pushes branch, opens draft PR, transitions to awaiting_approval.
@@ -459,7 +465,7 @@ describe('factoryPlanning', () => {
     expect(revisions[0]).toMatchObject({
       revision: 1,
       headSha: expectedSha,
-      outsideFiles: 1,
+      outsideFiles: 0,
     });
 
     // Zero GitHub coding-agent API calls.
@@ -471,6 +477,210 @@ describe('factoryPlanning', () => {
       call !== 'github.requestCopilotReview' &&
       call !== 'github.createComment',
     )).toBe(true);
+  });
+
+  it.each(['worktree', 'commit'] as const)('valid plan plus source in the %s never reaches approval or publication', async (stage) => {
+    const f = fixture();
+    await f.tick();
+    const active = f.planner()!;
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    if (stage === 'worktree') f.mockWs.workingTree.set('src/rows.ts', 'edited');
+    else f.mockWs.setExtraDiffFiles([{ path: planPath, previousPath: 'src/rows.ts' }]);
+    f.store.updateLocalTurn(active.id, { status: 'completed', endedAt: f.clock.now });
+
+    await f.tick();
+    expect(f.mockWs.pushedCount).toBe(0);
+    expect(f.mockWs.commitCalls).toHaveLength(stage === 'worktree' ? 0 : 1);
+    expect(f.store.revisions(f.run.id)).toHaveLength(0);
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+    expect(f.planner()).toBeUndefined();
+    expect(f.mockWs.resetCalls.at(-1)?.expectedSha).toBe(fakeBaseMainSha);
+    expect(f.store.workspace(f.run.id)).toMatchObject({ headSha: fakeBaseMainSha, state: 'retained' });
+    await recheckScope(f.ctx().phaseCtx, f.store.scopeHold(f.run.id)!);
+    expect(f.current().state).toBe('planning');
+    expect(f.mockSup.launched).toHaveLength(1);
+    f.mockWs.setExtraDiffFiles([]);
+    await f.tick();
+    expect(f.mockSup.launched.at(-1)?.passKind).toBe('planner_initial');
+  });
+
+  it('validates the committed plan and ADR before a resumed push, not only the draft', async () => {
+    const f = fixture();
+    await f.tick();
+    const active = f.planner()!;
+    const sha = 'e'.repeat(40);
+    f.mockWs.committedTrees.set(sha, new Map([[planPath, planMarkdown(planV2)]]));
+    f.store.updateLocalTurn(active.id, { status: 'completed', resultSha: sha });
+    await f.tick();
+    expect(f.mockWs.pushedCount).toBe(0);
+    expect(f.store.revisions(f.run.id)).toHaveLength(0);
+    expect(f.current().state).toBe('needs_attention');
+  });
+
+  it('does not retry an isolated unpublished planner on a branch created by somebody else', async () => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set('src/rows.ts', 'unapproved');
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    await f.tick();
+    const hold = f.store.scopeHold(f.run.id)!;
+    f.fakePorts.state.branchHeads.set(hold.branchName!, 'e'.repeat(40));
+    await recheckScope(f.ctx().phaseCtx, hold);
+    expect(f.current().state).toBe('needs_attention');
+    expect(f.mockWs.pushedCount).toBe(0);
+  });
+
+  it('treats inherited edits on an existing run branch as published before opening a PR', async () => {
+    const f = fixture();
+    const headSha = 'd'.repeat(40);
+    const branchName = runBranchName(42, f.run.id);
+    f.mockWs.committedTrees.set(headSha, new Map([['src/extra.ts', 'existing code']]));
+    f.fakePorts.state.branchHeads.set(branchName, headSha);
+    vi.mocked(f.mockWs.workspace.ensureWorkspace).mockResolvedValueOnce({
+      workspacePath: join(f.workspacesRoot, f.run.id), relativePath: f.run.id,
+      headSha, baseSha: fakeBaseMainSha, diverged: false,
+    });
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({
+      branchName, baseSha: fakeBaseMainSha, startSha: headSha, cause: 'PHASE_SCOPE_INVALID', paths: ['src/extra.ts'],
+    });
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.mockWs.resetCalls).toHaveLength(0);
+    expect(f.mockWs.pushedCount).toBe(0);
+  });
+
+  it('does not create a PR after a stop during the branch freshness read', async () => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    const read = f.fakePorts.github.branch;
+    vi.spyOn(f.fakePorts.github, 'branch').mockImplementationOnce(async (ref) => {
+      f.store.transition(f.run.id, ['planning'], 'stopping');
+      return read(ref);
+    });
+    await f.tick();
+    expect(f.current().state).toBe('stopping');
+    expect(f.fakePorts.state.pulls).toHaveLength(0);
+    expect(f.store.revisions(f.run.id)).toHaveLength(0);
+  });
+
+  it.each(['validation', 'listing'] as const)('respects a concurrent stop during publication %s', async (at) => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    const stop = () => f.store.transition(f.run.id, ['planning'], 'stopping');
+    if (at === 'validation') {
+      vi.mocked(f.mockWs.workspace.isAncestor).mockImplementationOnce(async () => {
+        stop();
+        return true;
+      });
+    } else {
+      const read = f.fakePorts.github.pullFiles;
+      vi.spyOn(f.fakePorts.github, 'pullFiles').mockImplementationOnce(async (number) => {
+        stop();
+        return read(number);
+      });
+    }
+    await f.tick();
+    expect(f.current().state).toBe('stopping');
+    expect(f.store.revisions(f.run.id)).toHaveLength(0);
+    expect(f.mockWs.pushedCount).toBe(at === 'validation' ? 0 : 1);
+  });
+
+  it('does not push an ADR-only revision, or retain approval after a subsequent external edit', async () => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    await f.tick();
+    const id = f.run.id;
+    await factoryWatch(f.ctx());
+    expect(f.current().state).toBe('awaiting_approval');
+    f.store.decideRevision(id, 1, 'request_changes', 'Revise the plan');
+    f.store.transition(id, ['awaiting_approval'], 'planning', { pendingFeedback: 'Revise the plan' });
+    await f.tick();
+    f.mockWs.workingTree.set(adrPath, `${adrMarkdown}\n\nOnly an ADR edit.`);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    await f.tick();
+    expect(f.mockWs.pushedCount).toBe(1);
+    expect(f.current().attentionCode).toBe('PLAN_UNCHANGED');
+    expect(f.store.revisions(id)).toHaveLength(1);
+    f.store.transition(id, ['needs_attention'], 'awaiting_approval', { attentionCode: null });
+    f.fakePorts.state.pulls[0]!.headSha = 'e'.repeat(40);
+    await factoryWatch(f.ctx());
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  });
+
+  it('holds a committed tree that is not descended from the turn start before any push', async () => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    vi.mocked(f.mockWs.workspace.isAncestor).mockResolvedValueOnce(false);
+    await f.tick();
+    expect(f.mockWs.pushedCount).toBe(0);
+    expect(f.current().state).toBe('needs_attention');
+  });
+
+  it('rechecks the published PR after creating it instead of overwriting a moved head', async () => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    const create = f.fakePorts.github.createPull;
+    vi.spyOn(f.fakePorts.github, 'createPull').mockImplementationOnce(async (input) => {
+      const pr = await create(input);
+      f.fakePorts.state.pulls[0]!.headSha = 'e'.repeat(40);
+      return pr;
+    });
+    await f.tick();
+    expect(f.mockWs.pushedCount).toBe(1);
+    expect(f.store.revisions(f.run.id)).toHaveLength(0);
+    expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ pullNumber: 43, observedHeadSha: 'e'.repeat(40) });
+  });
+
+  it('recovers an already confirmed pre-PR push without resetting its branch, repeating the push or launching another planner', async () => {
+    const f = fixture();
+    const id = f.run.id;
+    const branch = runBranchName(42, id);
+    const bad = '1'.repeat(40);
+    await f.tick();
+    const row = f.planner()!;
+    const docs = new Map([[planPath, planMarkdown(planV2)], [adrPath, adrMarkdown]]);
+    f.mockWs.committedTrees.set(bad, new Map(docs).set('src/extra.ts', 'unexpected'));
+    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: bad });
+    const push = f.effects.reserve({ runId: id, pieceId: null, generation: 1, kind: 'push_branch', subject: commitSubject(branch, bad) });
+    f.effects.begin(push.id);
+    f.effects.confirm(push.id, bad);
+    f.fakePorts.state.branchHeads.set(branch, bad);
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.mockWs.resetCalls).toHaveLength(1);
+    const corrected = '2'.repeat(40);
+    f.fakePorts.state.files.set(fakeBaseMainSha, new Map());
+    f.fakePorts.state.ancestry.set(corrected, new Set([bad, fakeBaseMainSha]));
+    f.fakePorts.state.files.set(corrected, docs);
+    f.mockWs.committedTrees.set(corrected, docs);
+    f.fakePorts.state.branchHeads.set(branch, corrected);
+    const ctx = f.ctx();
+    ctx.phaseCtx.ports = f.fakePorts;
+    await recheckScope(ctx.phaseCtx, f.store.scopeHold(id)!);
+    expect(f.fakePorts.state.pulls).toHaveLength(0);
+    await factoryPlanning({ ...ctx, run: f.current(), phaseCtx: { ...ctx.phaseCtx, run: f.current() } });
+    expect(f.current()).toMatchObject({ state: 'awaiting_approval', pull: { headSha: corrected } });
+    expect(f.store.revisions(id)).toHaveLength(1);
+    expect(f.mockSup.launched).toHaveLength(1);
+    expect(f.mockWs.pushedCount).toBe(0);
   });
 
   it('auto-fixes an invalid plan once with planner_fix, then succeeds when repaired', async () => {
@@ -605,9 +815,9 @@ describe('factoryPlanning', () => {
     await tick();
     expect(current()).toMatchObject({
       state: 'needs_attention',
-      attentionCode: 'PLANNING_FAILED',
+      attentionCode: 'PHASE_SCOPE_INVALID',
     });
-    expect(current().attentionNote).toContain('FORBIDDEN_PATH_MODIFIED');
+    expect(current().attentionNote).toContain('.github/workflows/ci.yml');
     expect(planner()).toBeUndefined();
     expect(mockWs.resetCalls.at(-1)?.expectedSha).toBe(fakeBaseMainSha);
     expect(mockWs.commitCalls).toHaveLength(0);
@@ -637,11 +847,11 @@ describe('factoryPlanning', () => {
     await tick();
     expect(current()).toMatchObject({
       state: 'needs_attention',
-      attentionCode: 'PLANNING_FAILED',
+      attentionCode: 'PHASE_SCOPE_INVALID',
     });
     const note = current().attentionNote ?? '';
-    expect(note).toContain('FORBIDDEN_PATH_MODIFIED');
-    expect(note).toContain('(+190 more)');
+    expect(note).toContain('.github/workflows/');
+    expect(store.scopeHold(run.id)?.paths).toHaveLength(20);
     expect(Array.from(note).length).toBeLessThanOrEqual(1_500);
     expect(planner()).toBeUndefined();
     expect(store.workspace(run.id)?.state).toBe('retained');

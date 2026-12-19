@@ -1,21 +1,16 @@
-import { ApiFailure } from '../../../../core/http/problems.js';
 import {
   planProblemNote,
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
-import { proceed, refusal } from '../../effects-runner.js';
-import { classifyChanges, documentPaths } from '../github-managed/documents.js';
-import { marker, neutralizeGitHubText } from '../../instructions/shared-instructions.js';
-import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
+import { documentPaths } from '../github-managed/documents.js';
+import { bindScope, type DiffResult } from '../../instructions/phase-contract.js';
+import { checkPlanFiles, holdHandoff, planBase, publishCorrection, publishPlan } from '../../phase-handoffs.js';
+import type { LocalPassKind, RunRecord, RunState, SessionRecord } from '../../types.js';
 import {
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   clipNote,
   effectiveByocPhaseCtx,
-  formatForbiddenPathsNote,
-  pullMarkerSubject,
-  pullSubject,
-  recordByocHead,
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
@@ -72,20 +67,6 @@ function plannerPromptSummary(passKind: LocalPassKind, issueNumber: number): str
   }
 }
 
-function buildPullBody(run: RunRecord, planSummary: string, branchName: string): string {
-  const summary = neutralizeGitHubText(planSummary.trim());
-  const tag = marker(run.id, pullMarkerSubject(branchName));
-  return [
-    `Closes #${run.parentIssueNumber}`,
-    '',
-    '## Summary',
-    '',
-    summary,
-    '',
-    tag,
-  ].join('\n');
-}
-
 function byocPlanProblemNote(
   problem: PlanDocumentProblem,
   diagnostics: Parameters<typeof planProblemNote>[1],
@@ -135,7 +116,7 @@ function launchPlannerLease(
       modelSource: 'configured',
       reasoningEffort: current.planner.reasoningEffort,
       sessionId: null,
-      headSha: input.turnBaseSha,
+      headSha: input.passKind === 'planner_initial' ? input.baseSha : input.turnBaseSha,
       pendingTurnId: input.passKind,
     });
     const promptSummary = plannerPromptSummary(input.passKind, current.parentIssueNumber);
@@ -268,6 +249,8 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
 
 /** Advances BYOC initial planning, revision, and plan-fix leases. */
 export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
+  const pending = ctx.store.scopeHold(ctx.run.id);
+  if (pending) return publishCorrection(effectiveByocPhaseCtx(ctx), pending, byocBranchName(ctx.run.parentIssueNumber, ctx.run.id));
   if (ctx.run.pull !== null) {
     const watched = await watchByocPull(ctx);
     if (watched.status !== 'open') return;
@@ -325,17 +308,29 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, allowedWritePrefixes);
+  const phaseCtx = effectiveByocPhaseCtx(ctx);
+  const baseSha = planBase(phaseCtx, undefined);
+  const reject = (result: DiffResult) => ctx.store.atomic(() => {
+    recordByocValidationFailure(ctx, planner.id, {
+      code: result.kind === 'incomplete' ? 'COMPARE_INCOMPLETE' : 'FORBIDDEN_PATH_MODIFIED',
+      summary: 'The planner push did not verify against the original planning scope.',
+    });
+    holdHandoff(phaseCtx, result, {
+      row: planner, pass: turn.passKind, startSha: turn.baseSha, baseSha, branchName, headSha: resultSha,
+    });
+  });
+  const scope = bindScope({ pass: 'planner_initial', issueNumber: run.parentIssueNumber });
+  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, allowedWritePrefixes, { scope });
   if (!valid.ok) {
-    const note = valid.code === 'FORBIDDEN_PATH_MODIFIED'
-      ? formatForbiddenPathsNote(valid.code, valid.paths)
-      : 'GitHub compare could not list all changed files for the planner push.';
-    recordByocValidationFailure(ctx, planner.id, { code: valid.code, summary: note });
-    giveUp(ctx, planner, 'PLANNING_FAILED', note);
-    return;
+    return reject(valid.code === 'FORBIDDEN_PATH_MODIFIED' ? { kind: 'outside', paths: valid.paths } : { kind: 'incomplete' });
   }
+  if (!baseSha || await ctx.github.compareAncestry(baseSha, resultSha) !== 'ahead') return reject({ kind: 'incomplete' });
+  const proposal = checkPlanFiles(run.parentIssueNumber, baseSha === turn.baseSha
+    ? { complete: true, files: valid.files } : await ctx.github.compare(baseSha, resultSha));
+  if (proposal.kind === 'outside' || proposal.kind === 'incomplete') return reject(proposal);
 
   const parsed = await readPlanDocumentsFromGitHub(ctx.github, run.parentIssueNumber, resultSha);
+  if ((await ctx.github.branch(branchName))?.sha !== resultSha) return reject({ kind: 'incomplete' });
   if (!parsed.ok) {
     const note = byocPlanProblemNote(parsed.problem, parsed.diagnostics, paths.directory);
     const detail = parsed.diagnostics.map((d) => `${d.code} (${d.path}): ${d.message}`).join('\n');
@@ -384,51 +379,10 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const phaseCtx = effectiveByocPhaseCtx(ctx);
-  let pull: PullInfo;
-  if (run.pull === null) {
-    const pullSubj = pullSubject(branchName);
-    const createResult = await ctx.effects.perform(
-      phaseCtx,
-      { pieceId: null, kind: 'create_pull', subject: pullSubj },
-      async () => {
-        const created = await ctx.github.createPull({
-          title: neutralizeGitHubText(run.title),
-          body: buildPullBody(run, parsed.plan.summary, branchName),
-          head: branchName,
-          base: run.defaultBranch,
-          draft: true,
-        });
-        return String(created.number);
-      },
-    );
-    if (createResult.status === 'failed') {
-      giveUp(ctx, planner, 'PLANNING_FAILED', refusal({ pieceId: null, kind: 'create_pull', subject: pullSubj }, createResult.code));
-      return;
-    }
-    const prNumberRef = proceed(phaseCtx, createResult);
-    if (prNumberRef === null) return;
-
-    const fetched = await ctx.github.pull(Number(prNumberRef));
-    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
-    pull = fetched;
-  } else {
-    const fetched = await ctx.github.pull(run.pull.number);
-    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
-    pull = fetched;
-  }
-
-  const outsideFiles = classifyChanges(valid.files, run.parentIssueNumber).other.length;
-
-  ctx.store.atomic(() => {
-    ctx.store.appendRevision(run.id, parsed.plan, { headSha: resultSha, outsideFiles });
-    recordByocHead(ctx, { ...pull, headSha: resultSha });
-    retireByocSession(ctx, planner);
-    ctx.store.transition(run.id, planningStates, 'awaiting_approval', {
-      attentionCode: null,
-      attentionNote: null,
-      pendingFeedback: null,
-      planCorrectionUsed: false,
-    });
-  });
+  const previous = ctx.store.revisions(run.id).at(-1)?.headSha;
+  const revision = previous ? checkPlanFiles(run.parentIssueNumber, await ctx.github.compare(previous, resultSha)) : proposal;
+  if (revision.kind === 'outside' || revision.kind === 'incomplete') return reject(revision);
+  if (proposal.kind === 'empty' || revision.kind === 'empty') return giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
+  const failed = await publishPlan(phaseCtx, { branchName, headSha: resultSha, plan: parsed.plan, row: planner, turn, baseSha });
+  if (failed !== null) giveUp(ctx, planner, 'PLANNING_FAILED', failed);
 }

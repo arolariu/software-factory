@@ -13,17 +13,18 @@ sequenceDiagram
   Engine->>Workspace: Prepare private branch and checkout
   Engine->>SDK: Send checked Markdown with the generated planner package
   SDK->>Workspace: Write plan and ADR
-  Engine->>Workspace: Validate and commit
-  Engine->>Repo: Publish branch and create draft PR
+  Engine->>Workspace: Check paths before commit, then verify the proposal and documents at the commit
+  Engine->>Repo: Publish branch, create draft PR and verify the observed head
   Engine-->>Owner: Present plan
   Owner->>Engine: Approve revision
   loop Pieces in dependency order
     Engine->>SDK: Assign piece, evidence and scope check at prepared head
     SDK->>Workspace: Edit files and run commands
-    Engine->>Workspace: Verify changes and commit
+    Engine->>Workspace: Protect the plan and reviews before commit and recheck the committed diff
     Engine->>Repo: Publish changes and evidence if present
     Engine->>SDK: Review the code head or fix verified findings
-    Engine->>Workspace: Validate review, failed criterion links and changes
+    Engine->>Workspace: Validate only the assigned review file and its verdict for the code head
+    Note over Engine,Workspace: Reset only unpublished work in the private clone on a scope violation
     Engine->>Repo: Publish review document and check results
   end
   Engine->>Workspace: Test merge against base

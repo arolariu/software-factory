@@ -1,5 +1,6 @@
 import { classifyMergeability, conflictEvidenceCurrent } from '../../github/mergeability.js';
 import { isPullClosed, isTerminal } from '../../states.js';
+import { watchPlanHead } from '../../phase-handoffs.js';
 import { runStates, type PullInfo, type RunRecord, type RunState } from '../../types.js';
 import { retireByocSession, type ByocPhaseContext } from './context.js';
 
@@ -48,6 +49,7 @@ export async function watchByocPull(ctx: ByocPhaseContext): Promise<WatchedByocP
 export async function byocWatch(ctx: ByocPhaseContext): Promise<void> {
   const watched = await watchByocPull(ctx);
   const run = ctx.store.run(ctx.run.id) as RunRecord;
+  if (watched.status === 'open' && run.state === 'awaiting_approval') return watchPlanHead(ctx.phaseCtx, watched.pull);
   if (watched.status !== 'open' || run.state !== 'ready_for_review') return;
 
   const stage = ctx.store.conflictStage(run.id);

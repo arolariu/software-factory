@@ -1,10 +1,13 @@
 import { classifyMergeability } from '../../../github/mergeability.js';
+import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
+import { holdHandoff, stablePullFiles } from '../../../phase-handoffs.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../../pull-checks.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../../../types.js';
 import { documentPaths } from '../../github-managed/documents.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   effectivePhaseCtx,
+  rejectLocalScope,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -671,6 +674,17 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
     }
 
     const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
+    const scope = bindScope({
+      pass: 'fix_visual_evidence', planDirectory: documentPaths(run.parentIssueNumber).directory, evidenceChannel: 'workspace',
+    });
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    const diff = valid.ok ? checkPhaseDiff(scope, { complete: true, files: valid.files })
+      : { kind: 'outside', paths: valid.paths } as const;
+    if (diff.kind === 'outside') return rejectLocalScope(ctx, ws, activeVisual, turn, diff);
+    const rejectMoved = (observed: PullInfo) => holdHandoff(effectivePhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass: 'fix_visual_evidence', row: activeVisual, pull: observed, startSha: turn.baseSha,
+    });
+    if (pull.headSha !== turn.baseSha || !await stablePullFiles(ctx.host, run, pull)) return rejectMoved(pull);
     const published = await publishStagedVisualEvidence({
       run,
       pull,
@@ -692,6 +706,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       return;
     }
 
+    if (fresh.headSha !== turn.baseSha) return rejectMoved(fresh);
     const problem = await visualEvidenceProblem(effectivePhaseCtx(ctx), fresh);
     if (problem === null) {
       resumeVerified(activeVisual);
