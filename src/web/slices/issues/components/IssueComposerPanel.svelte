@@ -25,17 +25,18 @@
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
-    extractReferencedReceipts, isValidWholeDraftResponse, validateComposerFieldDraftResult,
+    extractReferencedReceipts, isValidWholeDraftResponse, similarOpenIssues, validateComposerFieldDraftResult,
   } from '../model.js';
-  import type { ComposerDraftField, ComposerDraftState, LocalCreateRequestId, WholeDraftAppliedResult } from '../types.js';
+  import type { ComposerDraftField, ComposerDraftState, LocalCreateRequestId, ScopedIssue, WholeDraftAppliedResult } from '../types.js';
   import AttachmentStrip from './AttachmentStrip.svelte';
 
   let {
-    uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
+    uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey, candidates = [],
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
     discarding = false, onDiscard, localCreateRequestId, onIssueCreated,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
+    candidates?: readonly ScopedIssue[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
     signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
@@ -446,6 +447,17 @@
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-title" aria-hidden="true"></span>{/if}
         </span>
         {#key selectedCreateConn.id}
+          {@const similar = similarOpenIssues(composer.title, selectedCreateConn.id, candidates)}
+          {#if similar.length}
+            <details>
+              <summary>Similar open issues in loaded items</summary>
+              <ul>
+                {#each similar as { item } (item.key)}
+                  <li><a href={item.url} target="_blank" rel="noreferrer">#{item.key} {item.title}</a></li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
           <AiAssistance mode="field" field="title" context={fieldContext} disabled={aiBusy || composer.createBusy}
             canUndo={previousFields.title !== undefined}
             onGenerate={(signal, context) => generateField('title', signal!, context!)}

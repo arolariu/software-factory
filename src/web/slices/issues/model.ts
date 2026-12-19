@@ -257,6 +257,23 @@ export function validateComposerFieldDraftResult(
   return result.value;
 }
 
+export function similarOpenIssues(title: string, connectionId: string, rows: readonly ScopedIssue[]): ScopedIssue[] {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const words = (value: string) => new Set(value.match(/[\p{L}\p{N}]+/gu));
+  const query = normalize(title);
+  const tokens = words(query);
+  if (!tokens.size) return [];
+  return rows.flatMap((row) => {
+    const { connection, item } = row;
+    if (connection.id !== connectionId || connection.access !== 'checked' || connection.state !== 'connected' || item.state !== 'open') return [];
+    const candidate = normalize(item.title);
+    if (candidate === query) return [{ row, score: 2 }];
+    const other = words(candidate);
+    const shared = [...other].filter((token) => tokens.has(token)).length;
+    return shared < 2 ? [] : [{ row, score: shared / (tokens.size + other.size - shared) }];
+  }).sort((a, b) => b.score - a.score).slice(0, 3).map(({ row }) => row);
+}
+
 /** Filters and reverse-chronologically sorts work-item rows by text query and facet toggles. */
 export function filterIssueRows(
   rows: readonly ScopedIssue[],

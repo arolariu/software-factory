@@ -124,6 +124,8 @@
   });
   const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => cur.id === c.id && cur.repoId === c.repoId);
   const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
@@ -433,6 +435,7 @@
 
   {#if !loader.signedOut && (loader.data?.connections.length ?? 0) > 0}
     <IssueComposerPanel bind:this={composerPanel} {uid} bind:composer {createTargets} {selectedCreateConn}
+      candidates={stateFilter === 'open' && loader.currentAccess ? rows : []}
       editingKey={drafts.editingKey} {composerKey} {unsafeToLeave} {runStartBusy} {discarding}
       localCreateRequestId={drafts.localCreateRequestId}
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
@@ -457,8 +460,6 @@
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else}
-    {@const loadedRows = rowsOverride ?? loader.data.rows}
-    {@const rows = mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows)}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {@const filtered = filterIssueRows(rows, { query, sort, factoryOnly, hasRunOnly, unassignedOnly })}
     {@const automaticSyncProgressLabel = formatAutomaticSyncProgressLabel({

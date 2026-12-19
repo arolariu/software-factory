@@ -352,6 +352,35 @@ it('keeps upload recovery live when minimized but never parks it on teardown', a
   expect(writes).toEqual(['POST /api/connections/c1/attachments']);
 });
 
+it('shows similar loaded issues locally, without switching the draft or querying the provider', async () => {
+  const items = [...connections, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'other' }];
+  const fetch = vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null,
+      items: url.includes('/c1/') ? [sampleIssue] : [], nextCursor: null });
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetch);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await button('New work item').click();
+  const title = page.getByLabelText('Title', { exact: true });
+  const disclosure = page.getByText('Similar open issues in loaded items');
+  await vi.waitFor(() => expect(fetch.mock.calls.some(([url]) => url.endsWith('/issue-create-options'))).toBe(true));
+  const reads = fetch.mock.calls.length;
+  await title.fill('Improve cursor pagination');
+  await disclosure.click();
+  await expect.element(page.getByRole('link', { name: /#42.*Add cursor pagination/ })).toHaveAttribute('href', sampleIssue.url);
+  await expect.element(title).toHaveValue('Improve cursor pagination');
+  expect(fetch).toHaveBeenCalledTimes(reads);
+  const repo = page.getByRole('combobox', { name: 'Repository', exact: true });
+  await repo.selectOptions('c2');
+  await title.fill('Improve cursor pagination');
+  await expect.element(disclosure).not.toBeInTheDocument();
+  await repo.selectOptions('c1');
+  await expect.element(title).toHaveValue('Improve cursor pagination');
+});
+
 it('keeps repository drafts separate on retarget and forgets a discarded draft', async () => {
   const context = shellContext({ confirm: async () => true });
   await openDraft(context, []);
