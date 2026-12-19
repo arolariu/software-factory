@@ -121,6 +121,10 @@ function launchPlannerLease(
       headSha: input.passKind === 'planner_initial' ? input.baseSha : input.turnBaseSha,
       pendingTurnId: input.passKind,
     });
+    // A pre-PR ref can equal the default SHA. Retain the read of that ref after the lease ends.
+    if (input.passKind === 'planner_initial' && input.headMustExist) {
+      ctx.store.updateSession(created.id, { readMarker: ctx.now() });
+    }
     const promptSummary = plannerPromptSummary(input.passKind, current.parentIssueNumber);
     ctx.store.addLocalTurn({
       sessionRowId: created.id,
@@ -161,22 +165,26 @@ function launchPlannerLease(
   });
 }
 
+function expectedPlannerHead(row: SessionRecord, turn: LocalTurnRecord): string | null {
+  if (turn.resultSha && turn.resultSha !== turn.baseSha) return turn.resultSha;
+  // Each initial lease records its own default SHA, not necessarily the original proposal base.
+  const startedWithoutRef = turn.passKind === 'planner_initial' && row.readMarker === null && turn.baseSha === row.headSha;
+  return startedWithoutRef ? null : turn.baseSha;
+}
+
 // A missing or failed lease result says nothing about writes already visible on the branch.
 async function retryBranchProblem(
   ctx: ByocPhaseContext, branchName: string, baseSha: string | null, headSha: string | undefined,
-  pull: PullInfo | null, turn?: LocalTurnRecord,
+  pull: PullInfo | null, expectedHeadSha: string | null | undefined,
 ): Promise<DiffResult | null> {
-  if (!headSha) {
-    if (!pull && turn && turn.baseSha === baseSha && (!turn.resultSha || turn.resultSha === turn.baseSha)) return null;
-    return { kind: 'incomplete' };
-  }
+  if (!headSha) return !pull && expectedHeadSha === null ? null : { kind: 'incomplete' };
   if (pull && (!validPull(ctx.run, pull) || pull.headRef !== branchName || pull.headSha !== headSha)) {
     return { kind: 'incomplete' };
   }
   const scope = bindScope({ pass: 'planner_initial', issueNumber: ctx.run.parentIssueNumber });
   const diff = await compareTurn(ctx.github, scope, baseSha, headSha);
   if (diff.kind === 'outside' || diff.kind === 'incomplete') return diff;
-  if (turn && headSha !== (turn.resultSha ?? turn.baseSha)) return { kind: 'incomplete' };
+  if (headSha !== expectedHeadSha) return { kind: 'incomplete' };
   return (await ctx.github.branch(branchName))?.sha === headSha ? null : { kind: 'incomplete' };
 }
 
@@ -196,13 +204,15 @@ async function startPlanningLease(ctx: ByocPhaseContext, pull: PullInfo | null):
   }
 
   const prior = ctx.store.sessions(run.id).findLast((row) => row.role === 'planner');
-  const observed = existingBranch?.sha ?? pull?.headSha;
-  if (prior && observed) {
+  if (prior) {
     const phase = effectiveByocPhaseCtx(ctx);
     const baseSha = planBase(phase, undefined);
-    const problem = await retryBranchProblem(ctx, branchName, baseSha, existingBranch?.sha, pull);
+    const turn = ctx.store.localTurn(prior.id);
+    // An explicit recheck can publish a corrected PR without rewriting the rejected turn.
+    const expected = run.pull?.headSha ?? (turn && expectedPlannerHead(prior, turn));
+    const problem = await retryBranchProblem(ctx, branchName, baseSha, existingBranch?.sha, pull, expected);
     if (problem) {
-      const turn = ctx.store.localTurn(prior.id);
+      const observed = existingBranch?.sha ?? pull?.headSha ?? expected ?? prior.headSha ?? defaultBranchInfo.sha;
       return holdHandoff(phase, problem, {
         pass: turn?.passKind ?? 'planner_initial', row: prior, startSha: turn?.baseSha ?? prior.headSha,
         branchName, baseSha, headSha: observed,
@@ -312,7 +322,8 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
   const resultSha = turn.resultSha;
   if (turn.status !== 'completed' || resultSha === null || resultSha === turn.baseSha) {
     const observed = await ctx.github.branch(branchName);
-    const problem = await retryBranchProblem(ctx, branchName, baseSha, observed?.sha, pull, turn);
+    const expected = expectedPlannerHead(planner, turn);
+    const problem = await retryBranchProblem(ctx, branchName, baseSha, observed?.sha, pull, expected);
     ctx.store.atomic(() => {
       const current = ctx.store.run(run.id);
       if (phaseCtx.signal?.aborted || current?.state !== run.state || current.syncMode !== 'owned' ||

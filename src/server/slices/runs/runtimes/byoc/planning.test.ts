@@ -495,6 +495,14 @@ describe('byocPlanning', () => {
     expect(store.scopeHold(run.id)).toBeNull();
     expect(store.run(run.id)).toMatchObject({ state: 'awaiting_approval', pull: { headSha: clean } });
     expect(store.revisions(run.id)).toMatchObject([{ headSha: clean, plan: validPlan, outsideFiles: 0 }]);
+
+    store.decideRevision(run.id, 1, 'request_changes', 'Clarify the scope.');
+    store.transition(run.id, ['awaiting_approval'], 'planning', { pendingFeedback: 'Clarify the scope.' });
+    await byocPlanning(makeCtx());
+    const revision = store.activeSession(run.id, 'planner', null)!;
+    expect(store.localTurn(revision.id)).toMatchObject({ passKind: 'planner_revise', baseSha: clean });
+    expect(leases.get(revision.id)?.offer.expectedHeadSha).toBe(clean);
+    expect(store.localTurn(row.id)?.resultSha).toBe(bad);
   });
 
   it.each(['refused', 'invalid', 'outside', 'stale', 'redirected'] as const)(
@@ -647,6 +655,79 @@ describe('byocPlanning', () => {
     expect(f.store.sessions(id)).toHaveLength(1);
   });
 
+  it.each(['existing ref', 'existing ref at the default SHA', 'reported result'] as const)(
+    'does not recreate a missing pre-PR branch on retry (%s)', async (source) => {
+      const f = makeFixture();
+      const id = f.run.id;
+      const branch = byocBranchName(42, id);
+      const head = source === 'existing ref at the default SHA' ? fakeBaseMainSha : 'e'.repeat(40);
+      const pushed = source === 'reported result';
+      if (!pushed) f.ports.state.branchHeads.set(branch, head);
+      if (head !== fakeBaseMainSha) f.ports.state.files.set(head, new Map([
+        ['README.md', '# repo'], ['docs/plans/issue-42/plan.md', validPlanMd], ['docs/plans/issue-42/adr.md', validAdrMd],
+      ]));
+      await byocPlanning(f.makeCtx());
+      const row = f.store.activeSession(id, 'planner', null)!;
+      const lease = f.leases.get(row.id)!;
+      expect(lease.offer.headMustExist).toBe(!pushed);
+      expect(lease.offer.expectedHeadSha).toBe(pushed ? null : head);
+      if (pushed) {
+        f.ports.state.branchHeads.set(branch, head);
+        f.ports.fault('github.createPull', 'refuse', 'ACCESS_DENIED');
+      }
+      lease.state = pushed ? 'completed' : 'failed';
+      lease.resultSha = pushed ? head : null;
+      f.store.updateLocalTurn(row.id, { status: lease.state, resultSha: lease.resultSha });
+      await byocPlanning(f.makeCtx());
+      expect(f.store.run(id)?.attentionCode).toBe('PLANNING_FAILED');
+      f.ports.state.branchHeads.delete(branch);
+      f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+      await byocPlanning(f.makeCtx());
+      expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+      expect(f.store.scopeHold(id)).toMatchObject({
+        sessionRowId: row.id, branchName: branch, baseSha: fakeBaseMainSha, pullNumber: null,
+        startSha: pushed ? fakeBaseMainSha : head, observedHeadSha: head,
+      });
+      expect(f.store.sessions(id)).toHaveLength(1);
+      expect(f.leases.size).toBe(1);
+      expect(f.ports.state.pulls).toHaveLength(0);
+    },
+  );
+
+  it.each(['failed', 'completed'] as const)('keeps a no-push retry after the default branch advances (%s)', async (status) => {
+    const f = makeFixture();
+    const id = f.run.id;
+    await byocPlanning(f.makeCtx());
+    const first = f.store.activeSession(id, 'planner', null)!;
+    f.leases.get(first.id)!.state = 'failed';
+    f.store.updateLocalTurn(first.id, { status: 'failed' });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PLANNING_FAILED');
+
+    const next = 'b'.repeat(40);
+    f.ports.state.branchHeads.set('main', next);
+    f.ports.state.files.set(next, new Map([['README.md', '# repo'], ['src/new.ts', 'new on main']]));
+    f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+    await byocPlanning(f.makeCtx());
+    const retry = f.store.activeSession(id, 'planner', null)!;
+    const lease = f.leases.get(retry.id)!;
+    expect(lease.offer.baseSha).toBe(next);
+    expect(lease.offer.headMustExist).toBe(false);
+    expect(lease.offer.expectedHeadSha).toBeNull();
+    expect(f.store.localTurn(retry.id)?.baseSha).toBe(next);
+    lease.state = status;
+    lease.resultSha = status === 'completed' ? next : null;
+    f.store.updateLocalTurn(retry.id, { status, resultSha: lease.resultSha });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe(status === 'completed' ? 'PLAN_UNCHANGED' : 'PLANNING_FAILED');
+    expect(f.store.scopeHold(id)).toBeNull();
+
+    f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+    await byocPlanning(f.makeCtx());
+    expect(f.leases.size).toBe(3);
+    expect(f.ports.state.pulls).toHaveLength(0);
+  });
+
   it.each(['unreadable', 'missing'] as const)('does not infer a planner result from a %s run branch', async (mode) => {
     const f = makeFixture();
     const id = f.run.id;
@@ -678,20 +759,27 @@ describe('byocPlanning', () => {
     expect(f.store.localTurn(row.id)?.errorCode).toBeNull();
   });
 
-  it('leaves an unreported in-scope push for explicit recheck, not another planner or automatic publication', async () => {
+  it.each(['at completion', 'after retirement'])('leaves an unreported in-scope push for explicit recheck (%s)', async (when) => {
     const f = makeFixture();
     const id = f.run.id;
     await byocPlanning(f.makeCtx());
     const row = f.store.activeSession(id, 'planner', null)!;
+    f.leases.get(row.id)!.state = 'completed';
+    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: null });
+    if (when === 'after retirement') {
+      await byocPlanning(f.makeCtx());
+      expect(f.store.run(id)?.attentionCode).toBe('PLAN_UNCHANGED');
+      f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+    }
     const head = 'f'.repeat(40);
     f.ports.state.branchHeads.set(byocBranchName(42, id), head);
     f.ports.state.files.set(head, new Map([
       ['README.md', '# repo'], ['docs/plans/issue-42/plan.md', validPlanMd], ['docs/plans/issue-42/adr.md', validAdrMd],
     ]));
-    f.leases.get(row.id)!.state = 'completed';
-    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: null });
     await byocPlanning(f.makeCtx());
     expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.scopeHold(id)).toMatchObject({ sessionRowId: row.id, observedHeadSha: head });
+    expect(f.leases.size).toBe(1);
     expect(f.store.revisions(id)).toHaveLength(0);
     await recheckScope(f.makeCtx().phaseCtx, f.store.scopeHold(id)!);
     expect(f.ports.state.pulls).toHaveLength(0);
@@ -815,6 +903,10 @@ describe('byocPlanning', () => {
     f6.ports.fault('github.createPull', 'refuse', 'ACCESS_DENIED');
     await byocPlanning(f6.makeCtx());
     expect(f6.store.run(f6.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
+    f6.store.transition(f6.run.id, ['needs_attention'], 'planning', { attentionCode: null });
+    await byocPlanning(f6.makeCtx());
+    const retry = f6.store.activeSession(f6.run.id, 'planner', null)!;
+    expect(f6.leases.get(retry.id)?.offer.expectedHeadSha).toBe(sha6);
 
     // 7. Replan on existing PR + completing revision 2 without creating a new PR
     const f7 = makeFixture();
