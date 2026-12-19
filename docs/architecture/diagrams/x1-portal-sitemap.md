@@ -20,7 +20,9 @@ flowchart LR
   Shell --> Palette["Command palette · pages, runs, repositories and actions"]
   Palette -->|Select a run| Detail
   Shell --> Shortcuts["Keyboard shortcuts dialog · current page, portal and navigation"]
-  Shell --> Build["Reload when ready"]
+  Shell --> Banners["Banners · unconfirmed write, connection health, build update"]
+  Banners --> Build["Reload when ready"]
+  Banners -->|Open sign-in in a new tab| Settings
   Build -->|Unsaved work| Drafts["Review drafts · dialog"]
   Drafts -->|Stay| Shell
   Drafts -->|Reload and lose drafts| Reload["Reload portal"]

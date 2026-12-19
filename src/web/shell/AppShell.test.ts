@@ -1312,6 +1312,30 @@ it('retires editor state on a confirmed unauthenticated owner refresh', async ()
   expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
 });
 
+it('holds a notification behind the command palette but retires it on owner change', async () => {
+  const owner = Promise.withResolvers<Response>();
+  const refresh = vi.fn(() => owner.promise);
+  editableSession('/settings', refresh);
+  await page.getByRole('tab', { name: 'Managed Runtimes' }).click();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  await page.getByRole('button', { name: 'Save team runs' }).click();
+  await expect.element(page.getByText('Settings saved.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
+  const notifications = target.querySelector('[aria-label="Notifications"]')!;
+  expect(notifications.textContent).toContain('Settings saved.');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(notifications.textContent).toContain('Settings saved.');
+  owner.resolve(Response.json({ user: { id: 'u2', displayName: 'Other' }, accounts: [] }));
+  await vi.waitFor(() => expect(target.querySelector('[data-toast]')).toBeNull());
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('button', { name: 'Account: Other' })).toBeVisible();
+  expect(target.querySelector('[data-toast]')).toBeNull();
+});
+
 it('ignores a pending manual access check when Settings refreshes to a different owner', async () => {
   const pending = Promise.withResolvers<Response>();
   const unchecked = { ...catalog, access: 'unchecked' };

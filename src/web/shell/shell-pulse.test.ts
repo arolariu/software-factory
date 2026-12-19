@@ -5,6 +5,7 @@ import { createDrafts, shellContext } from './context.js';
 import ShellBanners from './layout/ShellBanners.svelte';
 import { createNavigation } from './routing/navigation.svelte.js';
 import { createShellPulse } from './shell-pulse.svelte.js';
+import '../portal.css';
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); });
 
@@ -147,6 +148,48 @@ it('keeps rescue text out of the markup, offers explicit copying and removes it 
     pulse.clearSession();
     await expect.element(page.getByRole('link', { name: /Open sign-in/ })).not.toBeInTheDocument();
   } finally { await unmount(banners); pulse.dispose(); target.remove(); }
+});
+
+it('puts write rescue and connectivity before the build notice without replaying unchanged polls', async () => {
+  const pulse = createShellPulse(() => false);
+  const root = document.createElement('div');
+  document.body.append(root);
+  const banners = mount(ShellBanners, { target: root, props: { pulse, refresh: vi.fn(), reload: vi.fn() } });
+  vi.stubGlobal('fetch', async (url: string) => url === '/healthz'
+    ? new Response(null, { status: 503 }) : Response.json({ revision: 'new' }));
+  const check = () => Promise.all([pulse.checkHealth(), pulse.checkBuildNow()]);
+  const changed = vi.fn();
+  const observer = new MutationObserver(changed);
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    pulse.recordInitialBuild('old');
+    await check();
+    pulse.reportAuthWriteBlocked('In-memory edit');
+    await tick();
+    const copy = root.textContent!.indexOf('Copy unsaved text');
+    const retry = root.textContent!.indexOf('Retry now');
+    const reload = root.textContent!.indexOf('Reload when ready');
+    expect(copy).toBeGreaterThanOrEqual(0);
+    expect(copy).toBeLessThan(reload);
+    expect(copy).toBeLessThan(retry);
+    expect(retry).toBeLessThan(reload);
+    expect(root.querySelectorAll('[role=status]')).toHaveLength(3);
+    observer.observe(root, { subtree: true, childList: true, characterData: true });
+    await check();
+    await tick();
+    expect(changed).not.toHaveBeenCalled();
+    for (const [width, height, zoom] of [[1080, 720, 1], [1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+      await page.viewport(width, height);
+      root.style.zoom = String(zoom);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+    }
+  } finally {
+    observer.disconnect();
+    await unmount(banners);
+    pulse.dispose();
+    root.remove();
+    await page.viewport(...viewport);
+  }
 });
 
 it('recovers health on visibility and shows only a changed, undismissed build', async () => {

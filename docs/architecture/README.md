@@ -56,13 +56,19 @@ shared schema does not by itself make a capability available.
   Losing repository access retires that connection's drafts and shared
   queue snapshots without remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
-- **Reload when ready** checks active leave guards and both live and parked
-  drafts. [Review drafts](../../src/web/shell/feedback/ReloadReview.svelte)
+- [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
+  for an unconfirmed write first, then connection health, then build updates.
+  Unchanged polls leave the notices in place. **Reload when ready** checks active
+  leave guards and both live and parked drafts.
+  [Review drafts](../../src/web/shell/feedback/ReloadReview.svelte)
   lists work areas, not draft contents or queue bookmarks. **Stay** keeps the
   update notice. Only the accepted reload skips a second browser prompt;
   normal navigation and closing the tab still protect unsaved work.
 - The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
   [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
+  [Notification countdowns](../../src/web/shell/feedback/ToastHost.svelte)
+  pause while the tab is hidden or any modal is open, even for new arrivals.
+  Hover and keyboard focus pause just that notification. Its action runs at most once.
   Copy failures inside a modal are announced in that dialog, not behind it.
   A screenshot viewer handles arrow keys only in its own dialog.
   [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.

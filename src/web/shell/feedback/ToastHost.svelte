@@ -1,25 +1,54 @@
 <script lang="ts">
+  import { onMount } from 'svelte';
   import type { ToastQueue } from './toasts.svelte.js';
 
   let { toasts }: { toasts: ToastQueue } = $props();
+  const input: { hover?: number; focus?: number } = {};
 
-  function leavePointer(id: number, event: MouseEvent) {
-    const toast = event.currentTarget as HTMLElement;
-    if (!toast.contains(document.activeElement)) toasts.resume(id);
+  function interact(id: number, source: 'hover' | 'focus', active: boolean) {
+    if (active) input[source] = id;
+    else delete input[source];
+    if (input.hover === id || input.focus === id) toasts.pause(id);
+    else toasts.resume(id);
   }
 
   function leaveFocus(id: number, event: FocusEvent) {
     const toast = event.currentTarget as HTMLElement;
     if (event.relatedTarget instanceof Node && toast.contains(event.relatedTarget)) return;
-    if (!toast.matches(':hover')) toasts.resume(id);
+    interact(id, 'focus', false);
   }
+
+  onMount(() => {
+    const visibility = () => toasts.hold('hidden', document.hidden);
+    let modal: Element | null;
+    function syncModal() {
+      modal = document.querySelector('dialog:modal');
+      // Only watch removals while a route could take an open modal with it.
+      observer.observe(document.body, { subtree: true, attributeFilter: ['open'], childList: !!modal });
+      toasts.hold('modal', !!modal);
+    }
+    const observer = new MutationObserver((changes) => {
+      if (modal?.isConnected && modal.matches(':modal')) return;
+      if (modal || changes.some(({ target }) => target instanceof HTMLDialogElement)) syncModal();
+    });
+    document.addEventListener('visibilitychange', visibility);
+    visibility();
+    syncModal();
+    return () => {
+      observer.disconnect();
+      document.removeEventListener('visibilitychange', visibility);
+      for (const id of Object.values(input)) toasts.resume(id);
+      toasts.hold('hidden', false);
+      toasts.hold('modal', false);
+    };
+  });
 </script>
 
 <section class="toast-region" aria-label="Notifications" aria-live="polite" aria-relevant="additions">
   {#each toasts.entries as toast (toast.id)}
     <div class="toast" data-toast data-tone={toast.tone} role={toast.tone === 'error' ? 'alert' : 'status'} aria-atomic="true"
-      onmouseenter={() => toasts.pause(toast.id)} onmouseleave={(event) => leavePointer(toast.id, event)}
-      onfocusin={() => toasts.pause(toast.id)} onfocusout={(event) => leaveFocus(toast.id, event)}>
+      onmouseenter={() => interact(toast.id, 'hover', true)} onmouseleave={() => interact(toast.id, 'hover', false)}
+      onfocusin={() => interact(toast.id, 'focus', true)} onfocusout={(event) => leaveFocus(toast.id, event)}>
       <div class="body">
       {#if toast.activate}
         <button class="toast-activate" type="button" onclick={() => toasts.runActivation(toast.id)}>{toast.message}</button>
@@ -33,8 +62,9 @@
       </div>
       <button class="toast-dismiss" type="button" aria-label={`Dismiss notification: ${toast.message}`}
         onclick={() => toasts.dismiss(toast.id)}>×</button>
-      {#key toast.repeatCount}
+      {#key `${toast.repeatCount}:${toast.remaining}`}
         <span class="progress" aria-hidden="true" style:animation-duration={`${toast.durationMs}ms`}
+          style:animation-delay={`${toast.remaining - toast.durationMs}ms`}
           style:animation-play-state={toast.paused ? 'paused' : 'running'}></span>
       {/key}
     </div>

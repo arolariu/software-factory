@@ -9,7 +9,9 @@ let target: HTMLDivElement;
 let toasts: ToastQueue;
 let app: ReturnType<typeof mount> | undefined;
 
-beforeEach(() => {
+beforeEach(async () => {
+  // A pointer left on a previous action pauses the next toast on entry.
+  await cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   target = document.createElement('div');
   document.body.append(target);
   toasts = createToastQueue();
@@ -21,7 +23,143 @@ afterEach(async () => {
   app = undefined;
   toasts.dispose();
   vi.useRealTimers();
+  vi.restoreAllMocks();
   target.remove();
+});
+
+it('an Undo survives nested pauses', async ({ onTestFinished }) => {
+  const previous = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
+  const motion = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+  onTestFinished(async () => { await motion(previous); });
+  await motion('no-preference');
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(false);
+  const undo = vi.fn();
+  const id = toasts.push({ message: 'Filters cleared', action: { label: 'Undo', onAction: undo } });
+  const outer = document.createElement('dialog');
+  const inner = document.createElement('dialog');
+  target.append(outer, inner);
+  await tick();
+  await vi.advanceTimersByTimeAsync(1_000);
+  hidden.mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(10_000);
+  outer.showModal();
+  inner.showModal();
+  await tick();
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  inner.close();
+  await tick();
+  expect(toasts.entries[0]?.remaining).toBe(4000);
+  const progress = target.querySelector<HTMLElement>('[data-toast] .progress')!;
+  expect(getComputedStyle(progress).animationPlayState).toBe('paused');
+  expect(progress.getBoundingClientRect().width / progress.offsetWidth).toBeCloseTo(0.8, 2);
+  await vi.advanceTimersByTimeAsync(10_000);
+  outer.close();
+  await tick();
+  expect(getComputedStyle(progress).animationPlayState).toBe('running');
+  await motion('reduce');
+  expect(getComputedStyle(progress).display).toBe('none');
+  await vi.advanceTimersByTimeAsync(3_999);
+  expect(toasts.entries[0]?.id).toBe(id);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(toasts.entries).toHaveLength(0);
+  toasts.runActivation(id);
+  expect(undo).not.toHaveBeenCalled();
+});
+
+it('holds new and coalesced actions across session retirement until the modal is removed', async () => {
+  vi.useFakeTimers();
+  const panel = document.createElement('dialog');
+  const modal = document.createElement('dialog');
+  target.append(panel, modal);
+  panel.show();
+  modal.showModal();
+  await tick();
+  const retired = vi.fn();
+  const oldId = toasts.push({ message: 'Filters cleared', action: { label: 'Undo', onAction: retired } });
+  expect(toasts.entries[0]?.paused).toBe(true);
+  toasts.dispose();
+  const undo = vi.fn();
+  const notice = { message: 'Filters cleared', action: { label: 'Undo', onAction: undo } };
+  const id = toasts.push(notice);
+  expect(toasts.push(notice)).toBe(id);
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(toasts.entries[0]).toMatchObject({ paused: true, remaining: 5000, repeatCount: 2 });
+  toasts.runActivation(oldId);
+  expect(retired).not.toHaveBeenCalled();
+  modal.remove();
+  await tick();
+  expect(toasts.entries[0]?.paused).toBe(false);
+  const button = page.getByRole('button', { name: 'Undo' }).element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  expect(undo).toHaveBeenCalledOnce();
+});
+
+it('does not offer a consumed Undo again when the same notice repeats', async () => {
+  const undo = vi.fn();
+  const notice = { message: 'Filters cleared', action: { label: 'Undo', onAction: undo } };
+  const first = toasts.push(notice);
+  toasts.show('Independent result.');
+  const queued = toasts.push(notice);
+  toasts.runActivation(first);
+  const repeated = toasts.push(notice);
+  await tick();
+  expect(page.getByRole('button', { name: 'Undo' }).elements()).toHaveLength(0);
+  expect(target.textContent).toContain('Independent result.');
+  toasts.runActivation(queued);
+  toasts.runActivation(repeated);
+  expect(undo).toHaveBeenCalledOnce();
+});
+
+it('keeps hover and focus gained while hidden independent of the tab hold', async () => {
+  vi.useFakeTimers();
+  const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  toasts.show('New result.', vi.fn());
+  toasts.show('Independent result.');
+  await tick();
+  const toast = target.querySelector('[data-toast]')!;
+  const button = toast.querySelector('button')!;
+  expect(toasts.entries[0]?.paused).toBe(true);
+  toast.dispatchEvent(new MouseEvent('mouseenter'));
+  button.focus();
+  hidden.mockReturnValue(false);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(toasts.entries.map((entry) => entry.message)).toEqual(['New result.']);
+  button.blur();
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(toasts.entries[0]?.remaining).toBe(5000);
+  toast.dispatchEvent(new MouseEvent('mouseleave'));
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(toasts.entries).toHaveLength(0);
+});
+
+it('honors an existing modal on mount and stops tracking the document on unmount', async () => {
+  await unmount(app!);
+  const modal = document.createElement('dialog');
+  target.append(modal);
+  modal.showModal();
+  vi.useFakeTimers();
+  app = mount(ToastHost, { target, props: { toasts } });
+  await tick();
+  toasts.show('Behind a dialog.');
+  expect(toasts.entries[0]?.paused).toBe(true);
+  await unmount(app);
+  app = undefined;
+  toasts.dispose();
+  modal.close();
+  await tick();
+  modal.showModal();
+  vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+  document.dispatchEvent(new Event('visibilitychange'));
+  await tick();
+  toasts.show('Outside the host.');
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  expect(toasts.entries).toHaveLength(0);
 });
 
 it('coalesces only repeated notices, preserves the remaining time, and exposes Undo once', async () => {
@@ -109,8 +247,6 @@ it('does not activate while an owner explicitly dismisses a toast', async () => 
 });
 
 it('auto-dismisses each toast on its own timer', async () => {
-  // A pointer left on the previous dismiss button pauses the next toast on entry.
-  await cdp().send('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 1, y: 1 });
   await unmount(app!);
   app = undefined;
   toasts.dispose();

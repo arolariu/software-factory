@@ -40,18 +40,6 @@
   $effect(() => { if (!pulse.buildUpdateAvailable) review = null; });
 </script>
 
-{#if pulse.offline}
-  <NoticeBanner message="Browser is offline. Reconnect to save changes." />
-{:else if pulse.serverUnreachable}
-  <NoticeBanner message="The factory is restarting or unavailable." actionLabel="Retry now" onAction={pulse.checkHealth} />
-{/if}
-{#if pulse.buildUpdateAvailable}
-  <NoticeBanner variant="status" message="A newer factory build is running." actionLabel="Reload when ready"
-    onAction={requestReload} onDismiss={pulse.dismissUpdate} />
-  {#if review}
-    <ReloadReview areas={review.areas} reasons={reasons()} onStay={() => { review = null; }} onReload={acceptReload} />
-  {/if}
-{/if}
 {#if pulse.authRescue}
   <NoticeBanner message="Your write was not confirmed. Check your sign-in and the saved record before trying again."
     actionLabel="Check session" onAction={refresh} onDismiss={pulse.dismissAuthRescue}>
@@ -61,3 +49,21 @@
     <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in in a new tab</a>
   </NoticeBanner>
 {/if}
+{#if pulse.offline}
+  <NoticeBanner message="Browser is offline. Reconnect to save changes." />
+{:else if pulse.serverUnreachable}
+  <NoticeBanner message="The factory is restarting or unavailable." actionLabel="Retry now" onAction={pulse.checkHealth} />
+{/if}
+{#if pulse.buildUpdateAvailable}
+  <div class="build">
+    <NoticeBanner variant="status" message="New build available." actionLabel="Reload when ready"
+      onAction={requestReload} onDismiss={pulse.dismissUpdate} />
+  </div>
+  {#if review}
+    <ReloadReview areas={review.areas} reasons={reasons()} onStay={() => { review = null; }} onReload={acceptReload} />
+  {/if}
+{/if}
+
+<style>
+  .build :global(.notice) { padding-block: var(--space-1); gap: var(--space-2); }
+</style>
