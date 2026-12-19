@@ -71,7 +71,7 @@
   let composer = $state<ComposerDraftState>({
     creating: new URLSearchParams(location.search).get('new') === '1',
     targetConnectionId: '', prompt: '', title: '', body: '', labels: [],
-    receipts: [], recoveries: [], uploadsPending: 0, batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
+    receipts: [], uploads: [], recoveries: [], uploadsPending: 0, batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
   let startingConnection = $state<string | null>(null);
@@ -379,7 +379,9 @@
   }
 
   onMount(() => {
-    const release = shell.guardLeave?.(() => unsafeToLeave || pendingStarts.size > 0);
+    const release = shell.guardLeave?.(() => composer.recoveries.length || composer.uploadsPending
+      ? 'Stay to recheck screenshots. Leaving discards local recovery and cannot undo an upload already sent to the repository.'
+      : unsafeToLeave || pendingStarts.size > 0);
     return () => { release?.(); drafts.save(); composerPanel?.clearAiRequest(); };
   });
 </script>

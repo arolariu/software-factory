@@ -18,6 +18,7 @@ import {
   extractExistingEffectId,
   extractReferencedReceipts,
   filterIssueRows,
+  imageMarkdown,
   formatAutomaticSyncProgressLabel,
   issueRowId,
   isValidWholeDraftResponse,
@@ -79,6 +80,7 @@ describe('issues web slice pure view-model helpers', () => {
     expect(composerSlotKey(connA)).toBe('["issue","r1","c1"]');
 
     const receiptUrl = `https://github.com/contoso/api/raw/${'a'.repeat(40)}/attachments/a.png`;
+    expect(imageMarkdown('title](![other]\ncaption', receiptUrl)).toBe(`![title\\](!\\[other\\] caption](${receiptUrl})`);
     const receipt = {
       id: 'att-1',
       url: receiptUrl,

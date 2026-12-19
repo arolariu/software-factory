@@ -8,6 +8,7 @@
   import ImageLightbox from '../../../shell/ui/ImageLightbox.svelte';
   import { isPreviewImage } from '../../../shell/ui/markdown.js';
   import type { Connection } from '../../workbench/scope-sync.js';
+  import { COMPOSER_BODY_MAX_LENGTH } from '../constants.js';
   import {
     encodeBytesBase64,
     fetchCsrfToken,
@@ -20,6 +21,7 @@
     buildAttachmentRecoveryEntry,
     errorCode,
     extractExistingEffectId,
+    imageMarkdown,
     prevalidateAttachmentSelection,
   } from '../model.js';
   import type {
@@ -33,7 +35,7 @@
     lifetime: AbortSignal;
     aiBusy: boolean;
     bodyPreview: boolean;
-    referencedReceiptsCount: number;
+    referencedReceipts: readonly AttachmentUploadResponse[];
     getSelection: () => { start: number; end: number };
     composer: ComposerDraftState;
     attachmentError: string;
@@ -46,7 +48,7 @@
     lifetime,
     aiBusy,
     bodyPreview,
-    referencedReceiptsCount,
+    referencedReceipts,
     getSelection,
     composer = $bindable(),
     attachmentError = $bindable(),
@@ -54,11 +56,41 @@
   }: Props = $props();
 
   let fileInput = $state<HTMLInputElement>();
+  let alt = $state<Record<string, string>>({});
   let viewing = $state<number | null>(null);
   const images = $derived(composer.receipts.filter((item) => isPreviewImage(item.previewUrl))
     .map((item) => ({ url: item.previewUrl, alt: item.displayName })));
   let pickerSelection = { start: 0, end: 0 };
   const recoveryDisabled = $derived(aiBusy || composer.createBusy || composer.uploadsPending > 0);
+  const current = (batch: string, connection: string) =>
+    !lifetime.aborted && batch === composer.batch && connection === composer.connectionId;
+
+  function insert(receipt: AttachmentUploadResponse) {
+    if (recoveryDisabled || bodyPreview || composer.connectionId !== selectedCreateConn?.id) return;
+    const markdown = imageMarkdown(alt[receipt.id] ?? '', receipt.url);
+    if (composer.body.length + markdown.length > COMPOSER_BODY_MAX_LENGTH) {
+      attachmentError = 'The image link does not fit. Shorten the description and insert it again.';
+      return;
+    }
+    const { start } = getSelection();
+    composer.body = composer.body.slice(0, start) + markdown + composer.body.slice(start);
+    attachmentError = '';
+  }
+
+  function confirmUpload(id: string, receipt: AttachmentUploadResponse, placeholder?: string) {
+    const row = composer.uploads.find((item) => item.id === id);
+    if (!row) return;
+    row.state = 'uploaded';
+    row.receiptId = receipt.id;
+    composer.receipts = [...composer.receipts, receipt];
+    if (!placeholder || !composer.body.includes(placeholder)) return;
+    const next = composer.body.replace(placeholder, () => imageMarkdown('screenshot', receipt.url));
+    if (next.length <= COMPOSER_BODY_MAX_LENGTH) composer.body = next;
+    else {
+      composer.body = composer.body.replace(placeholder, '');
+      attachmentError = 'Screenshot uploaded. Shorten the description before inserting the image.';
+    }
+  }
 
   /** Validates selected image files, inserts upload placeholders at `range`, and uploads them to the artifact branch. */
   export function uploadFiles(files: FileList | File[], range = getSelection()): void {
@@ -69,7 +101,7 @@
       connectionId: conn.id,
       attachmentConnectionId: composer.connectionId,
       uploadsPending: composer.uploadsPending,
-      referencedReceiptsCount,
+      referencedReceiptsCount: referencedReceipts.length,
       recoveriesCount: composer.recoveries.length,
       receiptsCount: composer.receipts.length,
       candidates,
@@ -80,6 +112,7 @@
     }
     if (check.resetBatch) {
       composer.receipts = [];
+      composer.uploads = [];
       composer.batch = crypto.randomUUID();
     }
     attachmentError = '';
@@ -87,6 +120,13 @@
     composer.connectionId = conn.id;
     const entries = candidates.map((file) => ({ file, id: crypto.randomUUID() }));
     const placeholders = entries.map(({ id }) => `<!-- screenshot-upload-${id} -->`).join('');
+    if (composer.body.length + placeholders.length > COMPOSER_BODY_MAX_LENGTH) {
+      attachmentError = 'Shorten the description before attaching screenshots.';
+      return;
+    }
+    for (const { file, id } of entries) {
+      composer.uploads.push({ id, name: sanitizeAttachmentDisplayName(file.name), state: 'uploading' });
+    }
     composer.body = composer.body.slice(0, range.start) + placeholders + composer.body.slice(range.start);
     composer.uploadsPending += entries.length;
     attachmentStatus = 'Uploading screenshots…';
@@ -105,6 +145,7 @@
         const { mimeType } = preflightAttachmentImage(bytes, file.type);
         const contentBase64 = encodeBytesBase64(bytes);
         const csrfToken = await fetchCsrfToken(lifetime, ctx);
+        if (!current(batch, connectionId)) throw new DOMException('Draft changed', 'AbortError');
         command = {
           id, connectionId, batch, displayName: sanitizeAttachmentDisplayName(file.name),
           mimeType, contentBase64, busy: false,
@@ -123,17 +164,17 @@
           ctx,
         );
       });
-      if (composer.batch !== batch) return;
-      composer.receipts = [...composer.receipts, receipt];
-      composer.body = composer.body.replace(placeholder, `![screenshot](${receipt.url})`);
+      if (current(batch, connectionId)) confirmUpload(id, receipt, placeholder);
     } catch (error) {
-      if (composer.batch !== batch) return;
+      if (!current(batch, connectionId)) return;
       composer.body = composer.body.replace(placeholder, '');
       const recovery = buildAttachmentRecoveryEntry(command, error);
+      const row = composer.uploads.find((item) => item.id === id);
+      if (row) row.state = recovery ? 'uncertain' : 'failed';
       if (recovery) composer.recoveries = [...composer.recoveries, recovery];
       attachmentError = attachmentUploadErrorMessage(error);
     } finally {
-      if (composer.batch === batch) {
+      if (current(batch, connectionId)) {
         composer.uploadsPending -= 1;
         if (!composer.uploadsPending) attachmentStatus = attachmentError ? '' : 'Screenshot uploaded.';
       }
@@ -141,7 +182,8 @@
   }
 
   async function recoverUpload(item: AttachmentRecovery, cancel = false): Promise<void> {
-    if (item.busy || recoveryDisabled) return;
+    const valid = () => current(item.batch, item.connectionId);
+    if (item.busy || recoveryDisabled || !valid() || item.connectionId !== selectedCreateConn?.id) return;
     item.busy = true;
     composer.uploadsPending += 1;
     attachmentError = '';
@@ -157,15 +199,18 @@
         { 'ui.component': 'IssuesPage', 'connection.id': item.connectionId },
         async (ctx) => {
           const csrfToken = await fetchCsrfToken(lifetime, ctx);
+          if (!valid()) return;
           if (cancel && item.effectId) {
             await postAttachmentCancelWithCsrf(item.connectionId, item.effectId, csrfToken, lifetime, ctx);
+            if (!valid()) return;
             try {
               const receipt = await postAttachmentRecheckWithCsrf(
                 item.connectionId, item.effectId, csrfToken, lifetime, ctx,
               );
-              composer.receipts = [...composer.receipts, receipt];
+              if (valid()) confirmUpload(item.id, receipt);
             } catch (error) {
               if (errorCode(error) !== 'ATTACHMENT_ABANDONED') throw error;
+              if (valid()) composer.uploads = composer.uploads.filter((row) => row.id !== item.id);
             }
           } else {
             let receipt: AttachmentUploadResponse | undefined;
@@ -179,6 +224,7 @@
               }
             }
             if (!receipt) {
+              if (!valid()) return;
               receipt = await postAttachmentUploadWithCsrf(
                 item.connectionId,
                 csrfToken,
@@ -193,21 +239,24 @@
                 ctx,
               );
             }
-            composer.receipts = [...composer.receipts, receipt];
-            composer.body = composer.body.replace(placeholder, `![screenshot](${receipt.url})`);
+            if (valid()) confirmUpload(item.id, receipt, placeholder);
           }
-          composer.recoveries = composer.recoveries.filter((entry) => entry.id !== item.id);
+          if (valid()) composer.recoveries = composer.recoveries.filter((entry) => entry.id !== item.id);
         },
       );
     } catch (error) {
+      if (!valid()) return;
       composer.body = composer.body.replace(placeholder, '');
       const existingId = extractExistingEffectId(error);
       if (existingId) item.effectId = existingId;
       attachmentError = 'Screenshot outcome is still uncertain. Recheck or cancel the upload.';
     } finally {
-      item.busy = false;
-      composer.uploadsPending -= 1;
-      attachmentStatus = attachmentError ? '' : cancel ? 'Screenshot upload cancelled.' : 'Screenshot uploaded.';
+      if (valid()) {
+        item.busy = false;
+        composer.uploadsPending -= 1;
+        const cancelled = cancel && !composer.uploads.some((row) => row.id === item.id);
+        attachmentStatus = attachmentError ? '' : cancelled ? 'Screenshot upload cancelled.' : 'Screenshot uploaded.';
+      }
     }
   }
 </script>
@@ -223,12 +272,41 @@
 {/if}
 {#if attachmentStatus}<p role="status">{attachmentStatus}</p>{/if}
 {#if attachmentError}<p class="notice" role="alert">{attachmentError}</p>{/if}
-{#each composer.recoveries as recovery (recovery.id)}
-  <div>
-    <span>Screenshot upload needs recovery.</span>
-    <button type="button" disabled={recoveryDisabled} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
-    {#if recovery.effectId}
-      <button type="button" disabled={recoveryDisabled} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
-    {/if}
-  </div>
-{/each}
+{#if composer.uploads.length && composer.connectionId === selectedCreateConn?.id}
+  <ol aria-label="Screenshot uploads">
+    {#each composer.uploads as row, index (row.id)}
+      {@const receipt = composer.receipts.find((item) => item.id === row.receiptId)}
+      {@const recovery = composer.recoveries.find((item) => item.id === row.id)}
+      {@const label = `${index + 1}. ${row.name}`}
+      <li data-upload-state={row.state} aria-label={label}>
+        <strong id={`${uid}-upload-${row.id}`}><bdi>{label}</bdi></strong>
+        {#if receipt}
+          {#if referencedReceipts.some((item) => item.id === receipt.id)}
+            <span>In description</span>
+          {:else}
+            <span>Uploaded only</span>
+            <input aria-label={`Alt text for ${label}`} placeholder="Alt text" bind:value={alt[receipt.id]} />
+            <button type="button" disabled={recoveryDisabled || bodyPreview} onclick={() => insert(receipt)}>Insert screenshot</button>
+          {/if}
+        {:else if recovery}
+          <span>Screenshot upload needs recovery.</span>
+          <button type="button" aria-describedby={`${uid}-upload-${row.id}`} disabled={recoveryDisabled} onclick={() => void recoverUpload(recovery)}>Recheck screenshot</button>
+          {#if recovery.effectId}
+            <button type="button" aria-describedby={`${uid}-upload-${row.id}`} disabled={recoveryDisabled} onclick={() => void recoverUpload(recovery, true)}>Cancel screenshot upload</button>
+          {/if}
+        {:else if row.state === 'failed'}
+          <span>Failed. Choose the file again to retry.</span>
+          <button type="button" onclick={() => { composer.uploads = composer.uploads.filter((item) => item.id !== row.id); }}>Dismiss</button>
+        {:else}<span>Uploading…</span>{/if}
+      </li>
+    {/each}
+  </ol>
+  <span class="muted">Removing an image from the description does not delete it from the repository.</span>
+{/if}
+
+<style>
+  ol { padding: 0; margin: 0; list-style: none; }
+  li { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); padding-block: var(--space-2); border-bottom: 1px solid var(--line); }
+  input { min-inline-size: 0; max-inline-size: 100%; }
+  strong { overflow-wrap: anywhere; }
+</style>

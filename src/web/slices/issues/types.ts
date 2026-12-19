@@ -35,6 +35,7 @@ export interface ComposerSnapshot {
   open: boolean;
   batch: ReturnType<typeof crypto.randomUUID>;
   receipts: AttachmentUploadResponse[];
+  uploads: UploadView[];
   pendingCreate: { id: string; payload: Readonly<CreateIssueDto> } | null;
 }
 
@@ -120,6 +121,10 @@ export type SyncNote =
   | { message: string; connection: Connection }
   | { message: string; view: object; result?: SyncConnectionsResult };
 
+export type UploadView = {
+  id: string; name: string; state: 'uploading' | 'uploaded' | 'failed' | 'uncertain'; receiptId?: string;
+};
+
 /** Mutable reactive composer state shared between `IssuesPage`, `IssueComposerPanel`, and `AttachmentStrip`. */
 export interface ComposerDraftState {
   creating: boolean;
@@ -129,6 +134,7 @@ export interface ComposerDraftState {
   body: string;
   labels: string[];
   receipts: AttachmentUploadResponse[];
+  uploads: UploadView[];
   recoveries: AttachmentRecovery[];
   uploadsPending: number;
   batch: ReturnType<typeof crypto.randomUUID>;

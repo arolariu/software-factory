@@ -191,10 +191,13 @@ it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receip
 
 const button = (name: string) => page.getByRole('button', { name, exact: true });
 
-function uploadScreenshot() {
-  const file = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
+function screenshot() {
+  return new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
     'screen.png', { type: 'image/png' });
-  return page.elementLocator(target.querySelector('input[type="file"]')!).upload(file);
+}
+
+function uploadScreenshot() {
+  return page.elementLocator(target.querySelector('input[type="file"]')!).upload(screenshot());
 }
 
 async function openDraft(context: Map<unknown, unknown>, writes: string[], upload?: Promise<Response>) {
@@ -367,6 +370,48 @@ it('keeps repository drafts separate on retarget and forgets a discarded draft',
   await expect.element(title).toHaveValue('');
   await repo.selectOptions('c2');
   await expect.element(title).toHaveValue('Second workspace');
+});
+
+it('recovers a single named screenshot among duplicate filenames and reuses only its selected receipt', async () => {
+  let guard: (() => boolean | string) | undefined;
+  const context = shellContext({ guardLeave: (fn) => { guard = fn; return () => {}; } });
+  await openDraft(context, []);
+  const calls: string[] = [];
+  let referenced: string[] | undefined;
+  const receipt = (id: string) => Response.json({ id, displayName: 'screen.png', url: `https://example.test/${id}.png`,
+    previewUrl: `/api/connections/c1/attachments/${id}/preview`, mimeType: 'image/png', sizeBytes: 68 });
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/attachments')) {
+      calls.push(JSON.parse(String(init?.body)).requestId);
+      if (calls.length === 2) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+      return receipt(`img${calls.length}`);
+    }
+    if (url.endsWith('/effect/recheck')) return receipt('recovered');
+    if (url.endsWith('/issues') && init?.method === 'POST') referenced = JSON.parse(String(init.body)).attachmentReceiptIds;
+    return new Response(null, { status: 400 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Reuse an image');
+  await page.elementLocator(target.querySelector('input[type=file]')!).upload([screenshot(), screenshot(), screenshot()]);
+  await expect.element(button('Recheck screenshot')).toBeEnabled();
+  expect(target.querySelectorAll('[data-upload-state=uncertain]')).toHaveLength(1);
+  expect(target.querySelectorAll('[data-upload-state=uploaded]')).toHaveLength(2);
+  expect(guard?.()).toMatch(/recovery.*cannot undo/i);
+  const row = target.querySelector('[data-upload-state=uncertain]')!;
+  expect(row.textContent).toMatch(/\d+\. screen\.png/);
+  await button('Recheck screenshot').click();
+  await expect.poll(() => row.getAttribute('data-upload-state')).toBe('uploaded');
+  expect(row.textContent).toContain('In description');
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('A B');
+  (body.element() as HTMLTextAreaElement).setSelectionRange(2, 2);
+  expect(row.textContent).toContain('Uploaded only');
+  await page.elementLocator(row).getByRole('textbox').fill('Panel [one]');
+  await page.elementLocator(row).getByRole('button', { name: 'Insert screenshot' }).click();
+  await expect.element(body).toHaveValue('A ![Panel \\[one\\]](https://example.test/recovered.png)B');
+  await button('Create work item').click();
+  await expect.poll(() => referenced).toEqual(['recovered']);
+  expect(calls).toHaveLength(3);
 });
 
 it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
@@ -1745,6 +1790,7 @@ it('resets stale receipts and rotates batch when selecting files on a new connec
       sizeBytes: 68,
       displayName: 'stale.png',
     }],
+    uploads: [],
     recoveries: [],
     uploadsPending: 0,
     batch: staleBatch,
@@ -1827,6 +1873,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
       sizeBytes: 68,
       displayName: 'screen.png',
     }],
+    uploads: [],
     recoveries: [],
     uploadsPending: 0,
     batch: '22222222-2222-4222-8222-222222222222',

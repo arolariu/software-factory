@@ -462,7 +462,7 @@
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
         </div>
         <AttachmentStrip bind:this={attachmentStrip} {uid} {selectedCreateConn} {lifetime} {aiBusy} {bodyPreview}
-          referencedReceiptsCount={referencedReceipts.length} getSelection={selection}
+          {referencedReceipts} getSelection={selection}
           bind:composer bind:attachmentError bind:attachmentStatus />
         {#key selectedCreateConn.id}
           <AiAssistance mode="field" field="description" context={fieldContext} disabled={aiBusy || composer.createBusy}

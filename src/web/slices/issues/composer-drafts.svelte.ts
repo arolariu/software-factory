@@ -49,6 +49,7 @@ export function createComposerDrafts(
     store.put(key, new IssueDraft({
       prompt: state.prompt, title: state.title, body: state.body, labels: [...state.labels],
       open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreate,
+      uploads: $state.snapshot(state.uploads.filter((item) => item.state === 'uploaded')),
     }), 'Issues');
   }
 
@@ -60,6 +61,7 @@ export function createComposerDrafts(
     state.body = snapshot?.body ?? '';
     state.labels = snapshot?.labels ?? [];
     state.receipts = snapshot?.receipts ?? [];
+    state.uploads = snapshot?.uploads ?? [];
     state.batch = snapshot?.batch ?? crypto.randomUUID();
     pendingCreate = snapshot?.pendingCreate ?? null;
     state.connectionId = state.receipts.length && active ? active.id : '';

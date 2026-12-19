@@ -54,6 +54,11 @@ export function composerSlotKey(
   return connection && JSON.stringify(['issue', connection.repoId, connection.id]);
 }
 
+export function imageMarkdown(alt: string, url: string): string {
+  const label = alt.trim().replace(/[\r\n]+/g, ' ').replace(/[\\[\]]/g, '\\$&');
+  return `![${label || 'screenshot'}](${url})`;
+}
+
 /** Extracts uploaded attachment receipts whose exact `![...](url)` Markdown image syntax appears in `markdownBody`. */
 export function extractReferencedReceipts(
   markdownBody: string,
