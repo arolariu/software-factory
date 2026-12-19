@@ -1,24 +1,28 @@
 <script lang="ts">
   import { pieceStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
-  import { MAX_PIECE_REVIEW_ROUNDS } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
-  import { pieceChecksText, pieceCreditsText, type Piece } from '../model.js';
+  import { pieceChecksText, pieceCreditsText, reviewProgressText, type Handoff, type Piece } from '../model.js';
+  import PieceDecision from './PieceDecision.svelte';
 
   let {
     detail,
+    handoff,
     mirrored,
     busy,
     expandedPieceId = $bindable<string | null>(null),
     confirmingSkipPieceId = $bindable<string | null>(null),
     onPieceCommand,
+    onSignedOut,
   }: {
     detail: RunDetail;
+    handoff: Handoff;
     mirrored: boolean;
     busy: boolean;
     expandedPieceId?: string | null;
     confirmingSkipPieceId?: string | null;
     onPieceCommand: (action: 'retry_piece' | 'retry_review' | 'skip_piece', piece: Piece) => void;
+    onSignedOut: () => void;
   } = $props();
 </script>
 
@@ -47,6 +51,8 @@
           {#each detail.pieces as piece (piece.id)}
             {@const checks = pieceChecksText(piece)}
             {@const isOpen = expandedPieceId === piece.id}
+            {@const toggle = () => { expandedPieceId = isOpen ? null : piece.id; }}
+            {@const canRetry = !mirrored && !handoff && !detail.phaseHold && !piece.decisionId}
             <tr id={`piece-${piece.ordinal}`} class:open-row={isOpen}>
               <td class="mono">{piece.ordinal}</td>
               <td class="piece-title-cell">
@@ -54,7 +60,7 @@
                   type="button"
                   class="row-toggle"
                   aria-expanded={isOpen}
-                  onclick={() => { expandedPieceId = isOpen ? null : piece.id; }}
+                  onclick={toggle}
                 >
                   {piece.title}
                 </button>
@@ -63,25 +69,32 @@
               </td>
               <td><StatusChip status={pieceStatus(piece)} /></td>
               <td class:failed-text={checks.failed} class="nowrap">{checks.text}</td>
-              <td class="nowrap">
-                {#if piece.review}
-                  {`${piece.review.verdict === 'approve' ? 'Approved' : 'Changes'} · r${Math.max(1, piece.round)}/${MAX_PIECE_REVIEW_ROUNDS}`}
-                {:else if piece.round > 0}
-                  {`Round ${piece.round} of ${MAX_PIECE_REVIEW_ROUNDS}`}
+              <td class="review-progress">
+                {#if piece.reviewAttempt}
+                  {#if piece.review && !piece.decisionId}
+                    <strong>{piece.review.verdict === 'approve' ? 'Approved' : 'Changes requested'}</strong>
+                  {/if}
+                  <span class="muted">{reviewProgressText(piece)}</span>
                 {:else}
                   <span class="muted">—</span>
                 {/if}
               </td>
               <td class="nowrap">{pieceCreditsText(detail.sessions, piece.id, detail.costs)}</td>
               <td class="nowrap">
-                {#if !mirrored && piece.actions.retryPiece.available}
+                {#if handoff?.kind === 'decision' && handoff.piece.id === piece.id}
+                  <a href={`#pending-${encodeURIComponent(handoff.item.id)}`}>Review evidence</a>
+                {:else if piece.acceptedRisk && piece.decisionId}
+                  <button type="button" aria-expanded={isOpen} onclick={toggle}>
+                    {isOpen ? 'Hide accepted evidence' : 'Show accepted evidence'}
+                  </button>
+                {:else if canRetry && piece.actions.retryPiece.available}
                   <div class="inline-actions">
                     <button type="button" onclick={() => onPieceCommand('retry_piece', piece)} disabled={busy}>Retry piece</button>
                     {#if piece.actions.skipPiece?.available}
                       <button type="button" class="danger-action" onclick={() => { confirmingSkipPieceId = piece.id; }} disabled={busy}>Skip</button>
                     {/if}
                   </div>
-                {:else if !mirrored && piece.actions.retryReview.available}
+                {:else if canRetry && piece.actions.retryReview.available}
                   <button type="button" onclick={() => onPieceCommand('retry_review', piece)} disabled={busy}>Retry review</button>
                 {:else if piece.pr}
                   <a class="control-link" href={piece.pr.url} target="_blank" rel="noreferrer">Open PR</a>
@@ -111,12 +124,19 @@
                     {#if piece.dependsOn.length > 0}
                       <p class="muted">{`Depends on: ${piece.dependsOn.join(', ')}`}</p>
                     {/if}
-                    {#if piece.review}
+                    {#if piece.acceptedRisk && piece.decisionId}
+                      {#key piece.decisionId}
+                        <PieceDecision runId={detail.run.runId} {piece} decisionId={piece.decisionId} {onSignedOut} />
+                      {/key}
+                    {:else if piece.review && !piece.decisionId}
                       <div class="findings-block">
                         <strong>{`Reviewer findings (${piece.review.verdict === 'approve' ? 'approved' : 'changes requested'})`}</strong>
-                        {#if piece.review.findings.length === 0}
+                        {#if piece.review.truncated || piece.openFindings === null || piece.openFindings > piece.review.findings.length}
+                          <p class="muted">Review preview incomplete.</p>
+                        {:else if piece.review.findings.length === 0}
                           <p class="muted">No open findings.</p>
-                        {:else}
+                        {/if}
+                        {#if piece.review.findings.length}
                           <ul class="findings-list">
                             {#each piece.review.findings as finding, idx (`${finding.path}:${idx}`)}
                               <li>
@@ -157,6 +177,8 @@
   .data-table thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-size: var(--text-label); font-weight: 650; white-space: nowrap; }
   .nowrap { white-space: nowrap; }
   .nowrap :where(a, button) { white-space: nowrap; }
+  .review-progress { min-inline-size: 16ch; max-inline-size: 30ch; font-size: var(--text-label); }
+  .review-progress strong { display: block; }
   .open-row { background: var(--selection); }
   .evidence-row td { padding: 0; background: var(--selection); }
   .evidence-panel { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }

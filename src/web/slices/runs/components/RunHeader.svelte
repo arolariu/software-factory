@@ -263,6 +263,7 @@
   }
   .station {
     display: grid;
+    align-content: start;
     gap: 2px;
     padding: var(--space-2) var(--space-3);
     border-inline-start: 1px solid var(--line);

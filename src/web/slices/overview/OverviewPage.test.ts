@@ -221,6 +221,7 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   await expect.element(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect.element(page.getByText('Fix pagination on large imports').first()).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Review plan' })).toHaveAttribute('href', '/runs/run-1#pending-plan');
+  await expect.element(page.getByRole('link', { name: /used both automatic fixes/ })).toHaveAttribute('href', '/runs?rounds=max');
   await expect.element(page.getByText('≥ 9.6')).toBeVisible();
   await expect.element(page.getByText('claude-sonnet-5')).toBeVisible();
 

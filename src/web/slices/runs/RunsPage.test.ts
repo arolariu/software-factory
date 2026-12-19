@@ -110,7 +110,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   undo!();
   await expect.element(search).toHaveValue('private filter');
-  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All review rounds/,
+  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All automatic fixes used/,
     /Remove Mirrored/, /^Remove search:/, /Remove BYOC/]) {
     await page.getByRole('button', { name }).click();
   }
@@ -188,6 +188,23 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('filters by exhausted automatic fixes, not the number of reviews or owner requests', async () => {
+  const run = overview.runs[0]!;
+  const piece = { ...overview.runs[1]!.pieces[0]!, state: 'in_review', reviewAttempt: 5, ownerCycles: 3 };
+  const runs = [
+    { ...run, pieces: [{ ...piece, automaticFixesUsed: 1 }] },
+    { ...run, runId: 'other', workItemKey: '43', title: 'At the limit',
+      pieces: [{ ...piece, automaticFixesUsed: 2 }], usedAllReviewRounds: true },
+  ];
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /^All automatic fixes used/ }).click();
+  await expect.element(page.getByText('At the limit')).toBeVisible();
+  expect(page.getByText('Validate manifest schema').query()).toBeNull();
+  await expect.element(page.getByRole('img', { name: /Piece #1/ }))
+    .toHaveAccessibleName(/Review 5.*2 of 2 automatic fixes used.*3 owner requests/);
 });
 
 it('holds polling updates as keyboard focus crosses run groups until focus leaves the queue', async () => {
@@ -317,7 +334,7 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await page.getByRole('button', { name: /Needs you/ }).click();
   await page.getByRole('button', { name: /Failed checks/ }).click();
-  await page.getByRole('button', { name: /All review rounds/ }).click();
+  await page.getByRole('button', { name: /^All automatic fixes used/ }).click();
   await expect.element(page.getByText('No runs match these filters')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).first().click();
   await page.getByRole('button', { name: /Approve/ }).click();

@@ -247,7 +247,7 @@ it('renders PiecesBar segments for all piece states and an accessible empty stat
         { id: 'p5', ordinal: 5, title: 'Five', state: 'failed', blocker: 'implementer_failed' },
         { id: 'p6', ordinal: 6, title: 'Six', state: 'needs_recovery', blocker: 'effect_uncertain' },
         { id: 'p7', ordinal: 7, title: 'Seven', state: 'pending', blocker: null },
-      ],
+      ].map((piece) => ({ ...piece, reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0 })),
     },
   });
   await expect.element(page.getByText('2/7')).toBeVisible();

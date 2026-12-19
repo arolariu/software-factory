@@ -11,6 +11,8 @@
   import ConflictRecovery from './ConflictRecovery.svelte';
   import { pullStatus, reasonText, usageText, workModeText } from '../labels.js';
   import { decidePlan, readRun, runAction, stopRun } from '../api.js';
+  import { runPendingHref } from '../control-room-client.js';
+  import { currentHandoff, reviewProgressText } from '../model.js';
 
   type Detail = RunDetailDto;
   type Availability = Detail['actions']['stop'];
@@ -22,7 +24,6 @@
   let { runId, lifetime, onAccessLost }: { runId: string; lifetime: AbortSignal; onAccessLost: (error: unknown) => boolean } = $props();
 
   const pollMs = 5_000;
-  const maxReviewRounds = 2;
   const terminal = new Set(['completed', 'rejected', 'stopped', 'failed']);
   const checkTexts = new Map(Object.entries({
     awaiting_approval: 'Checks awaiting approval', none: 'No checks', pending: 'Checks pending', passed: 'Checks passed',
@@ -253,10 +254,11 @@
     return checkTexts.get(checks ?? '');
   }
 
-  const reviewText = ({ review }: Piece) => review && (review.verdict === 'approve' ? 'Review approved' : 'Changes requested');
+  const reviewText = ({ review, acceptedRisk, decisionId }: Piece) =>
+    !acceptedRisk && !decisionId && review && (review.verdict === 'approve' ? 'Review approved' : 'Changes requested');
   const findingText = ({ severity, path, line, summary }: NonNullable<Piece['review']>['findings'][number]) =>
     `${severity} · ${line === undefined ? path : `${path}:${line}`} · ${summary}`;
-  // A piece that ran out of review rounds is ready with its findings still open.
+  // An explicit acceptance can leave findings open on a ready piece.
   const unresolved = (piece: Piece) => piece.state === 'ready' && piece.openFindings ? piece.review?.findings ?? [] : [];
 </script>
 
@@ -294,6 +296,7 @@
   {#if detail}
     {@const run = detail.run}
     {@const actions = detail.actions}
+    {@const handoff = currentHandoff(detail)}
     {@const activity = latest(detail.activity)}
     <div class="summary">
       <h2>{`#${run.workItemKey} ${run.title}`}</h2>
@@ -315,7 +318,10 @@
       {@const planner = code === 'PLANNER_WAITING'
         ? latestSession(detail.sessions, (session) => session.role === 'planner')?.url : null}
       <div class="attention" data-family={reason.family}>
-        <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}{#if reason.family === 'unknown'}{' '}<code>{code}</code>{/if}</p>
+        <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}</p>
+        {#if handoff}
+          <a href={runPendingHref(run, handoff.item).href}>{handoff.kind === 'scope' ? 'Inspect phase changes' : 'Review evidence'}</a>
+        {/if}
         {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
         {#if code === 'RUNS_DISABLED'}<a href="/settings/factory">Open Settings</a>{/if}
       </div>
@@ -343,7 +349,7 @@
             </li>
           {/each}
         </ol>
-        {#if actions.approve.available || actions.requestChanges.available || actions.reject.available}
+        {#if !detail.phaseHold && (actions.approve.available || actions.requestChanges.available || actions.reject.available)}
           {#if confirming === 'reject'}
             {@render confirmation('reject', 'Reject this plan? The run ends and no pieces are filed.', 'Reject plan',
               () => decide(plan.revision, 'reject'))}
@@ -379,6 +385,7 @@
             {@const checks = checksText(piece)}
             {@const review = reviewText(piece)}
             {@const open = unresolved(piece)}
+            {@const canRetry = !handoff && !detail.phaseHold && !piece.decisionId}
             <li>
               <span class="piece-title" id={`${uid}-piece-${piece.id}`}>
                 {#if piece.issue}<a href={piece.issue.url} target="_blank" rel="noreferrer">{`#${piece.issue.number}`}</a>{/if}
@@ -401,16 +408,16 @@
                 {#if piece.previousPrs.length}
                   <span>Replaces {#each piece.previousPrs as previous, index (previous.number)}{index ? ', ' : ''}<a href={previous.url} target="_blank" rel="noreferrer">{`PR #${previous.number}`}</a>{/each} (closed)</span>
                 {/if}
-                {#if piece.round}<span>{`round ${piece.round} of ${maxReviewRounds}`}</span>{/if}
+                {#if piece.reviewAttempt}<span>{reviewProgressText(piece)}</span>{/if}
                 {#if review}<span>{review}</span>{/if}
                 {#if checks && checks !== status.label}<span>{checks}</span>{/if}
                 {#if piece.openFindings}<span>{`${piece.openFindings} open ${piece.openFindings === 1 ? 'finding' : 'findings'}`}</span>{/if}
               </span>
-              {#if piece.actions.retryPiece.available}
+              {#if canRetry && piece.actions.retryPiece.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}
                   onclick={() => actOnPiece('retry_piece', piece)}>Retry piece</button>
               {/if}
-              {#if piece.actions.retryReview.available}
+              {#if canRetry && piece.actions.retryReview.available}
                 <button type="button" disabled={busy} aria-describedby={`${uid}-piece-${piece.id}`}
                   onclick={() => actOnPiece('retry_review', piece)}>Retry review</button>
               {/if}
@@ -519,7 +526,6 @@
   .attention[data-family='stopped'] { background: none; color: var(--slate-ink); }
   .attention[data-family='failed'] { background: var(--red-fill); color: var(--red-ink); }
   .attention[data-family='unknown'] { border-style: dashed; border-color: currentColor; color: var(--muted); }
-  .attention code { font: var(--text-label)/1.4 var(--mono); }
   .problem { color: var(--danger); }
   .buttons { gap: .5rem; }
   .plan-summary { max-inline-size: 72ch; white-space: pre-wrap; }

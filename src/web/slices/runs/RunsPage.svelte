@@ -381,7 +381,7 @@
           Failed checks <span data-numeric>{scoped.runs.filter((r) => r.hasFailedChecks).length}</span>
         </button>
         <button type="button" class="facet" aria-pressed={maxRoundsOnly} onclick={() => { maxRoundsOnly = !maxRoundsOnly; }}>
-          All review rounds <span data-numeric>{scoped.runs.filter((r) => r.usedAllReviewRounds).length}</span>
+          All automatic fixes used <span data-numeric>{scoped.runs.filter((r) => r.usedAllReviewRounds).length}</span>
         </button>
         <button type="button" class="facet" aria-pressed={mirroredOnly} onclick={() => { mirroredOnly = !mirroredOnly; }}>
           Mirrored <span data-numeric>{scoped.inFlight.filter((r) => isMirroredRun(r.ownership, r.state)).length}</span>
@@ -438,7 +438,7 @@
             {#if stageFilter}<button type="button" onclick={() => { stageFilter = null; }}>Remove stage: {stageLabel(stageFilter)}</button>{/if}
             {#if needsOnly}<button type="button" onclick={() => { needsOnly = false; }}>Remove Needs you</button>{/if}
             {#if failedChecksOnly}<button type="button" onclick={() => { failedChecksOnly = false; }}>Remove Failed checks</button>{/if}
-            {#if maxRoundsOnly}<button type="button" onclick={() => { maxRoundsOnly = false; }}>Remove All review rounds</button>{/if}
+            {#if maxRoundsOnly}<button type="button" onclick={() => { maxRoundsOnly = false; }}>Remove All automatic fixes used</button>{/if}
             {#if mirroredOnly}<button type="button" onclick={() => { mirroredOnly = false; }}>Remove Mirrored</button>{/if}
             {#if byocOnly}<button type="button" onclick={() => { byocOnly = false; }}>Remove BYOC</button>{/if}
           </div>

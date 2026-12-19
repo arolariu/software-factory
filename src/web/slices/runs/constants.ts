@@ -1,3 +1,4 @@
+import { RUN_LIMITS } from '../../../shared/slices/runs/constants.js';
 import type { RunActivityCategoryDto, RunActivityDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 
 /** Polling interval (`8` seconds) for active runs on `RunDetailPage`. */
@@ -39,8 +40,8 @@ export const ACTIVITY_DETAIL_COLLAPSE_LINES = 12;
 /** Maximum changed-file lines rendered per page (`500`) in `RunFiles`. */
 export const RUN_FILES_LINES_PER_PAGE = 500;
 
-/** Maximum reviewer rounds (`2`) displayed per piece. */
-export const MAX_PIECE_REVIEW_ROUNDS = 2;
+/** The wire limit applies to automatic repairs, not independent review attempts. */
+export const MAX_AUTOMATIC_FIXES = RUN_LIMITS.maxReviewRounds;
 
 /** Terminal run states across `RunsPage`, `RunDetailPage`, `RunView`, and `RunActivityTab`. */
 export const TERMINAL_RUN_STATE_SET = new Set<string>(['completed', 'rejected', 'stopped', 'failed']);

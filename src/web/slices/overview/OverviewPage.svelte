@@ -492,7 +492,7 @@
           </div>
           <ul class="friction-list" data-numeric>
             <li>
-              <a href="/runs?rounds=max">Runs that used every review round</a>
+              <a href="/runs?rounds=max">Runs that used both automatic fixes on a piece</a>
               <strong>{overview.summary.friction.usedAllReviewRounds}</strong>
             </li>
             <li>

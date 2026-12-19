@@ -135,6 +135,145 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('keeps plan approval unavailable through scope correction and an incomplete comparison', async () => {
+  const posts: { url: string; body: unknown }[] = [];
+  function held(holdId: string, reasonCode: string, paths: string[]): RunDetail {
+    return {
+      ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' }, pieces: [],
+      attention: { code: reasonCode, note: null },
+      phaseHold: { holdId, pass: 'planner_assignment', pieceId: null, paths, reasonCode },
+      pendingItems: [{
+        ...sampleDetail.pendingItems![0]!, type: 'phase_hold', kind: 'action', holdId, id: `phase-${holdId}`,
+        label: 'Phase scope needs attention', actionLabel: 'Recheck scope', detail: 'Check the phase changes.',
+      }],
+      actions: { ...sampleDetail.actions, approve: off, requestChanges: off, reject: off, recheckScope: ok },
+    };
+  }
+  let current = held('scope-a', 'PHASE_SCOPE_INVALID', ['src/old-name.ts', 'src/<b>renamed</b>.ts']);
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: null });
+    if (init?.method === 'POST') {
+      posts.push({ url, body: JSON.parse(String(init.body)) });
+      current = posts.length === 1 ? held('scope-b', 'PHASE_DIFF_INCOMPLETE', []) : {
+        ...sampleDetail, plan: { ...sampleDetail.plan!, outsideFiles: 0 }, pieces: [],
+      };
+      return Response.json({ operationId: 'ok' }, { status: 202 });
+    }
+    return Response.json(current);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const approval = page.getByRole('button', { name: 'Approve plan' });
+  const recheck = page.getByRole('button', { name: 'Recheck scope' });
+  const pending = page.getByRole('region', { name: 'What needs you' });
+  await expect.element(recheck).toBeEnabled();
+  expect(pending.element().textContent).toMatch(/Correct.*run branch/);
+  expect(pending.element().textContent).toMatch(/src\/old-name.ts.*src\/<b>renamed<\/b>.ts/);
+  expect(pending.element().querySelector('b')).toBeNull();
+  expect(approval.query()).toBeNull();
+  await recheck.click();
+  await expect.element(pending).toMatchTextContent('complete change could not be verified');
+  expect(approval.query()).toBeNull();
+  expect(target.textContent).not.toContain('PHASE_DIFF_INCOMPLETE');
+  await recheck.click();
+  await expect.element(approval).toBeEnabled();
+  expect(posts).toEqual(['scope-a', 'scope-b'].map((holdId) => ({
+    url: '/api/runs/run-43/actions', body: { requestId: expect.any(String), action: 'recheck_scope', holdId },
+  })));
+});
+
+it('names the affected phase and explains why an unpublished change cannot be rechecked yet', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'PHASE_SCOPE_INVALID', note: null },
+    phaseHold: { holdId: 'h', pass: 'review_piece', pieceId: 'p2', paths: ['src/extra.ts'], reasonCode: 'UNPUBLISHED' },
+    pendingItems: [{
+      ...sampleDetail.pendingItems![0]!, type: 'phase_hold', kind: 'action', id: 'phase-h', holdId: 'h',
+      pieceId: 'p2', pieceOrdinal: 2, label: 'Phase scope needs attention', actionLabel: 'Recheck scope',
+    }],
+    actions: { ...sampleDetail.actions, recheckScope: { available: false, reasonCode: 'PHASE_HOLD_CHANGED' } },
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? { pull: null } : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const pending = page.getByRole('region', { name: 'What needs you' });
+  await expect.element(pending).toMatchTextContent('Review piece 2');
+  await expect.element(pending).toMatchTextContent('No changes were published');
+  await expect.element(pending).toMatchTextContent('starting point changed');
+  expect(page.getByRole('button', { name: 'Recheck scope' }).query()).toBeNull();
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  expect(page.getByRole('button', { name: 'Retry piece' }).query()).toBeNull();
+});
+
+it('replays an uncertain scope check and only offers another once the retained hold is refreshed', async () => {
+  const hold = { holdId: 'hold-1', pass: 'planner_initial', pieceId: null, paths: [], reasonCode: 'PHASE_DIFF_INCOMPLETE' };
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' }, pieces: [],
+    attention: { code: 'PHASE_DIFF_INCOMPLETE', note: null }, phaseHold: hold,
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, type: 'phase_hold', kind: 'action', id: 'phase-hold-1',
+      label: 'Phase scope needs attention', actionLabel: 'Recheck scope', holdId: hold.holdId }],
+    actions: { ...sampleDetail.actions, recheckScope: ok },
+  };
+  const posts: unknown[] = [];
+  let offline = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: null });
+    if (url.endsWith('/actions')) {
+      posts.push(JSON.parse(String(init!.body)));
+      if (posts.length === 1) throw new TypeError('Lost response');
+      offline = true;
+      return Response.json({ operationId: 'checked' }, { status: 202 });
+    }
+    return offline ? new Response(null, { status: 503 }) : Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const recheck = page.getByRole('button', { name: 'Recheck scope' });
+  await recheck.click();
+  await page.getByRole('button', { name: 'Retry same request' }).click();
+  await expect.element(page.getByText('Phase scope rechecked.')).toBeVisible();
+  expect(posts[1]).toEqual(posts[0]);
+  expect(recheck.query()).toBeNull();
+  offline = false;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(recheck).toBeEnabled();
+  expect(page.getByRole('button', { name: 'Approve plan' }).query()).toBeNull();
+  expect(posts).toHaveLength(2);
+});
+
+it('never uses a mismatched scope anchor or stale approval to act on a different hold', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' }, pieces: [],
+    attention: { code: 'PHASE_SCOPE_INVALID', note: null },
+    phaseHold: { holdId: 'h2', pass: 'planner_assignment', pieceId: null, paths: [], reasonCode: 'PHASE_SCOPE_INVALID' },
+    pendingItems: [
+      { ...sampleDetail.pendingItems![0]!, type: 'phase_hold', kind: 'action', id: 'phase-h', holdId: 'h' },
+      ...sampleDetail.pendingItems!,
+    ],
+    actions: { ...sampleDetail.actions, recheckScope: ok },
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? { pull: null } : detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByRole('tablist')).toBeVisible();
+  expect(page.getByRole('button', { name: 'Recheck scope' }).query()).toBeNull();
+  expect(page.getByRole('button', { name: 'Approve plan' }).query()).toBeNull();
+});
+
+it('does not claim that an incomplete preview or unknown findings are clean in Pieces', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, pieces: sampleDetail.pieces.map((piece, index) => ({
+      ...piece, openFindings: null, review: { verdict: 'changes_requested', findings: [], truncated: !index },
+    })),
+  };
+  vi.stubGlobal('fetch', async () => Response.json(detail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  for (const piece of detail.pieces) {
+    await page.getByRole('button', { name: piece.title }).click();
+    await expect.element(page.getByRole('region', { name: 'Run pieces' })).toMatchTextContent('incomplete');
+    expect(target.textContent).not.toMatch(/No open findings|0 findings/);
+  }
+});
+
 it('steps through active runs separately from decisions and wraps to the oldest decision', async () => {
   const pulse = createShellPulse((state) => state === 'completed');
   const item = (id: string, kind: string) => ({

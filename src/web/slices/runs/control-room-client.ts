@@ -226,7 +226,7 @@ export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry
 
 /** Resolves the navigation `href` and `external` flag for a pending item on `run`. */
 export function runPendingHref(
-  run: ControlRoomRun,
+  run: Pick<ControlRoomRun, 'runId'>,
   item: PendingItem,
 ): { href: string; external: boolean } {
   if (!isPhaseItem(item) && item.externalUrl !== null) return { href: item.externalUrl, external: true };

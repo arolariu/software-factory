@@ -1222,6 +1222,8 @@ src/web/slices/runs/components/**
 !src/web/slices/runs/components/ConflictRecovery.test.ts
 !src/web/slices/runs/components/CustomRunDialog.svelte
 !src/web/slices/runs/components/CustomRunDialog.test.ts
+!src/web/slices/runs/components/PieceDecision.svelte
+!src/web/slices/runs/components/PieceDecision.test.ts
 !src/web/slices/runs/components/PiecesBar.svelte
 !src/web/slices/runs/components/PlanRevisionDiff.svelte
 !src/web/slices/runs/components/RunActivityTab.svelte

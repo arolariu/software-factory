@@ -91,10 +91,10 @@ it('shows the actual review number, two automatic fixes and owner requests separ
     run: { ...baseDetail().run, state: 'needs_attention' }, attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
     pendingItems: [item], pieces: [piece],
   });
-  const description = 'Review 5 · 2 of 2 automatic fixes used · 1 owner-requested cycle';
+  const description = 'Review 5 · 2 of 2 automatic fixes used · 1 owner request';
   expect(buildStations(held, [], [item])[3]).toMatchObject({ state: 'decision', fact: `piece 1 · ${description}` });
   expect(activePieceProgress([piece], held.run.state).round).toBe(description);
-  expect(activePieceProgress([{ ...piece, ownerCycles: 2 }], held.run.state).round).toContain('2 owner-requested cycles');
+  expect(activePieceProgress([{ ...piece, ownerCycles: 2 }], held.run.state).round).toContain('2 owner requests');
   expect(pendingCopy(item, null)).toContain('credits');
   expect(pendingCopy({ ...item, type: 'phase_hold', kind: 'action' }, 'Correct the changes on the run branch.'))
     .toContain('Correct the changes');
@@ -303,7 +303,7 @@ it('formats checks, piece credits, role cost breakdown, pending copies, diffs, p
     .toEqual({ active: false, label: '1 ready', round: '—' });
   const unfinished = [basePiece({ state: 'blocked' }), basePiece({ state: 'in_review', ordinal: 2, round: 1, reviewAttempt: 1 })];
   expect(activePieceProgress(unfinished, 'working'))
-    .toEqual({ active: true, label: '2 of 2', round: 'Review 1 · 0 of 2 automatic fixes used · 0 owner-requested cycles' });
+    .toEqual({ active: true, label: '2 of 2', round: 'Review 1 · 0 of 2 automatic fixes used · 0 owner requests' });
   expect(activePieceProgress(unfinished, 'stopped')).toMatchObject({ active: false, round: '—' });
 });
 

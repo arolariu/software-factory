@@ -1,8 +1,9 @@
 <script lang="ts">
   import { pieceStatus, type PieceLike } from '../../../shell/ui/status-families.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { reviewProgressText, type Piece } from '../model.js';
 
-  type PieceSegment = PieceLike & { id: string; ordinal: number; title: string; round?: number };
+  type PieceSegment = PieceLike & Pick<Piece, 'id' | 'ordinal' | 'title' | 'reviewAttempt' | 'automaticFixesUsed' | 'ownerCycles'>;
   const { pieces }: { pieces: readonly PieceSegment[] } = $props();
 
   const readyCount = $derived(pieces.filter(({ state }) => state === 'ready' || state === 'merged').length);
@@ -29,7 +30,7 @@
   <span class="pieces-bar" role="group" aria-label={label}>
     <span class="segments">
       {#each pieces as piece (piece.id)}
-        {@const text = `Piece #${piece.ordinal} of ${pieces.length}: ${piece.title} · ${pieceStatus(piece).label}${piece.round ? ` (round ${piece.round})` : ''}`}
+        {@const text = `Piece #${piece.ordinal} of ${pieces.length}: ${piece.title} · ${pieceStatus(piece).label}${piece.reviewAttempt ? ` · ${reviewProgressText(piece)}` : ''}`}
         <!-- svelte-ignore a11y_no_noninteractive_tabindex (Each segment exposes a distinct piece.) -->
         <span class="seg" data-tone={segmentTone(piece)} role="img" tabindex="0" aria-label={text} {@attach tooltip(text)}></span>
       {/each}

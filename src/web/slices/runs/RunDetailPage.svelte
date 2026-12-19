@@ -1,7 +1,7 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem, PortalReadError, problemCode, requestVersion } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { tabKeys } from '../../shell/ui/keys.js';
   import { preferences } from '../../shell/ui/preferences.svelte.js';
@@ -21,10 +21,11 @@
   import TakeoverDialog from './components/TakeoverDialog.svelte';
   import { RUN_DETAIL_POLL_MS, TERMINAL_RUN_STATE_SET } from './constants.js';
   import { isMirroredRun, type RunDetail } from './control-room-client.js';
-  import { createRunDetailActions, type ConflictRetryPending } from './detail-actions.js';
+  import { createRunDetailActions, type ConflictRetryPending, type HandoffResult } from './detail-actions.js';
   import { reasonText } from './labels.js';
   import {
     buildStations,
+    currentHandoff,
     mergeHeadSha,
     revisionsOf,
     RunDraft,
@@ -54,6 +55,7 @@
   let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
   let livePull = $state<LivePull | null>(null);
+  let revisionChanged = $state(false);
   let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
   $effect(() => {
@@ -90,6 +92,7 @@
 
   function fileRevisionChanged() {
     invalidatePull();
+    revisionChanged = true;
     notice = '';
     problem = 'The revision changed. Refresh the run and review the pull request before merging.';
   }
@@ -120,12 +123,17 @@
         }
       }
       livePull = nextPull;
+      if (nextPull) revisionChanged = false;
       pullError = '';
     } catch {
       if (signal.aborted || !pullReads.current(ticket)) return;
       invalidatePull();
       pullError = 'Live pull request details are temporarily unavailable.';
     }
+  }
+
+  function lostAccess(error: unknown) {
+    return !!accessProblem(error) || problemCode(error) === 'NOT_FOUND' || problemCode(error) === 'RUN_MIRRORED';
   }
 
   const loader = createPageLoader<RunDetail>(
@@ -135,9 +143,23 @@
       return { data: next, freshness: next.observedAt ? { kind: 'synced', at: next.observedAt } : null };
     },
     'This run could not be loaded. It may have been removed or access may have changed.',
+    { clearOnError: lostAccess },
   );
 
   const connectionId = $derived(loader.data?.meta?.connectionId);
+  const handoff = $derived(loader.data && currentHandoff(loader.data));
+  const handoffKey = $derived(handoff?.key);
+  let handoffResult = $state.raw<HandoffResult | null>(null);
+  $effect.pre(() => {
+    void handoffKey;
+    handoffResult = null;
+  });
+  $effect.pre(() => {
+    // A fresh comparison may still leave the same hold open for another correction.
+    if (handoff?.kind === 'scope' && handoffResult?.state === 'submitted' && loader.data !== handoffResult.snapshot) {
+      handoffResult = null;
+    }
+  });
   const repoId = $derived(loader.data?.meta?.repoId);
   const revision = $derived(loader.data?.plan?.revision);
   const draftKey = $derived(`run-feedback:${runId}`);
@@ -207,13 +229,17 @@
     work: () => Promise<T>,
     okMessage: string | ((result: T) => string),
     describeError = reasonText,
+    retryHandoff?: () => void,
   ) {
+    if (busy) return;
+    const key = handoffKey;
     busy = true;
     notice = '';
     problem = '';
     try {
       const result = await work();
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || (retryHandoff && key !== handoffKey)) return;
+      if (retryHandoff) handoffResult = { state: 'submitted', snapshot: loader.data };
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
       if (!dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
@@ -222,7 +248,7 @@
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || (retryHandoff && key !== handoffKey)) return;
       const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
       if (dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(draft.unsentText);
       if (signedOut) {
@@ -238,7 +264,16 @@
       problem = code
         ? describeError(code)
         : "The request wasn't confirmed. Refresh and check the run before retrying.";
-      if (code === 'GRANT_REAUTH_REQUIRED') void loader.load();
+      if (retryHandoff) {
+        const refused = error instanceof PortalReadError && error.status >= 400 && error.status < 500 &&
+          error.status !== 408 && error.status !== 429;
+        handoffResult = refused
+          ? { state: code === 'INVALID_REQUEST' ? 'refused' : 'stale' }
+          : { state: 'uncertain', retry: retryHandoff };
+        // Even a refused command can atomically withdraw or replace the decision.
+        await loader.load(lostAccess(error));
+        shell.refreshSummary?.();
+      } else if (code === 'GRANT_REAUTH_REQUIRED') void loader.load();
     } finally {
       busy = false;
     }
@@ -306,7 +341,9 @@
     const piece = loader.data.pieces.find(({ ordinal }) => hash === `#piece-${ordinal}`);
     if (piece) expandedPieceId = piece.id;
     if (hash.startsWith('#session-')) expandedSessionId = hash.slice(9);
-    void tick().then(() => document.getElementById(hash.slice(1))?.scrollIntoView({ block: 'nearest' }));
+    const pending = loader.data.pendingItems?.find((item) => hash === `#pending-${encodeURIComponent(item.id)}`);
+    const id = pending ? `pending-${pending.id}` : hash.slice(1);
+    void tick().then(() => document.getElementById(id)?.scrollIntoView({ block: 'nearest' }));
   }
   $effect(() => { if (!followed) followAnchor(location.hash); });
 
@@ -382,6 +419,9 @@
       {livePull}
       {mirrored}
       {busy}
+      {handoff}
+      {handoffResult}
+      {revisionChanged}
       bind:requestingChanges
       bind:feedback
       bind:retryGuidanceByPiece
@@ -398,6 +438,9 @@
       onSubmitChanges={actions.submitChanges}
       onRunCommand={actions.runCommand}
       onPieceCommand={actions.pieceCommand}
+      onPieceDecision={actions.pieceDecision}
+      onRecheckScope={actions.recheckScope}
+      onSignedOut={loader.markSignedOut}
       onSubmitQuestionAnswer={actions.submitQuestionAnswer}
       onOpenMergeConfirm={openMergeConfirm}
       onConfirmMerge={actions.confirmMerge}
@@ -436,8 +479,10 @@
           {#if activeTab === 'pieces'}
             <RunPiecesTab
               {detail}
+              {handoff}
               {mirrored}
               {busy}
+              onSignedOut={loader.markSignedOut}
               bind:expandedPieceId
               bind:confirmingSkipPieceId
               onPieceCommand={(action, piece) => actions.pieceCommand(action, piece)}

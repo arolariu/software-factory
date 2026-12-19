@@ -387,8 +387,8 @@ it('retries a piece and a review', async () => {
   await expect.element(page.getByRole('heading', { level: 3, name: 'Pieces' })).toBeVisible();
   expect(lines(pieces.getByRole('listitem').elements())).toEqual([
     '#57 Page cursor encoding Failed Retry piece',
-    '#58 Import batching In review PR #62 round 1 of 2 Checks awaiting approval Retry review',
-    '#59 Docs for large imports No checks PR #63 round 2 of 2 2 open findings',
+    '#58 Import batching In review PR #62 Review 1 · 0 of 2 automatic fixes used · 0 owner requests Checks awaiting approval Retry review',
+    '#59 Docs for large imports No checks PR #63 Review 2 · 0 of 2 automatic fixes used · 0 owner requests 2 open findings',
     '#60 Cache warmup Assigned; waiting for GitHub Checks passed',
     'Release notes Not started Checks pending 1 open finding',
   ]);
@@ -435,8 +435,8 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
   await expect.element(pieces).toBeVisible();
   const rows = pieces.getByRole('listitem').elements().filter((item) => item.parentElement?.getAttribute('aria-labelledby'));
   expect(lines(rows)).toEqual([
-    '#57 Page cursor encoding Ready PR #61 round 1 of 2 Review approved Checks 4/4 passed',
-    expect.stringMatching(/^#58 Import batching Ready PR #62 round 2 of 2 Changes requested Checks 3\/4 passed 3 open findings medium/),
+    '#57 Page cursor encoding Ready PR #61 Review 1 · 0 of 2 automatic fixes used · 0 owner requests Review approved Checks 4/4 passed',
+    expect.stringMatching(/^#58 Import batching Ready PR #62 Review 2 · 0 of 2 automatic fixes used · 0 owner requests Changes requested Checks 3\/4 passed 3 open findings medium/),
     '#59 Docs for large imports The implementer failed The session timed out. Retry piece',
     '#60 Cache warmup In review PR #64 Changes requested Checks awaiting approval',
   ]);
@@ -446,6 +446,47 @@ it('shows check counts, the latest verdict, what stays unresolved and why a piec
   ]);
   expect(target.querySelector('b')).toBeNull();
   expect(target.textContent).not.toContain('The cache never expires.');
+});
+
+it('takes the embedded run to the same decision and distinguishes accepted risk from approval', async () => {
+  const { posts } = show([runDetail({
+    attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+    pendingItems: [{
+      id: 'decision-choice:2', decisionId: 'choice:2', kind: 'decision', type: 'piece_decision',
+      label: '2 findings', detail: 'Piece 2', pieceId: 'p2', pieceOrdinal: 2, since: at,
+      actionLabel: 'Review evidence', externalUrl: null,
+    }],
+    pieces: [
+      piece('p1', 'Cursor', { state: 'ready', acceptedRisk: true, failedChecks: 1,
+        review: { verdict: 'approve', findings: [] }, checks: 'failed' }),
+      piece('p2', 'Writes', { ordinal: 2, state: 'in_review', decisionId: 'choice:2',
+        round: 5, automaticFixesUsed: 2, ownerCycles: 3, openFindings: 2,
+        actions: { retryPiece: available, retryReview: available } }),
+    ],
+  }, { state: 'needs_attention' })]);
+  await expect.element(page.getByRole('link', { name: 'Review evidence' }))
+    .toHaveAttribute('href', '/runs/run-1#pending-decision-choice%3A2');
+  await expect.element(page.getByText('Risk accepted')).toBeVisible();
+  await expect.element(page.getByText(/Review 5.*2 of 2 automatic fixes used.*3 owner requests/)).toBeVisible();
+  expect(target.textContent).not.toMatch(/Review approved|round 5 of 2/);
+  expect(button('Retry piece').query()).toBeNull();
+  expect(button('Retry review').query()).toBeNull();
+  expect(posts).toEqual([]);
+});
+
+it('sends a held plan to its scope evidence without offering approval from the embedded view', async () => {
+  const { posts } = show([runDetail({
+    ...awaiting(1), run: { ...awaiting(1).run, state: 'needs_attention' },
+    attention: { code: 'PHASE_SCOPE_INVALID', note: null },
+    phaseHold: { holdId: 'plan-a', pass: 'planner_initial', pieceId: null, reasonCode: 'PHASE_SCOPE_INVALID', paths: ['code.ts'] },
+    pendingItems: [{
+      id: 'phase-a', holdId: 'plan-a', kind: 'action', type: 'phase_hold', label: 'Phase scope needs attention',
+      detail: 'Check the branch.', pieceId: null, pieceOrdinal: null, since: at, actionLabel: 'Recheck scope', externalUrl: null,
+    }],
+  })]);
+  await expect.element(page.getByRole('link', { name: 'Inspect phase changes' })).toHaveAttribute('href', '/runs/run-1#pending-phase-a');
+  expect(button('Approve plan').query()).toBeNull();
+  expect(posts).toEqual([]);
 });
 
 it('names the closed pull requests a piece replaces', async () => {
@@ -742,17 +783,13 @@ it.each([
   expect([box.getAttribute('data-family'), amber, outlined]).toEqual([family, family === 'decision', family === 'action']);
 });
 
-it('shows a reason it does not know apart from its code', async () => {
+it('explains an unknown hold without exposing the machine reason', async () => {
   show([runDetail({ attention: { code: 'NEW_REASON', note: null } }, { state: 'needs_attention' })]);
   await expect.element(page.getByRole('status').filter({ hasText: 'not recognized' }))
-    .toHaveTextContent('Needs you · reason not recognized. NEW_REASON');
+    .toMatchTextContent('Needs you · reason not recognized.');
   const box = target.querySelector<HTMLElement>('.attention')!;
-  const code = box.querySelector('code')!;
-  const [look, mono] = [getComputedStyle(box), getComputedStyle(code)];
-  expect([box.getAttribute('data-family'), code.textContent, mono.fontSize, mono.fontFamily.split(',')[0]])
-    .toEqual(['unknown', 'NEW_REASON', '12px', 'Consolas']);
-  const muted = 'rgb(83, 91, 118)';
-  expect([look.borderTopStyle, look.borderTopColor, look.color]).toEqual(['dashed', muted, muted]);
+  expect(box.textContent).not.toContain('NEW_REASON');
+  expect(box.getAttribute('data-family')).toBe('unknown');
 });
 
 it('summarises sessions and the latest activity', async () => {

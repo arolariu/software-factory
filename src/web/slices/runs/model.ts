@@ -1,4 +1,4 @@
-import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
+import { MAX_AUTOMATIC_FIXES, RUN_DETAIL_TABS } from './constants.js';
 import {
   conflictStageLabel,
   formatCreditsCompact,
@@ -159,6 +159,27 @@ export function pendingCopy(item: PendingItem, attentionNote: string | null): st
   return PENDING_COPIES[item.type] ?? attentionNote ?? item.detail;
 }
 
+/** A pending anchor is navigation, not authorization. Match it to the owned, current handoff. */
+export function currentHandoff(detail: RunDetail) {
+  const owner = detail.ownership ?? detail.run.ownership;
+  if (detail.run.state !== 'needs_attention' || owner?.syncMode === 'mirrored') return null;
+  const key = [detail.run.runId, detail.meta?.connectionId, owner?.epoch].join('/');
+  const hold = detail.phaseHold;
+  if (hold) {
+    const item = detail.pendingItems?.find((i) => i.type === 'phase_hold' && i.holdId === hold.holdId);
+    return item ? { kind: 'scope' as const, key: `${key}/scope/${hold.holdId}`, item, hold } : null;
+  }
+  const item = detail.pendingItems?.find((i) => i.type === 'piece_decision');
+  if (!item?.decisionId) return null;
+  const piece = detail.pieces.find((p) => p.id === item.pieceId && p.decisionId === item.decisionId);
+  if (!piece || piece.state !== 'in_review' || piece.blocker || piece.acceptedRisk || piece.holdId) return null;
+  return {
+    kind: 'decision' as const, key: `${key}/${piece.id}/${item.decisionId}/${piece.reviewAttempt}`,
+    item, piece, decisionId: item.decisionId, epoch: owner?.epoch,
+  };
+}
+export type Handoff = ReturnType<typeof currentHandoff>;
+
 /** Normalizes `detail.revisions` (falling back to `[detail.plan]` when `revisions` is omitted). */
 export function revisionsOf(detail: RunDetail): readonly Revision[] {
   if (detail.revisions) return detail.revisions;
@@ -230,10 +251,10 @@ function pieceInProgress(piece: Piece) {
   );
 }
 
-export function reviewProgressText(piece: Piece): string {
+export function reviewProgressText(piece: Pick<Piece, 'reviewAttempt' | 'automaticFixesUsed' | 'ownerCycles'>): string {
   const attempt = piece.reviewAttempt ? `Review ${piece.reviewAttempt}` : 'Not reviewed yet';
-  const fixes = `${piece.automaticFixesUsed} of ${MAX_PIECE_REVIEW_ROUNDS} automatic fixes used`;
-  return `${attempt} · ${fixes} · ${piece.ownerCycles} owner-requested cycle${piece.ownerCycles === 1 ? '' : 's'}`;
+  const fixes = `${piece.automaticFixesUsed} of ${MAX_AUTOMATIC_FIXES} automatic fixes used`;
+  return `${attempt} · ${fixes} · ${piece.ownerCycles} owner request${piece.ownerCycles === 1 ? '' : 's'}`;
 }
 
 function finishedReviewText(pieces: readonly Piece[], approvals: number, acceptances: number): string {

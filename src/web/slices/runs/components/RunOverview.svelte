@@ -48,7 +48,7 @@
     <div class="head"><h2>Progress</h2><button class="quiet-action" type="button" onclick={() => onTab('pieces')}>View pieces</button></div>
     <dl class="body">
       <div class="row"><dt>{progress.active ? 'Piece in progress' : 'Pieces'}</dt><dd>{progress.label}</dd></div>
-      <div class="row"><dt>Review rounds</dt><dd>{progress.round}</dd></div>
+      <div class="row"><dt>Review and fixes</dt><dd>{progress.round}</dd></div>
       <div class="row"><dt>Plan revisions</dt><dd>{revisionsOf(detail).length} of 3 used</dd></div>
       <div class="row"><dt>Planner model</dt><dd>{detail.planner.model}</dd></div>
     </dl>

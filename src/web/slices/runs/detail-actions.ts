@@ -12,13 +12,28 @@ import {
 import type { RunDetail } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
-import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { MergeRunDto, RunActionDto } from '../../../shared/slices/runs/schemas.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
   recheck: 'Rechecking GitHub status.',
   retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
 } as const;
+
+type HandoffCommand = Extract<RunActionDto, { decisionId: string } | { holdId: string }>;
+type WithoutReceipt<T> = T extends { requestId: string } ? Omit<T, 'requestId'> : never;
+export type PieceDecisionAction = WithoutReceipt<Extract<RunActionDto, { decisionId: string }>>;
+export type HandoffResult =
+  | { state: 'submitted'; snapshot: RunDetail | null }
+  | { state: 'refused' | 'stale' }
+  | { state: 'uncertain'; retry: () => void };
+
+const handoffNotice = {
+  request_fix_review: 'One fix and independent review requested.',
+  accept_piece_risk: 'Risk accepted for this piece. Required checks and merge approval still apply.',
+  recheck_piece: 'Piece evidence rechecked.',
+  recheck_scope: 'Phase scope rechecked.',
+} satisfies Record<HandoffCommand['action'], string>;
 
 /** Mutable conflict-retry idempotency tracker across uncertain network failures. */
 export interface ConflictRetryPending {
@@ -51,6 +66,7 @@ export interface RunDetailActionsHost {
     work: () => Promise<T>,
     okMessage: string | ((result: T) => string),
     describeError?: (code: string) => string,
+    retryHandoff?: () => void,
   ): Promise<void>;
 }
 
@@ -60,6 +76,26 @@ export interface RunDetailActionsHost {
  */
 export function createRunDetailActions(host: RunDetailActionsHost) {
   const { runId } = host;
+
+  function submitHandoff(body: HandoffCommand): void {
+    // Only an explicit retry may replay the original request, including its receipt ID.
+    void host.send(
+      () => trackAction('ui.action.run.action', {
+        'ui.component': 'RunDetailPage', 'run.id': runId, 'operation.name': body.action,
+      }, (ctx) => runAction(runId, body, host.signal, ctx)),
+      handoffNotice[body.action],
+      reasonText,
+      () => submitHandoff(body),
+    );
+  }
+
+  function pieceDecision(input: PieceDecisionAction): void {
+    submitHandoff({ ...input, requestId: crypto.randomUUID() });
+  }
+
+  function recheckScope(holdId: string): void {
+    submitHandoff({ action: 'recheck_scope', holdId, requestId: crypto.randomUUID() });
+  }
 
   function approvePlan(revision: number): void {
     void host.send(
@@ -385,6 +421,8 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     runCommand,
     retryConflicts,
     pieceCommand,
+    pieceDecision,
+    recheckScope,
     confirmStop,
     submitQuestionAnswer,
     stopCollisionLocal,
