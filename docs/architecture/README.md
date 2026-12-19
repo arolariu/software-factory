@@ -105,7 +105,9 @@ shared schema does not by itself make a capability available.
   [Discussion pages](../../src/web/slices/issues/discussion.svelte.ts) and PR run
   associations retry independently. A Classic Git conflict requires review and
   a new explicit post. **Retry failed syncs** targets only checked, idle repositories
-  with confirmed failures in the latest manual batch, never uncertain requests.
+  with confirmed failures in the latest manual batch, including a failed source in
+  a partial sync. It checks both connection and repository IDs, never retrying an
+  uncertain request.
 - **Remove** in MCP servers and **Clear** in Plugins use the same
   [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
   It names the reference, server, remote origin or local transport, and known
@@ -117,11 +119,13 @@ shared schema does not by itself make a capability available.
   the query. Information search shows the first matching passage without putting
   the query in the topic address. Definition editors preview invisible characters
   before removal. [Skill uploads](../../src/web/slices/skills/SkillsPage.svelte)
-  compare against the exact owner version before replacement. Plugin file Undo
+  compare against the exact owner version before replacement. A skill draft keeps
+  its saved files as the comparison baseline even while viewing history. Plugin file Undo
   belongs to one draft and cannot overwrite a reused path.
 - [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
   phase defaults separately from unsaved loadouts. The role budget counts distinct
-  server/tool pairs; 25 is guidance, not a limit. Filtering a pending MCP listing
+  server/tool pairs; a declared tool that the preview marks missing counts as
+  unresolved. The 25-tool threshold is guidance, not a limit. Filtering a pending MCP listing
   only changes the view. Acceptance still covers the complete listing ID.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
   skill page or saved loadout preview on demand. Entering a name grants no access.
@@ -221,7 +225,8 @@ for description context. [Draft review](../../src/web/slices/issues/components/D
 preserves the omitted suffix unless the owner explicitly replaces it; HTML is
 never spliced. A change to a description with omitted text requires a fresh
 suggestion or keeping the manual description. A definitive save conflict can be compared against a new host
-revision without writing. An uncertain save still requires the original request.
+revision without writing. A format change requires review even if the text matches.
+An uncertain save still requires the original request.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Retrying an unconfirmed start reuses the resolved inputs, not
 new defaults. Custom instructions belong only to the current issue draft.
@@ -324,7 +329,8 @@ previewed epoch, never a local stop or an implicit resume. Both attempts can be 
 The Runs stage map shows current positions, not proof of completed checks. The
 [run workspace](../../src/web/slices/runs/RunDetailPage.svelte) separates Overview,
 Pieces, Plan, Files, Sessions, Activity and Cost. The detailed plan comparison
-includes piece dependencies. Only [plan feedback](diagrams/s10-needs-you.md)
+includes piece dependencies. Polling the same revisions preserves the owner's
+expanded or collapsed view and keyboard focus. Only [plan feedback](diagrams/s10-needs-you.md)
 is tied to the plan revision; unanswered questions and retries keep their own drafts.
 Live and newly recorded
 [check counts](../../src/server/slices/runs/checks.ts) count only successes as passed.
@@ -434,7 +440,9 @@ repository, branch, instruction version, runtime and output, including any track
 issue. **Run saved job** leaves the edits in place. The portal rechecks the
 selection, access, saved revision and availability after confirmation and after
 fetching CSRF. The trigger takes a request ID, not a version lock. If the outcome
-is unknown, use **Sync** and check **Last job runs** before starting another run.
+is unknown, leaving Jobs and returning does not allow another launch. The portal
+holds that job for its connection in the current session. Use **Sync** and check
+**Last job runs** before starting another run. A failed repository sync keeps the hold.
 See [manual and scheduled job claims](diagrams/s15-job-claims.md).
 
 ## Building blocks

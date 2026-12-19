@@ -24,6 +24,9 @@ sequenceDiagram
   opt Unsent feedback
     Portal->>Portal: Bind plan feedback to its revision and conflict guidance to its attempt
   end
+  opt Owner compares adjacent revisions
+    Portal->>Portal: Open and focus the comparison once, not on each poll
+  end
   Owner->>Portal: Decide plan or request an available retry
   opt Conflict retry
     Portal->>Portal: Recheck attempt, pending request and access after CSRF

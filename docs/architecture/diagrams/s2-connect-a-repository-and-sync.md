@@ -41,6 +41,11 @@ sequenceDiagram
   end
   Portal->>Factory: Read a source
   Factory-->>Portal: Source state and available results
+  opt Owner chooses Retry failed syncs
+    Portal->>Portal: Select confirmed failures, including partial syncs
+    Portal->>Portal: Match checked idle connections by connection and repository IDs
+    Portal->>Factory: Request Sync only for those bindings
+  end
   opt Owner chooses Check remaining repositories
     Portal->>Portal: Snapshot distinct unchecked connections not already being checked
     loop One connection at a time while signed in

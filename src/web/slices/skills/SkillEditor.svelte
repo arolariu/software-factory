@@ -2,6 +2,15 @@
   export const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
   const count = (text: string, part: string) => text.split(part).length - 1;
 
+  export function hasSkillEdits(files: readonly SkillFile[], baseline: readonly SkillFile[], note: string) {
+    return !!note || files.length !== baseline.length || files.some((file, index) => {
+      const before = baseline[index];
+      return !before || file.path !== before.path || ('text' in file
+        ? !('text' in before) || file.text !== before.text
+        : !('base64' in before) || file.base64 !== before.base64);
+    });
+  }
+
   // Textareas return LF. An undo restores the opened bytes, even for mixed line endings.
   export function skillMdText(opened: readonly SkillFile[], path: string, value: string): string {
     const original = opened.find((file) => file.path === path);
@@ -24,8 +33,9 @@
   import { readFrontmatter } from './frontmatter.js';
   import FrontmatterNotice from './FrontmatterNotice.svelte';
 
-  const { files, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
+  const { files, baseline, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
     files: SkillFile[];
+    baseline?: readonly SkillFile[];
     originals?: SkillFile[];
     note?: string;
     saving: boolean;
@@ -42,8 +52,7 @@
   // The editor keeps its own draft, so it only reads the files and note it opens with. SKILL.md is always text: the server refuses it
   // as base64.
   const initial = untrack(() => files);
-  const baseline = untrack(() => originals ?? initial);
-  let opened = $state(baseline);
+  let opened = $state(untrack(() => originals ?? initial));
   let skillMd = $state(initial.flatMap((file) => file.path === 'SKILL.md' && 'text' in file ? [file.text] : []).join(''));
   let others = $state(initial.filter((file) => file.path !== 'SKILL.md'));
   // svelte-ignore state_referenced_locally
@@ -91,12 +100,7 @@
   }
 
   const draft = $derived(buffer());
-  const dirty = $derived(!!note || draft.length !== baseline.length || draft.some((file, i) => {
-    const before = baseline[i];
-    return !before || before.path !== file.path || ('text' in file
-      ? !('text' in before) || file.text !== before.text
-      : !('base64' in before) || file.base64 !== before.base64);
-  }));
+  const dirty = $derived(hasSkillEdits(draft, baseline ?? initial, note));
   const problems = $derived(dirty ? readFrontmatter(skillMd).problems : []);
 
   $effect(() => {

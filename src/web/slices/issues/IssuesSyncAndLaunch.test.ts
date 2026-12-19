@@ -224,7 +224,7 @@ it('revalidates the failed issue sync target if access changes before retry disp
   expect(retry.query()).toBeNull();
 });
 
-it('retries only terminal failures of the last manual issue sync without replaying uncertain requests', async () => {
+it.each(['failed', 'partial'])('retries only the %s repository from the last manual issue sync without replaying uncertain requests', async (state) => {
   const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
   const writes: string[] = [];
   let retry = false;
@@ -236,7 +236,7 @@ it('retries only terminal failures of the last manual issue sync without replayi
       if (path.includes('c5')) throw new TypeError('No reply');
       return Response.json(path.includes('c4') ? {} : { operationId: path.split('/')[3] });
     }
-    if (path.includes('/operations/')) return Response.json({ state: !retry && path.endsWith('c3') ? 'failed' : 'completed', problemCode: null });
+    if (path.includes('/operations/')) return Response.json({ state: !retry && path.endsWith('c3') ? state : 'completed', problemCode: null });
     return Response.json({ items: [], freshness: 'current', nextCursor: null });
   });
   instance = mount(IssuesPage, { target, context: shellContext({}) });

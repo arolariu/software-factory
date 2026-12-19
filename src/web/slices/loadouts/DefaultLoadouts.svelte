@@ -270,7 +270,11 @@
     }));
     for (const tool of resolved.tools) {
       const group = groups.find((entry) => entry.id === tool.serverId);
-      if (group?.choices.some((choice) => choice.name === tool.name)) continue;
+      const choice = group?.choices.find((entry) => entry.name === tool.name);
+      if (choice) {
+        choice.source = tool.source;
+        continue;
+      }
       const kept: ToolChoice = {
         name: tool.name,
         source: tool.source,

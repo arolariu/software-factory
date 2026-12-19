@@ -435,6 +435,48 @@ it.each(['removed', 'partial', 'unavailable'])('distinguishes an inspected PR mi
   } finally { vi.useRealTimers(); }
 });
 
+it.each(['unchanged', 'rebound'])('rechecks the next sync target after an in-flight poll returns an %s binding', async (binding) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  const poll = Promise.withResolvers<Response>(), first = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      if (++reads === 2) return poll.promise;
+      return Response.json({ items: [connections[0], other] });
+    }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (init?.method === 'POST') {
+      writes.push(url);
+      return writes.length === 1 ? first.promise : Response.json({ operationId: 'second' });
+    }
+    if (url.startsWith('/api/operations/')) return Response.json({ state: url.endsWith('/first') ? 'partial' : 'completed', problemCode: null });
+    if (url.includes('/c2/')) return Response.json({ items: [], freshness: reads === 1 ? 'not_synced' : 'current', nextCursor: null });
+    const item = reads === 1 ? samplePull : { ...samplePull, title: 'Refreshed review' };
+    return Response.json({ items: [item], freshness: 'current', nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: samplePull.title })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(reads).toBe(2);
+    const sync = page.getByRole('button', { name: 'Sync', exact: true });
+    await sync.click();
+    await expect.poll(() => writes).toEqual(['/api/connections/c1/sync']);
+    poll.resolve(Response.json({ items: [connections[0], binding === 'unchanged' ? other : { ...other, repoId: 'r3' }] }));
+    await expect.element(page.getByRole('button', { name: 'Refreshed review' })).toBeVisible();
+    first.resolve(Response.json({ operationId: 'first' }));
+    await expect.element(sync).toBeEnabled();
+    if (binding === 'unchanged') {
+      expect(writes).toEqual(['/api/connections/c1/sync', '/api/connections/c2/sync']);
+      await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+      await expect.poll(() => writes.slice(2)).toEqual(['/api/connections/c1/sync']);
+    } else expect(writes).toEqual(['/api/connections/c1/sync']);
+  } finally { vi.useRealTimers(); }
+});
+
 it('stops a reviewed retry if the scope changes during its CSRF read', async () => {
   const scope = fromStore(writable<string | null>(null));
   const context = shellContext({});

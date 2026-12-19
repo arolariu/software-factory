@@ -154,14 +154,14 @@ it('reconciles unordered choices and separates competing changes from withdrawn 
   });
 });
 
-it('does not silently convert a changed description format or submit an invalid label', async () => {
+it.each(['<p>Remote</p>', '**Local**'])('requires explicit discard for a changed format and invalid label with host HTML %s', async (content) => {
   let newer = false;
   start(async (input, init) => {
     if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
     if (init?.method === 'PATCH') { newer = true; return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 }); }
     if (!newer) return json(detail);
     return json({ ...detail, edit: { available: true, revision: 'r2', fields: [
-      { name: 'description', value: { format: 'html', content: '<p>Remote</p>' } },
+      { name: 'description', value: { format: 'html', content } },
       { name: 'labels', value: ['bug'], options: ['bug'] },
     ] } });
   });
@@ -171,9 +171,10 @@ it('does not silently convert a changed description format or submit an invalid 
   await btn('Compare with latest').click();
   await expect.element(btn('Use reviewed values')).toBeDisabled();
   await expect.element(btn('Copy my edits')).toBeVisible();
+  await page.getByLabelText('Drop my labels change').click();
+  await expect.element(btn('Use reviewed values')).toBeDisabled();
   const drop = page.getByLabelText('Drop my description change');
   await drop.click();
-  await page.getByLabelText('Drop my labels change').click();
   await expect.element(btn('Use reviewed values')).toBeEnabled();
   await drop.click();
   await expect.element(btn('Use reviewed values')).toBeDisabled();

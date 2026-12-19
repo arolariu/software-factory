@@ -461,6 +461,28 @@ it('counts each selected server and tool once, separating locked, optional and u
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
+it('counts a selected declared tool as unresolved when the preview requires a new listing', async () => {
+  const target = 'https://moved.example';
+  const moved = detail(row('moved', { target, listingNeeded: true }), [
+    remote(1, target, { declaredTools: [{ name: 'lookup' }] }),
+  ]);
+  serve(stores({
+    servers: [factory, moved],
+    loadouts: withRole(initial, 'planner', { tools: [...initial.roles.planner.tools, { serverId: 'moved-id', name: 'lookup' }] }),
+    preview: withPreview('planner', rolePreview({
+      ready: false, problems: [{ code: 'LISTING_NEEDED', subject: 'moved' }],
+      tools: [...initialPreview.roles.planner.tools, resolvedTool('moved', 'lookup', { source: 'missing' })],
+    })),
+  }));
+  mountSetup();
+  const selected = toolChoice('Planner', 'moved', 'lookup');
+  await expect.element(selected).toBeChecked();
+  expect(roleGroup('Planner').element().textContent).toMatch(/2 required.*0 optional.*1 unresolved/s);
+  await expect.element(selected).toHaveAccessibleName('lookup missing');
+  await selected.click();
+  expect(roleGroup('Planner').element().textContent).toMatch(/2 required.*0 optional.*0 unresolved/s);
+});
+
 it('warns above 25 tools and reloads after a conflicting save', async () => {
   const names = Array.from({ length: 30 }, (_, index) => `bulk_${String(index + 1).padStart(2, '0')}`);
   const bulk = detail(row('bulk', { transport: 'local', target: '["bulk-mcp"]' }), [local('bulk-mcp', names)]);

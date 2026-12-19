@@ -50,8 +50,10 @@
         }}
         ondragover={(event) => { if (onFiles && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
         ondrop={(event) => {
-          const files = event.dataTransfer?.files;
-          if (!composing && !disabled && onFiles && files?.length) { event.preventDefault(); onFiles(files); }
+          if (!onFiles || !event.dataTransfer?.types.includes('Files')) return;
+          event.preventDefault();
+          const files = event.dataTransfer.files;
+          if (!composing && !disabled && files.length) onFiles(files);
         }}></textarea>
     {/if}
     {#if preview || sideBySide}

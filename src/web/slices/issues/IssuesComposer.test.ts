@@ -537,9 +537,14 @@ it('keeps pasted and dropped images local until confirmation, restores selection
   transfer.items.add(screenshot());
   input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
-  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  for (const type of ['dragover', 'drop']) {
+    const event = new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented, type).toBe(true);
+  }
   await tick();
   expect(target.querySelector('dialog[open]')).toBeNull();
+  expect(writes).toEqual([]);
   input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
   const revoke = vi.spyOn(URL, 'revokeObjectURL');
   try {

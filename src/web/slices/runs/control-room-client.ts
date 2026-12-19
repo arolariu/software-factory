@@ -7,6 +7,7 @@ import {
 import { readPortal } from '../../shell/http/client.js';
 import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
+import { teamRunsSettingsHref } from './labels.js';
 import type {
   ControlRoomRun,
   PendingItem,
@@ -231,7 +232,7 @@ export function runPendingHref(
   item: PendingItem,
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
-  if (item.type === 'runs_disabled') return { href: '/settings/factory', external: false };
+  if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
   if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
   return {
     href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,

@@ -1,9 +1,9 @@
 import type { ShellPorts } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
-import { JobsApiError, runTriggerJobAction } from './api.js';
+import { JobsApiError, runSyncJobsAction, runTriggerJobAction } from './api.js';
 import {
   contractsEqual, hasRunningExecution, isRepoReadyForJobs, jobKey, jobRevisionKey, outputPolicyHints, outputPolicyLabels,
-  runtimeLabels, type JobExecution, type JobRepositoryStatus, type ScheduledJob, type StagedDraft,
+  runtimeLabels, type JobDraftStore, type JobExecution, type JobRepositoryStatus, type ScheduledJob, type StagedDraft,
 } from './model.js';
 
 export const REVIEW_JOB = 'The job, selection or access changed. Sync and review the saved job again.';
@@ -33,6 +33,21 @@ export function savedJobForReview(job: ScheduledJob | null, repo: JobRepositoryS
   return job;
 }
 
+// The connection store's identity survives navigation even before owner discovery permits parking edits.
+const runHolds = new WeakMap<JobDraftStore, Set<string>>();
+
+export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: AbortSignal) {
+  const result = await runSyncJobsAction();
+  signal.throwIfAborted();
+  const repos = new Map(result.repositories.map((repo) => [repo.connectionId, repo]));
+  for (const job of result.items) {
+    if (savedJobForReview(job, repos.get(job.connectionId) ?? null)) {
+      runHolds.get(drafts.forConnection(job.connectionId))?.delete(job.id);
+    }
+  }
+  return result;
+}
+
 export function savedJobPrompt(job: ScheduledJob): ConfirmRequest {
   const { targetBranch, runtime, outputPolicy } = job.contract;
   return {
@@ -54,19 +69,26 @@ export function includeJobRun(jobs: readonly ScheduledJob[], job: ScheduledJob, 
   });
 }
 
-export function jobRunGuard(shell: ShellPorts, current: () => ScheduledJob | null, job: ScheduledJob, signal: AbortSignal) {
+export async function reviewJobRun(
+  shell: ShellPorts, current: () => ScheduledJob | null, job: ScheduledJob, needsReview: boolean, signal: AbortSignal,
+) {
   const { drafts, accessVersion } = shell;
   const store = drafts.forConnection(job.connectionId);
+  const held = runHolds.get(store) ?? new Set<string>();
+  runHolds.set(store, held);
   const revision = jobRevisionKey(job);
   const hasAccess = () => !signal.aborted && shell.drafts === drafts && shell.accessVersion === accessVersion &&
     drafts.forConnection(job.connectionId) === store;
   const valid = () => {
-    if (!hasAccess()) return false;
+    if (!hasAccess() || held.has(job.id)) return false;
     const next = current();
     return !!next && jobRevisionKey(next) === revision && next.repositoryId === job.repositoryId &&
       next.targetRepo === job.targetRepo && next.name === job.name && contractsEqual(next.contract, job.contract) &&
       next.versions.at(-1)?.version === next.currentVersion && !hasRunningExecution([next]);
   };
+  if (held.has(job.id)) return 'unknown';
+  if (!valid()) return 'changed';
+  if (needsReview && !await shell.confirm?.(savedJobPrompt(job))) return 'cancel';
   return {
     valid,
     async trigger() {
@@ -74,23 +96,19 @@ export function jobRunGuard(shell: ShellPorts, current: () => ScheduledJob | nul
       try {
         const execution = await runTriggerJobAction(job, signal, () => {
           if (!valid()) throw new DOMException(REVIEW_JOB, 'AbortError');
+          // Navigation may abort the response after the server has accepted the run.
+          held.add(job.id);
           sent = true;
         });
-        return hasAccess() ? execution : 'unknown';
+        if (!hasAccess()) return 'unknown';
+        held.delete(job.id);
+        return execution;
       } catch (error) {
         if (!sent && !valid()) return 'changed';
         if (sent && (!(error instanceof JobsApiError) || error.status >= 500 || error.status === 408)) return 'unknown';
+        if (sent && hasAccess()) held.delete(job.id);
         throw error;
       }
     },
   };
-}
-
-export async function reviewJobRun(
-  shell: ShellPorts, current: () => ScheduledJob | null, job: ScheduledJob, needsReview: boolean, signal: AbortSignal,
-): Promise<'confirmed' | 'cancel' | 'changed'> {
-  const { valid } = jobRunGuard(shell, current, job, signal);
-  if (!valid()) return 'changed';
-  if (needsReview && !await shell.confirm?.(savedJobPrompt(job))) return 'cancel';
-  return valid() ? 'confirmed' : 'changed';
 }

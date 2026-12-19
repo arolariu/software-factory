@@ -67,6 +67,7 @@ sequenceDiagram
     opt Confirmed edit conflict
       Owner->>Portal: Compare with latest
       Portal->>Factory: Read editable fields and revision
+      Portal->>Portal: Check field availability and format before matching text
       Portal->>Owner: Resolve competing changes before a separate save
     end
   end

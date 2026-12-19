@@ -262,7 +262,10 @@
         ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
       }, () => syncConnections(targets, loader.signal, true, {
         onProgress: (current, total, name) => {
-          if (view !== syncView || !idle.includes(targets[current - 1]!)) throw new DOMException('Sync view changed', 'AbortError');
+          const target = targets[current - 1]!;
+          if (view !== syncView || !loader.currentAccess || !idle.some((c) => c.id === target.id && c.repoId === target.repoId)) {
+            throw new DOMException('Sync view changed', 'AbortError');
+          }
           syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`;
         },
       }));

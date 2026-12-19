@@ -1415,6 +1415,74 @@ it('requires reconciliation instead of repeating an unconfirmed manual run', asy
   expect(writes).toEqual(['POST /api/connections/conn-1/jobs/pr-digest/run', 'POST /api/jobs/sync']);
 });
 
+it('keeps a lost manual run on its connection across navigation until that repository syncs', async () => {
+  const job = makeSeededJobs()[1]!;
+  const other = { ...job, connectionId: 'conn-2', repositoryId: 'repo-2', targetRepo: 'org/repo-b', executions: [] };
+  const repo = makeRepo();
+  const state: MockServerState = {
+    jobs: [job, other], repositories: [repo, makeRepo({
+      connectionId: other.connectionId, repositoryId: other.repositoryId, name: other.targetRepo,
+    })],
+    nextError: { pathMatch: '/run', method: 'POST', status: 503, code: 'PROVIDER_ERROR', title: 'Unavailable' },
+  };
+  const { writes } = installMockApi(state);
+  const context = shellContext({});
+  const run = page.getByRole('button', { name: 'Run now', exact: true });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  const firstRun = 'POST /api/connections/conn-1/jobs/pr-digest/run';
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
+  await unmount(app);
+  job.executions.push(makeExecution({ outcome: 'succeeded' }));
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  expect(writes).toEqual([firstRun]);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Sync.*Last job runs/i);
+  await page.getByRole('button', { name: /pr-digest.*org\/repo-b/ }).click();
+  await run.click();
+  await expect.element(run).toBeDisabled();
+  await page.getByRole('button', { name: /pr-digest.*org\/repo-a/ }).click();
+  repo.syncErrorCode = 'PROVIDER_ERROR';
+  await sync.click();
+  await expect.element(sync).toBeEnabled();
+  await unmount(app);
+  repo.syncErrorCode = null;
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
+  await sync.click();
+  await run.click();
+  await expect.element(page.getByText('Started run #2 for pr-digest.')).toBeVisible();
+  expect(writes).toEqual([firstRun, 'POST /api/connections/conn-2/jobs/pr-digest/run', 'POST /api/jobs/sync', 'POST /api/jobs/sync', firstRun]);
+});
+
+it('holds a dispatched run through a remount before owner discovery and retires it with the connection', async () => {
+  const job = makeSeededJobs()[1]!;
+  const response = Promise.withResolvers<void>();
+  const drafts = createDrafts(() => false);
+  const context = shellContext({ drafts });
+  const { writes } = installMockApi({
+    jobs: [job], repositories: [makeRepo()], pendingRun: response.promise,
+    onRun: () => makeExecution({ outcome: 'succeeded' }),
+  });
+  const run = page.getByRole('button', { name: 'Run now', exact: true });
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  await expect.poll(() => writes.length).toBe(1);
+  await unmount(app);
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  response.resolve();
+  expect(writes).toHaveLength(1);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
+  await unmount(app);
+  drafts.retireConnection(job.connectionId);
+  app = mount(JobsPage, { target, context });
+  await run.click();
+  await expect.poll(() => writes.length).toBe(2);
+});
+
 it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s until completion, and surfaces CAPABILITY_UNAVAILABLE', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const baseJob = makeSeededJobs()[1]!;

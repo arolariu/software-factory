@@ -682,11 +682,13 @@ it('restores Overview when Back returns from Files to the run URL without a frag
 });
 
 it('opens the recorded request beside the adjacent diff when a revision retires unsent feedback', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const initial = { ...sampleDetail, plan: { ...sampleDetail.plan!, revision: 1 }, revisions: [] };
-  let refreshed = false;
+  let refreshed = false, polling = false;
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
     if (url.endsWith('/pull')) return Response.json({});
+    if (polling) return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, title: 'Polled revision' } });
     return Response.json(refreshed ? sampleDetail : initial);
   });
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
@@ -700,6 +702,39 @@ it('opens the recorded request beside the adjacent diff when a revision retires 
   await expect.element(review).toMatchTextContent(sampleDetail.revisions![0]!.feedback!);
   await expect.element(review.getByRole('region', { name: 'Plan revision changes' })).toBeVisible();
   expect(target.textContent).not.toContain('Unsent draft');
+  const hide = page.getByRole('button', { name: 'Hide detailed diff from v1' });
+  await expect.element(hide).toHaveFocus();
+  await hide.click();
+  await page.getByRole('button', { name: 'Compare v1 and v2' }).click();
+  await expect.element(hide).toHaveFocus();
+  await hide.click();
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  const feedback = page.getByLabelText('What should the planner change?');
+  await feedback.fill('Next revision');
+  polling = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByRole('heading', { name: /Polled revision/ })).toBeVisible();
+  await expect.element(feedback).toHaveFocus();
+  await expect.element(review).not.toBeInTheDocument();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  const plan = page.getByRole('tab', { name: 'Plan' });
+  await plan.click();
+  await expect.element(plan).toHaveFocus();
+  await expect.element(review).not.toBeInTheDocument();
+});
+
+it('keeps a manually expanded plan comparison open across fresh copies of the same revisions', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let polling = false;
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull') ? Response.json({}) :
+    Response.json(polling ? { ...sampleDetail, run: { ...sampleDetail.run, title: 'Refreshed plan' } } : sampleDetail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
+  polling = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByRole('heading', { name: /Refreshed plan/ })).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Review v1 and v2' })).toBeVisible();
 });
 
 it('shows dependency-only edits in the detailed plan diff, including reordered references', async () => {
@@ -1134,6 +1169,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await expect.element(page.getByText('The plan changed. Review the new revision.')).toBeVisible();
   await page.getByRole('button', { name: 'Recheck' }).click();

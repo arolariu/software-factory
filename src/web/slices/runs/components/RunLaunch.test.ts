@@ -140,19 +140,24 @@ it('disables Start run with the reason runs cannot start', async () => {
   }));
   await expect.element(startButton()).toBeDisabled();
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
   await expect.element(startButton()).toBeDisabled();
 });
 
-it.each(['BYOC_NO_RUNNER', 'BYOC_RUNNER_OFFLINE', 'BYOC_RUNNER_NEEDS_COPILOT', 'BYOC_ENGINE_UNAVAILABLE'])(
-  'directs an unavailable default runner to the Runners page without switching mode: %s', async (reasonCode) => {
+it.each([
+  ['BYOC_NO_RUNNER', '/settings/runners'], ['BYOC_RUNNER_OFFLINE', '/settings/runners'],
+  ['BYOC_RUNNER_NEEDS_COPILOT', '/settings/runners'], ['BYOC_ENGINE_UNAVAILABLE', '/settings/runners'],
+  ['MODE_DISABLED', '/settings#runtimes'], ['BYOC_LOADOUT_INVALID', '/settings#agentic'],
+] as const)(
+  'links to the blocked default mode prerequisite without switching mode: %s', async (reasonCode, href) => {
     const { fetcher } = launch(runOptions({
       workModes: { github_managed: available, factory_managed: available, byoc: unavailable(reasonCode) },
       defaults: { ...runOptions().defaults!, workMode: 'byoc' },
     }));
     await expect.element(startButton()).toBeDisabled();
-    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/runners');
+    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
     expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   },
 );

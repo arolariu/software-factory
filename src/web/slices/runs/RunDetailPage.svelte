@@ -56,7 +56,7 @@
   const viewed = new SvelteSet<string>();
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
-  let comparison = $state.raw<{ revision: number }>();
+  let comparison = $state<number>();
   let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
   let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
@@ -357,7 +357,7 @@
       onPieceCommand={actions.pieceCommand}
       onSubmitQuestionAnswer={actions.submitQuestionAnswer}
       retiredFeedback={inputs.retiredFeedback}
-      onReviewRevision={(revision) => { comparison = { revision }; selectTab('plan'); }}
+      onReviewRevision={(revision) => { comparison = revision; selectTab('plan'); }}
       onSelectPiece={(id) => {
         expandedPieceId = id;
         selectTab('pieces');
@@ -419,7 +419,7 @@
             onSelectPiece={(id) => { expandedPieceId = id; selectTab('pieces'); }}
           />
         {:else if activeTab === 'plan'}
-          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc {comparison} />
+          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc bind:comparison />
         {:else if activeTab === 'files'}
           <RunFiles
             {runId} {viewed}

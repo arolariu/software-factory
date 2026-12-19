@@ -27,9 +27,9 @@ export function reconcileEdit(original: Values, mine: Values, latest: Values, ed
   const proposed = { ...latest, labels: [...latest.labels], assignees: [...latest.assignees] };
   const conflicts: Field[] = [], unavailable: Field[] = [];
   for (const field of changedFields(original, mine)) {
+    if (!editable.includes(field)) { unavailable.push(field); continue; }
     if (sameField(field, mine, latest)) continue;
-    if (!editable.includes(field)) unavailable.push(field);
-    else if (!sameField(field, original, latest)) conflicts.push(field);
+    if (!sameField(field, original, latest)) conflicts.push(field);
     else if (field === 'labels' || field === 'assignees') proposed[field] = [...mine[field]];
     else proposed[field] = mine[field];
   }

@@ -9,7 +9,7 @@
   import {
     formatJobsError, loadDriftPages, JobsApiError, listJobs,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
-    runResolveDraftAction, runReviewDriftAction, runSaveVersionAction, runSyncJobsAction,
+    runResolveDraftAction, runReviewDriftAction, runSaveVersionAction,
     runToggleJobAction, runUpdateContractAction,
   } from './api.js';
   import BranchDriftDialog from './components/BranchDriftDialog.svelte';
@@ -23,7 +23,7 @@
     JOBS_POLL_INTERVAL_MS, MAX_CONTRACT_WIDTH, MAX_REGISTER_WIDTH, MIN_CONTRACT_WIDTH,
     MIN_OUTPUT_HEIGHT, MIN_REGISTER_WIDTH, SPLIT_WORKBENCH_MIN_WIDTH,
   } from './constants.js';
-  import { discardNewJobPrompt, includeJobRun, jobRunGuard, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, UNKNOWN_RUN } from './job-confirmations.js';
+  import { discardNewJobPrompt, includeJobRun, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, syncJobsForReview, UNKNOWN_RUN } from './job-confirmations.js';
   import {
     buildBlankJobCreateInput, buildTemplateCreateInput, canInitializeRepoBranch, cloneContract,
     computeTotalMeasuredCredits, contractChanges, ContractDraft, contractsEqual,
@@ -55,7 +55,7 @@
   let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
   let driftReview = $state<DriftReviewState | null>(null);
   const controller = new AbortController(), { signal } = controller;
-  const runHolds = new Map<string, string>();
+  const staleJobs = new Set<string>();
   let poll: AbortController | undefined, syncFailed = $state(false), pollFailed = $state(false);
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
@@ -199,7 +199,7 @@
   async function runAction(fallback: string, work: () => Promise<void>) {
     const key = selectedJobKey; busy = true; errorNotice = '';
     try { await work(); } catch (error) {
-      if (key && error instanceof JobsApiError && ['JOB_CHANGED', 'JOB_RUN_ALREADY_ACTIVE'].includes(error.code)) runHolds.set(key, STALE_JOB);
+      if (key && error instanceof JobsApiError && ['JOB_CHANGED', 'JOB_RUN_ALREADY_ACTIVE'].includes(error.code)) staleJobs.add(key);
       errorNotice = formatJobsError(error, fallback);
     } finally { busy = false; }
   }
@@ -207,8 +207,8 @@
   async function handleSync() {
     syncing = true; errorNotice = '';
     try {
-      const result = await runSyncJobsAction();
-      poll?.abort(); syncFailed = pollFailed = false; runHolds.clear();
+      const result = await syncJobsForReview(ownerDrafts, signal);
+      poll?.abort(); syncFailed = pollFailed = false; staleJobs.clear();
       applySnapshot(result.items, result.repositories);
       statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;
     } catch (error) { syncFailed = true; errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
@@ -251,18 +251,18 @@
   }
 
   async function handleRunNow(job: ScheduledJob) {
-    const held = runHolds.get(jobKey(job)), version = selectionVersion, needsReview = reviewNeeded;
-    if (held) { errorNotice = held; return; }
-    const current = () => syncFailed || pollFailed || syncing || creating || railMode !== 'jobs' || selectionVersion !== version ||
+    const version = selectionVersion, needsReview = reviewNeeded;
+    const stale = () => syncFailed || pollFailed || staleJobs.has(jobKey(job));
+    const current = () => stale() || syncing || creating || railMode !== 'jobs' || selectionVersion !== version ||
       (!needsReview && reviewNeeded) ? null : savedJobForReview(selectedJob, selectedJobRepo);
-    const guard = jobRunGuard(shell, current, job, signal);
-    const decision = await reviewJobRun(shell, current, job, needsReview, signal);
-    if (signal.aborted || decision === 'cancel') return;
-    if (decision === 'changed' || busy || !guard.valid()) { errorNotice = syncFailed || pollFailed ? STALE_JOB : REVIEW_JOB; return; }
+    const guard = await reviewJobRun(shell, current, job, needsReview, signal);
+    if (signal.aborted || guard === 'cancel') return;
+    if (guard === 'unknown') { errorNotice = UNKNOWN_RUN; return; }
+    if (guard === 'changed' || busy || !guard.valid()) { errorNotice = stale() ? STALE_JOB : REVIEW_JOB; return; }
     return runAction(`Could not trigger a run for ${job.name}.`, async () => {
       const execution = await guard.trigger();
       if (execution === 'changed') { errorNotice = REVIEW_JOB; return; }
-      if (execution === 'unknown') { runHolds.set(jobKey(job), UNKNOWN_RUN); errorNotice = UNKNOWN_RUN; return; }
+      if (execution === 'unknown') { errorNotice = UNKNOWN_RUN; return; }
       poll?.abort(); jobs = includeJobRun(jobs, job, execution);
       if (selectedJobKey === jobKey(job)) statusNotice = `Started run #${execution.number} for ${job.name}.`;
     });

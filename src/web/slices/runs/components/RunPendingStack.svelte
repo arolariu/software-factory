@@ -13,6 +13,7 @@
     type PendingItem,
     type RunDetail,
   } from '../control-room-client.js';
+  import { teamRunsSettingsHref } from '../labels.js';
   import { pendingCopy, skipImpact, type LivePull, type Piece } from '../model.js';
   import type { MergeMethod } from '../types.js';
   import RunMergeDialog from './RunMergeDialog.svelte';
@@ -457,7 +458,7 @@
                 {/if}
               {/if}
             {:else if item.type === 'runs_disabled'}
-              <a class="control-link" href="/settings/factory">Open Settings</a>
+              <a class="control-link" href={teamRunsSettingsHref}>Open Settings</a>
             {:else if item.type === 'reconnect'}
               <a class="control-link" href="/settings/repository">Reconnect</a>
             {:else if !mirrored && (item.type === 'pull_closed' || item.type === 'plan_incompatible') && detail.actions.stop.available}

@@ -68,7 +68,12 @@ sequenceDiagram
       alt Response received
         Factory-->>Portal: Execution or refusal
       else Outcome unknown
+        Portal->>Portal: Keep this connection and job on hold across navigation
         Portal-->>Owner: Sync and check Last job runs, no automatic retry
+        Owner->>Portal: Sync
+        Portal->>Factory: Refresh jobs
+        Factory-->>Portal: Jobs and per-repository sync status
+        Portal->>Portal: Release only holds with a verified saved job
       end
     end
   end

@@ -2,10 +2,15 @@
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   import type { Revision } from '../model.js';
 
-  const { older, current, comparison }: { older: Revision; current: Revision; comparison?: { revision: number } | undefined } = $props();
-  let show = $derived(comparison?.revision === current.revision);
+  let { older, current, comparison = $bindable() }: { older: Revision; current: Revision; comparison?: number | undefined } = $props();
+  let show = $state(false);
   let toggle: HTMLButtonElement;
-  $effect(() => { if (comparison?.revision === current.revision) toggle.focus(); });
+  $effect(() => {
+    if (comparison === undefined || comparison !== current.revision) return;
+    comparison = undefined;
+    show = true;
+    toggle.focus();
+  });
   const text = (revision: Revision) => [
     revision.summary,
     ...revision.pieces.flatMap((piece, i) => [

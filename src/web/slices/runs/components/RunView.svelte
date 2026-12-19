@@ -9,7 +9,7 @@
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
-  import { pullStatus, reasonText, usageText, workModeText } from '../labels.js';
+  import { pullStatus, reasonText, teamRunsSettingsHref, usageText, workModeText } from '../labels.js';
   import { decidePlan, readRun, runAction, stopRun } from '../api.js';
 
   type Detail = RunDetailDto;
@@ -317,7 +317,7 @@
       <div class="attention" data-family={reason.family}>
         <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}{#if reason.family === 'unknown'}{' '}<code>{code}</code>{/if}</p>
         {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
-        {#if code === 'RUNS_DISABLED'}<a href="/settings/factory">Open Settings</a>{/if}
+        {#if code === 'RUNS_DISABLED'}<a href={teamRunsSettingsHref}>Open Settings</a>{/if}
       </div>
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}

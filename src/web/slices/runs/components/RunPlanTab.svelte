@@ -16,13 +16,13 @@
     detail,
     revisions,
     livePull,
-    comparison,
+    comparison = $bindable(),
     activeDoc = $bindable<'plan' | 'adr'>('plan'),
   }: {
     detail: RunDetail;
     revisions: readonly Revision[];
     livePull: LivePull | null;
-    comparison?: { revision: number } | undefined;
+    comparison?: number | undefined;
     activeDoc?: 'plan' | 'adr';
   } = $props();
 
@@ -90,7 +90,7 @@
             </div>
           {/if}
         {/if}
-        {#if older}<PlanRevisionDiff {older} current={rev} {comparison} />{/if}
+        {#if older}<PlanRevisionDiff {older} current={rev} bind:comparison />{/if}
         <ol class="plan-pieces">
           {#each rev.pieces as piece (piece.id)}
             <li>

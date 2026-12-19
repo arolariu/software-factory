@@ -298,7 +298,8 @@ type SyncOptions = { trigger?: 'manual' | 'automatic'; onProgress?: SyncProgress
 
 export function failedSyncTargets(result: SyncConnectionsResult, eligible: readonly Connection[]) {
   return eligible.filter(({ id, repoId }) => result.outcomes.some((outcome) =>
-    outcome.connectionId === id && outcome.repoId === repoId && (outcome.state === 'failed' || outcome.retryable)));
+    outcome.connectionId === id && outcome.repoId === repoId &&
+    (outcome.state === 'failed' || outcome.state === 'partial' || outcome.retryable)));
 }
 
 function syncResult(outcomes: SyncConnectionsResult['outcomes']): SyncConnectionsResult {

@@ -78,6 +78,35 @@ it('restores the original CRLF source on hidden-character Undo while protecting 
   await vi.waitFor(() => expect(posts).toEqual([{ baseVersion: 2, files: [files[0], { path: 'example.bin', base64: 'AAI=' }] }]));
 });
 
+it('guards a replaced binary companion while inspecting history and after parking the skill', async () => {
+  const original = [{ path: 'SKILL.md', text: tabs }, { path: 'example.bin', base64: 'AAE=' }];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.')),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, original, 'Use tabs.')),
+  });
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  const root = mountSkills();
+  await open(root, conventions.name);
+  const edit = page.getByRole('tab', { name: 'Edit', exact: true });
+  await edit.click();
+  await page.getByLabelText('Add files…').upload(new File([new Uint8Array([0, 2])], 'example.bin'));
+  await expect.poll(mayUnload).toBe(false);
+  await page.getByRole('tab', { name: /History & Diffs/ }).click();
+  await page.getByRole('button', { name: 'Open v1' }).click();
+  await expect.element(page.getByRole('button', { name: 'Return to draft' })).toBeVisible();
+  expect(mayUnload()).toBe(false);
+  await page.getByRole('button', { name: 'Back to skills' }).click();
+  await expect.element(edit).not.toBeInTheDocument();
+  expect(mayUnload()).toBe(false);
+  await open(root, conventions.name);
+  await edit.click();
+  await expect.element(page.getByText('Unsaved changes', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.poll(mayUnload).toBe(true);
+});
+
 it('keeps CRLF line endings through an edit and compares only the changed line', async () => {
   const stored = new Map([[1, crlf(spaces)]]);
   const posts: unknown[] = [];
