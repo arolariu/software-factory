@@ -278,7 +278,7 @@
   .ext-icon { inline-size: 13px; block-size: 13px; }
   .mono { font: var(--text-label)/1.4 var(--mono); }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--amber-ink); }
+  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--slate-ink); }
   .confirm-banner {
     display: flex;
     flex-wrap: wrap;

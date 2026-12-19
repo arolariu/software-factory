@@ -216,7 +216,7 @@
     color: var(--slate-ink);
   }
   .conn-badge[data-tone='live'] { background: var(--green-fill); color: var(--green-ink); }
-  .conn-badge[data-tone='warn'] { background: var(--amber-fill); color: var(--amber-ink); }
+  .conn-badge[data-tone='warn'] { background: var(--slate-fill); color: var(--slate-ink); }
   .conn-badge[data-tone='info'] { background: var(--blue-fill); color: var(--blue-ink); }
   .conn-dot { inline-size: 7px; block-size: 7px; border-radius: 99px; background: currentColor; }
   .segmented {

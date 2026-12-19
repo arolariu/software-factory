@@ -2332,6 +2332,7 @@ it('displays lastScheduleProblem inline inside the health header and safely hand
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'sched-problem-job', level: 2 })).toBeVisible();
   await expect.element(page.getByText(/Last scheduled slot skipped \(CAPABILITY_UNAVAILABLE · .*UTC\)/)).toBeVisible();
+  expect(getComputedStyle(page.getByText(/Last scheduled slot skipped/).element()).backgroundColor).not.toBe('rgb(255, 240, 215)');
   await expect.element(page.getByRole('tab', { name: 'Instructions (v0)' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Save as v1' })).toBeDisabled();
 });

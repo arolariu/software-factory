@@ -14,6 +14,7 @@ import { openRunActivityStream } from './activity-client.js';
 import RunView from './components/RunView.svelte';
 import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
+import '../../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -1882,6 +1883,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
+  expect(getComputedStyle(target.querySelector('.pr-warn')!).color).toBe('rgb(75, 83, 112)');
   await expect.element(page.getByText(/Check the current revision on GitHub or refresh the run/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
   await page.getByRole('tab', { name: /Plan/ }).click();

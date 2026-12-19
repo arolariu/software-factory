@@ -513,6 +513,7 @@ it('folds paired start/complete events, nests sub-agent trees with collapse togg
   // Orphan renders safely at root with a parent badge
   await expect.element(page.getByText('view normalize.ts')).toBeVisible();
   await expect.element(page.getByText('Parent: subagent:sa-late')).toBeVisible();
+  expect(getComputedStyle(page.getByText('Parent: subagent:sa-late').element()).backgroundColor).toBe('rgb(238, 240, 245)');
 
   // When late parent arrives over SSE, orphan re-parents automatically and orphan badge disappears
   await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
@@ -827,6 +828,7 @@ it('displays Mirrored, Polling fallback, Reconnecting, Finalizing, and Complete 
   const activeEs = FakeEventSource.instances[0]!;
   activeEs.onerror?.();
   await expect.element(page.getByText('Reconnecting…')).toBeVisible();
+  expect(getComputedStyle(page.getByText('Reconnecting…').element()).backgroundColor).not.toBe('rgb(255, 240, 215)');
   activeEs.onerror?.();
   activeEs.onerror?.();
   await expect.element(page.getByText('Polling fallback')).toBeVisible();
@@ -1065,11 +1067,15 @@ it('renders object-shaped payload.error, string error, and inputSummary/reason f
   await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
   await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
   await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
+  const warning = target.querySelector('.activity-row[data-level="warn"]')!;
+  expect(getComputedStyle(warning).backgroundColor).not.toBe('rgb(255, 240, 215)');
+  expect(getComputedStyle(warning.querySelector('.level-tag')!).color).toBe('rgb(75, 83, 112)');
 
   // Raw log mode: unfolded tool.execution_complete also renders formatted object error + fallbacks
   await page.getByRole('button', { name: 'Raw log', exact: true }).click();
   await expect.element(page.getByText('ENOENT: File not found')).toBeVisible();
   await expect.element(page.getByText('path=missing.ts')).toBeVisible();
+  expect(getComputedStyle(target.querySelector('.raw-row[data-level="warn"]')!).borderInlineStartColor).toBe('rgb(183, 195, 213)');
   await expect.element(page.getByText('Patch did not match')).toBeVisible();
   await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
   await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();

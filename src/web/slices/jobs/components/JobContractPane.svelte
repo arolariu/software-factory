@@ -577,7 +577,7 @@
   .confirm-delete:hover:not(:disabled) { background: var(--danger); filter: brightness(0.92); }
   .health-header { padding: var(--space-3) var(--space-5); border-block-end: 1px solid var(--line); background: var(--quiet); display: flex; flex-direction: column; gap: var(--space-3); }
   .health-meta { color: var(--muted); font-size: var(--text-label); }
-  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent); background: var(--amber-fill); color: var(--amber-ink); font-size: var(--text-label); }
+  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); background: var(--slate-fill); color: var(--slate-ink); font-size: var(--text-label); }
   .inspector-empty { padding: var(--space-5); }
   .branch-guidance {
     padding: var(--space-3) var(--space-5);

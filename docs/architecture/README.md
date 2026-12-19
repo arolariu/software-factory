@@ -202,6 +202,17 @@ reinserted without uploading again. Only images referenced by the description ar
 
 ### Plan, implement, review and merge
 
+The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before starting
+an existing issue. A failed options read can be retried without a write. Typed
+runner answers require **Send** after inserting or replacing a suggestion.
+[Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
+its revision and conflict instructions to an attempt. An unconfirmed conflict
+retry retains its request ID and payload. An owner can inspect downstream pieces
+without confirming a skip. The [file viewer](../../src/web/slices/runs/components/RunFiles.svelte)
+searches loaded evidence, rendering 500 lines at a time. A jump from a finding
+requires the same pull, head and exact listed path with signed preview inputs.
+Operational warnings use neutral labels, reserving amber for decisions.
+
 1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
    connection, permissions, Copilot account and selected runtime. GitHub.com
    supports `github_managed`, `factory_managed` and `byoc`. Classic Git offers

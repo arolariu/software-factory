@@ -14,9 +14,13 @@ sequenceDiagram
     Portal->>Factory: Read live pull request
     Factory-->>Portal: Revision, mergeability and checks or unavailable
     Portal->>Portal: Show evidence separately from command availability
+    opt Review finding on a matching head and exact path
+      Portal->>Factory: Read file by head, base snapshot, file ID and proof
+      Portal->>Portal: Locate the finding or explain missing coordinates
+    end
   end
   opt Unsent feedback
-    Portal->>Portal: Keep drafts by connection and run, binding plan feedback to its revision
+    Portal->>Portal: Bind plan feedback to its revision and conflict guidance to its attempt
   end
   Owner->>Portal: Decide plan or request an available retry
   Portal->>Factory: Send request ID and decision or action
@@ -38,7 +42,8 @@ chosen method. Classic Git also binds the reviewed base and ownership epoch.
 Accepting a retry is not proof that work succeeded.
 Changing the plan revision retires the old plan feedback, not answers to open
 questions or guidance for pending retries. Resolving an action or confirming
-discard removes the corresponding drafts. A failed write can offer a local copy of unsent text without
+discard removes the corresponding drafts. An unresolved conflict retry keeps its
+original request for the same attempt. A failed write can offer a local copy of unsent text without
 retrying the command. Confirmed sign-out or loss of access retires those copies.
 
 [Action availability](../../../src/server/slices/runs/states.ts) · [Commands](../../../src/server/slices/runs/commands/commands.ts) ·

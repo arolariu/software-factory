@@ -136,8 +136,8 @@
     background: var(--red-fill);
   }
   .activity-row[data-level='warn'] {
-    border-inline-start-color: var(--amber-mark);
-    background: var(--amber-fill);
+    border-inline-start-color: var(--slate-mark);
+    background: var(--quiet);
   }
   .activity-row[data-level='debug'],
   .activity-row[data-level='trace'] {
@@ -148,8 +148,8 @@
     background: rgba(248, 81, 73, 0.12);
   }
   .raw-row[data-level='warn'] {
-    border-inline-start-color: #d29922;
-    background: rgba(210, 153, 34, 0.1);
+    border-inline-start-color: var(--log-muted);
+    background: color-mix(in srgb, var(--log-muted) 8%, var(--log-bg));
   }
   .node-children {
     display: grid;
@@ -199,8 +199,8 @@
     color: var(--red-ink);
   }
   .level-tag[data-level='warn'] {
-    background: var(--amber-fill);
-    color: var(--amber-ink);
+    background: var(--slate-fill);
+    color: var(--slate-ink);
   }
   .level-tag[data-level='debug'],
   .level-tag[data-level='trace'] {
@@ -218,8 +218,8 @@
     font-weight: 600;
   }
   .orphan-badge {
-    background: var(--amber-fill);
-    color: var(--amber-ink);
+    background: var(--slate-fill);
+    color: var(--slate-ink);
   }
   .row-session {
     font-size: var(--text-label);
