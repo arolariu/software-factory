@@ -1191,6 +1191,29 @@ async function offerBuild(wire: ReturnType<typeof show>) {
   return trigger;
 }
 
+it('guards a live issue when the initial account check failed without exposing a parked draft', async () => {
+  const wire = show('/issues?repo=ra&new=1', Response.json({ revision, builtAt, runUrl }), (url) => {
+    if (url === '/api/me') return new Response(null, { status: 503 });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unsaved issue');
+  const trigger = await offerBuild(wire);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await expect.element(dialog.getByRole('button', { name: 'Stay' })).toHaveFocus();
+  expect(dialog.element().textContent).not.toContain('Unsaved issue');
+  expect(dialog.getByRole('link').elements()).toHaveLength(0);
+  await userEvent.keyboard('{Escape}');
+  await railLink('Settings').click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(title).toHaveValue('Unsaved issue');
+  await title.fill('');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+});
+
 it('returns from review to a parked issue and exempts only the explicit build reload from native unload', async () => {
   const wire = editableSession('/issues?repo=ra&new=1', undefined, Response.json({ revision, builtAt, runUrl }));
   const title = page.getByLabelText('Title', { exact: true });

@@ -13,6 +13,7 @@ function draftStore(canUse: () => boolean) {
   let active = true;
   return {
     hasAny: () => active && canUse() && slots.size > 0,
+    hasLiveEdits: () => active && [...readers].some(({ dirty }) => dirty()),
     areas(): readonly DraftArea[] {
       if (!active || !canUse()) return [];
       const areas = new Set(tags.values());
@@ -50,6 +51,7 @@ export function createDrafts(canUse = () => true) {
   return {
     ...owner,
     hasAny: () => owner.hasAny() || [...repositories.values()].some((store) => store.hasAny()),
+    hasLiveEdits: () => owner.hasLiveEdits() || [...repositories.values()].some((store) => store.hasLiveEdits()),
     areas(): readonly DraftArea[] {
       const areas = new Set(owner.areas());
       for (const store of repositories.values()) for (const area of store.areas()) areas.add(area);

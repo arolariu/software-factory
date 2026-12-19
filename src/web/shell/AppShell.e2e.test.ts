@@ -179,6 +179,32 @@ async function reviewedQueue(page: Page) {
   return { connections, overview, detail, path, advance: () => { headSha = 'b'.repeat(40); } };
 }
 
+test('native reload protects a live draft even when the first account read fails', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/me', (route) => route.fulfill({ status: 503 }));
+  await page.route('**/issue-create-options', (route) => route.fulfill({ json: { labels: [] } }));
+  let revision = 'a'.repeat(40);
+  await page.route('**/api/build', (route) => route.fulfill({ json: { revision, builtAt: null, runUrl: null } }));
+  await page.goto('/issues?repo=r1&new=1');
+  const title = page.getByLabel('Title', { exact: true });
+  await title.click();
+  await title.fill('Pending issue');
+  const prompts: string[] = [];
+  page.on('dialog', async (dialog) => { prompts.push(dialog.type()); await dialog.dismiss(); });
+  await page.evaluate(() => location.reload());
+  await expect.poll(() => prompts).toEqual(['beforeunload']);
+  await expect(title).toHaveValue('Pending issue');
+  revision = 'b'.repeat(40);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.getByRole('button', { name: 'Reload when ready' }).click();
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.getByRole('button', { name: 'Reload and lose drafts' }).click(),
+  ]);
+  expect(prompts).toEqual(['beforeunload']);
+  await expect(title).toHaveValue('');
+});
+
 test('contrast themes distinguish focus and the active tab', async ({ page }) => {
   await reviewedQueue(page);
   await page.emulateMedia({ forcedColors: 'active' });

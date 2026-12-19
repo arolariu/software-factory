@@ -87,6 +87,8 @@
   let me = $state<MeDto | null>(null);
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
+  // A live editor can load before the owner is known. It cannot park work yet.
+  navigation.guardLeave(() => !me && drafts.hasLiveEdits());
   function retireDrafts() {
     review = null;
     deviceLabel = '';
