@@ -100,7 +100,8 @@ it.each([
   show(path);
   await expect.element(rail()).toBeVisible();
   expect(current()).toEqual(entry ? [entry] : []);
-  await expect.poll(() => page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
+  await expect.element(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible();
+  expect(page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
   await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
 });
 
