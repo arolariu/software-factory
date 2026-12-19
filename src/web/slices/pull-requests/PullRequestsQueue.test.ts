@@ -322,6 +322,34 @@ it('anchors the inspected pull through a poll but drops it immediately on access
   } finally { vi.useRealTimers(); }
 });
 
+it('retries a refused sync but never an active, ambiguous or successful PR sync', async () => {
+  const repos = Array.from({ length: 4 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: repos });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (init?.method === 'POST') {
+      writes.push(url);
+      if (url.includes('c2')) return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
+      if (url.includes('c3')) return new Response(null, { status: 504 });
+      return Response.json({ operationId: 'done' });
+    }
+    if (url.startsWith('/api/operations')) return Response.json({ state: 'completed', problemCode: null });
+    return Response.json({ items: [], freshness: url.includes('c4') ? 'syncing' : 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  const again = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await expect.element(again).toBeVisible();
+  expect(writes).toHaveLength(3);
+  writes.length = 0;
+  await again.click();
+  await expect.poll(() => writes).toEqual(['/api/connections/c2/sync']);
+  await page.getByRole('button', { name: 'Closed' }).click();
+  await expect.element(again).not.toBeInTheDocument();
+});
+
 it('single-flights stalled runs-overview reads across pull-request polls', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const stalledRuns = Promise.withResolvers<Response>();

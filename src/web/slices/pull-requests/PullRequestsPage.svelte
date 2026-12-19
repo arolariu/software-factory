@@ -37,7 +37,7 @@
   import When from '../../shell/ui/When.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
-    type Connection, type TruncatedSnapshot,
+    failedSyncTargets, mergeSync, type Connection, type SyncConnectionsResult, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
     ACTIVE_PULL_REQUEST_STATUS_FILTERS,
@@ -82,8 +82,9 @@
   const filtering = $derived(!!(repository || runFilter || checkFilter || prFilter || query || draftOnly || originFilter !== 'all'));
   let syncing = $state(false);
   let syncNote = $state('');
-  let syncFailures = $state('');
-  let syncScopeId = $state<string | null>(null);
+  const syncView = $derived({ scope: shell.scope, stateFilter, version: shell.accessVersion });
+  let lastView = $state.raw<typeof syncView>();
+  let lastSync = $state.raw<SyncConnectionsResult>();
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
@@ -232,23 +233,30 @@
     expandedKey = expandedKey === id ? null : id;
   }
 
-  async function syncScope() {
-    if (syncing || scopeParts.checked.length === 0) return;
+  const idle = $derived(scopeParts.checked.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
+  const retryTargets = $derived(lastSync && lastView === syncView && loader.currentAccess ? failedSyncTargets(lastSync, idle) : []);
+  async function syncScope(onlyFailed = false) {
+    const targets = onlyFailed ? retryTargets : idle;
+    if (syncing || !targets.length) return;
+    const view = syncView, previous = onlyFailed ? lastSync : undefined;
     syncing = true;
     syncNote = '';
-    syncFailures = '';
-    syncScopeId = shell.scope;
+    lastSync = undefined;
+    lastView = view;
     try {
-      const targets = scopeParts.checked;
       const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'PullRequestsPage',
         count: targets.length,
         ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
       }, () => syncConnections(targets, loader.signal, true, {
-        onProgress: (current, total, name) => { syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`; },
+        onProgress: (current, total, name) => {
+          if (view !== syncView || !idle.includes(targets[current - 1]!)) throw new DOMException('Sync view changed', 'AbortError');
+          syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`;
+        },
       }));
-      syncNote = result.message;
-      syncFailures = syncDetails(targets, result);
+      if (view !== syncView || loader.signal.aborted) return;
+      lastSync = mergeSync(previous, result);
+      syncNote = lastSync.message;
       await loader.load();
     } catch {
       syncNote = 'Sync could not be started. Try again.';
@@ -293,7 +301,7 @@
         </div>
       {/if}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
-        <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing}>
+        <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing || !idle.length}>
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
       {/if}
@@ -324,9 +332,12 @@
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
     {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
-    {#if syncNote && syncScopeId === shell.scope}
+    {#if syncNote && lastView === syncView}
       <p class="sheet notice" role="status">{syncNote}</p>
-      {#if syncFailures}<details class="notice"><summary>Sync details</summary>{syncFailures}</details>{/if}
+      {#if lastSync && !lastSync.successful}
+        <details class="notice"><summary>Sync details</summary>{syncDetails(scopeParts.checked, lastSync)}</details>
+        {#if retryTargets.length}<button type="button" onclick={() => void syncScope(true)}>Retry failed syncs ({retryTargets.length})</button>{/if}
+      {/if}
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
 

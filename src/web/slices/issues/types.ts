@@ -5,6 +5,7 @@ import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
   SnapshotFailure,
+  SyncConnectionsResult,
   TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
 
@@ -117,7 +118,7 @@ export interface DuplicateRunCollision {
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */
 export type SyncNote =
   | { message: string; connection: Connection }
-  | { message: string; episode: string; details?: string };
+  | { message: string; view: object; result?: SyncConnectionsResult };
 
 /** Mutable reactive composer state shared between `IssuesPage`, `IssueComposerPanel`, and `AttachmentStrip`. */
 export interface ComposerDraftState {

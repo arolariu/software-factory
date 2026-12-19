@@ -24,7 +24,7 @@
   import { queueKeys } from '../../shell/ui/keys.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
+    failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
@@ -64,7 +64,7 @@
   const clearFilters = createFilterReset(() => stateFilter, () => ({ query, factoryOnly, hasRunOnly, unassignedOnly }),
     (values) => { ({ query, factoryOnly, hasRunOnly, unassignedOnly } = values); }, emptyFilters);
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
-  let syncNote = $state<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
+  let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
   let snapshotGeneration = 0, snapshotLoad = 0;
 
@@ -130,6 +130,9 @@
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
   const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>
     !syncingConnections.includes(connection.id) && !loader.data?.syncing.some((active) => active.id === connection.id)));
+  const syncView = $derived({ episode: currentEpisode, version: shell.accessVersion });
+  const lastSync = $derived(syncNote && 'view' in syncNote && syncNote.view === syncView ? syncNote.result : undefined);
+  const retryTargets = $derived(lastSync && loader.currentAccess ? failedSyncTargets(lastSync, manualSyncTargets) : []);
   const automaticScopeSyncing = $derived(scopeParts.checked.some((c) => automaticSyncConnections.includes(c.id)));
   const automaticScopeTargets = $derived(scopeParts.checked.filter((c) => automaticSyncConnections.includes(c.id)));
   const createTargets = $derived(scopeParts.checked.filter((c) => c.provider === 'github' || c.provider === 'local_git'));
@@ -259,8 +262,8 @@
     discussion.open(entry, action);
   }
 
-  async function syncScope() {
-    const episode = currentEpisode, targets = [...manualSyncTargets];
+  async function syncScope(onlyFailed = false) {
+    const view = syncView, targets = onlyFailed ? retryTargets : manualSyncTargets, previous = onlyFailed ? lastSync : undefined;
     if (targets.length === 0) return;
     autoSync = createAutomaticSyncState({
       recoveryEpisode: autoSync.recoveryEpisode, automaticSyncTargets: autoSync.automaticSyncTargets,
@@ -269,17 +272,17 @@
     syncingConnections = [...new Set([...syncingConnections, ...targets.map((c) => c.id)])];
     syncNote = null;
     let progress: SyncNote | null = null;
-    const canReport = () => episode === currentEpisode && syncNote === progress;
+    const canReport = () => view === syncView && syncNote === progress && !loader.signal.aborted;
     try {
-      const result = await runTracedManualSync(targets, loader.signal, (current, total, name) => {
+      const result = mergeSync(previous, await runTracedManualSync(targets, loader.signal, (current, total, name) => {
+        if (onlyFailed && (view !== syncView || !inCheckedScope(targets[current - 1]!))) throw new DOMException('Sync view changed', 'AbortError');
         if (!canReport()) return;
-        syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, episode };
-        progress = syncNote; // Keep the proxy exposed by $state for the ownership check.
-      });
-      if (canReport()) syncNote = { message: result.message, episode, details: syncDetails(targets, result) };
-      if (episode === autoSync.recoveryEpisode || targets.some((c) => scopeParts.checked.some((cur) => cur.id === c.id))) await loader.load();
+        progress = syncNote = { message: `Syncing ${current} of ${total} ${total === 1 ? 'repository' : 'repositories'} (${name})…`, view };
+      }));
+      if (canReport()) syncNote = { message: result.message, view, result };
+      if (view.episode === autoSync.recoveryEpisode || targets.some(inCheckedScope)) await loader.load();
     } catch {
-      if (canReport()) syncNote = { message: 'Sync could not be started. Try again.', episode };
+      if (canReport()) syncNote = { message: 'Sync could not be started. Try again.', view };
     } finally {
       if (syncNote === progress) syncNote = null;
       syncingConnections = syncingConnections.filter((id) => !targets.some((c) => c.id === id));
@@ -408,9 +411,10 @@
   </PageHeader>
 
   {#if attention && !loader.signedOut}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
-  {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.episode === currentEpisode)}
+  {#if syncNote && !loader.signedOut && ('connection' in syncNote ? inCheckedScope(syncNote.connection) : syncNote.view === syncView)}
     <p class="sheet notice" role="status">{syncNote.message}</p>
-    {#if 'details' in syncNote && syncNote.details}<details class="notice"><summary>Sync details</summary>{syncNote.details}</details>{/if}
+    {#if lastSync && !lastSync.successful}<details class="notice"><summary>Sync details</summary>{syncDetails(scopeParts.checked, lastSync)}</details>{/if}
+    {#if retryTargets.length}<button type="button" onclick={() => void syncScope(true)}>Retry failed syncs ({retryTargets.length})</button>{/if}
   {/if}
   {#each scopedStarts as pendingRun (pendingRun.requestId)}
     {@const starting = startingConnection === pendingRun.connection.id}

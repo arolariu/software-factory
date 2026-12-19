@@ -198,6 +198,37 @@ it('does not post Sync while a repository reports an existing background Sync', 
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
 });
 
+it('retries only terminal failures of the last manual issue sync without replaying uncertain requests', async () => {
+  const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
+  const writes: string[] = [];
+  let retry = false;
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/connections') return Response.json({ items: repos });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (path.endsWith('/sync') && init?.method === 'POST') {
+      writes.push(`POST ${path}`);
+      if (path.includes('c5')) throw new TypeError('No reply');
+      return Response.json(path.includes('c4') ? {} : { operationId: path.split('/')[3] });
+    }
+    if (path.includes('/operations/')) return Response.json({ state: !retry && path.endsWith('c3') ? 'failed' : 'completed', problemCode: null });
+    return Response.json({ items: [], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  const again = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await expect.element(again).toBeVisible();
+  expect(writes).toHaveLength(5);
+  writes.length = 0;
+  retry = true;
+  await again.click();
+  await expect.poll(() => writes).toEqual(['POST /api/connections/c3/sync']);
+  await expect.element(page.getByText(/4 of 5 repositories/)).toBeVisible();
+  await expect.element(again).not.toBeInTheDocument();
+  expect(target.textContent).toMatch(/repo-5: .*not confirmed/i);
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  expect(target.textContent).not.toContain('repo-5:');
+});
+
 it('manual Sync targets only repositories that are not already syncing', async () => {
   const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
   let c2Reads = 0;
