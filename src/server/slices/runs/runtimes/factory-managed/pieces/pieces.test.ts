@@ -14,6 +14,7 @@ import { reviewPath } from '../../github-managed/documents.js';
 import { pieceNotes } from '../../github-managed/pieces.js';
 import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
 import { recheckScope } from '../../../phase-handoffs.js';
+import { readReviewEvidence } from '../../../review-evidence.js';
 import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
@@ -1240,6 +1241,13 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     });
     expect(f.current().pull?.headSha).toBe(reviewSha);
     expect(f.store.activeSession(f.run.id, 'reviewer', 'stream-rows')).toBeUndefined();
+    const snapshot = f.current();
+    const evidence = await readReviewEvidence(f.ctx().phaseCtx.ports.github, snapshot, f.piece(),
+      f.store.rounds(f.run.id, 'stream-rows')[0]!, null);
+    expect(evidence).toMatchObject({
+      kind: 'current', reviewedSha: planHeadSha, headSha: reviewSha, verdict, checks: { state: 'none' }, feedback: [],
+    });
+    expect(f.current()).toEqual(snapshot);
   });
 });
 

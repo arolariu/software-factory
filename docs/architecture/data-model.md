@@ -81,6 +81,11 @@ still checks for pending controls on existing tasks.
   claimed session, automatic-fix closure, owner cycle count and last unchanged fix.
   The `run_pieces.rounds_used` limit stays at two. Failed checks keep bounded evidence
   and comparison references; native reviews keep a provider reference and head, not a body.
+- `run_review_rounds.verdict_json` retains the structured piece verdict when native
+  feedback arrives. On completed reviews with feedback, `api_review_reason` stores
+  `FEEDBACK_` plus the SHA-256 digest of the PR, head, provider reference and ordered
+  feedback identities. Skipped reviews keep their skip reason. Older rows have no
+  such digest. A count alone cannot recover a missing review.
 - `run_piece_decisions` is the append-only choice history. Both decision and request IDs
   are unique within a run. Each choice records the control version, ownership epoch,
   review attempt, reviewed code and branch commits, evidence digest, reason, action and

@@ -1,6 +1,6 @@
 import { ApiFailure } from '../../core/http/problems.js';
 import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEvidence } from './instructions/visual-evidence-policy.js';
-import { classifyChecks, gatedRunsFor, heldRunsFor, runningRunsFor, touchesWorkflows } from './checks.js';
+import { classifyChecks, gatedRunsFor, heldRunsFor, knownCheckResult, runningRunsFor, touchesWorkflows } from './checks.js';
 import { proceed } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
 import type { GitHubPort, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
@@ -139,16 +139,27 @@ export async function approveHeldRuns(ctx: PhaseContext, pieceId: string | null,
   };
 }
 
-/**
- * Reads the checks on the pull request at its head and records them on the piece. The workflow runs that GitHub holds on that
- * head are approved first, or left to the requester.
- */
+/** Repository reads only. In particular, refreshing evidence must never authorize a workflow. */
+export async function observeChecks(
+  github: Pick<GitHubPort, 'workflowRuns' | 'checkRuns' | 'statuses'>, headSha: string,
+) {
+  const runs = await github.workflowRuns(headSha);
+  const held = heldRunsFor(runs, headSha);
+  const gated = gatedRunsFor(runs, headSha);
+  const checkRuns = await github.checkRuns(headSha);
+  if (!checkRuns.every(knownCheckResult)) throw new ApiFailure('PROVIDER_ERROR');
+  const statuses = await github.statuses(headSha);
+  const checks = classifyChecks({
+    checkRuns, statuses, heldRuns: held.length, gatedRuns: gated.length, runningRuns: runningRunsFor(runs, headSha).length,
+  });
+  return { checks, checkRuns, statuses, held, gated };
+}
+
+/** A normal tick can also approve eligible workflows and record the observed state. */
 export async function readChecks(ctx: PhaseContext, piece: PieceRecord,
   pull: { number: number; headSha: string }): Promise<Checks> {
   const { run, store, ports: { github } } = ctx;
-  const runs = await github.workflowRuns(pull.headSha);
-  const held = heldRunsFor(runs, pull.headSha);
-  const gated = gatedRunsFor(runs, pull.headSha);
+  const { checks, held, gated } = await observeChecks(github, pull.headSha);
   const approval = await approveHeldRuns(ctx, piece.pieceId, pull, held, gated);
   const waitFor = (gate: Gate | null, noted = true) => {
     if (gate === piece.blocker || (gate === null && !gates.has(piece.blocker))) return;
@@ -158,10 +169,6 @@ export async function readChecks(ctx: PhaseContext, piece: PieceRecord,
     });
   };
   waitFor(approval.gate, !approval.refused);
-  const checks = classifyChecks({
-    checkRuns: await github.checkRuns(pull.headSha), statuses: await github.statuses(pull.headSha), heldRuns: held.length,
-    gatedRuns: gated.length, runningRuns: runningRunsFor(runs, pull.headSha).length,
-  });
   store.updatePiece(run.id, piece.pieceId, { checks: checks.state, checksPassed: checks.passed, checksTotal: checks.total });
   return checks;
 }

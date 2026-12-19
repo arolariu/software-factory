@@ -513,6 +513,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/reads.ts
 !src/server/slices/runs/review-policy.test.ts
 !src/server/slices/runs/review-policy.ts
+!src/server/slices/runs/review-evidence.test.ts
+!src/server/slices/runs/review-evidence.ts
 !src/server/slices/runs/routes.test.ts
 !src/server/slices/runs/routes.ts
 !src/server/slices/runs/session-url.test.ts

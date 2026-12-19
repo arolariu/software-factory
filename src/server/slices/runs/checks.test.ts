@@ -111,13 +111,18 @@ it.each(['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'actio
   'fails on a check run concluded %s and lists it', (conclusion) => {
     expect(classifyChecks({
       checkRuns: [checkRun('build', 'completed', 'success'), checkRun('test', 'completed', conclusion)], statuses: [], heldRuns: 0,
-    })).toEqual({ state: 'failed', passed: 1, total: 2, failing: [{ name: 'test', url: 'https://github.com/octo/app/runs/test' }] });
+    })).toEqual({
+      state: 'failed', passed: 1, total: 2,
+      failing: [{ name: 'test', outcome: conclusion, url: 'https://github.com/octo/app/runs/test' }],
+    });
   },
 );
 
 it.each(['error', 'failure'] as const)('fails on a commit status in %s and lists it', (state) => {
   expect(classifyChecks({ checkRuns: [], statuses: [commitStatus('ci/legacy', state)], heldRuns: 0 }))
-    .toEqual({ state: 'failed', passed: 0, total: 1, failing: [{ name: 'ci/legacy', url: 'https://ci.example/ci/legacy' }] });
+    .toEqual({
+      state: 'failed', passed: 0, total: 1, failing: [{ name: 'ci/legacy', outcome: state, url: 'https://ci.example/ci/legacy' }],
+    });
 });
 
 it('reports failures ahead of pending checks', () => {

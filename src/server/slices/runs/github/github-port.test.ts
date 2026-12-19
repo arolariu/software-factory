@@ -809,8 +809,8 @@ it('lists the latest check runs for a commit', async () => {
     { id: 2, name: 'lint', status: 'queued', conclusion: null, html_url: null, app: { id: 56 } },
   ] }));
   expect(await port.checkRuns('abc123')).toEqual([
-    { name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1', appId: 55 },
-    { name: 'lint', status: 'queued', conclusion: null, url: null, appId: 56 },
+    { id: 1, name: 'build', status: 'completed', conclusion: 'success', url: 'https://github.com/octo-org/widgets/runs/1', appId: 55 },
+    { id: 2, name: 'lint', status: 'queued', conclusion: null, url: null, appId: 56 },
   ]);
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/commits/abc123/check-runs?filter=latest&per_page=100` }]);
 });
@@ -845,6 +845,151 @@ it('lists the workflow runs for a head SHA', async () => {
     { id: '778', status: '', conclusion: null, event: 'dynamic', headSha: 'abc123', pullNumbers: [], url: null },
   ]);
   expect(sent(fetcher)).toEqual([{ method: 'GET', url: `${repo}/actions/runs?head_sha=abc123&per_page=100` }]);
+});
+
+it('includes failures from later status pages and rejects missing or foreign-head check evidence', async () => {
+  const status = { id: 11, context: 'external', state: 'failure', target_url: 'https://ci.example/11' };
+  const { port } = github(
+    Response.json({ total_count: 2, statuses: [{ context: 'first', state: 'success' }] }, linked('/status?page=2')),
+    Response.json({ total_count: 2, statuses: [status] }),
+    Response.json({ total_count: 2, statuses: [status] }),
+    Response.json({ total_count: 1, check_runs: [] }),
+    Response.json({ total_count: 1, workflow_runs: [] }),
+    Response.json({ check_runs: [{ name: 'unit', status: 'completed', conclusion: 'success', head_sha: 'other' }] }),
+  );
+  expect(await port.statuses('abc123')).toEqual([
+    { context: 'first', state: 'success', url: null },
+    { id: 11, context: 'external', state: 'failure', url: 'https://ci.example/11' },
+  ]);
+  await expect(port.statuses('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.checkRuns('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.workflowRuns('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.checkRuns('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+it.each([
+  ['checkRuns', { check_runs: [] }],
+  ['statuses', { statuses: [] }],
+  ['workflowRuns', { workflow_runs: [] }],
+] as const)('does not call a capped %s listing complete', async (method, page) => {
+  const { fetcher, port } = github();
+  fetcher.mockImplementation(async () => Response.json(page, linked('/resource?page=next')));
+  await expect(port[method]('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(fetcher).toHaveBeenCalledTimes(3);
+});
+
+it('does not count overlapping pages or another head’s workflows as a complete observation', async () => {
+  const job = { id: 9, name: 'unit', status: 'completed', conclusion: 'success' };
+  const status = { context: 'external', state: 'success' };
+  const run = { id: 8, status: 'completed', conclusion: 'success', head_sha: 'abc', event: 'push' };
+  const { port } = github(
+    Response.json({ check_runs: [job], total_count: 2 }, linked('/jobs?page=2')),
+    Response.json({ check_runs: [job], total_count: 2 }),
+    Response.json({ statuses: [status, status], total_count: 2 }),
+    Response.json({ workflow_runs: [run, run], total_count: 2 }),
+    Response.json({ workflow_runs: [run], total_count: 1 }),
+  );
+  await expect(port.checkRuns('abc')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.statuses('abc')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.workflowRuns('abc')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.workflowRuns('def')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
+const checkHead = 'a'.repeat(40);
+const failedRun = {
+  id: 801, head_sha: checkHead, app: { id: 55 }, name: 'unit', status: 'completed', conclusion: 'failure',
+  output: { annotations_count: 1 },
+};
+const annotation = {
+  path: 'tests/format.test.ts', start_line: 8, end_line: 8, start_column: 2, end_column: 14,
+  annotation_level: 'failure', title: 'format assertion', message: 'Expected 4, received 2.', raw_details: null,
+};
+
+it('reads only failed checks and complete annotation pages, returning identities without annotation text', async () => {
+  const { fetcher, port } = github(
+    Response.json({ total_count: 3, check_runs: [
+      { ...failedRun, id: 800, name: 'build', conclusion: 'success' },
+      { ...failedRun, id: 799, name: 'docs', status: 'queued', conclusion: null },
+    ] }, linked('/check-runs?page=2')),
+    Response.json({ total_count: 3, check_runs: [{ ...failedRun, output: { annotations_count: 2 } }] }),
+    Response.json([annotation], linked('/annotations?page=2')),
+    Response.json([{ ...annotation, message: 'Expected 5, received 2.', start_column: null, end_column: null }]),
+  );
+  const results = await port.failureEvidence!(checkHead);
+  expect(results).toHaveLength(2);
+  expect(results[0]).toEqual({
+    name: 'unit', appId: 55, checkRunId: 801, path: annotation.path,
+    location: { startLine: 8, endLine: 8, startColumn: 2, endColumn: 14 },
+    diagnosticDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
+  });
+  expect(results[0]!.diagnosticDigest).not.toBe(results[1]!.diagnosticDigest);
+  expect(JSON.stringify(results).includes('Expected')).toBe(false);
+  expect(sent(fetcher)).toEqual([
+    { method: 'GET', url: `${repo}/commits/${checkHead}/check-runs?filter=latest&per_page=100` },
+    { method: 'GET', url: `${api}/check-runs?page=2` },
+    { method: 'GET', url: `${repo}/check-runs/801/annotations?per_page=100` },
+    { method: 'GET', url: `${api}/annotations?page=2` },
+  ]);
+});
+
+it.each([
+  { app: null }, { id: undefined }, { head_sha: undefined }, { conclusion: 'timed_out' },
+  { output: {} }, { output: { annotations_count: 0 } }, { output: { annotations_count: 201 } },
+])('does not use a failed run without bounded, identified annotations (%#)', async (patch) => {
+  const { fetcher, port } = github(Response.json({ check_runs: [{ ...failedRun, ...patch }] }));
+  expect(await port.failureEvidence!(checkHead)).toEqual([]);
+  expect(fetcher).toHaveBeenCalledOnce();
+});
+
+it.each([
+  { annotation_level: 'warning' }, { path: '../other' }, { path: 'missing//name' }, { path: '.github/workflows/ci.yml' },
+  { message: 'Process completed with exit code 1.' }, { message: 'failure' },
+  { message: ' ' }, { message: 'x'.repeat(65_537) }, { start_line: 0 }, { end_line: 7 }, { end_column: 1 },
+  { start_column: null }, { end_line: 9 },
+])('does not treat malformed, generic or non-failure annotations as proof (%#)', async (patch) => {
+  const { port } = github(Response.json({ check_runs: [failedRun] }), Response.json([{ ...annotation, ...patch }]));
+  expect(await port.failureEvidence!(checkHead)).toEqual([]);
+});
+
+it('refuses duplicate latest jobs, missing annotations and partial diagnostics without looking up raw logs', async () => {
+  const another = { ...failedRun, id: 802 };
+  const { fetcher, port } = github(
+    Response.json({ check_runs: [failedRun, another] }),
+    Response.json({ check_runs: [failedRun] }), Response.json([]),
+    Response.json({ check_runs: [failedRun] }), Response.json([annotation], linked('/more')),
+    Response.json([], linked('/more')),
+    Response.json({ check_runs: [failedRun] }), new Response(null, { status: 403 }),
+  );
+  for (let n = 0; n < 4; n++) expect(await port.failureEvidence!(checkHead)).toEqual([]);
+  expect(fetcher).toHaveBeenCalledTimes(8);
+  expect(sent(fetcher).every(({ method, url }) => method === 'GET' && !String(url).includes('logs'))).toBe(true);
+});
+
+it('does not fan out on many failing jobs, exceed the diagnostic budget, or ignore grant renewal and backoff', async () => {
+  const many = Array.from({ length: 11 }, (_, i) => ({ ...failedRun, id: i + 1, name: `job-${i}` }));
+  const { fetcher, port } = github(
+    Response.json({ check_runs: many }),
+    Response.json({ check_runs: [failedRun, { ...many[0], output: { annotations_count: 200 } }] }),
+    Response.json([annotation]),
+    Response.json({ check_runs: [failedRun] }), new Response(null, { status: 401 }),
+    Response.json({ check_runs: [failedRun] }), new Response(null, { status: 429 }),
+  );
+  expect(await port.failureEvidence!(checkHead)).toEqual([]);
+  expect(fetcher).toHaveBeenCalledOnce();
+  expect(await port.failureEvidence!(checkHead)).toEqual([]);
+  expect(fetcher).toHaveBeenCalledTimes(3);
+  await expect(port.failureEvidence!(checkHead)).rejects.toMatchObject({ code: 'AUTH_REQUIRED' });
+  await expect(port.failureEvidence!(checkHead)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+});
+
+it('does not present an overlong native review as complete by clipping its evidence', async () => {
+  const review = {
+    id: 72, node_id: 'RR_large', is_copilot_code_review: true, state: 'COMMENTED', commit_id: checkHead,
+    user: { login: 'reviewer' }, submitted_at: '2026-12-05T10:00:00Z', body: 'x'.repeat(4_001),
+  };
+  const { port } = github(Response.json([review]), Response.json([]), Response.json([]));
+  expect(await port.observeCopilotReview({ pullNumber: 15, headSha: checkHead, providerRef: 'RR_large' }))
+    .toMatchObject({ status: 'skipped', reason: 'PROVIDER_ERROR' });
 });
 
 it('approves a held workflow run and expects 201', async () => {
@@ -890,8 +1035,6 @@ const caps: [string, number, unknown, (port: GitHubPort) => Promise<unknown>][] 
   ['subIssueIds', 3, [], (port) => port.subIssueIds(12)],
   ['blockedByIds', 2, [], (port) => port.blockedByIds(12)],
   ['pullFiles', 30, [], (port) => port.pullFiles(15)],
-  ['checkRuns', 3, { check_runs: [] }, (port) => port.checkRuns('abc123')],
-  ['workflowRuns', 3, { workflow_runs: [] }, (port) => port.workflowRuns('abc123')],
   ['installationPermissions', 5, { installations: [] }, (port) => port.installationPermissions()],
 ];
 

@@ -315,6 +315,23 @@ it('never follows a next page to another origin and rejects pages that are not l
     .rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
+it('can require a consistent reported collection size across all fetched pages', async () => {
+  const next = linkedTo('https://api.github.com/repositories/81/actions/runs?page=2');
+  const { rest } = setup('paged-runs', [
+    Response.json({ workflow_runs: [1], total_count: 2 }),
+    Response.json({ workflow_runs: [1], total_count: 3 }, next),
+    Response.json({ workflow_runs: [2], total_count: 2 }),
+    Response.json({ workflow_runs: [1], total_count: '1' }),
+    Response.json({ workflow_runs: [1], total_count: 2 }, next),
+    Response.json({ workflow_runs: [2], total_count: 2 }),
+  ]);
+  const list = () => rest.paginate('/repos/o/n/actions/runs', { key: 'workflow_runs', maxPages: 2, verifyTotal: true });
+  expect((await list()).complete).toBe(false);
+  expect((await list()).complete).toBe(false);
+  expect((await list()).complete).toBe(false);
+  expect(await list()).toEqual({ items: [1, 2], complete: true });
+});
+
 it('maps GraphQL errors', async () => {
   const { fetcher, rest, sleep } = setup('ghu_graphql', [
     Response.json({ data: { viewer: { login: 'requester' } } }),

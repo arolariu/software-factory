@@ -48,7 +48,7 @@ export interface GitHubRest {
   /** Paginates a GitHub REST collection up to `maxPages` (`per_page=100`), verifying same-origin `Link` headers. */
   paginate<T>(
     path: string,
-    options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string },
+    options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string; verifyTotal?: boolean },
   ): Promise<{ items: T[]; complete: boolean }>;
   /** Executes a GitHub GraphQL operation and maps HTTP-200 `RATE_LIMITED` / `NOT_FOUND` errors to {@link ApiFailure}. */
   graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
@@ -331,23 +331,34 @@ export function createGitHubRest({
         apiVersion,
         maxPages,
         key,
+        verifyTotal,
       }: {
         query?: Query;
         apiVersion?: ApiVersion;
         maxPages: number;
         key?: string;
+        verifyTotal?: boolean;
       },
     ) {
       const items: T[] = [];
+      let total: number | undefined;
       let url: URL | null = address(path, { ...query, per_page: GITHUB_PAGE_SIZE });
       for (let page = 0; url !== null && page < maxPages; page += 1) {
         const { data, headers } = await send('GET', url, undefined, { apiVersion });
         const batch = key === undefined ? data : record(data)[key];
         if (!Array.isArray(batch)) throw invalid();
+        if (verifyTotal) {
+          const reported = record(data)['total_count'];
+          if (reported !== undefined) {
+            if (typeof reported !== 'number' || !Number.isSafeInteger(reported) || reported < 0 ||
+              (total !== undefined && reported !== total)) return { items, complete: false };
+            total = reported;
+          }
+        }
         items.push(...(batch as T[]));
         url = nextPage(headers.get('link'));
       }
-      return { items, complete: url === null };
+      return { items, complete: url === null && (total === undefined || total === items.length) };
     },
     async graphql<T>(query: string, variables: Record<string, unknown>) {
       const { data } = await send(

@@ -28,9 +28,11 @@ sequenceDiagram
     GitHub->>Agent: Continue on the same branch
     Agent->>GitHub: Push changes, then the assigned file in a separate review pass
     Factory->>GitHub: Verify each diff from its turn start and the verdict against the reviewed code
-    Factory->>GitHub: Check failed criterion links and checks on the current head
+    Factory->>GitHub: Check failed criterion links and complete check listings at the current head
     opt Clean mention verdict
       Factory->>GitHub: Request native Copilot review for this head
+      Factory->>Factory: Preserve the verdict separately from the native reference and feedback digest
+      Note over Factory,GitHub: Refresh reads the saved review and checks without approving workflows or requesting work
     end
     opt Actionable findings within budget
       Factory->>GitHub: Send review path and fenced feedback for a fix, then re-review

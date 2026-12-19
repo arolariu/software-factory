@@ -25,7 +25,8 @@ sequenceDiagram
     Engine->>SDK: Review the code head or fix verified findings
     Engine->>Workspace: Validate only the assigned review file and its verdict for the code head
     Note over Engine,Workspace: Reset only unpublished work in the private clone on a scope violation
-    Engine->>Repo: Publish review document and check results
+    Engine->>Repo: Publish review document and observe complete checks on the published head
+    Note over Engine,Repo: Classic Git has no hosted checks
   end
   Engine->>Repo: Verify the final PR target and reviewed head
   Engine->>Workspace: Test merge against base

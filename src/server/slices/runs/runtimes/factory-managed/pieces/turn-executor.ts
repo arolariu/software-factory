@@ -186,7 +186,7 @@ function clipCodePoints(text: string, maxChars: number): string {
   return codePoints.length <= maxChars ? text : `${codePoints.slice(0, maxChars - 1).join('')}…`;
 }
 
-function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
+function normalizeFailingChecks(checks: Checks['failing']) {
   return checks.map(({ name, url }) => {
     const trimmedName = name.trim();
     const trimmedUrl = url?.trim() ?? '';

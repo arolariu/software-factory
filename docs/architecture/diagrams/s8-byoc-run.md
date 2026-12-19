@@ -70,7 +70,8 @@ sequenceDiagram
       Byoc->>Runner: lease.offer (review_piece)
       Runner->>Session: Reviewer inspects files without shell and writes docs/plans/issue-N/reviews/piece-id-round-r.md
       Runner->>Platform: Push review doc via token.get + git.pushed
-      Engine->>Platform: Verify only the assigned file changed, validate verdict for the code head and read checks
+      Engine->>Platform: Verify only the assigned file changed and validate the verdict for the code head
+      Engine->>Platform: Observe complete checks on the published review head and verify that head again
       alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)

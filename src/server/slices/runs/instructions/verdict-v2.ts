@@ -240,6 +240,13 @@ export function validateReviewDocument(input: {
     };
   }
 
+  return validateReviewVerdict(parsed, expected, source);
+}
+
+/** Apply the same schema, provenance and consistency rules to an already decoded review. */
+export function validateReviewVerdict(
+  parsed: unknown, expected: ExpectedReview, source: 'submission' | 'history' = 'submission',
+): ReturnType<typeof validateReviewDocument> {
   if (!Value.Check(reviewVerdictV2Schema, parsed)) {
     const diagnostics = formatTypeBoxDiagnostics(reviewVerdictV2Schema, parsed, maxDiagnostics).map((item) =>
       item.code === 'pattern' && findingPathDiagnosticPattern.test(item.path)

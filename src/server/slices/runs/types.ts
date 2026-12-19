@@ -355,6 +355,7 @@ export interface RoundRecord {
   apiReviewProviderRef: string | null;
   apiReviewRequestedAt: number | null;
   apiReviewCompletedAt: number | null;
+  /** Skip reason, or a FEEDBACK_ digest binding a completed native review to its original feedback. */
   apiReviewReason: string | null;
   apiReviewFindingCount: number | null;
 }
@@ -535,13 +536,24 @@ export interface RequiredCheck {
   appId: number | null;
 }
 export interface CheckRun {
+  id?: number;
   name: string;
   status: string;
   conclusion: string | null;
   url: string | null;
   appId?: number | null;
 }
+/** One annotation in a complete set for a specific failed check run. No diagnostic prose crosses the port. */
+export interface FailureIdentity {
+  checkRunId: number;
+  appId: number;
+  name: string;
+  diagnosticDigest: string;
+  path: string;
+  location: { startLine: number; endLine: number; startColumn: number | null; endColumn: number | null };
+}
 export interface CommitStatus {
+  id?: number;
   context: string;
   state: 'error' | 'failure' | 'pending' | 'success';
   url: string | null;
@@ -657,6 +669,7 @@ export interface GitHubPort {
   compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
   hasCommit(sha: string): Promise<boolean>;
   checkRuns(sha: string): Promise<CheckRun[]>;
+  failureEvidence?(sha: string): Promise<readonly FailureIdentity[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;
   approveWorkflowRun(runId: string): Promise<void>;

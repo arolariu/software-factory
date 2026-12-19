@@ -2,9 +2,13 @@ import Type, { type Static, type TArray, type TSchema } from 'typebox';
 import Value from 'typebox/value';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { publicHttpsUrl } from '../../../core/provider/http.js';
+import { sha256Hex } from '../../../core/security/digest.js';
 import { numeric } from '../../repositories/module.js';
+import { nonBlankString, repoRelativePathSchema } from '../instructions/primitives.js';
 import { maxLiveFiles, previewBlob, previewPatch, reviewedFile } from '../pull-file.js';
-import type { CopilotReviewFeedback, CopilotReviewRequestResult, GitHubPort, IssueRef, PullFile, PullInfo } from '../types.js';
+import type {
+  CopilotReviewFeedback, CopilotReviewRequestResult, FailureIdentity, GitHubPort, IssueRef, PullFile, PullInfo,
+} from '../types.js';
 import { lookup, payload, type GitHubRest, type Query } from '../../../core/provider/github-rest.js';
 
 const copilotLogin = 'copilot-swe-agent';
@@ -15,6 +19,8 @@ const maxReviewComments = 300;
 const maxReviewText = 4_000;
 const maxListedFiles = 3_000;
 const maxComparedFiles = 300;
+const maxFailedRuns = 10;
+const maxAnnotations = 200;
 
 const databaseId = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
 const text = Type.String({ minLength: 1 });
@@ -102,14 +108,21 @@ const comparison = Type.Object({
   files: Type.Optional(listedFiles),
 });
 const listedChecks = Type.Array(Type.Object({
+  id: Type.Optional(databaseId), head_sha: Type.Optional(text), output: Type.Optional(Type.Unknown()),
   name: Type.String(), status: text, conclusion: nullableText, html_url: nullableText,
   app: Type.Optional(Type.Union([Type.Object({ id: databaseId }), Type.Null()])),
 }));
-const combinedStatus = Type.Object({
-  statuses: Type.Array(Type.Object({
-    context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']), target_url: nullableText,
-  })),
-});
+const checkOutput = Type.Object({ annotations_count: Type.Integer({ minimum: 1, maximum: maxAnnotations }) });
+const column = Type.Optional(Type.Union([databaseId, Type.Null()]));
+const diagnosticText = Type.Optional(Type.Union([Type.String({ maxLength: 4_096 }), Type.Null()]));
+const annotations = Type.Array(Type.Object({
+  annotation_level: Type.Literal('failure'), path: repoRelativePathSchema, start_line: databaseId, end_line: databaseId,
+  start_column: column, end_column: column, message: nonBlankString(4_096), title: diagnosticText, raw_details: diagnosticText,
+}), { maxItems: maxAnnotations });
+const statuses = Type.Array(Type.Object({
+  id: Type.Optional(databaseId), context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']),
+  target_url: nullableText,
+}));
 const listedWorkflows = Type.Array(Type.Object({
   id: databaseId, status: nullableText, conclusion: nullableText, event: Type.String(), head_sha: text, html_url: nullableText,
   pull_requests: Type.Optional(Type.Union([Type.Array(Type.Object({ number: databaseId })), Type.Null()])),
@@ -210,6 +223,14 @@ const refOf = ({ number, id, html_url }: { number: number; id: number; html_url:
   ({ number, id: String(id), url: html_url });
 const changedFile = (file: { filename: string; previous_filename?: string }): PullFile =>
   ({ path: file.filename, previousPath: file.previous_filename ?? null });
+function validAnnotation(item: Static<typeof annotations>[number]): boolean {
+  const { path, start_line, end_line, start_column, end_column } = item;
+  if (path !== path.trim() || path.split('/').some((part) => !part || /^\.git(?:hub)?$/i.test(part))) return false;
+  if (/^(?:error|failed|failure|(?:process completed with )?exit code \d+)\.?$/i.test(item.message.trim())) return false;
+  if (start_line > end_line) return false;
+  if (start_column == null) return end_column == null;
+  return end_column != null && start_line === end_line && end_column >= start_column;
+}
 const toPullInfo = (data: Static<typeof pullDetail>): PullInfo => ({
   number: data.number, url: data.html_url, headSha: data.head.sha, headRef: data.head.ref,
   headRepoId: String(data.head.repo?.id ?? ''), baseRef: data.base.ref, state: data.state, merged: data.merged === true,
@@ -239,6 +260,52 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     return { items: payload(schema, items), complete };
   }
 
+  async function checkList<T extends TArray>(schema: T, path: string, key: string, query: Query = {}) {
+    const { items, complete } = await rest.paginate(path, { key, query, maxPages: 3, verifyTotal: true });
+    if (!complete || items.length > 300) throw new ApiFailure('PROVIDER_ERROR');
+    return payload(schema, items);
+  }
+
+  async function latestChecks(sha: string) {
+    const runs = await checkList(listedChecks, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 'check_runs',
+      { filter: 'latest' });
+    const ids = runs.flatMap(({ id }) => id === undefined ? [] : [id]);
+    if (new Set(ids).size !== ids.length || runs.some((run) => run.head_sha !== undefined && run.head_sha !== sha)) {
+      throw new ApiFailure('PROVIDER_ERROR');
+    }
+    return runs;
+  }
+
+  // Checks:read on the repository grant. Never use annotations_url, blob_href or a job log supplied by the check.
+  async function readAnnotations(sha: string): Promise<FailureIdentity[]> {
+    const runs = await latestChecks(sha);
+    const failures = runs.filter((run) => run.status === 'completed' && run.conclusion === 'failure');
+    if (failures.length > maxFailedRuns) return [];
+    const evidence: FailureIdentity[] = [];
+    let remaining = maxAnnotations;
+    for (const { id, head_sha, name, app, output } of failures) {
+      if (!id || head_sha !== sha || !app || !name.trim() || !Value.Check(checkOutput, output) ||
+          runs.filter((other) => other.name === name).length !== 1) continue;
+      remaining -= output.annotations_count;
+      if (remaining < 0) return [];
+      const { items, complete } = await rest.paginate(`${base}/check-runs/${id}/annotations`, { maxPages: 2 });
+      // A missing, warning-only, generic, malformed or partial diagnostic cannot identify the cause of this job.
+      if (!complete || items.length !== output.annotations_count ||
+          !Value.Check(annotations, items) || !items.every(validAnnotation)) continue;
+      for (const item of items) {
+        evidence.push({
+          checkRunId: id, appId: app.id, name, path: item.path,
+          location: {
+            startLine: item.start_line, endLine: item.end_line,
+            startColumn: item.start_column ?? null, endColumn: item.end_column ?? null,
+          },
+          diagnosticDigest: sha256Hex(JSON.stringify([item.title, item.message, item.raw_details])),
+        });
+      }
+    }
+    return evidence;
+  }
+
   async function post<T extends TSchema>(schema: T, path: string, body: unknown) {
     return payload(schema, (await rest.request('POST', path, { body })).data);
   }
@@ -247,7 +314,6 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     return payload(schema, (await rest.request('PATCH', path, { body })).data);
   }
 
-  const boundedText = (value: string) => Array.from(value.trim()).slice(0, maxReviewText).join('');
   const failureReason = (data: unknown): string | null => {
     if (typeof data !== 'object' || data === null || !('failure_reason' in data)) return null;
     return typeof data.failure_reason === 'string' ? data.failure_reason : null;
@@ -432,14 +498,13 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           severity: comment.copilot_code_review_severity ?? 'medium',
           path: comment.path,
           ...(typeof comment.line === 'number' ? { line: comment.line } : {}),
-          summary: boundedText(comment.body),
+          summary: comment.body.trim(),
           suggestion: 'Address the Copilot code review finding.',
         }));
         const feedback: CopilotReviewFeedback[] = [
-          ...(matching.body && boundedText(matching.body)
-            ? [{ source: 'review_body' as const, body: boundedText(matching.body) }] : []),
+          ...(matching.body?.trim() ? [{ source: 'review_body' as const, body: matching.body.trim() }] : []),
           ...activeInline.map((comment) => ({
-            source: 'inline_comment' as const, body: boundedText(comment.body), path: comment.path,
+            source: 'inline_comment' as const, body: comment.body.trim(), path: comment.path,
             ...(typeof comment.line === 'number' ? { line: comment.line } : {}),
           })),
         ];
@@ -459,10 +524,13 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           const createdAt = Date.parse(comment.created_at);
           if (!Number.isFinite(createdAt)) return { status: 'skipped', reason: 'MALFORMED' };
           if (createdAt < submittedAt || createdAt >= nextReviewAt) continue;
-          const body = boundedText(comment.body);
+          const body = comment.body.trim();
           if (!body) continue;
           if (feedback.length >= maxReviewFindings + 1) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
           feedback.push({ source: 'pull_comment', body });
+        }
+        if (feedback.some(({ body }) => Array.from(body).length > maxReviewText)) {
+          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         }
         return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
       } catch (error) {
@@ -587,20 +655,35 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       throw new ApiFailure('PROVIDER_ERROR');
     },
     async checkRuns(sha) {
-      const { items } = await list(listedChecks, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 3,
-        { query: { filter: 'latest' }, key: 'check_runs' });
-      return items.map((run) => ({
+      return (await latestChecks(sha)).map((run) => ({
+        ...(run.id !== undefined && { id: run.id }),
         name: run.name, status: run.status, conclusion: run.conclusion ?? null, url: publicHttpsUrl(run.html_url),
         appId: run.app?.id ?? null,
       }));
     },
+    async failureEvidence(sha) {
+      try {
+        return await readAnnotations(sha);
+      } catch (error) {
+        if (error instanceof ApiFailure && ['ACCESS_DENIED', 'NOT_FOUND', 'PROVIDER_ERROR', 'INVALID_REQUEST'].includes(error.code)) {
+          return [];
+        }
+        throw error;
+      }
+    },
     async statuses(sha) {
       // Only the per-context statuses count: the combined state reads "pending" on Actions-only repositories.
-      const data = await read(combinedStatus, `${base}/commits/${encodeURIComponent(sha)}/status`, { per_page: 100 });
-      return data.statuses.map((status) => ({ context: status.context, state: status.state, url: publicHttpsUrl(status.target_url) }));
+      const items = await checkList(statuses, `${base}/commits/${encodeURIComponent(sha)}/status`, 'statuses');
+      if (new Set(items.map(({ context }) => context)).size !== items.length) throw new ApiFailure('PROVIDER_ERROR');
+      return items.map(({ id, context, state, target_url }) => ({
+        ...(id !== undefined && { id }), context, state, url: publicHttpsUrl(target_url),
+      }));
     },
     async workflowRuns(sha) {
-      const { items } = await list(listedWorkflows, `${base}/actions/runs`, 3, { query: { head_sha: sha }, key: 'workflow_runs' });
+      const items = await checkList(listedWorkflows, `${base}/actions/runs`, 'workflow_runs', { head_sha: sha });
+      if (new Set(items.map(({ id }) => id)).size !== items.length || items.some((run) => run.head_sha !== sha)) {
+        throw new ApiFailure('PROVIDER_ERROR');
+      }
       return items.map((run) => ({
         id: String(run.id), status: run.status ?? '', conclusion: run.conclusion ?? null, event: run.event, headSha: run.head_sha,
         pullNumbers: (run.pull_requests ?? []).map(({ number }) => number), url: publicHttpsUrl(run.html_url),

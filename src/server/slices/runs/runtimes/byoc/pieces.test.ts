@@ -11,6 +11,7 @@ import type { Plan, PullInfo } from '../../types.js';
 import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocPieces } from './pieces.js';
 import { recheckScope } from '../../phase-handoffs.js';
+import { readReviewEvidence } from '../../review-evidence.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -305,6 +306,13 @@ describe('byocPieces', () => {
     store.updateLocalTurn(rev1Session.id, { status: 'completed', resultSha: sha2 });
     await byocPieces(makeCtx(), onAllReady);
     expect(store.rounds(run.id, 'p1')[0]!.state).toBe('posted');
+    const { github, run: reviewed } = makeCtx();
+    const evidence = await readReviewEvidence(github, reviewed, store.pieces(run.id)[0]!, store.rounds(run.id, 'p1')[0]!,
+      store.reviewControl(run.id, 'p1')!.pieceStartSha);
+    expect(evidence).toMatchObject({
+      kind: 'current', reviewedSha: sha1, headSha: sha2, verdict: { verdict: 'changes_requested' }, feedback: [],
+    });
+    expect(leases.size).toBe(2);
 
     // 5. Act on verdict -> enqueue fix_piece
     store.updatePiece(run.id, 'p1', { retryGuidance: 'Check the cursor boundary.' });

@@ -201,6 +201,22 @@ Skipped and neutral checks are non-blocking and remain in the total. Older
 piece counts can include both as passes; the stored totals lack the individual
 conclusions needed to recalculate them.
 
+The [review evidence reader](../../src/server/slices/runs/review-evidence.ts)
+keeps the verdict's code commit separate from the PR head that contains the
+review document. It checks the PR before and after collection, reads complete
+check, status and workflow listings, and retrieves completed native feedback
+by PR, head and provider reference. A missing or changed finding is not a
+clean result. The reader neither requests a review nor approves a workflow.
+Only the normal engine tick can approve eligible workflows.
+
+For a failed GitHub check, the reader can compare bounded failure annotations
+on the piece's recorded start commit and the current head. It requires the
+same app, unique job name, diagnostic digests and locations, a complete
+ancestry-based comparison, no workflow changes and unchanged readable files
+at every reported location. It retains the two check references, not logs or
+annotation text. A commit status, matching name alone, ambiguous job or missing
+proof leaves the failure unclassified. This comparison does not waive a check.
+
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.
 The [run module](../../src/server/slices/runs/module.ts) rechecks access and revision

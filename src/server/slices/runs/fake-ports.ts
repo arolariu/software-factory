@@ -6,7 +6,7 @@ import type { NewRun, RunStore } from './store/store.js';
 import { isCopilotLogin } from './evidence.js';
 import type {
   AgentTask, AgentTasksPort, AgentTaskState, CheckRun, CommitStatus, CopilotReviewFeedback, Finding, GitHubPort, IssueInfo,
-  IssueRef, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
+  FailureIdentity, IssueRef, PullFile, PullInfo, RunPorts, RunRecord, SessionPort, TurnRead, WorkflowRunInfo,
 } from './types.js';
 
 export type FaultMode = 'refuse' | 'lose' | 'hang' | 'rate_limit' | 'reauth';
@@ -44,6 +44,7 @@ export interface FakeState {
   // File text by commit SHA, then by path: each commit holds the whole tree.
   files: Map<string, Map<string, string>>;
   checkRuns: Map<string, CheckRun[]>;
+  failureEvidence: Map<string, FailureIdentity[]>;
   statuses: Map<string, CommitStatus[]>;
   workflowRuns: WorkflowRunInfo[];
   copilotReviews: FakeCopilotReview[];
@@ -130,6 +131,7 @@ export function createFakePorts(): FakePorts {
     pulls: [],
     files: new Map(),
     checkRuns: new Map(),
+    failureEvidence: new Map(),
     statuses: new Map(),
     workflowRuns: [],
     copilotReviews: [],
@@ -324,6 +326,7 @@ export function createFakePorts(): FakePorts {
     hasCommit: (sha) => call('github.hasCommit', () =>
       state.files.has(sha) || [...state.branchHeads.values()].includes(sha)),
     checkRuns: (sha) => call('github.checkRuns', () => structuredClone(state.checkRuns.get(sha) ?? [])),
+    failureEvidence: (sha) => call('github.failureEvidence', () => structuredClone(state.failureEvidence.get(sha) ?? [])),
     statuses: (sha) => call('github.statuses', () => structuredClone(state.statuses.get(sha) ?? [])),
     workflowRuns: (sha) => call('github.workflowRuns', () =>
       structuredClone(state.workflowRuns.filter(({ headSha }) => headSha === sha))),
