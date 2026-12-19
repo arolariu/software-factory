@@ -1,6 +1,6 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type {
     McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolListing,
   } from '../../../shared/slices/mcp-servers/schemas.js';
@@ -8,13 +8,14 @@
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { tabKeys } from '../../shell/ui/keys.js';
-  import { fieldMessage, listingMessage, readStore, sendStore } from './api.js';
+  import { deleteServerSecret, fieldMessage, listingMessage, readStore, sendStore } from './api.js';
   import McpToolCatalogPanel from './components/McpToolCatalogPanel.svelte';
   import {
     MCP_ACTION_FALLBACK_MESSAGE, MCP_DETAIL_PROBLEMS, MCP_DETAIL_TABS, MCP_LISTING_PROBLEMS,
     MCP_SECRET_PROBLEMS, MCP_SECRET_STATE_LABELS, MCP_SERVERS_API_PATH,
   } from './constants.js';
   import McpServerEditor from './McpServerEditor.svelte';
+  import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from './secret-removal.js';
 
   const { id, onback, onsync }: {
     id: string;
@@ -40,6 +41,8 @@
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
   let settingSecret = $state<string>();
+  let secretsHeading = $state<HTMLHeadingElement>();
+  let reviewingSecret = false;
   let secretValue = $state('');
   let busy = $state(false);
   let status = $state('');
@@ -177,14 +180,28 @@
     }));
   }
 
-  function removeSecret(name: string) {
-    void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+  async function removeSecret(name: string, trigger: HTMLButtonElement) {
+    if (busy || reviewingSecret) return;
+    const current = () => tab === 'Secrets' && !editing && detail?.server.id === id ? detail : undefined;
+    const valid = secretRemovalGuard(shell, current, name, lifetime.signal)?.valid;
+    reviewingSecret = true;
+    const decision = await confirmSecretRemoval(shell, current, name, lifetime.signal);
+    reviewingSecret = false;
+    if (lifetime.signal.aborted || decision === 'cancel') return;
+    if (decision === 'changed' || busy || !valid?.()) { alert = REVIEW_SERVER; return; }
+    await perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
       'ui.component': 'McpServerDetail', 'capability.kind': 'mcp', 'capability.action': 'delete_secret', 'mcp.id': id,
     }, async (ctx) => {
-      await sendStore(`${path}/secrets/${encodeURIComponent(name)}`, 'DELETE', undefined, lifetime.signal, ctx);
+      const removed = await deleteServerSecret(id, name, lifetime.signal, valid, ctx);
+      if (lifetime.signal.aborted) return;
+      if (!removed) { alert = REVIEW_SERVER; return; }
       await load(ctx);
       status = `Removed ${name}.`;
     }));
+    await tick();
+    if (!lifetime.signal.aborted && tab === 'Secrets' && document.activeElement === document.body) {
+      (trigger.isConnected ? trigger : secretsHeading)?.focus();
+    }
   }
 
   function listTools() {
@@ -311,7 +328,7 @@
       </div>
 
       <div class="group" hidden={tab !== 'Secrets'} id={`${uid}-Secrets`} role="tabpanel" aria-label="Secrets">
-        <h3>Secrets</h3>
+        <h3 tabindex="-1" bind:this={secretsHeading}>Secrets</h3>
         <ul class="secrets">
           {#each detail.secrets as secret (secret.name)}
             {@const refs = referencingLines(latest.settings, secret.name)}
@@ -341,7 +358,7 @@
                 {/if}
                 {#if secret.state !== 'unset'}
                   <button class="danger-action" type="button" disabled={busy} aria-label={`Remove ${secret.name}`}
-                    onclick={() => removeSecret(secret.name)}>Remove</button>
+                    onclick={(event) => removeSecret(secret.name, event.currentTarget)}>Remove</button>
                 {/if}
               </div>
               {#if settingSecret === secret.name}

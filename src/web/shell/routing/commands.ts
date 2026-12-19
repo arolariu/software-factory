@@ -124,10 +124,19 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
   return [...pages, ...repositories, ...runs, ...actions];
 }
 
-/** Filters and ranks commands matching whitespace-separated query terms by prefix, word prefix, and keywords. */
+const searchScopes: { prefix: string; groups: Command['group'][] }[] = [
+  { prefix: 'run:', groups: ['Runs', 'Needs You'] },
+  { prefix: 'repo:', groups: ['Repositories'] },
+  { prefix: '>', groups: ['Actions'] },
+];
+
+/** Apply one optional leading scope before ranking by label prefix, word prefix and keywords. */
 export function matchCommands(commands: readonly Command[], query: string): Command[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [...commands];
+  const normalized = query.trim().toLowerCase();
+  const scope = searchScopes.find(({ prefix }) => normalized.startsWith(prefix));
+  const eligible = scope ? commands.filter(({ group }) => scope.groups.includes(group)) : commands;
+  const trimmed = scope ? normalized.slice(scope.prefix.length).trimStart() : normalized;
+  if (!trimmed) return [...eligible];
   const terms = trimmed.split(/\s+/);
   const first = terms[0]!;
   const score = (command: Command): number | null => {
@@ -138,7 +147,7 @@ export function matchCommands(commands: readonly Command[], query: string): Comm
     if (label.split(/[\s/._-]+/).some((word) => word.startsWith(first))) return 1;
     return 2;
   };
-  return commands
+  return eligible
     .map((command, index) => ({ command, index, rank: score(command) }))
     .filter((entry): entry is { command: Command; index: number; rank: number } => entry.rank !== null)
     .toSorted((left, right) => left.rank - right.rank || left.index - right.index)

@@ -3,6 +3,7 @@ import { fromStore, writable } from 'svelte/store';
 import { expect, it, vi } from 'vitest';
 import { userEvent } from 'vitest/browser';
 import PaneDivider from './PaneDivider.svelte';
+import { preferences } from '../ui/preferences.svelte.js';
 
 async function divider(axis: 'x' | 'y', storageKey?: string, endPane?: string) {
   const target = document.createElement('div');
@@ -39,6 +40,37 @@ it('restores user sizes across mounts but never persists automatic viewport clam
   const third = await divider('x', 'test.register');
   expect(third.bar.getAttribute('aria-valuenow')).toBe('240');
   await third.dispose();
+});
+
+it('writes only the final size and cancels the next gesture without a stale write', async () => {
+  const key = 'test.finish';
+  const { bar, sizes, dispose } = await divider('x', key);
+  const save = vi.spyOn(preferences, 'setPaneSize');
+  const capture = vi.spyOn(bar, 'setPointerCapture').mockImplementation(() => {});
+  const pointer = (type: string, clientX: number) =>
+    bar.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, bubbles: true }));
+  try {
+    pointer('pointerdown', 100);
+    pointer('pointermove', 111);
+    pointer('pointermove', 135);
+    expect(save).not.toHaveBeenCalled();
+    pointer('pointerup', 135);
+    pointer('lostpointercapture', 135);
+    await tick();
+    expect(save).toHaveBeenCalledExactlyOnceWith(key, 275);
+    pointer('pointerdown', 135);
+    pointer('pointermove', 210);
+    await tick();
+    pointer('pointercancel', 210);
+    pointer('lostpointercapture', 210);
+    expect(sizes.at(-1)).toBe(275);
+    expect(save).toHaveBeenCalledOnce();
+  } finally {
+    save.mockRestore();
+    capture.mockRestore();
+    preferences.resetPaneSize(key);
+    await dispose();
+  }
 });
 
 it('resizes and resets a bounded pane and stops moving on lost capture', async () => {

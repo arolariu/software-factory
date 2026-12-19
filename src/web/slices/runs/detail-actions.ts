@@ -12,13 +12,19 @@ import {
 import type { RunDetail } from './control-room-client.js';
 import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
+import type { CollisionGuard } from './stop-review.js';
 import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
+import { RUN_GUIDANCE_MAX_LENGTH } from '../../../shared/slices/runs/constants.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
   recheck: 'Rechecking GitHub status.',
   retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
 } as const;
+
+export class RunReviewError extends DOMException {
+  constructor(message: string) { super(message, 'AbortError'); }
+}
 
 /** Mutable conflict-retry idempotency tracker across uncertain network failures. */
 export interface ConflictRetryPending {
@@ -186,8 +192,22 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
                 },
                 host.signal,
                 ctx,
+                () => {
+                  const current = host.getCurrentDetail();
+                  if (host.signal.aborted || !current || current.run.runId !== runId || host.getConflictPending()?.requestId !== request.requestId ||
+                      (current.ownership ?? current.run.ownership)?.syncMode === 'mirrored' ||
+                      (!request.uncertain && (!current.actions.retryConflicts?.available || current.run.state !== 'needs_attention' ||
+                        !current.attention?.code.startsWith('CONFLICT_') || !current.pull))) {
+                    throw new RunReviewError('The conflict attempt or access changed. Instructions were not sent. Review the current run.');
+                  }
+                },
               );
             } catch (error) {
+              if (host.getConflictPending()?.requestId !== request.requestId) throw error;
+              if (error instanceof RunReviewError) {
+                if (!request.uncertain) host.setConflictPending(null);
+                throw error;
+              }
               if (
                 !request.uncertain &&
                 error instanceof PortalReadError &&
@@ -198,13 +218,14 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               ) {
                 host.setConflictPending(null);
               } else {
-                request.uncertain = true;
+                host.setConflictPending({ ...request, uncertain: true });
               }
               throw error;
             }
           },
         ),
       () => {
+        if (host.getConflictPending()?.requestId !== request.requestId) return 'The conflict attempt changed. Review the current run.';
         host.setConflictPending(null);
         host.setConflictSnapshot(host.getCurrentDetail());
         accepted();
@@ -292,25 +313,38 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
+  let answering = false;
   function submitQuestionAnswer(questionId: string, rawAnswer: string): void {
     const trimmed = rawAnswer.trim();
-    if (!trimmed) return;
+    const current = () => {
+      const detail = host.getCurrentDetail();
+      if (host.signal.aborted || detail?.run.runId !== runId || (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') return;
+      return detail.byocQuestions?.find((q) => q.id === questionId && q.state === 'open');
+    };
+    const question = current();
+    if (answering || !question || !trimmed || rawAnswer.length > RUN_GUIDANCE_MAX_LENGTH) return;
+    answering = true;
     void host.send(
       () =>
         trackAction(
           'ui.action.run.answer_question',
           { 'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId },
-          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx),
+          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx, () => {
+            const latest = current();
+            if (!latest || latest.leaseId !== question.leaseId || latest.sessionRowId !== question.sessionRowId) {
+              throw new DOMException('Question changed', 'AbortError');
+            }
+          }),
         ),
       () => {
         host.clearQuestionAnswer(questionId);
         return 'Answer sent to BYOC runner.';
       },
-    );
+    ).finally(() => { answering = false; });
   }
 
-  function stopCollisionLocal(localRunId: string): void {
-    void host.send(
+  function stopCollisionLocal(localRunId: string, beforeDispatch: CollisionGuard) {
+    return host.send(
       () =>
         trackAction(
           'ui.action.run.stop',
@@ -319,14 +353,14 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
             'run.id': localRunId,
             'operation.name': 'stop_local',
           },
-          (ctx) => stopRun(localRunId, host.signal, ctx),
+          (ctx) => stopRun(localRunId, host.signal, ctx, beforeDispatch),
         ),
       'Stopping local run.',
     );
   }
 
-  function stopCollisionRemote(remoteRunId: string): void {
-    void host.send(
+  function stopCollisionRemote(remoteRunId: string, beforeDispatch: CollisionGuard) {
+    return host.send(
       () =>
         trackAction(
           'ui.action.run.stop',
@@ -335,7 +369,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
             'run.id': remoteRunId,
             'operation.name': 'stop_remote',
           },
-          (ctx) => stopRemoteRun(remoteRunId, host.signal, ctx),
+          (ctx) => stopRemoteRun(remoteRunId, host.signal, ctx, beforeDispatch),
         ),
       'Stopping remote run.',
     );
@@ -353,7 +387,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
-  function confirmMerge(): void {
+  function confirmMerge(beforeDispatch: () => void): void {
     const input = host.getConfirmMerge();
     void host.send(
       () =>
@@ -366,6 +400,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               { requestId: crypto.randomUUID(), ...input },
               host.signal,
               ctx,
+              beforeDispatch,
             ),
         ),
       (detail) =>

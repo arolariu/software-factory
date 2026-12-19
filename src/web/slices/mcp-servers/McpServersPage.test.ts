@@ -1,6 +1,6 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type {
   ImportResult,
   McpServerDetail,
@@ -11,9 +11,11 @@ import type {
   ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import { PortalReadError, problemFields } from '../../shell/http/client.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './api.js';
+import McpServersPage from './McpServersPage.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
@@ -28,13 +30,13 @@ afterEach(async () => {
   expect(seen).toEqual([]);
 });
 
-function mountServers() {
+function mountServers(context?: ReturnType<typeof shellContext>) {
   const root = document.createElement('div');
   document.body.append(root);
   const previous = location.href;
   history.replaceState(null, '', '/settings/mcp-servers');
   try {
-    const app = mount(AppShell, { target: root });
+    const app = context ? mount(McpServersPage, { target: root, context }) : mount(AppShell, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
   } finally {
     history.replaceState(null, '', previous);
@@ -49,12 +51,13 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
   { status, headers: { 'Content-Type': 'application/problem+json' } },
 );
 
-function serve(routes: Record<string, (body: unknown) => Response | Promise<Response>>) {
+function serve(routes: Record<string, (body: unknown) => Response | Promise<Response>>, writes?: string[]) {
   const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = String(url);
     const method = init?.method ?? 'GET';
+    if (method !== 'GET') writes?.push(`${method} ${path}`);
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
-    if (path === '/api/auth/csrf') return json({ csrfToken: 'fixture' });
+    if (path === '/api/auth/csrf' && !routes['GET /api/auth/csrf']) return json({ csrfToken: 'fixture' });
     if (method === 'GET' && ['/api/me', '/api/copilot/accounts', '/api/connections'].includes(path)) {
       return new Response(null, { status: 401 });
     }
@@ -197,8 +200,16 @@ it('pages through servers and lists only archived ones when asked', async () => 
     [`GET ${base}?archived=true`]: () => listing(row('legacy', { archived: true })),
   });
   const root = mountServers();
+  const query = page.getByLabelText('Filter MCP servers');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
+  await query.fill('sentry');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more servers' }).click();
+  await expect.element(query).toHaveValue('sentry');
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+  await query.fill('unknown target');
+  await expect.element(page.getByText('No servers match this filter.')).toBeVisible();
+  await query.fill('');
   expect(rowOf(root, 'docs')).toBeDefined();
   expect(root.textContent).not.toContain('Show more servers');
   await page.getByLabelText('Archived').click();
@@ -774,9 +785,197 @@ it('clears a value the server refused, and removes a secret the server no longer
   expect([...document.querySelectorAll('input')].map((input) => input.value)).not.toContain('sk-refused');
 
   await page.getByRole('button', { name: 'Remove OLD_TOKEN' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect.element(dialog).toMatchTextContent(/not referenced|no settings reference/i);
+  await dialog.getByRole('button', { name: 'Remove secret' }).click();
   await vi.waitFor(() => expect(secretRow(root, 'OLD_TOKEN')).toBeUndefined());
   expect(statusText(root)).toBe('Removed OLD_TOKEN.');
   expect(writes[1]).toEqual(['delete', undefined]);
+  await expect.element(page.getByRole('heading', { name: 'Secrets', exact: true })).toHaveFocus();
+});
+
+it('remove and clear confirm only reference metadata', async () => {
+  const answer = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockResolvedValueOnce(false).mockReturnValueOnce(answer.promise).mockResolvedValue(true);
+  const writes: string[] = [];
+  let server = sentry;
+  let version = remoteVersion(1, `${server.target}/mcp`, { Authorization: '${TOKEN}', 'X-Other': '${OTHER}' });
+  let state: SecretStatus['state'] = 'set';
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(server),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(server, [version], { secrets: [secret('TOKEN', state)] })),
+    [`DELETE ${base}/sentry-id/secrets/TOKEN`]: () => { state = 'unset'; return noContent(); },
+  }, writes);
+  const root = mountServers(shellContext({ confirm: ask }));
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  const remove = page.getByRole('button', { name: 'Remove TOKEN' });
+  await remove.click();
+  expect(ask.mock.calls[0]?.[0]).toMatchObject({ tone: 'danger', confirmLabel: 'Remove secret' });
+  const copy = Object.values(ask.mock.calls[0]![0]).join(' ');
+  expect(copy).toContain('TOKEN');
+  expect(copy).toContain('sentry');
+  expect(copy).toContain(sentry.target);
+  expect(copy).toContain('headers.Authorization');
+  expect(copy).not.toMatch(/\$\{|X-Other|\.dev\/mcp/);
+  expect(writes).toHaveLength(0);
+
+  await remove.click();
+  server = { ...sentry, target: 'https://new.example' };
+  version = remoteVersion(1, `${server.target}/mcp`, { Authorization: '${TOKEN}' });
+  await page.getByRole('button', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await expect.element(page.getByText(server.target, { exact: true }).first()).toBeVisible();
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Review the updated server first\./);
+  expect(writes).toHaveLength(0);
+  await remove.click();
+  await expect.element(page.getByText('Removed TOKEN.')).toBeVisible();
+  expect(writes).toEqual([`DELETE ${base}/sentry-id/secrets/TOKEN`]);
+});
+
+it('uses neutral target and reference guidance for incomplete server metadata', async () => {
+  const ask = vi.fn().mockResolvedValue(false);
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf({ ...sentry, target: 'unavailable', latestVersion: 2 }, [sentryVersion], {
+      secrets: [secret('TOKEN', 'set')],
+    })),
+  }, writes);
+  const root = mountServers(shellContext({ confirm: ask }));
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  await page.getByRole('button', { name: 'Remove TOKEN' }).click();
+  expect(ask.mock.calls[0]?.[0]).toMatchObject({
+    message: expect.stringContaining('remote target unavailable'), detail: 'Setting references unavailable.',
+  });
+  expect(writes).toEqual([]);
+});
+
+it('flags additional unavailable references when a secret is shared by displayable and unsafe keys', async () => {
+  const version = remoteVersion(1, `${sentry.target}/mcp`, { Authorization: '${TOKEN}', 'X-Extra!': '${TOKEN}' });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [version], { secrets: [secret('TOKEN', 'set')] })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  await page.getByRole('button', { name: 'Remove TOKEN' }).click();
+  const dialog = page.getByRole('dialog');
+  await expect.element(dialog).toMatchTextContent(/headers\.Authorization/);
+  await expect.element(dialog).not.toMatchTextContent(/X-Extra|\$\{/);
+  await expect.element(dialog).toMatchTextContent(/additional references are unavailable/i);
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  expect(writes).toHaveLength(0);
+});
+
+it('names only local argument positions and environment keys and distinguishes unavailable references', async () => {
+  const local = localVersion(1, 'npx', ['--key=${API_KEY}'], { DOCS_ENV: '${API_KEY}', 'bad\nkey': '${OTHER}' });
+  const ask = vi.fn().mockResolvedValue(false);
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(docs),
+    [`GET ${base}/docs-id`]: () => json(detailOf({ ...docs, target: local.target }, [local], {
+      secrets: [secret('API_KEY', 'set'), secret('OTHER', 'unconfirmed')],
+    })),
+  }, writes);
+  const root = mountServers(shellContext({ confirm: ask }));
+  await open(root, 'docs');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  await page.getByRole('button', { name: 'Remove API_KEY' }).click();
+  await page.getByRole('button', { name: 'Remove OTHER' }).click();
+  expect(ask).toHaveBeenCalledTimes(2);
+  const [used, unknown] = ask.mock.calls.map(([request]) => Object.values(request).join(' '));
+  expect(used).toMatch(/local/i);
+  expect(used).toContain('args[0]');
+  expect(used).toContain('env.DOCS_ENV');
+  expect(used).not.toMatch(/unavailable/i);
+  expect(unknown).toMatch(/references unavailable|references are unavailable/i);
+  expect(`${used} ${unknown}`).not.toMatch(/--key|npx|\$\{|bad|not referenced/i);
+  expect(writes).toHaveLength(0);
+});
+
+it.each(['missing confirmation', 'server remount', 'owner change during CSRF'])('never removes a secret after %s', async (change) => {
+  const writes: string[] = [];
+  const answer = Promise.withResolvers<boolean>();
+  const csrf = Promise.withResolvers<Response>();
+  const readCsrf = vi.fn(() => csrf.promise);
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], { secrets: [secret('AUTHORIZATION', 'set')] })),
+    [`DELETE ${base}/sentry-id/secrets/AUTHORIZATION`]: noContent,
+    'GET /api/auth/csrf': readCsrf,
+  }, writes);
+  const context = shellContext(change === 'missing confirmation' ? {} : { confirm: () => answer.promise });
+  const root = mountServers(context);
+  await open(root, 'sentry');
+  const tab = page.getByRole('tab', { name: 'Secrets' });
+  await tab.click();
+  const remove = page.getByRole('button', { name: 'Remove AUTHORIZATION' });
+  await remove.click();
+  if (change === 'server remount') {
+    await page.getByRole('button', { name: 'Back to MCP servers' }).click();
+    await open(root, 'sentry');
+    await tab.click();
+  }
+  answer.resolve(true);
+  if (change === 'owner change during CSRF') {
+    await vi.waitFor(() => expect(readCsrf).toHaveBeenCalledOnce());
+    Object.assign([...context.values()][0] as object, { drafts: createDrafts() });
+  } else {
+    await tick();
+    expect(readCsrf).not.toHaveBeenCalled();
+  }
+  csrf.resolve(json({ csrfToken: 'fixture' }));
+  await expect.element(remove).toBeEnabled();
+  if (change === 'owner change during CSRF') await expect.element(page.getByRole('alert')).toMatchTextContent(/Review the updated server first\./);
+  expect(writes).toHaveLength(0);
+});
+
+it('keeps Cancel first and never shares a removal decision with a competing secret', async () => {
+  const writes: string[] = [];
+  let state: SecretStatus['state'] = 'set';
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], {
+      secrets: [secret('AUTHORIZATION', state), secret('OTHER', 'set', { referenced: false })],
+    })),
+    [`DELETE ${base}/sentry-id/secrets/AUTHORIZATION`]: () => { state = 'unset'; return noContent(); },
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  const trigger = page.getByRole('button', { name: 'Remove AUTHORIZATION' });
+  const other = page.getByRole('button', { name: 'Remove OTHER' }).element() as HTMLButtonElement;
+  const dialog = page.getByRole('dialog');
+  const cancel = dialog.getByRole('button', { name: 'Cancel' });
+  const remove = dialog.getByRole('button', { name: 'Remove secret' });
+  await trigger.click();
+  await expect.element(cancel).toHaveFocus();
+  await expect.element(remove).toHaveClass('danger-solid');
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    for (const [width, height] of [[1440, 900], [1080, 720], [616, 720], [390, 720], [320, 720], [540, 360]] as const) {
+      await page.viewport(width, height);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+      expect(remove.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+    }
+  } finally { await page.viewport(...viewport); }
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await cancel.click();
+  await expect.element(trigger).toHaveFocus();
+  expect(writes).toHaveLength(0);
+  await trigger.click();
+  other.click();
+  await remove.click();
+  await expect.element(page.getByRole('button', { name: 'Set AUTHORIZATION…' })).toBeEnabled();
+  await expect.element(page.getByRole('heading', { name: 'Secrets', exact: true })).toHaveFocus();
+  expect(writes).toEqual([`DELETE ${base}/sentry-id/secrets/AUTHORIZATION`]);
 });
 
 it('shows the settings that use a secret, so the owner enters only what replaces its reference', async () => {
@@ -919,6 +1118,55 @@ it('does not list tools on selection, and separates the proposed listing from ac
   expect(listingBlock(root, 'Listing to review')).toBeUndefined();
   expect(texts(listingBlock(root, 'Accepted listing'), 'tbody code')).toEqual(['get_issue', 'list_issues', 'search']);
   expect(writes).toEqual([['list', undefined], ['accept', undefined]]);
+});
+
+it('filters listing changes, links removals to accepted definitions and accepts the entire proposal', async () => {
+  const accepted = toolListing('l-1', [
+    tool('same', 'Unchanged'), tool('edit', 'Old'), tool('gone', 'Prior tool', { inputSchema: { title: '<b>Old</b>' } }),
+  ], {}, at);
+  const pending = toolListing('l-2', [
+    tool('same', 'Unchanged'), tool('edit', 'Revised'), tool('new', 'Added', { hiddenCharacters: 1 }),
+  ], { added: ['new'], changed: ['edit'], removed: ['gone'] });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: accepted, pendingListing: pending })),
+    [`POST ${base}/sentry-id/tool-listings/l-2/accept`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: pending })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  const review = listingBlock(root, 'Listing to review')!;
+  const filter = page.getByRole('checkbox', { name: 'Changes only' });
+  expect(toolRow(review, 'same')).toBeDefined();
+  await filter.click();
+  expect(review.querySelectorAll('[data-change]')).toHaveLength(3);
+  expect(toolRow(review, 'same')).toBeUndefined();
+  expect(chips(toolRow(review, 'new')!)).toContain('1 hidden character');
+  await page.getByRole('button', { name: 'Review removed tool gone' }).click();
+  expect(document.activeElement?.textContent).toContain('<b>Old</b>');
+  expect(review.querySelector('b')).toBeNull();
+  await filter.click();
+  expect(toolRow(review, 'same')).toBeDefined();
+  await filter.click();
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Accept entire listing' }).click();
+  await vi.waitFor(() => expect(writes).toEqual([`POST ${base}/sentry-id/tool-listings/l-2/accept`]));
+});
+
+it('identifies hidden characters in a removed tool and labels an unavailable prior definition', async () => {
+  const accepted = toolListing('old', [tool('known', 'Old tool', { hiddenCharacters: 1 })], {}, at);
+  const pending = toolListing('current', [], { removed: ['known', 'unavailable'] });
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: accepted, pendingListing: pending })),
+  });
+  const root = mountServers();
+  await open(root, 'sentry');
+  await page.getByRole('checkbox', { name: 'Changes only' }).click();
+  await page.getByRole('button', { name: 'Review removed tool known' }).click();
+  expect(document.activeElement?.textContent).toMatch(/1 hidden character.*Old tool/);
+  await page.getByRole('button', { name: 'Review removed tool unavailable' }).click();
+  expect(document.activeElement?.textContent).toContain('Definition unavailable.');
 });
 
 it('shows each listed tool\'s input schema as text, and its read-only hint, in both listings', async () => {
@@ -1073,8 +1321,11 @@ it('reloads a listing that a newer one replaced, and says when the tools match t
   });
   const root = mountServers();
   await open(root, 'sentry');
-  await page.getByRole('button', { name: 'Accept listing' }).click();
+  const changes = page.getByRole('checkbox', { name: 'Changes only' });
+  await changes.click();
+  await page.getByRole('button', { name: 'Accept entire listing' }).click();
   await vi.waitFor(() => expect(alertText(root)).toBe('A newer listing replaced this one. Review it, then accept it.'));
+  await expect.element(changes).not.toBeChecked();
   const review = listingBlock(root, 'Listing to review')!;
   expect(field(review, 'Added')?.textContent).toBe('None');
   expect(field(review, 'Removed')?.textContent).toBe('get_issue');

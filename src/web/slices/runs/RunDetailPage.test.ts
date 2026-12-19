@@ -4,7 +4,9 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
+import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { createNavigation } from '../../shell/routing/navigation.svelte.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
@@ -13,6 +15,7 @@ import { openRunActivityStream } from './activity-client.js';
 import RunView from './components/RunView.svelte';
 import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
+import '../../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -27,10 +30,13 @@ afterEach(async () => {
   if (instance) await unmount(instance);
   instance = undefined;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
   vi.restoreAllMocks();
   history.replaceState(null, '', originalUrl);
   preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
   preferences.setMergeMethod('r1', 'squash');
+  localStorage.removeItem(DISPLAY_KEYS.files);
+  localStorage.removeItem(DISPLAY_KEYS.merge);
   target.remove();
 });
 
@@ -139,17 +145,26 @@ it('steps through active runs separately from decisions and wraps to the oldest 
     runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
     pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
   });
-  pulse.recordOverview({ runs: [item('41', 'decision'), item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  const first = item('41', 'decision');
+  first.pendingItems.push({ ...first.pendingItems[0]!, id: 'question' });
+  pulse.recordOverview({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] });
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   try {
     instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
-    await expect.element(page.getByText('Decision 2 of 2')).toBeVisible();
+    await expect.element(page.getByText('Run 2 of 2 with decisions')).toBeVisible();
+    expect(target.textContent).toContain('3 decisions');
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');
     pulse.recordOverview({ runs: [item('43', 'decision')] });
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
+    pulse.recordOverview({ runs: [item('43', 'action'), item('41', 'decision')] });
+    await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toBeVisible();
+    expect(target.textContent).not.toContain('Run 1 of 1 with decisions');
+    pulse.recordOverview({ runs: [{ ...first, runId: 'run-43' }] });
+    await expect.element(page.getByText('Run 1 of 1 with decisions')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
   } finally { pulse.dispose(); }
 });
 
@@ -189,6 +204,68 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(page.getByText("Waiting for Copilot's pull request")).toBeVisible();
   expect(page.getByRole('link', { name: 'Open PR' }).query()).toBeNull();
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
+});
+
+it.each(['new attempt', 'unverified access'])('does not send pending conflict guidance during CSRF after %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let attempt = 1;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { writes.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
+    if (attempt > 1 && change === 'unverified access') return new Response(null, { status: 503 });
+    return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+      attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' }, pendingItems: [],
+      actions: { ...sampleDetail.actions, retryConflicts: ok }, conflictAttempts: [
+        { attempt, trigger: 'owner', mergerModel: 'test', state: 'completed', outcome: 'failed', expectedBaseSha: 'base', expectedHeadSha: 'head' },
+      ] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  const field = page.getByLabelText(/Additional context for Copilot/);
+  await field.fill('For the first attempt');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await started.promise;
+  attempt++;
+  await vi.advanceTimersByTimeAsync(8_500);
+  if (change === 'new attempt') await expect.element(page.getByText(/Attempt 2 · Owner re-launch/)).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/conflict.*not sent/i);
+  await expect.element(field).toHaveValue(change === 'new attempt' ? '' : 'For the first attempt');
+  if (change === 'unverified access') {
+    expect(target.textContent).not.toContain('The re-launch was not confirmed');
+    await expect.element(page.getByRole('button', { name: 'Re-launch conflict resolution' })).toBeDisabled();
+  }
+});
+
+it('does not announce a late accepted retry as belonging to a newer attempt', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const response = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let attempt = 1;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { started.resolve(); return response.promise; }
+    return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+      attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, actions: { ...sampleDetail.actions, retryConflicts: ok },
+      conflictAttempts: [{ attempt, trigger: 'automatic', state: 'completed', outcome: 'failed', mergerModel: 'test' }] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await started.promise;
+  attempt++;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByText(/Attempt 2 · Automatic/)).toBeVisible();
+  response.resolve(Response.json({ operationId: 'prior' }, { status: 202 }));
+  await expect.element(page.getByText(/conflict attempt changed/i)).toBeVisible();
+  expect(target.textContent).not.toContain('Re-launching conflict resolution.');
 });
 
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
@@ -295,6 +372,66 @@ it('rewrites generic conflict recheck copy when conflict recovery replaces reche
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Check the pull request on GitHub. ·')).toBeVisible();
   expect(target.textContent).not.toContain('then recheck');
+});
+
+it('restores unsent conflict instructions for the same attempt only and protects a lost receipt on remount', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+    conflictAttempts: [{ attempt: 1, trigger: 'owner', guidance: null, mergerModel: 'test', observedModel: null,
+      expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed', outcome: 'failed',
+      problemCode: null, problemNote: null, createdAt: sampleDetail.run.updatedAt, updatedAt: sampleDetail.run.updatedAt }],
+  };
+  const drafts = createDrafts();
+  let discard: (() => void) | undefined, unsafe: () => string | boolean = () => false;
+  const context = shellContext({ drafts, guardLeave(check, close) { unsafe = check; discard = close; return () => {}; } });
+  const writes: { requestId: string; guidance: string }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)));
+      throw new TypeError('No reply');
+    }
+    return Response.json(detail);
+  });
+  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const launch = page.getByRole('button', { name: 'Re-launch with instructions' });
+  const retry = page.getByRole('button', { name: 'Re-launch conflict resolution' });
+  const field = page.getByLabelText('Additional context for Copilot (optional)');
+  instance = show();
+  await launch.click();
+  await field.fill('Keep the import');
+  expect(unsafe()).toBeTruthy();
+  expect(drafts.areas()).toContain('Runs');
+  await unmount(instance);
+  instance = show();
+  await expect.element(field).toHaveValue('Keep the import');
+  await retry.click();
+  await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
+  expect(unsafe()).toMatch(/unconfirmed conflict request/);
+  discard!();
+  await unmount(instance);
+  instance = show();
+  await expect.element(field).toBeDisabled();
+  await expect.element(field).toHaveValue('Keep the import');
+  await retry.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1]!.requestId).toBe(writes[0]!.requestId);
+  expect(writes[1]!.guidance).toBe(writes[0]!.guidance);
+  await unmount(instance);
+  detail.conflictAttempts![0]!.attempt = 2;
+  instance = show();
+  await launch.click();
+  await expect.element(field).toHaveValue('');
+  expect(drafts.hasAny()).toBe(false);
+  await field.fill('New attempt');
+  await unmount(instance);
+  drafts.retireConnection('c1');
+  instance = show();
+  await launch.click();
+  await expect.element(field).toHaveValue('');
 });
 
 it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
@@ -478,6 +615,33 @@ it('honors an explicit session destination without overwriting the selected tab 
   }
 });
 
+it('keeps sub-cent credit measurements distinct from zero in Sessions and Cost', async () => {
+  const data = structuredClone(sampleDetail);
+  data.sessions[0]!.usage!.aiCredits = 0.004;
+  data.run.usage = { measured: 0.004, unmeasuredSessions: 1 };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Sessions' }).click();
+  await expect.element(page.getByRole('region', { name: 'Sessions table' })).toMatchTextContent('< 0.01');
+  await page.getByRole('tab', { name: 'Cost' }).click();
+  await expect.element(page.getByRole('region', { name: 'Cost breakdown table' })).toMatchTextContent('< 0.01');
+  await expect.element(page.getByText('Total: > 0 credits')).toBeVisible();
+});
+
+it('wraps long paths in plan feedback at 320 px without changing copyable whitespace', async () => {
+  const feedback = `Review\n  topic/${'long-branch'.repeat(38)}`;
+  const data = structuredClone(sampleDetail);
+  data.revisions![0]!.feedback = feedback;
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
+  await page.viewport(320, 720);
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  const panel = target.querySelector('.feedback-quote')!;
+  expect(panel.textContent).toContain(feedback);
+  expect(getComputedStyle(panel).whiteSpace).toBe('pre-wrap');
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+});
+
 it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
@@ -517,6 +681,62 @@ it('restores Overview when Back returns from Files to the run URL without a frag
   expect(overview.element()).toHaveAttribute('aria-selected', 'true');
 });
 
+it('opens the recorded request beside the adjacent diff when a revision retires unsent feedback', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const initial = { ...sampleDetail, plan: { ...sampleDetail.plan!, revision: 1 }, revisions: [] };
+  let refreshed = false, polling = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (polling) return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, title: 'Polled revision' } });
+    return Response.json(refreshed ? sampleDetail : initial);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  await page.getByLabelText('What should the planner change?').fill('Unsent draft');
+  refreshed = true;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Compare v1 and v2' }).click();
+  const review = page.getByRole('region', { name: 'Review v1 and v2' });
+  await expect.element(review).toMatchTextContent(sampleDetail.revisions![0]!.feedback!);
+  await expect.element(review.getByRole('region', { name: 'Plan revision changes' })).toBeVisible();
+  expect(target.textContent).not.toContain('Unsent draft');
+  const hide = page.getByRole('button', { name: 'Hide detailed diff from v1' });
+  await expect.element(hide).toHaveFocus();
+  await hide.click();
+  await page.getByRole('button', { name: 'Compare v1 and v2' }).click();
+  await expect.element(hide).toHaveFocus();
+  await hide.click();
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  const feedback = page.getByLabelText('What should the planner change?');
+  await feedback.fill('Next revision');
+  polling = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByRole('heading', { name: /Polled revision/ })).toBeVisible();
+  await expect.element(feedback).toHaveFocus();
+  await expect.element(review).not.toBeInTheDocument();
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  const plan = page.getByRole('tab', { name: 'Plan' });
+  await plan.click();
+  await expect.element(plan).toHaveFocus();
+  await expect.element(review).not.toBeInTheDocument();
+});
+
+it('keeps a manually expanded plan comparison open across fresh copies of the same revisions', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let polling = false;
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull') ? Response.json({}) :
+    Response.json(polling ? { ...sampleDetail, run: { ...sampleDetail.run, title: 'Refreshed plan' } } : sampleDetail));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
+  polling = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByRole('heading', { name: /Refreshed plan/ })).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Review v1 and v2' })).toBeVisible();
+});
+
 it('shows dependency-only edits in the detailed plan diff, including reordered references', async () => {
   const revision = sampleDetail.revisions![1]!;
   const last = { id: 'p3', title: 'Publish metrics', scope: 'dashboard', acceptanceChecks: [], dependsOn: ['p1', 'p2'] };
@@ -551,6 +771,7 @@ it('keeps feedback written before owner discovery and drops it only after a conf
     expect(drafts.hasAny()).toBe(false);
     owner.current = true;
     await vi.waitFor(() => expect(drafts.hasAny()).toBe(true));
+    expect(drafts.areas()).toEqual(['Runs']);
     await expect.element(field).toHaveValue('Include the acceptance checks');
     await nav.go('/runs');
     expect(drafts.hasAny()).toBe(true);
@@ -560,6 +781,7 @@ it('keeps feedback written before owner discovery and drops it only after a conf
     instance = show();
     await expect.element(page.getByRole('button', { name: 'Request changes…' })).toBeVisible();
     expect(drafts.hasAny()).toBe(false);
+    expect(drafts.areas()).toEqual([]);
   } finally { nav.dispose(); }
 });
 
@@ -580,6 +802,7 @@ it.each(['resolved', 'revised'])('releases a parked decision when a refreshed ru
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
   expect(unsafe()).toBe(false);
+  expect(target.textContent).toContain(change === 'resolved' ? 'no longer accepts feedback' : 'replaced by v3');
   expect(drafts.hasAny()).toBe(false);
 });
 
@@ -946,6 +1169,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await expect.element(page.getByText('The plan changed. Review the new revision.')).toBeVisible();
   await page.getByRole('button', { name: 'Recheck' }).click();
@@ -1248,6 +1472,212 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await expect.element(explorer.getByText('No changed files.')).toBeVisible();
 });
 
+it('follows line 801 between views and keeps explicit marks only within the same verified revision', async () => {
+  const headSha = 'a'.repeat(40), fileProof = 'b'.repeat(64);
+  let baseSnapshot = 'c'.repeat(64);
+  const files = ['src/a.ts', 'logo.png', 'src/b.ts'].map((path, i) => ({ path, fileProof, fileId: String(i + 1).repeat(64) }));
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method && init.method !== 'GET') writes.push(url);
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...sampleDetail.pull, headSha, baseSnapshot, files, filesComplete: false,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      const fileId = new URL(url, location.origin).searchParams.get('fileId');
+      const patch = fileId === files[0]!.fileId ? '@@ -0,0 +801 @@\n+Located' : '@@ -1 +0,0 @@\n-Deleted';
+      return Response.json({ headSha, fileId, source: { state: 'text', text: `${'row\n'.repeat(800)}Located\n${'tail\n'.repeat(100)}` },
+        diff: { state: 'text', text: patch } });
+    }
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const filesTab = page.getByRole('tab', { name: 'Files' });
+  await filesTab.click();
+  const panel = page.getByRole('region', { name: 'Changed files' });
+  const action = (name: string) => panel.getByRole('button', { name, exact: true });
+  const mark = panel.getByRole('checkbox', { name: 'Viewed this revision' });
+  await expect.element(panel.getByText('+Located')).toBeVisible();
+  await action('Wrap lines').click();
+  await action('Source').click();
+  const located = panel.getByText('Located', { exact: true });
+  await expect.element(located).toHaveFocus();
+  const top = located.element().closest('pre')!.getBoundingClientRect().top;
+  expect(located.element().previousElementSibling!.getBoundingClientRect().bottom - top).toBeLessThanOrEqual(0);
+  await action('Diff').click();
+  await expect.element(panel.getByText('+Located')).toHaveFocus();
+  await expect.element(mark).not.toBeChecked();
+  await mark.click();
+  await mark.click();
+  expect(panel.element().textContent).toContain('0 viewed');
+  await mark.click();
+  await page.getByRole('tab', { name: 'Plan', exact: false }).click();
+  await filesTab.click();
+  await expect.element(mark).toBeChecked();
+  await panel.getByRole('searchbox', { name: 'Filter changed files' }).fill('src/');
+  await action('Next unviewed').click();
+  await expect.element(panel.getByText('-Deleted')).toBeVisible();
+  await action('Source').click();
+  await expect.element(panel.getByText(/deleted line/i)).toBeVisible();
+  await expect.element(mark).not.toBeChecked();
+  expect(panel.element().textContent).toContain('1 viewed');
+  expect(writes).toEqual([]);
+  baseSnapshot = 'e'.repeat(64);
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(panel.getByText(/0 viewed/)).toBeVisible();
+  expect(writes).toEqual(['/api/runs/run-43/refresh']);
+  expect(JSON.stringify([history.state, location.href, sessionStorage, localStorage])).not.toContain('src/b.ts');
+});
+
+it('navigates patch sections and literal matches across 500-line pages without fetching again', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64);
+  const patch = `@@ -1 +1 @@ first\n+[x]\n${' context\n'.repeat(798)}@@ -90 +92 @@ check\n+[x]`;
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...sampleDetail.pull, headSha, baseSnapshot: 'c'.repeat(64),
+      files: [{ path: 'source.ts', fileId, fileProof: 'd'.repeat(64) }], filesComplete: true,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      reads++;
+      return Response.json({ headSha, fileId, source: { state: 'text', text: 'Source text' }, diff: { state: 'text', text: patch } });
+    }
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Files' }).click();
+  const panel = page.getByRole('region', { name: 'Changed files' });
+  const action = (name: string) => panel.getByRole('button', { name, exact: true });
+  const preview = panel.getByRole('region', { name: 'Read-only file preview' });
+  await expect.element(preview).toBeVisible();
+  expect(preview.element().children.length).toBe(500);
+  expect(panel.element().textContent).toContain('File 1 of 1');
+  await action('Next change').click();
+  await expect.element(action('Previous change')).toBeDisabled();
+  await action('Next change').click();
+  await expect.element(preview.getByText('@@ -90 +92 @@ check')).toHaveFocus();
+  await expect.element(action('Next change')).toBeDisabled();
+  expect(panel.element().textContent).toContain('Change 2 of 2 · check');
+  await action('Previous change').click();
+  const find = panel.getByRole('searchbox', { name: 'Find in file' });
+  await find.fill('[x]');
+  await action('Next match').click();
+  await expect.element(preview.getByText('[x]', { exact: true })).toBeVisible();
+  expect(panel.element().textContent).toContain('Match 2 of 2');
+  await action('Previous match').click();
+  expect(panel.element().textContent).toContain('Match 1 of 2');
+  await find.fill('not found');
+  await expect.element(panel.getByText(/No matches in the loaded patch/)).toBeVisible();
+  await panel.getByLabelText('Filter changed files').fill('other');
+  await expect.element(panel.getByText('Current file outside filter')).toBeVisible();
+  await action('Reveal').click();
+  await action('Source').click();
+  await expect.element(action('Next change')).not.toBeInTheDocument();
+  await expect.element(preview).toMatchTextContent('Source text');
+  await find.fill('text');
+  await expect.element(panel.getByText('Match 1 of 1 in loaded source')).toBeVisible();
+  await action('Source').click();
+  await expect.element(find).toHaveValue('text');
+  await find.fill('absent');
+  await expect.element(panel.getByText(/No matches in the loaded source/)).toBeVisible();
+  expect(reads).toBe(1);
+});
+
+it('jumps only to proven finding coordinates and retires a mark when the file loses its proof', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64), fileProof = 'c'.repeat(64);
+  const detail = structuredClone(sampleDetail);
+  const piece = detail.pieces[0]!;
+  piece.pr = { number: 84, url: sampleDetail.pull!.url, headSha };
+  const finding = piece.review!.findings[0]!;
+  piece.review!.findings.push({ severity: 'low', path: finding.path, summary: 'Review the file' },
+    { ...finding, line: 61 }, { ...finding, path: 'hidden.ts' });
+  let authorized = true;
+  const reads: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot: 'd'.repeat(64),
+      files: [{ path: finding.path, fileId, fileProof: authorized ? fileProof : null }, { path: 'hidden.ts' }],
+      filesComplete: false, headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      reads.push(url);
+      return Response.json({ headSha, fileId, source: { state: 'binary' }, diff: { state: 'text', text: '@@ -0,0 +12 @@\n+Target' } });
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const pieces = page.getByRole('tab', { name: 'Pieces' });
+  const action = (name: string) => page.getByRole('button', { name, exact: true });
+  await pieces.click();
+  await action('Stable retry scheduling').click();
+  await expect.element(page.getByText('A verified preview is unavailable.')).toBeVisible();
+  await action('Open src/retry.ts:12').click();
+  await expect.element(page.getByText('+Target')).toHaveFocus();
+  await expect.element(action('Next change')).toBeDisabled();
+  await expect.element(page.getByText('Change 1 of 1', { exact: true })).toBeVisible();
+  await pieces.click();
+  await action('Open src/retry.ts:61').click();
+  await expect.element(page.getByText(/Line 61 is not available/)).toBeVisible();
+  await pieces.click();
+  await action('Open src/retry.ts').click();
+  await expect.element(page.getByText('+Target')).toBeVisible();
+  expect(target.textContent).not.toContain('Line 61');
+  await page.getByLabelText('Viewed this revision').click();
+  authorized = false;
+  await action('Check GitHub status').click();
+  await expect.element(page.getByText('Preview unavailable at this revision.')).toBeVisible();
+  expect(target.textContent).toContain('0 viewed');
+  expect(reads).toHaveLength(3);
+});
+
+it('offers current-file inspection instead of linking an earlier finding to a different head', async () => {
+  const detail = structuredClone(sampleDetail);
+  detail.pieces[0]!.pr = { number: 84, url: sampleDetail.pull!.url, headSha: 'a'.repeat(40) };
+  const headSha = 'b'.repeat(40), fileId = 'c'.repeat(64);
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot: 'd'.repeat(64),
+      files: [{ path: 'src/retry.ts', fileId, fileProof: 'e'.repeat(64) }], filesComplete: true, baseRef: 'main',
+      headRef: 'change', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) return Response.json({ headSha, fileId, source: { state: 'text', text: 'Current source' }, diff: { state: 'unavailable' } });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await expect.element(page.getByText(/head does not match this comparison/)).toBeVisible();
+  await page.getByRole('button', { name: 'Inspect current file' }).click();
+  await expect.element(page.getByText('Current source')).toBeVisible();
+  expect(target.textContent).not.toContain('Line 12');
+});
+
+it('locates a verified finding in source when the patch is partial without sending a path or saving a preference', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64), fileProof = 'c'.repeat(64), baseSnapshot = 'd'.repeat(64);
+  const detail = structuredClone(sampleDetail);
+  const piece = detail.pieces[0]!;
+  piece.pr = { number: 84, url: sampleDetail.pull!.url, headSha };
+  piece.review!.findings[0]!.line = 801;
+  piece.review!.findings.push({ severity: 'low', path: 'old/retry.ts', line: 5, summary: 'Not the current path' });
+  const files = [{ path: 'src/retry.ts', previousPath: 'old/retry.ts', fileId, fileProof }];
+  const requests: URL[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot, files, filesComplete: true,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      requests.push(new URL(url, location.origin));
+      return Response.json({ headSha, fileId, source: { state: 'text', text: '\n'.repeat(800) + 'Located line' },
+        diff: { state: 'text', text: '@@ -1 +1 @@\n+Partial' } });
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await page.getByRole('button', { name: 'Open src/retry.ts:801' }).click();
+  await expect.element(page.getByText('Located line', { exact: true })).toHaveFocus();
+  expect(requests).toHaveLength(1);
+  expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({ headSha, fileId, fileProof, baseSnapshot });
+  expect(location.hash).toBe('#files');
+  expect(preferences.runFiles.diff).toBe(true);
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await expect.element(page.getByText(/not listed at its exact path/)).toBeVisible();
+  expect(page.getByRole('button', { name: /Open old\/retry/ }).query()).toBeNull();
+});
+
 it('keeps the other evidence tabs usable when the pull cannot be read', async () => {
   vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull')
     ? new Response(null, { status: 503 }) : Response.json(sampleDetail));
@@ -1389,10 +1819,86 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   advanced = true;
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText('Updated source')).toBeVisible();
+  await page.getByRole('button', { name: 'Review updated files' }).click();
+  await expect.element(page.getByRole('tab', { name: 'Files', selected: true })).toBeVisible();
   expect(requests[1]?.get('baseSnapshot')).toBe((changed === 'base' ? 'd' : 'c').repeat(64));
   await expect.element(confirm).not.toBeInTheDocument();
   await merge.click();
   await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
+});
+
+it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent after CSRF across a poll: %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready' }],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let refreshed = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      ...detail.pull, title: 'Ready', state: 'open', merged: false, headSha: 'a'.repeat(40), baseRef: 'main',
+      baseSnapshot: (refreshed && change === 'base change' ? 'b' : 'c').repeat(64), filesComplete: true, files: [],
+      checks: { items: [], total: 0 }, documents: {},
+    } });
+    if (init?.method === 'POST') { writes.push(url); return Response.json(detail); }
+    if (refreshed && change === 'failed detail') return new Response(null, { status: 503 });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const confirm = page.getByRole('button', { name: 'Confirm merge' });
+  await page.getByRole('button', { name: 'Merge pull request' }).click();
+  await confirm.click();
+  await started.promise;
+  refreshed = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  const retained = confirm.query() !== null;
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(retained).toBe(change === 'unchanged');
+  expect(writes).toEqual(change === 'unchanged' ? ['/api/runs/run-43/merge'] : []);
+  if (change !== 'unchanged') await expect.element(page.getByRole('alert')).toMatchTextContent(/merge.*not sent/i);
+  if (change === 'failed detail') expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
+});
+
+it('distinguishes a pending merge decision from blocked or missing live evidence', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pull: { ...sampleDetail.pull!, draft: false },
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready', label: 'Ready to merge' }],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  const blocked = {
+    ...detail.pull, title: 'Import changes', state: 'open', merged: false, mergeable: true, mergeableState: 'blocked',
+    headSha: 'a'.repeat(40), headRef: 'change', baseRef: 'main', filesComplete: true, files: [],
+    additions: 2, deletions: 1, changedFiles: 1, documents: { plan: null, adr: null },
+    checks: { passed: 1, failed: 0, pending: 0, total: 1, items: [] },
+  };
+  let missing = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/pull')) return Response.json({ pull: missing ? null : blocked });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
+  await expect.element(page.getByText('Blocked by repo rules', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('PR #84 · Blocked by repo rules · 1/1 checks passed')).toBeVisible();
+  await expect.element(page.getByText('Blocked by repo rules · PR #84')).toBeVisible();
+  await expect.element(page.getByText('Blocked by repo rules · 1/1 checks passed.', { exact: true })).toBeVisible();
+  const merge = page.getByRole('button', { name: 'Merge pull request' });
+  await expect.element(merge).toBeEnabled();
+  missing = true;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByText('Review required · PR #84')).toBeVisible();
+  await expect.element(merge).not.toBeInTheDocument();
+  await expect.element(page.getByText('PR #84 · Review required')).toBeVisible();
+  await expect.element(page.getByText('Review required', { exact: true })).toBeVisible();
 });
 
 it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
@@ -1408,10 +1914,13 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
     actions: { ...sampleDetail.actions, merge: ok },
   };
   const posts: object[] = [];
+  const renewed = Promise.withResolvers<void>();
+  let comparedBase = baseSha;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
+    if (url.endsWith('/pull') && detail.ownership.epoch === 4) await renewed.promise;
     if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
-      baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
+      baseRef: 'main', baseSha: comparedBase, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
       filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
       additions: null, deletions: null, documents: { plan: null, adr: null } } });
     if (url.endsWith('/merge')) {
@@ -1420,7 +1929,19 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  try {
+    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    await page.getByRole('button', { name: 'Merge pull request' }).click();
+    detail.ownership.epoch = 4;
+    await vi.advanceTimersByTimeAsync(8_500);
+    expect(page.getByRole('button', { name: 'Confirm merge' }).query()).toBeNull();
+    expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
+    await expect.element(page.getByRole('alert')).toMatchTextContent('Run ownership changed');
+  } finally {
+    renewed.resolve();
+    vi.useRealTimers();
+  }
   await page.getByRole('button', { name: 'Merge pull request' }).click();
   expect(posts).toHaveLength(0);
   expect(target.textContent).not.toContain('Open on GitHub');
@@ -1428,11 +1949,18 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   expect(target.querySelector('a[href="/issues?repo=r1&issue=43"]')?.hasAttribute('target')).toBe(false);
   await page.getByRole('button', { name: 'Confirm merge' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
-    expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 3 }]));
+    expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 4 }]));
   await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
+  comparedBase = 'd'.repeat(40);
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await expect.element(page.getByText(/Base changed from bbbbbbbb to dddddddd/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
   detail.localGit.checkpointPending = true;
+  detail.pull.draft = false;
   await page.getByRole('button', { name: 'Refresh run' }).click();
   await expect.element(page.getByText(/Local history is not yet synced/)).toBeVisible();
+  await expect.element(page.getByText('Review required · PR #1')).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
   await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
   await page.getByRole('tab', { name: /Files/ }).click();
   expect(target.textContent).not.toContain('on GitHub');
@@ -1535,6 +2063,9 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByText('Add plan and ADR for #43')).toBeVisible();
   await expect.element(page.getByText('copilot/issue-43-plan → main')).toBeVisible();
   await expect.element(page.getByText('ci / test')).toBeVisible();
+  expect(target.textContent).not.toContain('Ready to merge');
+  await expect.element(page.getByText('Checks pending · PR #84')).toBeVisible();
+  await expect.element(page.getByText(/Checks pending · 1\/2 checks passed\. A merge attempt marks the draft ready/)).toBeVisible();
 
   // Check GitHub status triggers POST /refresh
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
@@ -1557,6 +2088,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   await expect.element(page.getByRole('button', { name: 'Copy reviewed head' })).toBeVisible();
   await expect.element(page.getByText(/Mark the draft ready/)).toBeVisible();
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  expect(mergePayload).toBeNull();
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('New commits landed on the pull request. Refresh and review before merging.');
@@ -1620,6 +2152,8 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
     baseSnapshot = 'd'.repeat(64);
     await vi.advanceTimersByTimeAsync(8_500);
     await expect.element(page.getByRole('alert')).toMatchTextContent('base changed');
+    await expect.element(page.getByRole('button', { name: 'Review updated files' })).toBeVisible();
+    expect(target.textContent).not.toContain(baseSnapshot);
     await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).not.toBeInTheDocument();
     await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
     currentSha = 'new-commit-sha';
@@ -1639,6 +2173,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
   }));
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
+  expect(getComputedStyle(target.querySelector('.pr-warn')!).color).toBe('rgb(75, 83, 112)');
   await expect.element(page.getByText(/Check the current revision on GitHub or refresh the run/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
   await page.getByRole('tab', { name: /Plan/ }).click();
@@ -1733,6 +2268,11 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Skip', exact: true }).click();
   await expect.element(page.getByText(/Skip piece 1\?/)).toBeVisible();
+  const impact = page.getByRole('group', { name: 'Skip Publish verified installer' });
+  await expect.element(impact).toMatchTextContent('Direct dependents');
+  await impact.getByRole('button', { name: 'Piece 2: Skipped piece' }).click();
+  await expect.element(page.getByText('Depends on: p1')).toBeVisible();
+  expect(posts).toHaveLength(1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // Skip piece from recovery card confirms and posts skip_piece
@@ -1823,6 +2363,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
   // 3. Stale GET /pull resolve & reject ignored, non-pull payload ({}), truncated doc without detail.plan.documents, and terminal polling no-op
   const firstPull = Promise.withResolvers<Response>();
   const thirdPull = Promise.withResolvers<Response>();
+  const pullSignals: AbortSignal[] = [];
   let pullCall = 0;
   let detailFetches = 0;
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
@@ -1831,6 +2372,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
       if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
       if (url === '/api/runs/run-43/refresh' && init?.method === 'POST') return Response.json({ ...sampleDetail, plan: { ...sampleDetail.plan!, documents: null } });
       if (url === '/api/runs/run-43/pull') {
+        pullSignals.push(init!.signal!);
         pullCall += 1;
         if (pullCall === 1) return firstPull.promise;
         if (pullCall === 2) return Response.json({});
@@ -1855,7 +2397,8 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     // Trigger refresh -> starts pullCall 2 which returns {} (no 'pull' key)
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
     await vi.waitFor(() => expect(pullCall).toBe(2));
-    // Resolve stale pullCall 1 -> ignored by !pullReads.current(ticket)
+    expect(pullSignals[0]!.aborted).toBe(true);
+    // The response can still arrive after cancellation.
     firstPull.resolve(Response.json({ pull: (pullResponse as { pull: Record<string, unknown> }).pull }));
     await new Promise<void>((r) => setTimeout(r, 0));
     // Trigger another refresh -> pullCall 3 stays pending, then refresh again -> pullCall 4 succeeds
@@ -1863,7 +2406,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     await vi.waitFor(() => expect(pullCall).toBe(3));
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
     await vi.waitFor(() => expect(pullCall).toBe(4));
-    // Reject stale pullCall 3 -> ignored by !pullReads.current(ticket)
+    // A late failure must not clear the latest evidence.
     thirdPull.reject(new Error('stale failure'));
     await new Promise<void>((r) => setTimeout(r, 0));
     await page.getByRole('tab', { name: /Plan/ }).click();
@@ -1962,6 +2505,7 @@ it('shows Local SDK badges for factory_managed sessions without URLs and support
 });
 
 it('offers Take over on this device on an active mirrored run and collision resolution buttons when duplicateCollisionRunId is present', async () => {
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
   const posts: { url: string; body: unknown }[] = [];
   let ownedAfterTakeover = false;
   const mirroredCollisionDetail: RunDetail = {
@@ -2017,11 +2561,24 @@ it('offers Take over on this device on an active mirrored run and collision reso
     return Response.json(ownedAfterTakeover ? ownedDetail : mirroredCollisionDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
 
   // Collision banner offers both Stop local run and Stop remote run
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
+  for (const [action, selected, untouched] of [
+    ['Stop local run', 'run-local-2', 'Work-Laptop'],
+    ['Stop remote run', 'Work-Laptop', 'run-local-2'],
+  ] as const) {
+    await page.getByRole('button', { name: action }).click();
+    expect(posts.map(({ url }) => url)).toEqual([]);
+    const prompt = ask.mock.lastCall?.[0];
+    expect(prompt).toMatchObject({ tone: 'danger', confirmLabel: action });
+    expect(prompt?.message).toContain('contoso/catalog-api #43');
+    expect(prompt?.message).toContain(selected);
+    expect(prompt?.detail).toContain(untouched);
+  }
+  ask.mockResolvedValueOnce(true);
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
 
@@ -2031,74 +2588,269 @@ it('offers Take over on this device on an active mirrored run and collision reso
   await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedBlobSha?: string }).intent === 'resume' && (p.body as { expectedBlobSha?: string }).expectedBlobSha === 'a'.repeat(40))).toBe(true));
 });
 
-it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
-  const posts: { url: string; body: unknown }[] = [];
-  const mirroredVsMirroredDetail: RunDetail = {
+function detailCollision() {
+  const detail: RunDetail = {
     ...sampleDetail,
     ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
-    duplicateCollisionRunId: 'run-remote-other',
+    duplicateCollisionRunId: 'run-remote-1',
     duplicateCollisionSyncMode: 'mirrored',
-    run: {
-      ...sampleDetail.run,
-      state: 'working',
-      ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
-    },
+    run: { ...sampleDetail.run, state: 'working' },
+    actions: { ...sampleDetail.actions, stop: off },
+    pendingItems: [],
+    pull: null,
   };
-
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
-    if (url.endsWith('/pull')) return Response.json({ pull: null });
-    if (url === '/api/copilot/accounts') {
-      return Response.json({
-        defaultAccountId: 'acc-1',
-        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
-      });
-    }
-    if (url === '/api/runs/run-43/takeover-preview') {
-      return Response.json({
-        runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, snapshotBlobSha: 'b'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
-        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
-        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
-        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
-      });
-    }
-    if (url === '/api/runs/run-remote-other/takeover-preview') {
-      return Response.json({
-        runId: 'run-remote-other', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Linux-Box',
-        epoch: 4, snapshotBlobSha: 'c'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
-        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
-        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
-        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
-      });
-    }
+  const writes: string[] = [];
+  const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
+  const read = vi.fn(async () => Response.json(detail));
+  const preview = {
+    runId: 'run-43', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+    epoch: 2, snapshotBlobSha: 'b'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+    liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+    models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+    customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+  };
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (path === '/api/connections' || path === '/api/access-checks') return Response.json({ items: [{
+      id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl: 'https://github.com/contoso/catalog-api',
+      provider: 'github', accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
+    }] });
+    if (path === '/api/auth/csrf') return csrf();
+    if (path === '/api/copilot/accounts/acc-1/catalog') return Response.json({ credits: null });
+    if (path === '/api/copilot/accounts') return Response.json({
+      defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }],
+    });
+    if (path === '/api/runs/run-43/takeover-preview') return Response.json(preview);
+    if (path.endsWith('/takeover-preview')) return Response.json({
+      ...preview, runId: path.split('/')[3], ownerDeviceName: 'Linux-Box', epoch: 4,
+    });
     if (init?.method === 'POST') {
-      const body = init.body ? JSON.parse(String(init.body)) : {};
-      posts.push({ url, body });
-      return Response.json(mirroredVsMirroredDetail);
+      writes.push(`${init.method} ${path}`);
+      if (path.endsWith('/takeover')) {
+        const { intent, expectedEpoch } = JSON.parse(String(init.body));
+        if (intent !== 'stop' || expectedEpoch !== (path === '/api/runs/run-43/takeover' ? 2 : 4)) {
+          return new Response(null, { status: 400 });
+        }
+      }
+      return Response.json(detail);
     }
-    return Response.json(mirroredVsMirroredDetail);
-  }));
+    return path === '/api/runs/run-43' ? read() : new Response(null, { status: 404 });
+  });
+  return { detail, writes, csrf, read, preview };
+}
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
-
-  await expect.element(page.getByRole('button', { name: 'Stop local run' })).not.toBeInTheDocument();
+it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
+  const { writes } = detailCollision();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByRole('button', { name: 'Stop this remote run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop other remote run' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
 
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) =>
-    p.url === '/api/runs/run-43/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
-    && (p.body as { expectedEpoch?: number }).expectedEpoch === 2,
-  )).toBe(true));
-
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
   await page.getByRole('button', { name: 'Stop other remote run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) =>
-    p.url === '/api/runs/run-remote-other/takeover' && (p.body as { intent?: string; expectedEpoch?: number }).intent === 'stop'
-    && (p.body as { expectedEpoch?: number }).expectedEpoch === 4,
-  )).toBe(true));
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-43/takeover', 'POST /api/runs/run-remote-1/takeover']);
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+});
 
-  expect(posts.some((p) => p.url.endsWith('/stop'))).toBe(false);
+it('stop only the reviewed duplicate', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  detail.duplicateCollisionRunId = 'run-remote-0';
+  const pending = Promise.withResolvers<boolean>();
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
+    .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  const stop = page.getByRole('button', { name: 'Stop other remote run' });
+  await page.getByRole('button', { name: 'Stop this remote run' }).click();
+  expect(ask.mock.lastCall?.[0].message).toContain('Work-Laptop');
+  expect(ask.mock.lastCall?.[0].detail).toContain('run-remote-0');
+  await stop.click();
+  detail.duplicateCollisionRunId = 'run-remote-1';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('link', { name: 'run-remote-1' })).toBeVisible();
+  pending.resolve(true);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await stop.click();
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+  expect(ask.mock.lastCall?.[0].message).toContain('run-remote-1');
+  expect(ask.mock.lastCall?.[0].detail).toContain('Work-Laptop');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain('run-remote-1');
+  expect(writes[0]).toBe('POST /api/runs/run-remote-1/takeover');
+});
+
+it.each(['access change', 'scope change', 'failed read'])('requires a successful detail read to review a duplicate: %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, read, writes, csrf } = detailCollision();
+  const access = fromStore(writable(0));
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({ confirm: async () => true });
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const stop = page.getByRole('button', { name: 'Stop other remote run' });
+  await expect.element(stop).toBeEnabled();
+  if (change === 'failed read') {
+    read.mockResolvedValueOnce(new Response(null, { status: 403 }));
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(stop).not.toBeInTheDocument();
+  }
+  const refresh = Promise.withResolvers<Response>();
+  read.mockReturnValueOnce(refresh.promise);
+  if (change === 'access change') access.current++;
+  else if (change === 'scope change') scope.current = 'r1';
+  else await vi.advanceTimersByTimeAsync(8_000);
+  await new Promise(requestAnimationFrame);
+  if (stop.query()) await stop.click();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(change === 'failed read' ? 3 : 2);
+  await expect.element(stop).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
+
+  refresh.resolve(Response.json(detail));
+  await stop.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-remote-1/takeover']);
+});
+
+it.each([
+  ['Stop local run', 'other ID'],
+  ['Stop remote run', 'current ID'],
+  ['Stop this remote run', 'other sync mode'],
+  ['Stop other remote run', 'current ownership epoch'],
+  ['Stop other remote run', 'connection retirement'],
+] as const)('rechecks %s after CSRF: %s', async (action, change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  if (action === 'Stop local run' || action === 'Stop remote run') {
+    detail.ownership!.syncMode = 'owned';
+    detail.actions.stop = ok;
+  }
+  const token = Promise.withResolvers<Response>();
+  csrf.mockReturnValueOnce(token.promise);
+  const drafts = createDrafts();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
+  await page.getByRole('button', { name: action }).click();
+  await expect.poll(() => csrf.mock.calls.length).toBe(1);
+  if (change === 'other ID') detail.duplicateCollisionRunId = 'run-new-peer';
+  if (change === 'current ID') detail.run.runId = 'run-new-owner';
+  if (change === 'other sync mode') detail.duplicateCollisionSyncMode = 'owned';
+  if (change === 'current ownership epoch') detail.ownership!.epoch++;
+  if (change === 'connection retirement') drafts.retireConnection('c1');
+  detail.run.title = 'Refreshed pair';
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('heading', { name: /Refreshed pair/ })).toBeVisible();
+  token.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+});
+
+it.each(['sign-out', 'remount', 'access denied', 'lost ownership'] as const)(
+  'expires the run detail duplicate prompt on %s', async (change) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { detail, writes, csrf, read } = detailCollision();
+    const answer = Promise.withResolvers<boolean>();
+    const context = shellContext({ confirm: () => answer.promise });
+    const props = { runId: 'run-43' };
+    instance = mount(RunDetailPage, { target, props, context });
+    const stop = page.getByRole('button', { name: 'Stop other remote run' });
+    await stop.click();
+    if (change === 'remount') {
+      await unmount(instance);
+      instance = mount(RunDetailPage, { target, props, context });
+      await expect.element(stop).toBeEnabled();
+    } else {
+      if (change === 'lost ownership') detail.duplicateCollisionSyncMode = null;
+      else read.mockResolvedValueOnce(new Response(null, { status: change === 'sign-out' ? 401 : 403 }));
+      await vi.advanceTimersByTimeAsync(8_000);
+      await expect.element(stop).not.toBeInTheDocument();
+      if (change === 'lost ownership') {
+        detail.duplicateCollisionSyncMode = 'mirrored';
+        await vi.advanceTimersByTimeAsync(8_000);
+        await expect.element(stop).toBeEnabled();
+      }
+    }
+    answer.resolve(true);
+    await new Promise(requestAnimationFrame);
+    expect(csrf).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
+
+it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner as a local target: %s', async (owner) => {
+  const { detail, writes } = detailCollision();
+  detail.duplicateCollisionSyncMode = 'owned';
+  if (owner === 'conflicting') detail.run.ownership = { ...detail.ownership!, syncMode: 'owned' };
+  else Reflect.deleteProperty(detail.ownership!, 'syncMode');
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  await expect.element(page.getByText(/Duplicate active run detected/)).toBeVisible();
+  expect(page.getByRole('button', { name: /Stop .* run/ }).elements()).toHaveLength(0);
+  await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('never substitutes acceptance for an absent duplicate confirmation host', async () => {
+  const { writes, csrf } = detailCollision();
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Stop this remote run' }).click();
+  await new Promise(requestAnimationFrame);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+});
+
+it('keeps the run detail stop dialog cancel-first and focuses the surviving action after resolution', async () => {
+  const { default: AppShell } = await import('../../shell/AppShell.svelte');
+  history.replaceState(null, '', '/runs/run-43');
+  const { detail, writes } = detailCollision();
+  detail.ownership!.syncMode = 'owned';
+  detail.actions.stop = ok;
+  instance = mount(AppShell, { target });
+  const local = page.getByRole('button', { name: 'Stop local run', exact: true });
+  const remote = page.getByRole('button', { name: 'Stop remote run', exact: true });
+  await remote.click();
+  await expect.element(page.getByRole('dialog').getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(remote).toHaveFocus();
+  await local.click();
+  const dialog = page.getByRole('dialog', { name: 'Stop local run?' });
+  await dialog.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(local).toHaveFocus();
+  expect(writes).toEqual([]);
+  const competing = remote.element() as HTMLButtonElement;
+  await local.click();
+  competing.click();
+  await expect.element(dialog).toMatchTextContent(/contoso\/catalog-api #43.*Work-Laptop.*run-remote-1/);
+  detail.duplicateCollisionRunId = null;
+  detail.duplicateCollisionSyncMode = null;
+  await dialog.getByRole('button', { name: 'Stop local run' }).click();
+  await expect.element(page.getByText('Stopping local run.')).toBeVisible();
+  await expect.element(local).not.toBeInTheDocument();
+  expect(writes).toEqual(['POST /api/runs/run-43/stop']);
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toHaveFocus();
+});
+
+it('drops local duplicate consent if the current stop action becomes unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, writes, csrf } = detailCollision();
+  detail.ownership!.syncMode = 'owned';
+  detail.actions.stop = ok;
+  const answer = Promise.withResolvers<boolean>();
+  const context = shellContext({ confirm: () => answer.promise });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  detail.actions.stop = off;
+  await vi.advanceTimersByTimeAsync(8_000);
+  await expect.element(page.getByRole('button', { name: 'Stop run', exact: true })).not.toBeInTheDocument();
+  answer.resolve(true);
+  await new Promise(requestAnimationFrame);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
 });
 
 it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRANSFERRED pending items', async () => {
@@ -2540,6 +3292,61 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
   expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });
 
+it('refuses to send a queued quick reply to a replaced runner lease', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const csrf = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  let lease = 'first';
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return csrf.promise;
+    if (init?.method === 'POST') writes.push(url);
+    return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' },
+      byocQuestions: [{ id: 'q', leaseId: lease, sessionRowId: 's2', question: `Question from ${lease}`, choices: ['Proceed'],
+        state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null }] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Send: Proceed' }).click();
+  lease = 'second';
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByText('Question from second')).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Send: Proceed' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toBeVisible();
+});
+
+it('sends only an explicitly named quick reply and retires a pending choice when the question expires', async () => {
+  const question = { id: 'q', leaseId: 'test', sessionRowId: 's2', question: 'Which option?',
+    choices: ['First'], state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null };
+  let open = true;
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/answer') && init?.method === 'POST') writes.push(url);
+    return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' }, byocQuestions: open ? [question] : [] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const answer = page.getByLabelText('Your answer');
+  await expect.element(answer).toBeVisible();
+  await answer.fill('x'.repeat((answer.element() as HTMLTextAreaElement).maxLength));
+  await page.getByRole('button', { name: 'First', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Insert', exact: true })).toBeDisabled();
+  await expect.element(page.getByText(/Inserting would exceed/)).toBeVisible();
+  await page.getByRole('group', { name: 'Use suggested answer' }).getByRole('button', { name: 'Cancel' }).click();
+  await answer.fill('Existing');
+  await page.getByRole('button', { name: 'First', exact: true }).click();
+  const group = page.getByRole('group', { name: 'Use suggested answer' });
+  await expect.element(group).toBeVisible();
+  open = false;
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await expect.element(group).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  open = true;
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await page.getByRole('button', { name: 'Send: First' }).click();
+  await expect.poll(() => writes.length).toBe(1);
+});
+
 it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQuestions answer cards', async () => {
   class StubEventSource {
     addEventListener() {}
@@ -2664,8 +3471,25 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
   await expect.element(page.getByText('What timeout budget should the retry loop use?')).toBeVisible();
   await expect.element(page.getByText('Already answered question')).not.toBeInTheDocument();
 
-  // Quick-select choice button submits immediately with CSRF token
-  await page.getByRole('button', { name: 'Expand and contract', exact: true }).click();
+  const reply = page.getByLabelText('Your answer').first();
+  await expect.element(page.getByRole('button', { name: 'Send: Expand and contract' })).toBeVisible();
+  await reply.fill('Start  end');
+  const choice = page.getByRole('button', { name: 'Expand and contract', exact: true });
+  await choice.click();
+  const review = page.getByRole('group', { name: 'Use suggested answer' });
+  await review.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(reply).toHaveValue('Start  end');
+  (reply.element() as HTMLTextAreaElement).setSelectionRange(6, 6);
+  await choice.click();
+  await review.getByRole('button', { name: 'Insert' }).click();
+  await expect.element(reply).toHaveValue('Start Expand and contract end');
+  await reply.fill('a'.repeat(4000));
+  await choice.click();
+  await expect.element(review.getByRole('button', { name: 'Insert' })).toBeDisabled();
+  await review.getByRole('button', { name: 'Replace' }).click();
+  await expect.element(reply).toHaveValue('Expand and contract');
+  expect(posts).toEqual([]);
+  await page.getByRole('button', { name: 'Send answer' }).first().click();
   await vi.waitFor(() => expect(posts).toHaveLength(1));
   expect(posts[0]).toEqual({
     url: '/api/runs/run-43/questions/q-choice/answer',

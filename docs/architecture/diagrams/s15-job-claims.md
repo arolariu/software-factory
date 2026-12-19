@@ -21,6 +21,11 @@ sequenceDiagram
   A->>SDK: Run versioned instructions
   SDK-->>A: Proposed issue drafts
   A->>Branch: Record execution and drafts
+  opt Owner confirms discard of a pending draft
+    Owner->>A: Review repository, job, execution and draft title
+    A->>A: Recheck pinned execution and draft before dispatch
+    A->>Branch: Resolve only the confirmed draft
+  end
   opt Owner chooses to publish
     Owner->>A: Publish a staged issue
     A->>A: Reserve publication and create issue on GitHub
@@ -34,3 +39,42 @@ and assigns Copilot](../../../src/server/slices/jobs/runtimes/github-managed.ts)
 publication step. The [scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts)
 does not fall back from an unavailable runtime. See [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md)
 and the [jobs design](../../superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md).
+
+## Manual runs
+
+**Run now** requests a separate manual execution, not a scheduled slot. The
+[portal](../../../src/web/slices/jobs/job-confirmations.ts) never sends editor
+contents or pins a version in the trigger. An unseen change can still reach the
+[scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts).
+
+```mermaid
+sequenceDiagram
+  actor Owner
+  participant Portal
+  participant Factory
+  Owner->>Portal: Run now
+  opt Edits, a change note or an older version in view
+    Portal-->>Owner: Review last observed saved inputs and output effects
+    Owner->>Portal: Keep editing or Run saved job
+  end
+  opt Owner proceeds and job is still current
+    Portal->>Factory: Fetch CSRF
+    Factory-->>Portal: Reply
+    alt Selection, access, revision or readiness changed
+      Portal-->>Owner: Sync and review again
+    else Still current
+      Portal->>Factory: Request one run by connection, job and request ID
+      Factory->>Factory: Sync and check the saved job before claiming
+      alt Response received
+        Factory-->>Portal: Execution or refusal
+      else Outcome unknown
+        Portal->>Portal: Keep this connection and job on hold across navigation
+        Portal-->>Owner: Sync and check Last job runs, no automatic retry
+        Owner->>Portal: Sync
+        Portal->>Factory: Refresh jobs
+        Factory-->>Portal: Jobs and per-repository sync status
+        Portal->>Portal: Release only holds with a verified saved job
+      end
+    end
+  end
+```

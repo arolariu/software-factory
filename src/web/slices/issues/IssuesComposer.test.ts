@@ -3,7 +3,7 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { ATTACHMENT_MAX_BYTES, ATTACHMENT_MAX_COUNT } from '../../../shared/slices/artifacts/attachments.js';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import IssueComposerPanel from './components/IssueComposerPanel.svelte';
 import IssuesPage from './IssuesPage.svelte';
@@ -83,43 +83,307 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
   }));
 });
 
-it('keeps a Classic Git creation receipt for an uncertain retry and rotates it after an edit', async () => {
+async function openLocalDraft() {
+  const context = shellContext({ confirm: async () => true });
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local' };
   const receipts: string[] = [];
+  let uploads = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], provider: 'local_git', host: 'local' }] });
+    if (url === '/api/connections') return Response.json({ items: [local] });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
-    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url.endsWith('/attachments')) {
+      const id = `receipt-${++uploads}`;
+      return Response.json({
+        id, url: `https://example.test/${id}.png`, previewUrl: `/api/connections/c1/attachments/${id}/preview`,
+        mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png',
+      });
+    }
     if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
     return new Response(null, { status: 503 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
-  await page.getByRole('button', { name: /New work item/ }).click();
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('Local note');
-  const create = page.getByRole('button', { name: 'Create work item', exact: true });
+  return { context, local, receipts, title, create: button('Create work item') };
+}
+
+it('reuses the Classic Git creation ID for trimmed or reverted edits, not changed labels or text', async () => {
+  const { context, receipts, title, create } = await openLocalDraft();
+  const body = page.getByLabelText('Description (Markdown)');
+  const label = page.getByRole('checkbox', { name: 'bug', exact: true });
+  await body.fill('Details');
+  await create.click();
+  await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
+  await title.fill('Local note ');
+  await create.click();
+  expect(receipts[1]).toBe(receipts[0]);
+
+  await body.fill('Temporary change');
+  await label.click();
+  await button('Minimize draft').click();
+  await unmount(instance!);
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
+  await body.fill('  Details\n');
+  await label.click();
+  await create.click();
+  expect(receipts[2]).toBe(receipts[0]);
+
+  await label.click();
+  await create.click();
+  expect(receipts[3]).not.toBe(receipts[2]);
+  await body.fill('Different details');
+  await create.click();
+  expect(receipts).toHaveLength(5);
+  expect(receipts[4]).not.toBe(receipts[3]);
+});
+
+it('changes the Classic Git creation ID only for referenced screenshot receipts with identical Markdown', async () => {
+  const { receipts, create } = await openLocalDraft();
+  const body = page.getByLabelText('Description (Markdown)');
+  const markdown = '![First](https://example.test/receipt-1.png)\n![Last](https://example.test/receipt-3.png)';
+  for (const count of [1, 2, 3]) {
+    await uploadScreenshot();
+    await expect.element(button(`View screenshots (${count})`)).toBeVisible();
+    await body.fill(markdown);
+    await create.click();
+    await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
+  }
+  expect(receipts).toHaveLength(3);
+  expect(receipts[1]).toBe(receipts[0]);
+  expect(receipts[2]).not.toBe(receipts[1]);
+});
+
+it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receipt across retries and remount until %s', async (change) => {
+  const { context, local, receipts, title, create } = await openLocalDraft();
   await create.click();
   await expect.element(page.getByText(/Could not confirm the local issue/)).toBeVisible();
   await create.click();
-  await title.fill('Different work');
+  expect(receipts[0]).toBeTypeOf('string');
+  expect(receipts[1]).toBe(receipts[0]);
+
+  await button('Minimize draft').click();
+  await unmount(instance!);
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
+  await expect.element(title).toHaveValue('Local note');
   await create.click();
-  expect(receipts).toHaveLength(3);
-  expect(receipts[0]).toBe(receipts[1]);
-  expect(receipts[2]).not.toBe(receipts[0]);
+  expect(receipts[2]).toBe(receipts[0]);
+
+  if (change === 'discard') await button('Discard draft').click();
+  if (change === 'access loss') {
+    local.access = 'unchecked';
+    await button('Closed').click();
+    await expect.element(button(`Check access to ${local.name}`)).toBeVisible();
+    local.access = 'checked';
+    await button('Open').click();
+  }
+  if (change !== 'edit') await button('New work item').click();
+  await title.fill(change === 'edit' ? 'Different work' : 'Local note');
+  await create.click();
+  expect(receipts).toHaveLength(4);
+  expect(receipts[3]).toBeTypeOf('string');
+  expect(receipts[3]).not.toBe(receipts[0]);
 });
 
-it('keeps repository drafts separate on retarget and forgets a cancelled draft', async () => {
-  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
-  vi.stubGlobal('fetch', async (url: string) => {
-    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
-    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'] });
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+
+function screenshot() {
+  return new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
+    'screen.png', { type: 'image/png' });
+}
+
+function uploadScreenshot() {
+  return page.elementLocator(target.querySelector('input[type="file"]')!).upload(screenshot());
+}
+
+async function openDraft(context: Map<unknown, unknown>, writes: string[], upload?: Promise<Response>) {
+  const items = [{ ...connections[0]! }, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' }];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url.endsWith('/attachments')) return upload ?? Response.json({
+      id: 'receipt', url: 'https://example.test/screen.png', previewUrl: '/api/connections/c1/attachments/receipt/preview',
+      mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png',
+    });
+    if (url.endsWith('/abandon')) return new Response(null, { status: 204 });
     return new Response(null, { status: 404 });
   });
-  const context = shellContext({});
   instance = mount(IssuesPage, { target, context });
-  const open = page.getByRole('button', { name: /New work item/ });
-  await open.click();
+  await button('New work item').click();
+  return items;
+}
+
+it('minimize retains a draft; discard requires consent', async () => {
+  const ask = vi.fn().mockResolvedValue(false);
+  const writes: string[] = [];
+  const drafts = createDrafts();
+  await openDraft(shellContext({ drafts, confirm: ask }), writes);
+  const title = page.getByLabelText('Title', { exact: true });
+  const discard = button('Discard draft');
+  expect(drafts.areas()).toEqual([]);
+  await title.fill('Kept');
+  expect(drafts.areas()).toEqual(['Issues']);
+  expect(drafts.hasAny()).toBe(false);
+  await button('Minimize draft').click();
+  expect(drafts.areas()).toEqual(['Issues']);
+  expect(drafts.hasAny()).toBe(true);
+  await expect.element(title).not.toBeInTheDocument();
+  await button('New work item').click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Kept');
+  expect(ask).not.toHaveBeenCalled();
+  await title.fill('');
+  expect(drafts.areas()).toEqual([]);
+  await discard.click();
+  await expect.element(button('New work item')).toHaveFocus();
+  expect(ask).not.toHaveBeenCalled();
+
+  await button('New work item').click();
+  const idea = page.getByLabelText(/Idea or enhancement prompt/);
+  await idea.fill('Kept');
+  await discard.click();
+  await expect.element(idea).toHaveValue('Kept');
+  await idea.fill('');
+  const label = page.getByRole('checkbox', { name: 'bug', exact: true });
+  await label.click();
+  expect(drafts.areas()).toEqual(['Issues']);
+  await discard.click();
+  await expect.element(label).toBeChecked();
+  await label.click();
+  expect(ask).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual([]);
+
+  await uploadScreenshot();
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  expect(writes).toEqual(['POST /api/connections/c1/attachments']);
+  writes.length = 0;
+  await page.getByLabelText('Description (Markdown)').fill('');
+  expect(drafts.areas()).toEqual(['Issues']);
+  await discard.click();
+  expect(ask).toHaveBeenCalledTimes(3);
+  await expect.element(button('View screenshots (1)')).toBeVisible();
+  expect(writes).toEqual([]);
+  ask.mockResolvedValue(true);
+  await discard.click();
+  await expect.poll(() => writes).toEqual([expect.stringMatching(/^POST \/api\/connections\/c1\/attachments\/batches\/[^/]+\/abandon$/)]);
+  expect(drafts.areas()).toEqual([]);
+  await button('New work item').click();
+  await expect.element(button('View screenshots (1)')).not.toBeInTheDocument();
+});
+
+it.each(['edit', 'retarget', 'unmount', 'access loss'])('ignores a delayed discard after %s', async (change) => {
+  const answer = Promise.withResolvers<boolean>();
+  const ask = vi.fn(() => answer.promise);
+  const notifyToast = vi.fn();
+  const writes: string[] = [];
+  const context = shellContext({ confirm: ask, notifyToast });
+  const items = await openDraft(context, writes);
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Kept');
+  await uploadScreenshot();
+  await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
+  await page.getByLabelText('Description (Markdown)').fill('');
+  writes.length = 0;
+  await button('Discard draft').click();
+  await expect.element(button('Discard draft')).toBeDisabled();
+  expect(ask).toHaveBeenCalledOnce();
+  const repo = page.getByLabelText('Repository', { exact: true });
+  if (change === 'edit') await title.fill('Edited');
+  if (change === 'retarget') {
+    await repo.selectOptions('c2');
+    await title.fill('Other');
+    await repo.selectOptions('c1');
+  }
+  if (change === 'unmount') {
+    await unmount(instance!);
+    instance = mount(IssuesPage, { target, context });
+    await expect.element(title).toHaveValue('Kept');
+  }
+  if (change === 'access loss') {
+    items[0]!.access = 'unchecked';
+    await button('Closed').click();
+    await expect.element(button('Check access to contoso/catalog-api')).toBeVisible();
+    await expect.element(title).not.toBeInTheDocument();
+    items[0]!.access = 'checked';
+    await button('Open').click();
+    await button('New work item').click();
+    await repo.selectOptions('c1');
+  }
+  answer.resolve(true);
+  await tick();
+  await expect.element(title).toHaveValue(change === 'edit' ? 'Edited' : change === 'access loss' ? '' : 'Kept');
+  if (change !== 'access loss') await expect.element(button('View screenshots (1)')).toBeVisible();
+  if (change === 'unmount') expect(notifyToast).not.toHaveBeenCalled();
+  else expect(notifyToast).toHaveBeenCalledWith(expect.objectContaining({ message: expect.stringMatching(/review/i) }));
+  expect(writes).toEqual([]);
+});
+
+it('keeps upload recovery live when minimized but never parks it on teardown', async () => {
+  const pending = Promise.withResolvers<Response>();
+  const drafts = createDrafts();
+  const context = shellContext({ drafts });
+  const writes: string[] = [];
+  await openDraft(context, writes, pending.promise);
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Kept');
+  await button('Discard draft').click();
+  await expect.element(title).toHaveValue('Kept');
+  await uploadScreenshot();
+  await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
+  await expect.element(button('Discard draft')).toBeDisabled();
+  pending.resolve(Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 }));
+  await expect.element(button('Recheck screenshot')).toBeVisible();
+  await button('Minimize draft').click();
+  await button('New work item').click();
+  await expect.element(button('Recheck screenshot')).toBeVisible();
+  expect(drafts.areas()).toEqual(['Issues']);
+  await unmount(instance!);
+  expect(drafts.areas()).toEqual([]);
+  instance = mount(IssuesPage, { target, context });
+  await button('New work item').click();
+  await expect.element(title).toHaveValue('');
+  await expect.element(button('Recheck screenshot')).not.toBeInTheDocument();
+  expect(writes).toEqual(['POST /api/connections/c1/attachments']);
+});
+
+it('shows similar loaded issues locally, without switching the draft or querying the provider', async () => {
+  const items = [...connections, { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'other' }];
+  const fetch = vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null,
+      items: url.includes('/c1/') ? [sampleIssue] : [], nextCursor: null });
+    return new Response(null, { status: 404 });
+  });
+  vi.stubGlobal('fetch', fetch);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await button('New work item').click();
+  const title = page.getByLabelText('Title', { exact: true });
+  const disclosure = page.getByText('Similar open issues in loaded items');
+  await vi.waitFor(() => expect(fetch.mock.calls.some(([url]) => url.endsWith('/issue-create-options'))).toBe(true));
+  const reads = fetch.mock.calls.length;
+  await title.fill('Improve cursor pagination');
+  await disclosure.click();
+  await expect.element(page.getByRole('link', { name: /#42.*Add cursor pagination/ })).toHaveAttribute('href', sampleIssue.url);
+  await expect.element(title).toHaveValue('Improve cursor pagination');
+  expect(fetch).toHaveBeenCalledTimes(reads);
+  const repo = page.getByRole('combobox', { name: 'Repository', exact: true });
+  await repo.selectOptions('c2');
+  await title.fill('Improve cursor pagination');
+  await expect.element(disclosure).not.toBeInTheDocument();
+  await repo.selectOptions('c1');
+  await expect.element(title).toHaveValue('Improve cursor pagination');
+});
+
+it('keeps repository drafts separate on retarget and forgets a discarded draft', async () => {
+  const context = shellContext({ confirm: async () => true });
+  await openDraft(context, []);
   const repo = page.getByRole('combobox', { name: 'Repository', exact: true });
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('First workspace');
@@ -128,13 +392,232 @@ it('keeps repository drafts separate on retarget and forgets a cancelled draft',
   await title.fill('Second workspace');
   await repo.selectOptions('c1');
   await expect.element(title).toHaveValue('First workspace');
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
-  await unmount(instance);
+  await button('Discard draft').click();
+  await unmount(instance!);
   instance = mount(IssuesPage, { target, context });
-  await open.click();
+  await button('New work item').click();
   await expect.element(title).toHaveValue('');
   await repo.selectOptions('c2');
   await expect.element(title).toHaveValue('Second workspace');
+});
+
+it('recovers a single named screenshot among duplicate filenames and reuses only its selected receipt', async () => {
+  let guard: (() => boolean | string) | undefined;
+  const context = shellContext({ guardLeave: (fn) => { guard = fn; return () => {}; } });
+  await openDraft(context, []);
+  const calls: string[] = [];
+  let referenced: string[] | undefined;
+  const receipt = (id: string) => Response.json({ id, displayName: 'screen.png', url: `https://example.test/${id}.png`,
+    previewUrl: `/api/connections/c1/attachments/${id}/preview`, mimeType: 'image/png', sizeBytes: 68 });
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/attachments')) {
+      calls.push(JSON.parse(String(init?.body)).requestId);
+      if (calls.length === 2) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+      return receipt(`img${calls.length}`);
+    }
+    if (url.endsWith('/effect/recheck')) return receipt('recovered');
+    if (url.endsWith('/issues') && init?.method === 'POST') referenced = JSON.parse(String(init.body)).attachmentReceiptIds;
+    return new Response(null, { status: 400 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Reuse an image');
+  await page.elementLocator(target.querySelector('input[type=file]')!).upload([screenshot(), screenshot(), screenshot()]);
+  await expect.element(button('Recheck screenshot')).toBeEnabled();
+  expect(target.querySelectorAll('[data-upload-state=uncertain]')).toHaveLength(1);
+  expect(target.querySelectorAll('[data-upload-state=uploaded]')).toHaveLength(2);
+  expect(guard?.()).toMatch(/recovery.*cannot undo/i);
+  const row = target.querySelector('[data-upload-state=uncertain]')!;
+  expect(row.textContent).toMatch(/\d+\. screen\.png/);
+  await button('Recheck screenshot').click();
+  await expect.poll(() => row.getAttribute('data-upload-state')).toBe('uploaded');
+  expect(row.textContent).toContain('In description');
+  await button('View screenshots (3)').click();
+  await button('Compare').click();
+  await expect.element(page.getByRole('region', { name: 'Screenshot comparison' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(button('View screenshots (3)')).toHaveFocus();
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('A B');
+  (body.element() as HTMLTextAreaElement).setSelectionRange(2, 2);
+  expect(row.textContent).toContain('Uploaded only');
+  await page.elementLocator(row).getByRole('textbox').fill('Panel [one]');
+  await page.elementLocator(row).getByRole('button', { name: 'Insert screenshot' }).click();
+  await expect.element(body).toHaveValue('A ![Panel \\[one\\]](https://example.test/recovered.png)B');
+  await button('Create work item').click();
+  await expect.poll(() => referenced).toEqual(['recovered']);
+  expect(calls).toHaveLength(3);
+});
+
+it('rechecks file picker limits independently of paste review and rejects unsupported files before any upload', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const picker = target.querySelector<HTMLInputElement>('input[type=file]')!;
+  const selection = new DataTransfer();
+  selection.items.add(new File(['plain text'], 'not-an-image.txt', { type: 'text/plain' }));
+  picker.files = selection.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/PNG|image/i);
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(writes).toEqual([]);
+  expect(target.querySelector('[data-upload-state]')).toBeNull();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+});
+
+it('protects a full description before upload and keeps the receipt if its final link cannot fit', async () => {
+  const writes: string[] = [];
+  const url = `https://example.test/${'a'.repeat(120)}.png`;
+  await openDraft(shellContext({}), writes, Promise.resolve(Response.json({
+    id: 'receipt', url, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 68,
+  })));
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('x'.repeat(65_536));
+  await uploadScreenshot();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/shorten.*before attaching/i);
+  expect(writes).toEqual([]);
+  const almostFull = 'y'.repeat(65_450);
+  await body.fill(almostFull);
+  await uploadScreenshot();
+  await expect.element(button('Insert screenshot')).toBeEnabled();
+  await expect.element(body).toHaveValue(almostFull);
+  await button('Insert screenshot').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/link does not fit/i);
+  await body.fill('');
+  await button('Insert screenshot').click();
+  expect((body.element() as HTMLTextAreaElement).value).toContain(`](${url})`);
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['upload', 'recheck', 'cancel', 'receipt', 'result', 'failed recovery'] as const)('does not continue screenshot recovery after leaving during %s', async (phase) => {
+  const drafts = createDrafts();
+  await openDraft(shellContext({ drafts }), []);
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  let delay = phase === 'upload';
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) {
+      if (!delay) return Response.json({ csrfToken: 'fixture' });
+      started.resolve();
+      return held.promise;
+    }
+    const action = url.split('/').at(-1)!;
+    seen.push(action);
+    if (phase === 'result' || action === 'cancel' || action === 'recheck') { started.resolve(); return held.promise; }
+    return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+  });
+  await uploadScreenshot();
+  if (phase !== 'upload' && phase !== 'result') {
+    delay = phase === 'recheck';
+    await button(phase === 'cancel' ? 'Cancel screenshot upload' : 'Recheck screenshot').click();
+  }
+  await started.promise;
+  const prior = [...seen];
+  await unmount(instance!);
+  instance = undefined;
+  if (phase === 'receipt') held.resolve(Response.json({ code: 'ATTACHMENT_RETRYABLE' }, { status: 409 }));
+  else if (phase === 'failed recovery') held.reject(new TypeError('Lost response'));
+  else if (phase === 'result') held.resolve(Response.json({ id: 'late', url: 'https://example.test/late.png', displayName: 'late.png',
+    previewUrl: '/api/connections/c1/attachments/late/preview', mimeType: 'image/png', sizeBytes: 68 }));
+  else held.resolve(Response.json({ csrfToken: 'test' }));
+  await new Promise(requestAnimationFrame);
+  expect(seen).toEqual(prior);
+  expect(drafts.hasAny()).toBe(false);
+});
+
+it('keeps pasted and dropped images local until confirmation, restores selection and frees previews', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('Before and after');
+  const input = body.element() as HTMLTextAreaElement;
+  input.setSelectionRange(7, 10);
+  const transfer = new DataTransfer();
+  transfer.items.add(screenshot());
+  transfer.items.add(screenshot());
+  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  for (const type of ['dragover', 'drop']) {
+    const event = new DragEvent(type, { dataTransfer: transfer, bubbles: true, cancelable: true });
+    input.dispatchEvent(event);
+    expect(event.defaultPrevented, type).toBe(true);
+  }
+  await tick();
+  expect(target.querySelector('dialog[open]')).toBeNull();
+  expect(writes).toEqual([]);
+  input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  try {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    const modal = page.getByRole('dialog', { name: 'Review screenshots' });
+    await expect.element(modal).toMatchTextContent('contoso/catalog-api');
+    await expect.element(modal).toMatchTextContent('Repository readers can see these images before you publish the issue.');
+    await expect.element(button('Upload screenshots')).toBeEnabled();
+    expect(writes).toEqual([]);
+    expect(input.value).toBe('Before and after');
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    await expect.element(body).toHaveFocus();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([7, 10]);
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(writes).toEqual([]);
+    input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    await expect.element(button('Upload screenshots')).toBeEnabled();
+    expect(writes).toEqual([]);
+    await button('Upload screenshots').click();
+    await expect.poll(() => writes.length).toBe(2);
+    expect(revoke).toHaveBeenCalledTimes(4);
+    expect(input.value).not.toContain('blob:');
+  } finally { revoke.mockRestore(); }
+});
+
+it('blocks unreadable images, supports removal and rejects a review if the draft changed', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(['bad'], 'broken.png', { type: 'image/png' }));
+  transfer.items.add(screenshot());
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByText(/cannot preview/i)).toBeVisible();
+  await expect.element(button('Upload screenshots')).toBeDisabled();
+  await page.getByRole('button', { name: /Remove.*broken.png/ }).click();
+  await expect.element(button('Upload screenshots')).toBeEnabled();
+  await page.getByRole('button', { name: /Remove.*screen.png/ }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  transfer.items.remove(0);
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(button('Upload screenshots')).toBeEnabled();
+  input.value = 'Newer';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await button('Upload screenshots').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/description changed/i);
+  expect(writes).toEqual([]);
+  expect(input.value).toBe('Newer');
+});
+
+it('retires local screenshot bytes when scope changes during decoding', async () => {
+  const pending = Promise.withResolvers<ArrayBuffer>();
+  const scope = new SvelteMap<string, string | null>([['value', null]]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.get('value') });
+  const writes: string[] = [];
+  await openDraft(context, writes);
+  const file = screenshot();
+  const bytes = await file.arrayBuffer();
+  const read = vi.spyOn(file, 'arrayBuffer').mockReturnValue(pending.promise);
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  page.getByLabelText('Description (Markdown)').element().dispatchEvent(
+    new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.poll(() => read.mock.calls.length).toBe(1);
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).toBeVisible();
+  scope.set('value', 'r2');
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).not.toBeInTheDocument();
+  pending.resolve(bytes);
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
 });
 
 it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
@@ -176,6 +659,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   transfer.items.add(file);
   textarea.setSelectionRange(7, 7);
   textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
@@ -190,6 +674,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   const current = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   current.setSelectionRange(0, 7);
   current.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshot upload failed. Your description has been preserved.');
   expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
   const picker = target.querySelector('input[type=file]') as HTMLInputElement;
@@ -275,6 +760,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   for (const pattern of expectedPatterns) {
     textarea.setSelectionRange(12, 12);
     textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('alert').element().textContent).toMatch(pattern));
     // Placeholder removed, all surrounding user text intact, no recovery buttons spawned
     expect(textarea.value).toBe('Keep before  and after');
@@ -284,6 +770,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   // Subsequent upload succeeds with attachments/<uuid>.png, renders authenticated same-origin preview, and submits receipts
   textarea.setSelectionRange(12, 12);
   textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(textarea.value).toBe(`Keep before ![screenshot](${uuidUrl}) and after`));
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
@@ -293,6 +780,27 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
     attachmentReceiptIds: ['receipt-uuid'],
     attachmentBatchId: expect.any(String),
   }));
+});
+
+it('keeps a recovery visible when the provider cannot verify a recheck or a cancellation', async () => {
+  await openDraft(shellContext({}), []);
+  const attempts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    attempts.push(url.split('/').at(-1)!);
+    if (url.endsWith('/attachments')) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+    if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+    return new Response(null, { status: 503 });
+  });
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('Keep this text');
+  await uploadScreenshot();
+  await button('Recheck screenshot').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/still uncertain/);
+  await button('Cancel screenshot upload').click();
+  await expect.element(button('Recheck screenshot')).toBeEnabled();
+  expect(attempts).toEqual(['attachments', 'recheck', 'cancel', 'recheck']);
+  await expect.element(body).toHaveValue('Keep this text');
 });
 
 it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
@@ -332,6 +840,7 @@ it('recovers a lost upload response using the original command and can cancel a 
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
   expect(input.value).toBe('original');
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
@@ -343,6 +852,7 @@ it('recovers a lost upload response using the original command and can cancel a 
   expect(rechecks).toBe(1);
   expect(requests[0]).toEqual(requests[2]);
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
   await expect.element(page.getByRole('alert'))
@@ -354,7 +864,7 @@ it('recovers a lost upload response using the original command and can cancel a 
 
 it.each([204, 503])('abandons the original screenshot batch only on explicit discard and reports a %i response', async (status) => {
   const notifyToast = vi.fn();
-  const context = shellContext({ notifyToast });
+  const context = shellContext({ notifyToast, confirm: async () => true });
   let batchId: string | undefined;
   const abandoned: string[] = [];
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -376,17 +886,15 @@ it.each([204, 503])('abandons the original screenshot batch only on explicit dis
   instance = mount(IssuesPage, { target, context });
   const open = page.getByRole('button', { name: 'New work item' });
   await open.click();
-  const file = new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
-    'screen.png', { type: 'image/png' });
-  await page.elementLocator(target.querySelector('input[type="file"]')!).upload(file);
+  await uploadScreenshot();
   await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await button('Minimize draft').click();
   await unmount(instance);
   instance = mount(IssuesPage, { target, context });
   await open.click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('![screenshot](https://example.test/screen.png)');
   expect(abandoned).toEqual([]);
-  await page.getByRole('button', { name: 'Cancel', exact: true }).click();
+  await button('Discard draft').click();
   await vi.waitFor(() => expect(abandoned).toEqual([`/api/connections/c1/attachments/batches/${batchId}/abandon`]));
   await open.click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
@@ -419,6 +927,7 @@ it('keeps a successful upload when repository scope changes during the request',
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   scope.set('value', 'r2');
   await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
@@ -456,6 +965,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   for (let i = 1; i <= ATTACHMENT_MAX_COUNT; i++) {
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i));
   }
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -464,6 +974,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
   (page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()[0] as HTMLButtonElement).click();
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(ATTACHMENT_MAX_COUNT - 1));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
   expect(input.value).toBe('body');
 });
@@ -497,6 +1008,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
@@ -506,12 +1018,14 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
   await page.getByRole('button', { name: 'Recheck screenshot' }).click();
   await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(0));
   expect(input.value).toContain(`![screenshot](${pinned})`);
   for (let i = 0; i < ATTACHMENT_MAX_COUNT - 2; i++) {
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i + 1));
   }
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -545,6 +1059,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.setSelectionRange(0, 0);
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   input.value = 'owner edits';
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -554,6 +1069,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
   expect(input.value).toBe('owner edits');
   input.setSelectionRange(6, 6);
   input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(input.value).toBe(`owner ![screenshot](${pinned})edits`));
 });
 
@@ -578,6 +1094,47 @@ async function enhanceDraft(context = shellContext({})) {
   await expect.element(title).toHaveValue('Revised');
   return { title, body };
 }
+
+it('sends only complete characters and reviews the retained suffix for both composer draft paths', async () => {
+  const { title, body } = await enhanceDraft();
+  const prefix = 'a'.repeat(19_999);
+  const suffix = '\u{1F642} preserve this tail\n';
+  await body.fill(prefix + suffix);
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    sent.push(JSON.parse(String(init?.body)).body);
+    return Response.json(url.endsWith('/draft') ? { title: 'Shorter', body: 'Proposal', labels: [] }
+      : { field: 'description', value: 'Field' });
+  });
+  await button('Enhance with AI').click();
+  const apply = button('Apply reviewed draft');
+  await expect.element(apply).toBeVisible();
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await body.fill(prefix.slice(2) + suffix);
+  await expect.element(apply).toBeDisabled();
+  await expect.element(page.getByText(/description changed since/i)).toBeVisible();
+  await button('Keep editing').click();
+  await body.fill(prefix + suffix);
+  await button('Generate description with AI').click();
+  await apply.click();
+  expect(sent).toEqual([prefix, prefix]);
+  await expect.element(body).toHaveValue(`Field${suffix}`);
+  await button('Undo description AI edit').click();
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await button('Enhance with AI').click();
+  await page.getByLabelText('Apply title', { exact: true }).click();
+  await page.getByLabelText('Apply description', { exact: true }).click();
+  await apply.click();
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(page.getByRole('checkbox', { name: 'enhanced' })).not.toBeChecked();
+  await button('Enhance with AI').click();
+  await apply.click();
+  await expect.element(body).toHaveValue(`Proposal${suffix}`);
+  await expect.element(title).toHaveValue('Shorter');
+});
 
 it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
   const { title, body } = await enhanceDraft();
@@ -833,6 +1390,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
   await vi.waitFor(() => expect(requests).toHaveLength(1));
   expect(requests[0]?.body.field).toBe('title');
   await expect.element(page.getByRole('button', { name: 'Generating title…' })).toBeDisabled();
+  await expect.element(button('Discard draft')).toBeDisabled();
   await page.getByRole('button', { name: 'Generate description with AI' }).click();
   await vi.waitFor(() => expect(requests).toHaveLength(2));
   await page.getByRole('button', { name: 'Cancel description generation' }).click();
@@ -1021,7 +1579,27 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   expect(target.textContent).toBe('');
 });
 
-it('shows staged optimistic placeholders until a generated draft replaces them together', async () => {
+it('cancels a whole enhancement without leaving or losing the previous Undo', async () => {
+  const { title } = await enhanceDraft();
+  const pending = Promise.withResolvers<Response>();
+  let request: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    request = init?.signal;
+    return pending.promise;
+  });
+  await button('Enhance with AI').click();
+  await expect.poll(() => request?.aborted).toBe(false);
+  await button('Cancel generation').click();
+  expect(request?.aborted).toBe(true);
+  pending.resolve(Response.json({ title: 'Late', body: 'Late', labels: [] }));
+  await expect.element(title).toBeEnabled();
+  await expect.element(title).toHaveValue('Revised');
+  await button('Undo AI edit').click();
+  await expect.element(title).toHaveValue('First');
+});
+
+it('shows indeterminate progress and elapsed time until a generated draft replaces the placeholders together', async () => {
   let resolveDraft!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -1040,7 +1618,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   expect(status?.textContent).toBe('');
   const motion = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
   await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   try {
     (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await tick();
@@ -1049,10 +1627,10 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     }
     const progress = target.querySelector('progress');
     expect(progress).not.toBeNull();
-    expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
-    expect(progress?.value).toBe(20);
+    expect(progress?.getAttribute('aria-label')).toBe('AI drafting');
+    expect(progress?.hasAttribute('value')).toBe(false);
     expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(status?.textContent).toBe('Generating draft…');
     expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
     await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
@@ -1061,20 +1639,13 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     }
     expect(target.querySelector('button[type="submit"]:not([disabled])')).toBeNull();
 
-    await vi.advanceTimersByTimeAsync(1_999);
-    await tick();
-    expect(progress?.value).toBe(20);
-    await vi.advanceTimersByTimeAsync(1);
-    await tick();
-    expect(progress?.value).toBe(55);
-    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
-    await vi.advanceTimersByTimeAsync(2_999);
-    await tick();
-    expect(progress?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(1);
-    await tick();
-    expect(progress?.value).toBe(85);
-    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const slow = status?.textContent;
+    expect(slow).toMatch(/longer than usual/i);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(status?.textContent).toBe(slow);
+    expect(target.textContent).toContain('40s');
+    expect(progress?.hasAttribute('value')).toBe(false);
     resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
   } finally {
     vi.useRealTimers();
@@ -1144,7 +1715,7 @@ it('clears loading when the scoped connection changes and ignores its late respo
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
 });
 
-it('cancels a pending draft on close and ignores its stale response and timers after re-entry', async () => {
+it('cancels a pending draft on minimize and ignores its stale response and timers after re-entry', async () => {
   const pending: Array<(response: Response) => void> = [];
   const signals: AbortSignal[] = [];
   const startedResolvers: Array<() => void> = [];
@@ -1177,7 +1748,7 @@ it('cancels a pending draft on close and ignores its stale response and timers a
     (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await started[0];
     await vi.advanceTimersByTimeAsync(1_000);
-    (page.getByRole('button', { name: 'Close', exact: true }).element() as HTMLButtonElement).click();
+    (button('Minimize draft').element() as HTMLButtonElement).click();
     await tick();
     expect(signals[0]?.aborted).toBe(true);
     expect(target.querySelector('progress')).toBeNull();
@@ -1193,20 +1764,11 @@ it('cancels a pending draft on close and ignores its stale response and timers a
     pending[0]!(staleResponse);
     await waitFor(() => staleRead);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(2_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(85);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     pending[1]!(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
     await waitFor(() => !target.querySelector('progress'));
   } finally {
@@ -1302,7 +1864,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
 });
 
-it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
+it('preserves an enhanced draft and undo on failure, and resets elapsed progress on retry and unmount', async () => {
   const pending: Array<(response: Response) => void> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
@@ -1329,7 +1891,7 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(2));
   expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+  expect(status?.textContent).toBe('Generating draft…');
   await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
   expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
   expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
@@ -1349,13 +1911,12 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   try {
     (page.getByRole('button', { name: 'Enhance with AI' }).element() as HTMLButtonElement).click();
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
-    expect(target.textContent).toContain('Extracting repository context…');
+    expect(status?.textContent).toBe('Generating draft…');
     await vi.advanceTimersByTimeAsync(2_000);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     await unmount(instance!);
     instance = undefined;
     expect(vi.getTimerCount()).toBe(0);
@@ -1481,6 +2042,7 @@ it('resets stale receipts and rotates batch when selecting files on a new connec
       sizeBytes: 68,
       displayName: 'stale.png',
     }],
+    uploads: [],
     recoveries: [],
     uploadsPending: 0,
     batch: staleBatch,
@@ -1506,6 +2068,7 @@ it('resets stale receipts and rotates batch when selecting files on a new connec
       signedOut: false,
       lifetime: new AbortController().signal,
       onDiscard: () => {},
+      localCreateRequestId: () => crypto.randomUUID(),
       onIssueCreated: async () => {},
     },
   });
@@ -1562,6 +2125,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
       sizeBytes: 68,
       displayName: 'screen.png',
     }],
+    uploads: [],
     recoveries: [],
     uploadsPending: 0,
     batch: '22222222-2222-4222-8222-222222222222',
@@ -1596,6 +2160,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
       signedOut: false,
       lifetime: new AbortController().signal,
       onDiscard: () => {},
+      localCreateRequestId: () => crypto.randomUUID(),
       onIssueCreated: async () => {},
     },
   });
@@ -1608,7 +2173,7 @@ it('blocks createWorkItem when referencedReceipts belong to a different connecti
   expect(issueCreatePosts).toBe(0);
 });
 
-it('preserves composer AI undo buffers, page-2 labels, and safe Close across Open/Closed queue switches', async () => {
+it('preserves composer AI undo buffers, page-2 labels, and safe minimization across Open/Closed queue switches', async () => {
   let resolveClosedIssues: ((response: Response) => void) | undefined;
   let resolveArchivedIssues: ((response: Response) => void) | undefined;
   const createdBodies: Record<string, unknown>[] = [];
@@ -1684,10 +2249,10 @@ it('preserves composer AI undo buffers, page-2 labels, and safe Close across Ope
   const submitBtn = page.getByRole('button', { name: 'Create work item', exact: true });
   await expect.element(submitBtn).toBeEnabled();
 
-  // Also verify clicking header 'Close' while Archived queue load is still pending never throws
+  // Minimizing while the Archived queue load is still pending must not throw.
   await page.getByRole('button', { name: 'Archived', exact: true }).click();
   await vi.waitFor(() => expect(resolveArchivedIssues).toBeDefined());
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await button('Minimize draft').click();
   await expect.element(page.getByRole('button', { name: /New work item/ })).toBeVisible();
   resolveArchivedIssues!(Response.json(snapshotOf([])));
   expect(createdBodies).toHaveLength(0);

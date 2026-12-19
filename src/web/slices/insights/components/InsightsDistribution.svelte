@@ -115,7 +115,7 @@
             type="button"
             class="cost-column"
             class:selected
-            aria-label={`Drill into ${bucket.label}`}
+            aria-label={`List runs: ${bucket.label}`}
             aria-pressed={selected}
             {@attach tooltip(() => usageTooltip(bucket.label, { ...bucket, unmeasuredSessions: bucket.runs ? null : 0 }))}
             onclick={() => onSelect({ bucket: bucket.id })}
@@ -126,6 +126,10 @@
             </span>
             <span class="cost-label">{bucket.label}</span>
             <small data-numeric>{formatCreditsCompact(bucket.credits, bucket.runs > 0 ? null : 0)}</small>
+            <span class="list-runs">List runs</span>
+            {#if points.length}
+              <small data-numeric>Dot sample: {points.length} of {bucket.runs}</small>
+            {/if}
           </button>
 
           {#if points.length > 0}
@@ -187,6 +191,7 @@
   .cost-bar.muted-fill { background: color-mix(in srgb, var(--chart-1) 20%, var(--surface)); border: 1px solid var(--chart-1); border-block-end: 0; }
   .cost-label { color: var(--ink); font-size: var(--text-label); line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
   .cost-column small { color: var(--muted); font-size: var(--text-label); }
+  .list-runs { color: var(--link); text-decoration: underline; min-block-size: var(--target); font-size: var(--text-label); }
   .bar-dot-stage {
     position: absolute;
     inset-inline: var(--space-1);

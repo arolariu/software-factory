@@ -3,10 +3,13 @@
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { MAX_PIECE_REVIEW_ROUNDS } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
-  import { pieceChecksText, pieceCreditsText, type Piece } from '../model.js';
+  import { pieceChecksText, pieceCreditsText, type LivePull, type Piece } from '../model.js';
+  import { findingJump, type FileJump } from '../file-position.js';
 
   let {
     detail,
+    livePull,
+    onInspect,
     mirrored,
     busy,
     expandedPieceId = $bindable<string | null>(null),
@@ -14,6 +17,8 @@
     onPieceCommand,
   }: {
     detail: RunDetail;
+    livePull: LivePull | null;
+    onInspect: (path: string, location?: FileJump) => void;
     mirrored: boolean;
     busy: boolean;
     expandedPieceId?: string | null;
@@ -119,10 +124,24 @@
                         {:else}
                           <ul class="findings-list">
                             {#each piece.review.findings as finding, idx (`${finding.path}:${idx}`)}
+                              {@const jump = livePull && findingJump(piece, finding, livePull)}
+                              {@const file = livePull?.files.find((entry) => entry.path === finding.path)}
                               <li>
                                 <span class="chip">{finding.severity}</span>
                                 <span class="mono">{finding.line ? `${finding.path}:${finding.line}` : finding.path}</span>
                                 <span>{finding.summary}</span>
+                                {#if jump}
+                                  <button class="quiet-action" type="button" onclick={() => onInspect(jump.path, jump)}>
+                                    Open {jump.path}{jump.line ? `:${jump.line}` : ''}
+                                  </button>
+                                {:else if !file}
+                                  <span class="muted">This file is not listed at its exact path in the current comparison.</span>
+                                {:else if !file.fileId || !file.fileProof || !livePull?.baseSnapshot}
+                                  <span class="muted">A verified preview is unavailable.</span>
+                                {:else}
+                                  <span class="muted">The reviewed pull request or head does not match this comparison.</span>
+                                  <button type="button" class="quiet-action" onclick={() => onInspect(file.path)}>Inspect current file</button>
+                                {/if}
                               </li>
                             {/each}
                           </ul>

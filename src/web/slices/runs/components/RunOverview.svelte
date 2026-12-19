@@ -1,5 +1,6 @@
 <script lang="ts">
   import { plural } from '../../workbench/scope-sync.js';
+  import { creditText } from '../../../shell/ui/units.js';
   import { formatCreditsCompact, type RunDetail } from '../control-room-client.js';
   import { activePieceProgress, revisionsOf, roleCostBreakdown, type LivePull, type TabId } from '../model.js';
 
@@ -20,7 +21,7 @@
       {#each costs.rows as row (row.role)}
         <div class="row">
           <span>{row.label} <span class="muted">· {plural(row.sessions, 'session', 'sessions')}</span></span>
-          <strong>{row.credits === null ? '—' : fmt.format(row.credits)}</strong>
+          <strong>{creditText(row.credits, row.missing)}</strong>
         </div>
         <div class="track" aria-hidden="true"><div style:width={`${100 * (row.credits ?? 0) / costs.max}%`}></div></div>
       {/each}

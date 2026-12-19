@@ -641,7 +641,7 @@
         {:else if expandedPane === 'contribution'}
           {@render contributionPane(true)}
         {:else if expandedPane === 'distribution'}
-          <InsightsDistribution {summary} {filter} {onSelect}
+          <InsightsDistribution {summary} {filter} onSelect={(next) => { closeExpand(); onSelect(next); }}
             onInspectRun={(point) => { closeExpand(); onInspectRun?.(point); }} expanded />
         {:else if expandedPane === 'matrix'}
           {@render matrixPane(true)}

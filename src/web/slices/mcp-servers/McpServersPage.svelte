@@ -106,6 +106,7 @@
   }
 
   async function load(cursor?: string, traceContext?: Context) {
+    if (!cursor) loaded = false;
     const query = new URLSearchParams({ archived: String(archived) });
     if (cursor) query.set('cursor', cursor);
     const result = await readStore<McpServerPage>(
@@ -372,6 +373,7 @@
             event.currentTarget.checked = archived;
             if (inspector && !await inspector.allowClose()) return;
             archived = next;
+            servers = []; nextCursor = null;
             selected = undefined;
             void perform(() => load());
           }} /> Archived</label>
@@ -413,13 +415,14 @@
               </p>
             </li>
           {:else}
-            {#if loaded}<li class="muted empty-row">{search ? 'No servers match this filter.' : archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
+            {#if loaded && !nextCursor}<li class="muted empty-row">{search ? 'No servers match this filter.' : archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
           {/each}
         </ul>
 
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="rail-footer">
+            <span class="muted" data-numeric>{visible.length} {visible.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more servers</button>
           </div>
         {/if}

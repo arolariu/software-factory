@@ -14,6 +14,7 @@ import {
   isRunTerminal,
   type ControlRoomRun,
 } from '../runs/control-room-client.js';
+import { collisionModes } from '../runs/stop-review.js';
 import {
   splitScopeConnections,
   type Connection,
@@ -51,6 +52,11 @@ export function composerSlotKey(
   connection: Pick<Connection, 'id' | 'repoId'> | null,
 ): string | null {
   return connection && JSON.stringify(['issue', connection.repoId, connection.id]);
+}
+
+export function imageMarkdown(alt: string, url: string): string {
+  const label = alt.trim().replace(/[\r\n]+/g, ' ').replace(/[\\[\]]/g, '\\$&');
+  return `![${label || 'screenshot'}](${url})`;
 }
 
 /** Extracts uploaded attachment receipts whose exact `![...](url)` Markdown image syntax appears in `markdownBody`. */
@@ -251,6 +257,23 @@ export function validateComposerFieldDraftResult(
   return result.value;
 }
 
+export function similarOpenIssues(title: string, connectionId: string, rows: readonly ScopedIssue[]): ScopedIssue[] {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const words = (value: string) => new Set(value.match(/[\p{L}\p{N}]+/gu));
+  const query = normalize(title);
+  const tokens = words(query);
+  if (!tokens.size) return [];
+  return rows.flatMap((row) => {
+    const { connection, item } = row;
+    if (connection.id !== connectionId || connection.access !== 'checked' || connection.state !== 'connected' || item.state !== 'open') return [];
+    const candidate = normalize(item.title);
+    if (candidate === query) return [{ row, score: 2 }];
+    const other = words(candidate);
+    const shared = [...other].filter((token) => tokens.has(token)).length;
+    return shared < 2 ? [] : [{ row, score: shared / (tokens.size + other.size - shared) }];
+  }).sort((a, b) => b.score - a.score).slice(0, 3).map(({ row }) => row);
+}
+
 /** Filters and reverse-chronologically sorts work-item rows by text query and facet toggles. */
 export function filterIssueRows(
   rows: readonly ScopedIssue[],
@@ -339,31 +362,30 @@ export function buildCreatedIssueDetail(
     : null;
 }
 
-/** Detects work items that simultaneously have an owned local run and a mirrored remote run active. */
+/** Offer a stop only for an unambiguous pair in the same checked repository. */
 export function computeDuplicateRunCollisions(
   overviewRuns: readonly ControlRoomRun[],
   checkedConnections: readonly Connection[],
 ): DuplicateRunCollision[] {
-  const checkedIds = new Set(checkedConnections.map((connection) => connection.id));
-  const grouped = new Map<string, { local?: ControlRoomRun; remote?: ControlRoomRun }>();
+  const checked = new Map(checkedConnections.map((connection) => [connection.id, connection.repoId]));
+  const grouped = new Map<string, ControlRoomRun[]>();
   for (const run of overviewRuns) {
-    if (!checkedIds.has(run.connectionId) || isRunTerminal(run.state) || run.state === 'stopping') {
+    if (checked.get(run.connectionId) !== run.repoId || isRunTerminal(run.state) || run.state === 'stopping') {
       continue;
     }
-    const key = `${run.repoId}::${run.workItemKey}`;
-    const entry = grouped.get(key) ?? {};
-    if (run.ownership?.syncMode === 'mirrored') {
-      entry.remote ??= run;
-    } else {
-      entry.local ??= run;
-    }
+    const key = JSON.stringify([run.repoId, run.workItemKey]);
+    const entry = grouped.get(key) ?? [];
+    entry.push(run);
     grouped.set(key, entry);
   }
   const items: DuplicateRunCollision[] = [];
-  for (const [key, entry] of grouped) {
-    if (entry.local && entry.remote) {
-      items.push({ key, localRun: entry.local, remoteRun: entry.remote });
-    }
+  for (const [key, runs] of grouped) {
+    const [a, b] = runs;
+    if (runs.length !== 2 || !a?.ownership || !b?.ownership || !collisionModes(a.ownership.syncMode, b.ownership.syncMode) ||
+        !a.runId || !b.runId || a.runId === b.runId ||
+        a.connectionId !== b.connectionId || a.repoName !== b.repoName) continue;
+    const reverse = b.ownership.syncMode === 'owned' || (a.ownership.syncMode === 'mirrored' && b.runId < a.runId);
+    items.push({ key, first: reverse ? b : a, second: reverse ? a : b });
   }
   return items;
 }

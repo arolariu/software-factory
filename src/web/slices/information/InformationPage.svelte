@@ -11,6 +11,7 @@
     defaultRecordForSection,
     evidenceStepForRecord,
     informationHref,
+    matchingExcerpt,
     recordForEvidenceStep,
     runtimeForRecord,
     selectionForRecord,
@@ -19,14 +20,13 @@
 
   const shell = useShell();
   const records = Object.values(informationRecords);
-  const topics = records.map((record) => ({
-    record,
-    terms: [record.label, record.title, record.summary, ...record.evidence,
-      ...record.fields.flatMap(({ label, value }) => [label, value])].join(' ').toLowerCase(),
-  }));
   let query = $state('');
   const term = $derived(query.trim().toLowerCase());
-  const matches = $derived(topics.filter(({ terms }) => terms.includes(term)));
+  const matches = $derived(records.flatMap((record) => {
+    const excerpt = matchingExcerpt(record, term);
+    return excerpt || record.label.toLowerCase().includes(term) || record.title.toLowerCase().includes(term)
+      ? [{ record, excerpt }] : [];
+  }));
 
   function readAddress() {
     const params = new URLSearchParams(location.search);
@@ -78,7 +78,7 @@
 <div class="information-page">
   <PageHeader
     title="Information"
-    context="How Software Factory turns a GitHub issue into a reviewed pull request."
+    context="How Software Factory turns an issue into a reviewed pull request."
   >
     {#snippet controls()}
       <input type="search" aria-label="Search information" placeholder="Search information" bind:value={query} />
@@ -90,11 +90,12 @@
 
   {#if term}
     <ul class="matches sheet" aria-label="Matching records">
-      {#each matches as { record } (record.id)}
+      {#each matches as { record, excerpt } (record.id)}
         <li>
           <button type="button" class="quiet-action" onclick={() => { selectRecord(record.id); query = ''; focusRecord(); }}>
             <strong><HighlightText text={record.label} {query} /></strong>
             <span><HighlightText text={record.title} {query} /></span>
+            {#if excerpt}<span class="excerpt"><HighlightText text={excerpt} {query} /></span>{/if}
           </button>
         </li>
       {:else}
@@ -107,8 +108,9 @@
     <div class="thesis-copy">
       <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        Start with an open GitHub.com issue. Copilot can work on GitHub, on your factory host or on a paired BYOC runner.
-        Follow the plan, commits and reviews on one pull request.
+        For GitHub.com issues, choose GitHub-managed, Factory-managed or BYOC.
+        Choose Classic Git for a trusted repository on the factory host. It supports Factory-managed only.
+        Each Classic Git run uses a separate clone. You review a local pull request with no hosted checks.
       </p>
     </div>
     <ol class="evidence-chain" aria-label="Software Factory evidence chain">
@@ -145,6 +147,7 @@
   .matches li + li { border-block-start: 1px solid var(--line); }
   .matches button { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); width: 100%; text-align: start; }
   .matches span { color: var(--ink); font-weight: 400; }
+  .matches .excerpt { flex-basis: 100%; color: var(--muted); font-size: var(--text-label); overflow-wrap: anywhere; }
   .information-page {
     container-type: inline-size;
     container-name: information;

@@ -1,8 +1,18 @@
+<script module lang="ts">
+  export interface ToolBudget {
+    required: number;
+    optional: number;
+    unresolved: number;
+    servers: { name: string; count: number }[];
+  }
+</script>
+
 <script lang="ts">
   import { TOOL_WARNING_THRESHOLD as threshold } from '../../../shared/slices/loadouts/constants.js';
   import GlossaryTerm from '../../shell/ui/GlossaryTerm.svelte';
 
-  const { count }: { count: number } = $props();
+  const { budget, unsaved }: { budget: ToolBudget; unsaved: boolean } = $props();
+  const count = $derived(budget.required + budget.optional + budget.unresolved);
   const segments = Array.from({ length: threshold }, (_, i) => i);
   const over = $derived(count > threshold);
 </script>
@@ -16,6 +26,12 @@
     {/each}
   </div>
   <span class="count" data-numeric><strong>{count === 1 ? '1 tool' : `${count} tools`}</strong> / {threshold}</span>
+  <div class="breakdown" data-numeric>
+    {unsaved ? 'Draft' : 'Saved'}: {budget.required} required · {budget.optional} optional · {budget.unresolved} unresolved
+    {#if budget.servers.length}
+      <div>Top servers: {budget.servers.map(({ name, count }) => `${name}: ${count}`).join(' · ')}</div>
+    {/if}
+  </div>
   {#if over}
     <p>Consider reducing this role to {threshold} tools or fewer, including required tools.</p>
   {/if}
@@ -32,6 +48,7 @@
   .segment { background: var(--line); }
   .segment.filled { background: var(--action); }
   .count { font-family: var(--mono); }
+  .breakdown { flex-basis: 100%; overflow-wrap: anywhere; }
   .over { border-color: var(--stroke); }
   p { margin: 0; padding: 6px 10px; font-size: var(--text-label); overflow-wrap: anywhere; }
   .over p { flex-basis: 100%; padding: 0; font-weight: 600; }

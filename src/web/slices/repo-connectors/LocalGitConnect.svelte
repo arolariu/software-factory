@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
+  import { clock } from '../../shell/ui/clock.svelte.js';
   import type { LocalInspectionDto, LocalSelectionsDto } from '../../../shared/slices/repo-connectors/local-git.js';
   import { connectLocal, inspectLocal, listLocalSelections, localGitProblem, pickLocal } from './local-git.js';
 
@@ -18,6 +19,22 @@
   let selectionId = $state('');
   let preview = $state<LocalInspectionDto>();
   let requestId = '';
+  let connecting = $state(false);
+  const now = $derived(open && selections?.items.length ? clock.now : 0);
+  const expired = $derived(!!selectionId && !selectionValid(selectionId, now));
+  const expiryMessage = $derived(selections?.native ? 'Registration expired. Choose the folder again.'
+    : 'Registration expired. Register the repository again and refresh the list.');
+  $effect.pre(() => { if (expired && !connecting) preview = undefined; });
+
+  function selectionValid(id: string, time: number) {
+    return !!selections?.items.some((item) => item.id === id && item.expiresAt > time);
+  }
+
+  function timeLeft(expiresAt: number) {
+    const seconds = Math.ceil((expiresAt - now) / 1000);
+    if (seconds <= 0) return 'Expired';
+    return `${seconds >= 60 ? `${Math.floor(seconds / 60)}m ` : ''}${seconds % 60}s remaining`;
+  }
 
   async function perform(work: () => Promise<void>) {
     if (busy || disabled) return;
@@ -54,9 +71,11 @@
   function inspect(id: string, target?: string) {
     preview = undefined;
     selectionId = id;
-    if (!id) return;
+    if (!id || !selectionValid(id, Date.now())) return;
     void perform(async () => {
-      preview = await inspectLocal(id, lifetime.signal, target);
+      const result = await inspectLocal(id, lifetime.signal, target);
+      if (id !== selectionId || !selectionValid(id, Date.now())) return;
+      preview = result;
       requestId = crypto.randomUUID();
     });
   }
@@ -68,7 +87,10 @@
       preview = undefined;
       selectionId = result.selectionId;
       selections = await listLocalSelections(lifetime.signal);
-      preview = await inspectLocal(selectionId, lifetime.signal);
+      if (!selectionValid(selectionId, Date.now())) return;
+      const inspected = await inspectLocal(selectionId, lifetime.signal);
+      if (!selectionValid(selectionId, Date.now())) return;
+      preview = inspected;
       requestId = crypto.randomUUID();
     });
   }
@@ -76,12 +98,16 @@
   function confirm() {
     const reviewed = preview;
     if (!reviewed?.targetSha || !reviewed.suggestedBranch || !selectionId) return;
+    if (!selectionValid(selectionId, Date.now())) { preview = undefined; problem = expiryMessage; return; }
     const { suggestedBranch, targetSha } = reviewed;
     void perform(async () => {
-      await connectLocal({
-        requestId, selectionId, targetBranch: suggestedBranch, expectedTargetSha: targetSha,
-        expectedArtifactHead: reviewed.artifactHead, confirmed: true, ...(reconnect && { connectionId: reconnect.id }),
-      }, lifetime.signal);
+      connecting = true;
+      try {
+        await connectLocal({
+          requestId, selectionId, targetBranch: suggestedBranch, expectedTargetSha: targetSha,
+          expectedArtifactHead: reviewed.artifactHead, confirmed: true, ...(reconnect && { connectionId: reconnect.id }),
+        }, lifetime.signal, () => selectionValid(selectionId, Date.now()));
+      } finally { connecting = false; }
       message = `${reviewed.label} connected on ${suggestedBranch}.`;
       preview = undefined;
       try { await onConnected(); }
@@ -113,17 +139,20 @@
             <select value={selectionId} disabled={busy || disabled} onchange={(event) => inspect(event.currentTarget.value)}>
               <option value="">Choose repository</option>
               {#each selections.items as item (item.id)}
-                <option value={item.id}>{item.label}</option>
+                <option value={item.id} disabled={item.expiresAt <= now}>{item.label}{selections.items.length > 1 ? ` · ${timeLeft(item.expiresAt)}` : ''}</option>
               {/each}
             </select>
           </label>
+          {@const current = selections.items.find((item) => item.id === selectionId) ?? (selections.items.length === 1 ? selections.items[0] : undefined)}
+          {#if current && !connecting}<span class="muted" data-numeric>{timeLeft(current.expiresAt)}</span>{/if}
         {:else if !selections.native}
           <span class="muted">No registered repositories.</span>
         {/if}
         <button type="button" disabled={busy || disabled} onclick={() => void reload()}>Refresh list</button>
       </div>
     {/if}
-    {#if preview}
+    {#if expired && !connecting}<p role="status">{expiryMessage}</p>{/if}
+    {#if preview && (!expired || connecting)}
       <div class="row">
         <label>Target branch
           <select value={preview.suggestedBranch ?? ''} disabled={busy || disabled}
@@ -155,7 +184,7 @@
         <button type="button" disabled={busy} onclick={close}>Cancel</button>
       </div>
     {/if}
-    {#if busy}<span class="muted" role="status">Checking repository…</span>{/if}
+    {#if busy}<span class="muted" role="status">{connecting ? 'Connecting repository…' : 'Checking repository…'}</span>{/if}
     {#if problem}<p role="alert" class="problem">{problem}</p>{/if}
   </div>
   {#if message}<p role="status">{message}</p>{/if}

@@ -137,6 +137,7 @@
   }
 
   async function load(cursor?: string, traceContext?: Context) {
+    if (!cursor) loaded = false;
     const query = new URLSearchParams();
     if (cursor) query.set('cursor', cursor);
     const suffix = query.toString() ? `?${query}` : '';
@@ -409,7 +410,7 @@
         </div>
 
         {#if showCustom}
-        {#if customAgents.length > 0}
+        {#if customAgents.length > 0 || nextCursor}
           <div class="filter-bar">
             <div class="filter-tabs" role="group" aria-label="Filter custom agents by phase">
               {#each visiblePhaseTabs as tab (tab.id)}
@@ -452,7 +453,7 @@
                 <p class="row-desc">{agent.description}</p>
               </li>
             {:else}
-              <li class="muted empty-row">No custom agents match this filter.</li>
+              {#if loaded && !nextCursor}<li class="muted empty-row">No custom agents match this filter.</li>{/if}
             {/each}
           </ul>
         {:else if loaded}
@@ -475,6 +476,7 @@
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="group">
+            <span class="muted" data-numeric>{filteredCustom.length} {filteredCustom.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more agents</button>
           </div>
         {/if}

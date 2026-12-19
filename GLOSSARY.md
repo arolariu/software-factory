@@ -69,6 +69,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Needs you** | The portal's pending decisions and actions, such as approving a plan, retrying a piece or confirming a merge. |
 | **Stage totals** | A snapshot of **runs** in flight in the selected repositories, grouped by current stage. **Held** means the run has no current production stage. These are not cumulative milestones. |
 | **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
+| **Viewed this revision** | The **owner**'s local mark for a changed file at one base and **reviewed head**. It is not approval to merge. |
 | **Blocker**, **resume state** | What prevents work from continuing and where it can return after the hold clears. |
 | **Retry target** | The part to try again, for example planning, a piece, review, conflicts or visual evidence. **Recheck** looks for evidence. |
 | **Request ID**, **receipt** | The identifier for a command and the recorded outcome used to answer a repeat. |
@@ -111,6 +112,7 @@ permissions, limits and model selection.
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
 | **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/slices/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
 | **Loadout** | The selection of skills, plugins and tools for a role. Previewed in Settings and pinned per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`) into a read-only `/loadout/plugin` mount. |
+| **Tool budget** | An advisory count of distinct **MCP server** and tool pairs in a role's **loadout**. Required and unresolved selections count too. |
 | **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/slices/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
 | **Runner** | `factory-runner`, the Rust program installed on the owner's compute. |
 | **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's `iroh 1.5.0` QUIC connection. A relay (`n0` or self-hosted `iroh-relay`) carries traffic when a direct path is unavailable. |

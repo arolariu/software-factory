@@ -1,10 +1,11 @@
-import type { DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
+import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
   SnapshotFailure,
+  SyncConnectionsResult,
   TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
 
@@ -23,6 +24,8 @@ export interface IssueQueueState {
   expandedKey: string | null;
 }
 
+export type LocalCreateRequestId = (payload: Readonly<CreateIssueDto>) => string;
+
 /** Atomic composer draft snapshot stored per `(repoId, connectionId)` in shell draft memory. */
 export interface ComposerSnapshot {
   prompt: string;
@@ -32,6 +35,8 @@ export interface ComposerSnapshot {
   open: boolean;
   batch: ReturnType<typeof crypto.randomUUID>;
   receipts: AttachmentUploadResponse[];
+  uploads: UploadView[];
+  pendingCreate: { id: string; payload: Readonly<CreateIssueDto> } | null;
 }
 
 /** Nominal wrapper stored in `ownerDrafts.forConnection(id)` for type-safe composer draft recovery. */
@@ -104,17 +109,21 @@ export interface AutomaticSyncFailureEntry {
   loadFailed: boolean;
 }
 
-/** Active local + mirrored remote run pair colliding on the same repository work item. */
+/** Active attempts on the same issue. An owned attempt comes first; both can be mirrors. */
 export interface DuplicateRunCollision {
   key: string;
-  localRun: ControlRoomRun;
-  remoteRun: ControlRoomRun;
+  first: ControlRoomRun;
+  second: ControlRoomRun;
 }
 
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */
 export type SyncNote =
   | { message: string; connection: Connection }
-  | { message: string; episode: string; details?: string };
+  | { message: string; view: object; result?: SyncConnectionsResult };
+
+export type UploadView = {
+  id: string; name: string; state: 'uploading' | 'uploaded' | 'failed' | 'uncertain'; receiptId?: string;
+};
 
 /** Mutable reactive composer state shared between `IssuesPage`, `IssueComposerPanel`, and `AttachmentStrip`. */
 export interface ComposerDraftState {
@@ -125,6 +134,7 @@ export interface ComposerDraftState {
   body: string;
   labels: string[];
   receipts: AttachmentUploadResponse[];
+  uploads: UploadView[];
   recoveries: AttachmentRecovery[];
   uploadsPending: number;
   batch: ReturnType<typeof crypto.randomUUID>;

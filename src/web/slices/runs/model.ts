@@ -1,4 +1,5 @@
 import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
+import type { ConflictRetryPending } from './detail-actions.js';
 import {
   conflictStageLabel,
   formatCreditsCompact,
@@ -6,7 +7,6 @@ import {
   type PendingItem,
   type RunDetail,
 } from './control-room-client.js';
-import { pullStatus } from './labels.js';
 import type {
   GroupedCheck,
   LivePull,
@@ -22,6 +22,27 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
+export function skipImpact(pieces: readonly Piece[], id: string) {
+  const direct: Piece[] = [], indirect: Piece[] = [];
+  const children = new Map<string, Piece[]>();
+  if (!pieces.some((piece) => piece.id === id)) return { direct, indirect };
+  for (const piece of pieces) for (const dependency of piece.dependsOn) {
+    const list = children.get(dependency) ?? [];
+    list.push(piece);
+    children.set(dependency, list);
+  }
+  const seen = new Set([id]);
+  for (const parent of seen) {
+    for (const piece of children.get(parent) ?? []) {
+      if (seen.has(piece.id)) continue;
+      seen.add(piece.id);
+      (parent === id ? direct : indirect).push(piece);
+    }
+  }
+  const order = (a: Piece, b: Piece) => a.ordinal - b.ordinal;
+  return { direct: direct.sort(order), indirect: indirect.sort(order) };
+}
+
 /** Recoverable owner edits for one run. Only plan feedback is bound to the revision. */
 export class RunDraft {
   readonly revision: number | undefined;
@@ -32,6 +53,7 @@ export class RunDraft {
     reviews: Record<string, string>;
     planning: string;
     visual: string;
+    conflict?: { key: string; guidance: string; pending: ConflictRetryPending | null };
   };
 
   constructor(revision: number | undefined, fields: RunDraft['fields']) {
@@ -40,8 +62,8 @@ export class RunDraft {
   }
 
   get unsentText() {
-    const { feedback, planning, visual, answers, pieces, reviews } = this.fields;
-    return [feedback, planning, visual, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
+    const { feedback, planning, visual, answers, pieces, reviews, conflict } = this.fields;
+    return [feedback, planning, visual, conflict?.guidance, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
       .filter(Boolean).join('\n\n');
   }
 }
@@ -82,17 +104,18 @@ const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {
   reconnect: 'Reconnect your GitHub or Copilot authorization in Settings to resume this run.',
 };
 
-/** Formats live PR mergeability metadata into a short status label. */
-export function mergeabilityText(
-  pull: Pick<LivePull, 'draft' | 'merged' | 'mergeable' | 'mergeableState'>,
-): string {
+/** Live evidence is independent of the run's merge decision and command eligibility. */
+export function liveMergeLabel(pull: LivePull | null): string {
+  if (!pull) return 'Review required';
   if (pull.merged) return 'Merged';
-  if (pull.draft) return 'Draft PR';
+  if (pull.state === 'closed') return 'Closed';
   if (pull.mergeable === false || pull.mergeableState === 'dirty') return 'Merge conflicts';
   if (pull.mergeableState === 'blocked') return 'Blocked by repo rules';
-  if (pull.mergeableState === 'unstable') return 'Checks failing';
-  if (pull.mergeable === true) return 'Ready to merge';
-  return 'Checking mergeability…';
+  if (pull.checks.failed > 0 || pull.mergeableState === 'unstable') return 'Checks failing';
+  if (pull.checks.pending > 0) return 'Checks pending';
+  if (pull.state !== 'open' || !pull.headSha || pull.mergeable !== true ||
+    (pull.mergeableState !== 'clean' && pull.mergeableState !== 'draft')) return 'Checking mergeability…';
+  return pull.draft || pull.mergeableState === 'draft' ? 'Draft PR' : 'Ready to merge';
 }
 
 /** Summarizes live PR check counts (`passed/total checks passed · N skipped or neutral`). */
@@ -110,8 +133,9 @@ export function liveChecksText(
 
 /** Builds the consequence summary copy displayed on the `merge_ready` card. */
 export function mergeSummaryText(pull: LivePull): string {
-  const readyNote = pull.draft ? ' · Will mark ready for review before merging' : '';
-  return `${mergeabilityText(pull)} · ${liveChecksText(pull.checks)}${readyNote}.`;
+  const promotion = pull.draft && pull.state === 'open' && !pull.merged
+    ? ' A merge attempt marks the draft ready for review first.' : '';
+  return `${liveMergeLabel(pull)} · ${liveChecksText(pull.checks)}.${promotion}`;
 }
 
 /** Selects the Markdown text for `active` (`plan` or `adr`) from `pull.documents`. */
@@ -135,6 +159,11 @@ export function mergeHeadSha(detail: RunDetail, livePull: LivePull | null): stri
     !detail.ownership?.epoch || livePull.baseSha !== detail.conflictStage?.expectedBaseSha ||
     livePull.headSha !== detail.conflictStage.expectedHeadSha)) return '';
   return livePull?.headSha ?? '';
+}
+
+export function runMergeLabel(detail: RunDetail, pull: LivePull | null): string {
+  if (detail.localGit && pull?.state === 'open' && !pull.merged && !mergeHeadSha(detail, pull)) return 'Review required';
+  return liveMergeLabel(pull);
 }
 
 /** Lists available preview document tabs (`plan`, `adr`) on `pull`. */
@@ -244,11 +273,8 @@ export function buildStations(
     pieces.find((p) => !settled(p.state));
   const approved = revisions.find((rev) => rev.decision === 'approve');
   const anyDecision = pending.some((item) => item.kind === 'decision');
-  const prLabel = pullStatus(
-    run.state,
-    detail.attention?.code ?? null,
-    livePull?.draft ?? pull?.draft,
-  ).toLowerCase();
+  const checkCounts = livePull && livePull.checks.total > 0 && !livePull.merged
+    ? ` · ${liveChecksText(livePull.checks)}` : '';
 
   const planDone = revisions.length > 0 && run.state !== 'planning';
   const approveDone = Boolean(approved);
@@ -371,11 +397,7 @@ export function buildStations(
       id: 'merge',
       label: 'Merge',
       state: mergeState,
-      fact: pull
-        ? livePull && livePull.checks.total > 0 && !livePull.merged
-          ? `PR #${pull.number} · ${liveChecksText(livePull.checks)}`
-          : `PR #${pull.number} · ${prLabel}`
-        : 'no PR yet',
+      fact: pull ? `PR #${pull.number} · ${runMergeLabel(detail, livePull)}${checkCounts}` : 'no PR yet',
     },
   ];
 }
@@ -424,7 +446,8 @@ export function roleCostBreakdown(
       role,
       label: role.charAt(0).toUpperCase() + role.slice(1),
       sessions: matching.length,
-      credits: credits === null ? null : Math.round(credits * 100) / 100,
+      credits,
+      missing: counted.filter((s) => s.aiCredits === null).length,
     };
   });
   const max = Math.max(1, ...rows.map((r) => r.credits ?? 0));

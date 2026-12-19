@@ -125,6 +125,50 @@ function render(
   return onSelect;
 }
 
+it('offers a single Tab stop per sparkline with arrow-key inspection and one explicit drill', async () => {
+  await page.viewport(540, 360);
+  const select = render();
+  const charts = target.querySelectorAll('svg.interactive-spark');
+  expect(charts).toHaveLength(3);
+  for (const chart of charts) expect(chart.querySelectorAll('[tabindex="0"]')).toHaveLength(1);
+  const first = page.getByRole('button', { name: /AI credits on Dec 11/ });
+  const last = page.getByRole('button', { name: /AI credits on Dec 12/ });
+  (first.element() as SVGElement).focus();
+  await userEvent.keyboard('{End}');
+  await expect.element(last).toHaveFocus();
+  const tip = page.getByText('Click to filter this time bucket');
+  await expect.element(tip).toBeVisible();
+  expect(tip.element().closest('[role=status]')!.getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(tip).not.toBeInTheDocument();
+  await userEvent.keyboard('{Home}');
+  await expect.element(first).toHaveFocus();
+  await userEvent.keyboard('{ArrowRight}');
+  expect(select).not.toHaveBeenCalled();
+  await userEvent.keyboard('{Enter}');
+  expect(select).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ timeLabel: 'Dec 12' }));
+  await userEvent.keyboard('{ArrowLeft}{Tab}');
+  expect(charts[0]!.contains(document.activeElement)).toBe(false);
+});
+
+it('identifies the cost band sample and offers a full-size route to every matching run', async () => {
+  const distribution = summary.distribution!;
+  const onSelect = render({ ...summary,
+    costBuckets: summary.costBuckets.map((bucket, i) => i ? bucket : { ...bucket, runs: 60 }) as InsightsSummary['costBuckets'],
+    distribution: { ...distribution, runPoints: Array.from({ length: 60 }, (_, i) => ({
+      ...distribution.runPoints[0]!, runId: `run-${i}`,
+    })) },
+  });
+  expect(target.textContent).toContain('24 of 60');
+  const button = page.getByRole('button', { name: 'List runs: 0 to <100 credits' });
+  expect(button.element().getBoundingClientRect().height).toBeGreaterThanOrEqual(24);
+  (button.element() as HTMLElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(onSelect).toHaveBeenCalledWith({ bucket: '0-100' });
+  await page.getByRole('button', { name: 'Expand AI credits per run' }).click();
+  await expect.element(page.getByRole('dialog')).toMatchTextContent('48 of 60');
+});
+
 it('renders the timeline, sankey, distribution, provider table and measured run shares', async () => {
   const onInspectRun = vi.fn();
   const onScopeRepo = vi.fn();
@@ -510,10 +554,10 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
 
   // Distribution: hover run dot tooltip, keyboard activate dot, toggle Run dots & Table, click bucket row
   const dist = page.getByRole('region', { name: 'AI credits per run' });
-  const cost = dist.getByRole('button', { name: 'Drill into 0 to <100 credits' });
+  const cost = dist.getByRole('button', { name: 'List runs: 0 to <100 credits' });
   (cost.element() as HTMLButtonElement).focus();
   await expect.element(tip).toMatchTextContent(/2 runs.*Measurement coverage not reported/s);
-  const empty = dist.getByRole('button', { name: `Drill into ${summary.costBuckets[3].label}` });
+  const empty = dist.getByRole('button', { name: `List runs: ${summary.costBuckets[3].label}` });
   (empty.element() as HTMLButtonElement).focus();
   await expect.element(tip).toMatchTextContent(/0 AI credits.*0 runs/s);
   const dot = dist.getByRole('button', { name: /Inspect run Outlier run/ });

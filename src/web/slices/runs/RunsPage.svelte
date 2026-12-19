@@ -1,8 +1,9 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { RunStage } from './control-room-client.js';
 
-  type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
+  type SortKey = 'progress' | 'updated' | 'credits' | 'newest' | 'waiting';
   const useRunQueue = defineQueue<{
     stageFilter: RunStage | null;
     needsOnly: boolean;
@@ -13,6 +14,7 @@
     query: string;
     sortBy: SortKey;
     finishedOpen: boolean;
+    elsewhere: ElsewhereBookmark;
     selected: string[];
   }>();
 </script>
@@ -21,6 +23,7 @@
   import { tick } from 'svelte';
   import { SvelteSet } from 'svelte/reactivity';
   import { useShell } from '../../shell/context.js';
+  import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
@@ -30,11 +33,13 @@
   import { runStatus } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
+  import PopoverCard from '../../shell/ui/PopoverCard.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import { shortcuts } from '../../shell/ui/preferences.svelte.js';
   import { createBufferedData } from './stable-snapshot.svelte.js';
+  import { sameTargets, stopFailure, stopTargets, type StopResult, type StopTarget } from './stop-review.js';
   import { workModeText } from './labels.js';
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import { stopRun } from './api.js';
@@ -47,6 +52,7 @@
     formatCreditsCompact,
     isMirroredRun,
     isRunTerminal,
+    oldestPendingAt,
     mirroredDeviceLabel,
     pendingFamily,
     pipelineStages,
@@ -75,8 +81,10 @@
     query,
     sortBy,
     finishedOpen,
+    elsewhere,
     selected: [...selectedIds],
   }));
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let stageFilter = $state<RunStage | null>(saved ? saved.stageFilter : activeStages.find((stage) => stage.id === initial.get('stage'))?.id ?? null);
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
@@ -85,14 +93,27 @@
   let maxRoundsOnly = $state(saved?.maxRoundsOnly ?? initial.get('rounds') === 'max');
   let query = $state(saved?.query ?? '');
   const sort = initial.get('sort');
-  let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' ? sort : 'progress'));
+  let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' || sort === 'waiting' ? sort : 'progress'));
   let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
   const selectedIds = new SvelteSet<string>(saved?.selected);
-  let confirmingStop = $state(false);
+  type StopReview = {
+    targets: readonly StopTarget[];
+    sent: SvelteSet<string>;
+    access: NonNullable<typeof loader.currentAccess>;
+    hasAccess: () => boolean;
+  };
+  const changedNote = 'Stop targets or access changed. Review the selection again.';
+  let review = $state.raw<StopReview>();
   let stopTrigger = $state<HTMLButtonElement>();
   let cancelStop = $state<HTMLButtonElement>();
+  let refreshButton = $state<HTMLButtonElement>();
   let stopping = $state(false);
   let bulkNote = $state('');
+  let batch = $state.raw<StopReview>();
+  let results = $state.raw<StopResult[]>([]);
+  const outcomes = { accepted: 'Accepted', refused: 'Refused', unconfirmed: 'Unconfirmed', not_sent: 'Not sent' };
+  const uncertain = new SvelteSet<string>();
+  let recheckAfter = $state.raw<RunsOverview | null>(null);
   let anchor: string | undefined;
   function viewLink() {
     const url = new URL('/runs', location.origin);
@@ -112,30 +133,54 @@
   const loader = createPageLoader<RunsOverview>(
     async (signal) => ({ data: await readRunsOverview('30d', signal) }),
     'Runs could not be loaded. Try again.',
-    { pollMs: RUNS_PAGE_POLL_MS },
+    { watchScope: 'retain', pollMs: RUNS_PAGE_POLL_MS },
   );
-  const buffered = createBufferedData(() => loader.data, () => confirmingStop || stopping);
+  const buffered = createBufferedData(() => loader.data, () => !!review || stopping);
+  const eligible = $derived.by(() => {
+    const data = loader.data;
+    const ids = new Set(data?.runs.map((run) => run.runId));
+    const targets = data ? stopTargets(data, shell.scope, ids) : [];
+    return new Map(targets.map((target) => [target.runId, target]));
+  });
+  const liveTargets = $derived(Array.from(selectedIds, (id) => eligible.get(id)).filter((target) => target !== undefined));
 
-  function pruneSelection(overview: RunsOverview | null) {
-    if (!overview || selectedIds.size === 0) return;
-    const selectable = new Set(
-      overview.runs
-        .filter(
-          (run) =>
-            (shell.scope === null || run.repoId === shell.scope) &&
-            !isRunTerminal(run.state) &&
-            !isMirroredRun(run.ownership, run.state),
-        )
-        .map((run) => run.runId),
-    );
-    for (const id of [...selectedIds]) {
-      if (!selectable.has(id)) selectedIds.delete(id);
-    }
-    if (selectedIds.size === 0) confirmingStop = false;
+  function isCurrent(request: StopReview) {
+    const outstanding = (target: StopTarget) => !request.sent.has(target.runId);
+    return review === request && !loader.signal.aborted && request.access === loader.currentAccess && request.hasAccess() &&
+      sameTargets(request.targets.filter(outstanding), liveTargets.filter(outstanding));
+  }
+
+  function clearSelection() {
+    selectedIds.clear();
+    anchor = undefined;
+  }
+
+  function invalidateReview(request: StopReview) {
+    if (!request.hasAccess()) clearSelection();
+    bulkNote = changedNote;
+    if (stopping) review = undefined;
+    else void closeReview();
   }
 
   $effect(() => {
-    pruneSelection(loader.data);
+    if (batch && (!batch.hasAccess() || batch.access.scope !== shell.scope || loader.signedOut)) {
+      batch = undefined;
+      results = [];
+      uncertain.clear();
+      recheckAfter = null;
+    }
+    if (recheckAfter && loader.currentAccess && loader.data !== recheckAfter) {
+      uncertain.clear();
+      recheckAfter = null;
+    }
+    if (!loader.data && !loader.signedOut) return;
+    if (review && !isCurrent(review)) invalidateReview(review);
+    for (const id of selectedIds) {
+      if (!eligible.has(id)) {
+        selectedIds.delete(id);
+        if (id === anchor) anchor = undefined;
+      }
+    }
   });
 
   const context = $derived.by(() => {
@@ -160,6 +205,13 @@
       if (q && !`#${run.workItemKey} ${run.title} ${run.repoName}`.toLowerCase().includes(q)) return false;
       return true;
     });
+    if (sortBy === 'waiting') {
+      const times = new Map(list.map((run) => {
+        const since = oldestPendingAt(run);
+        return [run.runId, since ? Date.parse(since) : Infinity];
+      }));
+      return list.toSorted((a, b) => times.get(a.runId)! - times.get(b.runId)! || a.runId.localeCompare(b.runId));
+    }
     return list.toSorted((left, right) => {
       if (sortBy === 'updated') return right.updatedAt.localeCompare(left.updatedAt);
       if (sortBy === 'newest') return right.createdAt.localeCompare(left.createdAt);
@@ -211,9 +263,14 @@
     query = '';
   }
 
+  function selectable(run: ControlRoomRun) {
+    const current = eligible.get(run.runId);
+    return !!current && !uncertain.has(run.runId) && run.state !== 'stopping' && (!buffered.hasBufferedUpdate || sameTargets([run], [current]));
+  }
+
   function toggleSelect(runId: string, visible: readonly ControlRoomRun[], range = false) {
-    if (stopping || confirmingStop) return;
-    const ids = visible.filter((run) => !isMirroredRun(run.ownership, run.state)).map((run) => run.runId);
+    if (stopping || review) return;
+    const ids = visible.filter(selectable).map((run) => run.runId);
     const end = ids.indexOf(runId);
     if (end < 0) return;
     const from = range && anchor ? ids.indexOf(anchor) : -1;
@@ -223,21 +280,45 @@
       else selectedIds.add(id);
     }
     anchor = runId;
-    pruneSelection(loader.data);
   }
 
-  async function setStopConfirmation(show: boolean) {
-    confirmingStop = show;
+  async function reviewStops() {
+    const access = loader.currentAccess;
+    if (stopping || review || !liveTargets.length || liveTargets.length !== selectedIds.size || !access) return;
+    bulkNote = '';
+    const { drafts } = shell;
+    const connections = new Map(liveTargets.map(({ connectionId, repoId }) => [connectionId, repoId]));
+    const stores = Array.from(connections, ([id, repoId]) => ({ id, repoId, store: drafts.forConnection(id) }));
+    review = {
+      targets: liveTargets, sent: new SvelteSet(), access,
+      hasAccess: () => shell.drafts === drafts && shell.accessVersion === access.version &&
+        stores.every(({ id, repoId, store }) => drafts.forConnection(id) === store &&
+          loader.data?.repositories.some((repo) => repo.connectionId === id && repo.id === repoId)),
+    };
     await tick();
-    (show ? cancelStop : stopTrigger)?.focus();
+    if (!loader.signal.aborted) cancelStop?.focus();
+  }
+
+  async function closeReview() {
+    review = undefined;
+    await tick();
+    if (!loader.signal.aborted && document.activeElement === document.body) {
+      (stopTrigger && !stopTrigger.disabled ? stopTrigger : refreshButton)?.focus();
+    }
+  }
+
+  function keepVisible(visible: ReadonlySet<string>) {
+    for (const id of selectedIds) if (!visible.has(id)) selectedIds.delete(id);
+    anchor = undefined;
+    void closeReview();
   }
 
   function rowKeys(event: KeyboardEvent) {
-    if (event.defaultPrevented || stopping || event.repeat || !(event.target instanceof Element)) return;
-    if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog')) return;
+    if (event.defaultPrevented || event.isComposing || stopping || event.repeat || !(event.target instanceof Element)) return;
+    if (!event.target.closest('.runs-page') || event.target.closest('input:not([type=checkbox]),select,textarea,dialog,[contenteditable]')) return;
     if (event.key === 'Escape') {
-      if (confirmingStop) void setStopConfirmation(false);
-      else { selectedIds.clear(); anchor = undefined; }
+      if (review) void closeReview();
+      else clearSelection();
     }
     if (event.code !== 'KeyX' || shortcuts.mode === 'off' || event.ctrlKey || event.metaKey ||
       event.altKey !== (shortcuts.mode === 'modifier')) return;
@@ -275,32 +356,55 @@
   }
 
   async function stopSelected() {
-    pruneSelection(loader.data);
-    const targets = [...selectedIds];
-    if (targets.length === 0 || stopping) return;
+    if (!review || stopping) return;
+    const request = review;
+    if (!isCurrent(request)) return invalidateReview(request);
     stopping = true;
     bulkNote = '';
-    let stoppedCount = 0;
-    let failedCount = 0;
+    batch = request;
+    results = [];
     await trackAction('ui.action.run.bulk_stop', { 'ui.component': 'RunsPage' }, async (ctx) => {
-      for (const runId of targets) {
+      for (const target of request.targets) {
+        if (!isCurrent(request)) break;
+        const { runId } = target;
+        let state: StopResult['state'];
         try {
-          await stopRun(runId, loader.signal, ctx);
-          stoppedCount += 1;
-          selectedIds.delete(runId);
-        } catch {
-          failedCount += 1;
+          const receipt = await stopRun(runId, loader.signal, ctx, () => {
+            if (!isCurrent(request)) throw new DOMException('Stop review expired', 'AbortError');
+            // A subsequent poll may now report this run as stopping.
+            request.sent.add(runId);
+          });
+          state = typeof receipt?.operationId === 'string' && receipt.operationId.trim() ? 'accepted' : 'unconfirmed';
+        } catch (error) {
+          if (loader.signal.aborted || !request.hasAccess()) break;
+          const problem = accessProblem(error);
+          if (problem) {
+            if (problem === 'AUTH_REQUIRED') loader.markSignedOut();
+            batch = review = undefined;
+            results = [];
+            clearSelection();
+            break;
+          }
+          state = request.sent.has(runId) ? stopFailure(error) : 'not_sent';
         }
+        if (loader.signal.aborted || batch !== request || !request.hasAccess()) break;
+        if (state === 'accepted' || state === 'unconfirmed') selectedIds.delete(runId);
+        if (state === 'unconfirmed') uncertain.add(runId);
+        results = [...results, { target, state }];
       }
     });
+    if (loader.signal.aborted) return;
     stopping = false;
-    confirmingStop = false;
-    bulkNote =
-      failedCount === 0
-        ? `Stopping ${plural(stoppedCount, 'run', 'runs')}.`
-        : `Stopping ${stoppedCount} runs; ${failedCount} could not be stopped.`;
+    if (loader.signedOut) return;
+    if (batch !== request || !request.hasAccess()) return invalidateReview(request);
+    const changed = !isCurrent(request);
+    void closeReview();
+    if (changed) bulkNote = changedNote;
+    results = [...results, ...request.targets.slice(results.length).map((target) => ({ target, state: 'not_sent' as const }))];
+    if (!request.sent.size) return;
+    if (uncertain.size) recheckAfter = loader.data;
     await loader.load();
-    shell.refreshSummary?.();
+    if (!loader.signal.aborted && !loader.signedOut && request.hasAccess()) shell.refreshSummary?.();
   }
 </script>
 
@@ -310,7 +414,8 @@
     {#snippet actions()}
       {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
       <CopyButton text={viewLink} label="Copy view link" />
-      <button type="button" onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
+      {#if query.trim() || selectedIds.size}<span class="muted copy-note">Link excludes search and selection.</span>{/if}
+      <button type="button" bind:this={refreshButton} onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
       <a class="primary" href="/issues">Start a run</a>
     {/snippet}
   </PageHeader>
@@ -345,11 +450,29 @@
     {#if bulkNote}
       <p class="notice" role="status">{bulkNote}</p>
     {/if}
+    {#if batch && batch.hasAccess() && batch.access.scope === shell.scope}
+      <section class="sheet" aria-label="Stop requests">
+        <p class="notice" role="status" data-numeric>Stop requests: {results.length} of {batch.targets.length} processed.
+          Acceptance does not mean the run has stopped.</p>
+        {#if results.length}
+          <ul class="stop-targets">
+            {#each results as { target, state } (target.runId)}
+              <li>
+                <a href={`/runs/${encodeURIComponent(target.runId)}`} use:remember={target.runId}>
+                  Inspect <bdi>{target.repoName}</bdi> #<bdi>{target.workItemKey}</bdi> · <bdi>{target.runId}</bdi>
+                </a>
+                <strong>{outcomes[state]}</strong>
+                {#if state === 'unconfirmed'}<span>Check the run before requesting another stop.</span>{/if}
+              </li>
+            {/each}
+          </ul>
+        {/if}
+      </section>
+    {/if}
     {#if scoped.otherNeedsYouRuns > 0}
-      <p class="notice cross-scope">
-        {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
-        <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
-      </p>
+      {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
+      <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
+        {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
 
     <Coverage {unchecked} checked={checkedCount} onChecked={() => void loader.load()} />
@@ -397,6 +520,7 @@
         <label for={`${uid}-sort`} class="muted">Sort</label>
         <select id={`${uid}-sort`} bind:value={sortBy}>
           <option value="progress">Closest to done</option>
+          <option value="waiting">Waiting on me longest</option>
           <option value="updated">Last updated</option>
           <option value="credits">Most credits</option>
           <option value="newest">Newest</option>
@@ -404,23 +528,44 @@
       </div>
     </div>
 
-    {#if selectedIds.size > 0}
+    {#if selectedIds.size > 0 || stopping}
       <div class="sheet bulk-bar" role="region" aria-label="Bulk run actions">
-        {#if confirmingStop}
-          <p class="confirm-copy">
-            {`Stop ${plural(selectedIds.size, 'run', 'runs')}? Software Factory will post no further requests to Copilot and leave existing pull requests open.`}
+        {#if stopping}
+          <span role="status">Stopping…</span>
+        {:else if review}
+          {@const visible = new Set(visibleRuns.map((run) => run.runId))}
+          {@const shown = review.targets.filter((target) => visible.has(target.runId)).length}
+          {@const hidden = review.targets.length - shown}
+          <h2 id={`${uid}-stop-title`}>Review stop targets</h2>
+          <strong id={`${uid}-stop-count`} data-numeric>{`${shown} visible, ${hidden} hidden by filters`}</strong>
+          <!-- svelte-ignore a11y_no_noninteractive_tabindex (Allow keyboard scrolling through every reviewed attempt.) -->
+          <ul class="stop-targets" tabindex="0" aria-labelledby={`${uid}-stop-title`} data-numeric>
+            {#each review.targets as target (target.runId)}
+              <li>
+                <strong><bdi>{target.repoName}</bdi> #<bdi>{target.workItemKey}</bdi></strong>
+                <span class="attempt">Attempt <bdi>{target.runId}</bdi></span>
+                <span>{visible.has(target.runId) ? 'Visible' : 'Hidden by filters'}</span>
+              </li>
+            {/each}
+          </ul>
+          <p class="confirm-copy" id={`${uid}-stop-copy`}>
+            Stop {plural(review.targets.length, 'run', 'runs')}? The factory won’t request more work. Pull requests stay open and remote work may continue.
           </p>
           <div class="bulk-actions">
-            <button type="button" bind:this={cancelStop} onclick={() => void setStopConfirmation(false)} disabled={stopping}>Cancel</button>
-            <button type="button" class="danger-solid" onclick={() => void stopSelected()} disabled={stopping}>
-              {stopping ? 'Stopping…' : `Confirm stop (${selectedIds.size})`}
+            <button type="button" bind:this={cancelStop} aria-describedby={`${uid}-stop-count ${uid}-stop-copy`}
+              onclick={() => void closeReview()}>Cancel</button>
+            {#if hidden}
+              <button type="button" onclick={() => keepVisible(visible)}>Keep visible only</button>
+            {/if}
+            <button type="button" class="danger-solid" onclick={() => void stopSelected()}>
+              {`Confirm stop (${review.targets.length})`}
             </button>
           </div>
         {:else}
           <span data-numeric><strong>{selectedIds.size}</strong> selected</span>
           <div class="bulk-actions">
-            <button type="button" class="quiet-action" onclick={() => { selectedIds.clear(); anchor = undefined; }}>Clear</button>
-            <button type="button" class="danger-action" bind:this={stopTrigger} onclick={() => void setStopConfirmation(true)}>Stop runs</button>
+            <button type="button" class="quiet-action" onclick={clearSelection}>Clear</button>
+            <button type="button" class="danger-action" bind:this={stopTrigger} disabled={!loader.currentAccess} onclick={() => void reviewStops()}>Stop runs</button>
           </div>
         {/if}
       </div>
@@ -472,6 +617,7 @@
               <tbody use:listKeys>
                 {#each group.runs as run (run.runId)}
                   {@const firstPending = run.pendingItems[0]}
+                  {@const oldest = oldestPendingAt(run)}
                   {@const pendingTarget = firstPending ? runPendingHref(run, firstPending) : null}
                   {@const checks = checksSummary(run)}
                   {@const mirroredActive = isMirroredRun(run.ownership, run.state)}
@@ -479,7 +625,7 @@
                   <tr class:selected-row={selectedIds.has(run.runId)}>
                     <td class="sel-col">
                       <input type="checkbox" aria-label={`Select run #${run.workItemKey}`}
-                        disabled={mirroredActive || confirmingStop || stopping}
+                        disabled={!selectable(run) || !!review || stopping}
                         checked={!mirroredActive && selectedIds.has(run.runId)}
                         onclick={(event) => toggleSelect(run.runId, visibleRuns, event.shiftKey)} />
                     </td>
@@ -496,6 +642,7 @@
                           <span>{pullStatusChip(run.pull.status)}</span>
                         {/if}
                         <span>Updated <When at={run.updatedAt} ago /></span>
+                        {#if oldest}<span>Waiting since <When at={oldest} /></span>{/if}
                       </div>
                     </td>
                     <td class="map-col">
@@ -520,7 +667,20 @@
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                       {/if}
                       {#if run.pendingItems.length > 1}
-                        <span class="more-count muted">{`+${run.pendingItems.length - 1} more`}</span>
+                        <span class="more-count muted">
+                          <PopoverCard label={`+${run.pendingItems.length - 1} more`}>
+                            {#each run.pendingItems.slice(1) as item (item.id)}
+                              {@const link = runPendingHref(run, item)}
+                              {#if link.external}
+                                <a href={link.href} target="_blank" rel="noreferrer">{item.label}: {item.actionLabel}
+                                  <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d={icons.external} /></svg>
+                                </a>
+                              {:else}
+                                <a use:remember={item.id} href={link.href}>{item.label}: {item.actionLabel}</a>
+                              {/if}
+                            {/each}
+                          </PopoverCard>
+                        </span>
                       {/if}
                       <div class="facts muted">
                         {#if run.pieces.length}<PiecesBar pieces={run.pieces} />{/if}
@@ -555,12 +715,14 @@
       {/each}
 
       {#if groups.finished.length > 0}
+        {@const offerMatches = !finishedOpen && query.trim() && !activeGroups.length}
         <section class="sheet group-sheet" aria-labelledby={`${uid}-g-finished`}>
           <div class="group-head">
             <button type="button" class="collapse-btn" aria-expanded={finishedOpen} onclick={() => { finishedOpen = !finishedOpen; }}>
               <svg class:rotated={finishedOpen} aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} /></svg>
-              <span id={`${uid}-g-finished`}>Recently finished</span>
-              <span class="group-count muted" data-numeric>{groups.finished.length}</span>
+              <span id={`${uid}-g-finished`}>{offerMatches
+                ? `Show ${plural(groups.finished.length, 'finished match', 'finished matches')}` : 'Recently finished'}</span>
+              {#if !offerMatches}<span class="group-count muted" data-numeric>{groups.finished.length}</span>{/if}
             </button>
           </div>
           {#if finishedOpen}
@@ -615,7 +777,6 @@
 <style>
   .runs-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-  .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .stage-strip { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .stage-pill {
     display: inline-flex;
@@ -664,8 +825,17 @@
     background: var(--selection);
     border-color: var(--action);
   }
+  .stop-targets {
+    flex-basis: 100%; min-inline-size: 0; max-block-size: min(14rem, 30vh); overflow: auto;
+    list-style: none; padding: 0; margin: 0; background: var(--surface); overflow-wrap: anywhere;
+  }
+  .stop-targets li {
+    display: flex; flex-wrap: wrap; align-items: baseline; gap: var(--space-2);
+    padding: var(--space-2) var(--space-3); border-block-end: 1px solid var(--line);
+  }
+  .attempt { margin-inline-end: auto; font: var(--text-label)/1.4 var(--mono); color: var(--muted); }
   .confirm-copy { margin: 0; font-weight: 600; color: var(--ink); }
-  .bulk-actions { display: flex; align-items: center; gap: var(--space-2); }
+  .bulk-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .danger-solid { border-color: var(--red-ink); background: var(--red-ink); color: var(--surface); }
   .danger-solid:hover:not(:disabled) { opacity: 0.92; background: var(--red-ink); }
 
@@ -725,7 +895,8 @@
   .title-cell a:hover { color: var(--link); text-decoration: underline; }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); flex: none; }
   .repo-cell { max-inline-size: 150px; }
-  .more-count { margin-inline-start: var(--space-1); font-size: var(--text-label); }
+  .more-count { display: inline-block; margin-inline-start: var(--space-1); font-size: var(--text-label); }
+  .copy-note { font-size: var(--text-label); }
   .failed-checks { color: var(--red-ink); font-weight: 600; }
   .row-btn { font-size: var(--text-label); padding-inline: var(--space-2); white-space: normal; text-align: center; max-inline-size: 100%; }
   .ext-icon { inline-size: 13px; block-size: 13px; }

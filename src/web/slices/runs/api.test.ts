@@ -2,7 +2,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ByocQuestionDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunOptionsDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, problemCode } from '../../shell/http/client.js';
 import {
-  answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan,
+  answerRunQuestion, byocRunnerOptionLabel, confirmedRunId, customRunLaunch, defaultByocRunnerId, defaultRunLaunch, decidePlan, launchFacts,
   readRun, readRunOptions, readRunPullFile, readRuns, runAction, startRun, stopRun,
 } from './api.js';
 
@@ -289,6 +289,9 @@ it('builds BYOC default and custom run launches with runnerId and answers BYOC q
     },
   };
 
+  expect(launchFacts(defaultRunLaunch(byocOptions)!, byocOptions)).toContainEqual({ label: 'Runner', value: 'box-2' });
+  expect(launchFacts(customRunLaunch(byocOptions, 'claude-sonnet-4', '', 'byoc', r1)!, byocOptions))
+    .toContainEqual({ label: 'Runner', value: 'box-1' });
   expect(defaultRunLaunch(byocOptions)).toEqual({
     copilotAccountId: 'copilot-1',
     workMode: 'byoc',

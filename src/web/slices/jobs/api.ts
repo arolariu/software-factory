@@ -69,9 +69,11 @@ async function mutateJson<T>(
   body?: object,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const csrfToken = await fetchCsrfToken(signal, parentCtx);
+  beforeDispatch?.();
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await tracedFetch(
@@ -216,6 +218,7 @@ export function triggerJobRun(
   jobId: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<JobExecutionDto> {
   return mutateJson<JobExecutionDto>(
     `${jobPath(connectionId, jobId)}/run`,
@@ -223,6 +226,7 @@ export function triggerJobRun(
     { requestId: newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -252,6 +256,7 @@ export function discardJobDraft(
   draftId: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${jobPath(connectionId, jobId)}/runs/${encodeURIComponent(runKey)}/drafts/${encodeURIComponent(draftId)}/discard`,
@@ -259,6 +264,7 @@ export function discardJobDraft(
     { requestId: newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -395,11 +401,11 @@ export function runToggleJobAction(job: JobDto, nextStatus: 'active' | 'paused')
 }
 
 /** Runs `ui.action.job.run_now` to trigger an immediate manual execution. */
-export function runTriggerJobAction(job: JobDto): Promise<JobExecutionDto> {
+export function runTriggerJobAction(job: JobDto, signal?: AbortSignal, beforeDispatch?: () => void): Promise<JobExecutionDto> {
   return trackAction(
     'ui.action.job.run_now',
     { 'ui.component': 'JobsPage', 'connection.id': job.connectionId, 'job.id': job.id, 'job.runtime': job.contract.runtime },
-    (ctx) => triggerJobRun(job.connectionId, job.id, undefined, ctx),
+    (ctx) => triggerJobRun(job.connectionId, job.id, signal, ctx, beforeDispatch),
   );
 }
 
@@ -409,6 +415,7 @@ export function runResolveDraftAction(
   runKey: string,
   draftId: string,
   resolution: 'published' | 'discarded',
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   const name = resolution === 'published' ? 'ui.action.job.draft_publish' : 'ui.action.job.draft_discard';
   return trackAction(
@@ -417,7 +424,7 @@ export function runResolveDraftAction(
     (ctx) =>
       resolution === 'published'
         ? publishJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx)
-        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx),
+        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx, beforeDispatch),
   );
 }
 

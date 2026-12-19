@@ -2,6 +2,7 @@
   import { agentStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
+  import { creditText } from '../../../shell/ui/units.js';
   import type { RunDetail } from '../control-room-client.js';
   import { failureCategoryText, formatDurationMs, passKindText } from '../labels.js';
 
@@ -17,7 +18,6 @@
     onInspectSession: (sessionRowId: string) => void;
   } = $props();
 
-  const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
 </script>
 
 <section class="sheet" aria-label="Copilot sessions">
@@ -68,7 +68,7 @@
                   <div class="mono session-sub">{formatDurationMs(local.durationMs)}</div>
                 {/if}
               </td>
-              <td>{s.usage?.aiCredits !== undefined && s.usage.aiCredits !== null ? fmt.format(s.usage.aiCredits) : '—'}</td>
+              <td>{creditText(s.usage?.aiCredits ?? null, 0)}</td>
               <td>
                 {#if s.url}
                   <div class="session-actions">
