@@ -1185,6 +1185,7 @@ src/web/slices/runs/**
 !src/web/slices/runs/detail-actions.ts
 !src/web/slices/runs/diff-lines.test.ts
 !src/web/slices/runs/diff-lines.ts
+!src/web/slices/runs/file-position.ts
 !src/web/slices/runs/labels.test.ts
 !src/web/slices/runs/labels.ts
 !src/web/slices/runs/model.test.ts

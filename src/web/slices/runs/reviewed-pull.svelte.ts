@@ -11,8 +11,16 @@ export function createReviewedPull(
   let source: RunDetail | undefined;
   let pull = $state.raw<LivePull | null>(null);
   let error = $state('');
+  let change = $state('');
 
   function replace(next: LivePull | null, message = '') {
+    if (pull && !next) change = 'The previous comparison could not be verified.';
+    else if (pull && next && pull.headSha !== next.headSha) {
+      change = `Head changed from ${pull.headSha.slice(0, 8)} to ${next.headSha.slice(0, 8)}.`;
+    } else if (pull && next && (pull.baseSnapshot !== next.baseSnapshot || pull.baseRef !== next.baseRef || pull.baseSha !== next.baseSha)) {
+      change = pull.baseSha && next.baseSha && pull.baseSha !== next.baseSha
+        ? `Base changed from ${pull.baseSha.slice(0, 8)} to ${next.baseSha.slice(0, 8)}.` : 'The comparison base changed.';
+    }
     if (source) changed(pull, next, source);
     pull = next;
     error = message;
@@ -49,6 +57,8 @@ export function createReviewedPull(
   }
 
   return {
+    get change() { return change; },
+    acknowledge() { change = ''; },
     get pull() { return pull; },
     get error() { return error; },
     read,

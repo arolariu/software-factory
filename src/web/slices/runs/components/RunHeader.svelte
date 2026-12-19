@@ -28,6 +28,8 @@
     currentDetail,
     livePull,
     pullError,
+    comparisonChange,
+    onReviewFiles,
     stations,
     busy,
     notice,
@@ -43,6 +45,8 @@
     currentDetail: boolean;
     livePull: LivePull | null;
     pullError: string;
+    comparisonChange: string;
+    onReviewFiles: () => void;
     stations: readonly Station[];
     busy: boolean;
     notice: string;
@@ -243,6 +247,13 @@
 
 {#if notice}<p class="sheet notice" role="status">{notice}</p>{/if}
 {#if problem}<p class="sheet notice" role="alert">{problem}</p>{/if}
+{#if comparisonChange && currentDetail && detail.pull}
+  <div class="sheet notice">
+    {comparisonChange}
+    {#if livePull}<button type="button" onclick={onReviewFiles}>Review updated files</button>
+    {:else}Refresh the run before reviewing files.{/if}
+  </div>
+{/if}
 
 <ol class="sheet station-strip" aria-label="Run stages">
   {#each stations as station (station.id)}

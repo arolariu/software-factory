@@ -37,6 +37,7 @@
   } from './model.js';
   import { createPageLoader } from './page-loader.svelte.js';
   import { createReviewedPull } from './reviewed-pull.svelte.js';
+  import type { FileJump } from './file-position.js';
   import { CollisionReviewError } from './stop-review.js';
   import type { MergeMethod } from './types.js';
 
@@ -50,6 +51,7 @@
   const queues = shell.drafts.queues;
   const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
   let selectedPath = $state<string | null>(savedPath ?? null);
+  let jump = $state.raw<FileJump>();
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
   let comparison = $state.raw<{ revision: number }>();
@@ -72,6 +74,9 @@
   let localConfirmation = $state<{ expectedBaseSha: string; expectedEpoch: number }>();
   let takeoverOpen = $state(false);
   const reviewed = createReviewedPull(untrack(() => runId), (before, after, detail) => {
+    const baseChanged = after?.baseSnapshot !== before?.baseSnapshot || after?.baseRef !== before?.baseRef ||
+      after?.baseSha !== before?.baseSha;
+    if (!after || baseChanged || after.headSha !== before?.headSha) jump = undefined;
     if (confirming === 'merge' && localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch) {
       problem = 'Run ownership changed. Review the pull request again before merging.';
       return clearMerge();
@@ -79,7 +84,7 @@
     if (!after) return clearMerge();
     if (confirming !== 'merge') return;
     const headChanged = after.headSha !== confirmMergeSha;
-    if (headChanged || after.baseSnapshot !== before?.baseSnapshot || after.baseRef !== before?.baseRef ||
+    if (headChanged || baseChanged ||
       (localConfirmation && (localConfirmation.expectedBaseSha !== after.baseSha || !mergeHeadSha(detail, after)))) {
       clearMerge();
       problem = headChanged
@@ -208,6 +213,7 @@
   }
 
   function selectTab(tab: TabId) {
+    if (tab !== 'files') jump = undefined;
     activeTab = tab;
     history.replaceState(history.state, '', runTabUrl(new URL(location.href), tab));
     shell.locationChanged();
@@ -276,6 +282,8 @@
       currentDetail={!!loader.currentAccess && detail.run.runId === runId}
       {livePull}
       pullError={reviewed.error}
+      comparisonChange={reviewed.change}
+      onReviewFiles={() => { reviewed.acknowledge(); selectTab('files'); }}
       {stations}
       {busy}
       {notice}
@@ -367,6 +375,8 @@
           {#if activeTab === 'pieces'}
             <RunPiecesTab
               {detail}
+              {livePull}
+              onInspect={(path, location) => { selectedPath = path; jump = location; selectTab('files'); }}
               {mirrored}
               {busy}
               bind:expandedPieceId
@@ -390,7 +400,8 @@
             local={!!detail.localGit}
             pull={livePull}
             {selectedPath}
-            onSelect={(path) => { selectedPath = path; }}
+            {jump}
+            onSelect={(path) => { jump = undefined; selectedPath = path; }}
             onRevisionChanged={fileRevisionChanged}
           />
         {:else if activeTab === 'sessions'}

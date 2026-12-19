@@ -1350,6 +1350,39 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await expect.element(explorer.getByText('No changed files.')).toBeVisible();
 });
 
+it('locates a verified finding in source when the patch is partial without sending a path or saving a preference', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64), fileProof = 'c'.repeat(64), baseSnapshot = 'd'.repeat(64);
+  const detail = structuredClone(sampleDetail);
+  const piece = detail.pieces[0]!;
+  piece.pr = { number: 84, url: sampleDetail.pull!.url, headSha };
+  piece.review!.findings[0]!.line = 801;
+  piece.review!.findings.push({ severity: 'low', path: 'old/retry.ts', line: 5, summary: 'Not the current path' });
+  const files = [{ path: 'src/retry.ts', previousPath: 'old/retry.ts', fileId, fileProof }];
+  const requests: URL[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot, files, filesComplete: true,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      requests.push(new URL(url, location.origin));
+      return Response.json({ headSha, fileId, source: { state: 'text', text: '\n'.repeat(800) + 'Located line' },
+        diff: { state: 'text', text: '@@ -1 +1 @@\n+Partial' } });
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await page.getByRole('button', { name: 'Open src/retry.ts:801' }).click();
+  await expect.element(page.getByText('Located line', { exact: true })).toHaveFocus();
+  expect(requests).toHaveLength(1);
+  expect(Object.fromEntries(requests[0]!.searchParams)).toEqual({ headSha, fileId, fileProof, baseSnapshot });
+  expect(location.hash).toBe('#files');
+  expect(preferences.runFiles.diff).toBe(true);
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await expect.element(page.getByText(/not listed at its exact path/)).toBeVisible();
+  expect(page.getByRole('button', { name: /Open old\/retry/ }).query()).toBeNull();
+});
+
 it('keeps the other evidence tabs usable when the pull cannot be read', async () => {
   vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull')
     ? new Response(null, { status: 503 }) : Response.json(sampleDetail));
@@ -1491,6 +1524,8 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   advanced = true;
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByText('Updated source')).toBeVisible();
+  await page.getByRole('button', { name: 'Review updated files' }).click();
+  await expect.element(page.getByRole('tab', { name: 'Files', selected: true })).toBeVisible();
   expect(requests[1]?.get('baseSnapshot')).toBe((changed === 'base' ? 'd' : 'c').repeat(64));
   await expect.element(confirm).not.toBeInTheDocument();
   await merge.click();
@@ -1779,6 +1814,8 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
     baseSnapshot = 'd'.repeat(64);
     await vi.advanceTimersByTimeAsync(8_500);
     await expect.element(page.getByRole('alert')).toMatchTextContent('base changed');
+    await expect.element(page.getByRole('button', { name: 'Review updated files' })).toBeVisible();
+    expect(target.textContent).not.toContain(baseSnapshot);
     await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).not.toBeInTheDocument();
     await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
     currentSha = 'new-commit-sha';

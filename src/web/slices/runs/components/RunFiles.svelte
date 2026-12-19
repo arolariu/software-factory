@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import { pageFor, type FileJump } from '../file-position.js';
   import type { RunPullFileDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
@@ -12,7 +14,8 @@
   import { RUN_FILES_LINES_PER_PAGE } from '../constants.js';
   import type { LivePull } from '../model.js';
 
-  const { runId, pull, selectedPath, onSelect, onRevisionChanged, local = false }: {
+  const { runId, pull, selectedPath, onSelect, onRevisionChanged, local = false, jump }: {
+    jump?: FileJump | undefined;
     local?: boolean;
     runId: string; pull: LivePull | null; selectedPath: string | null; onSelect: (path: string) => void;
     onRevisionChanged: () => void;
@@ -34,7 +37,10 @@
   let explicitDiff = $state(false);
   let evidence = $state.raw<RunPullFileDto | null>(null);
   const fallback = $derived(evidence?.diff.state !== 'text' && evidence?.source.state === 'text');
-  const diff = $derived(preferences.runFiles.diff && (!fallback || explicitDiff));
+  let temporaryView = $state<boolean>();
+  let locationNote = $state('');
+  let viewer = $state<HTMLPreElement>();
+  const diff = $derived(temporaryView ?? (preferences.runFiles.diff && (!fallback || explicitDiff)));
   let error = $state('');
   let retry = $state(0);
   let page = $state(0);
@@ -46,7 +52,35 @@
   });
   const perPage = RUN_FILES_LINES_PER_PAGE;
 
+  async function revealLine(index: number) {
+    const snapshot = evidence;
+    page = pageFor(index);
+    await tick();
+    if (snapshot !== evidence) return;
+    const row = viewer?.children[index % perPage];
+    if (row instanceof HTMLElement) {
+      row.focus({ preventScroll: true });
+      row.scrollIntoView({ block: 'center', inline: 'nearest' });
+    }
+  }
+
+  function locate(target: FileJump, file: RunPullFileDto) {
+    if (target.head !== file.headSha || target.fileId !== file.fileId || target.base !== baseSnapshot || selected?.path !== target.path) return;
+    if (target.line === undefined) return;
+    const index = file.diff.state === 'text' ? parseDiffLines(file.diff.text).findIndex((line) => line.newLine === target.line) : -1;
+    if (index >= 0) {
+      temporaryView = true;
+      void revealLine(index);
+    } else if (file.source.state === 'text' && file.source.text && target.line <= file.source.text.split('\n').length) {
+      temporaryView = false;
+      locationNote = `Line ${target.line} is outside the loaded patch. Showing source.`;
+      void revealLine(target.line - 1);
+    } else locationNote = `Line ${target.line} is not available in the loaded comparison.`;
+  }
+
   function changeView(showDiff: boolean) {
+    temporaryView = undefined;
+    locationNote = '';
     preferences.setRunFiles({ diff: showDiff });
     explicitDiff = showDiff;
     page = 0;
@@ -61,10 +95,15 @@
     onSelect(path);
   }
 
-  $effect(() => {
+  const baseRef = $derived(pull?.baseRef), baseSha = $derived(pull?.baseSha);
+  $effect.pre(() => {
     void retry;
+    void baseRef;
+    void baseSha;
     error = '';
     evidence = null;
+    temporaryView = undefined;
+    locationNote = '';
     explicitDiff = false;
     page = 0;
     const input = preview;
@@ -74,7 +113,10 @@
       if (controller.signal.aborted) return;
       if (result.headSha !== input.headSha || result.fileId !== input.fileId) {
         onRevisionChanged();
-      } else evidence = result;
+      } else {
+        evidence = result;
+        if (jump) locate(jump, result);
+      }
     }, (cause: unknown) => {
       if (controller.signal.aborted) return;
       if (problemCode(cause) === 'SNAPSHOT_CHANGED') onRevisionChanged();
@@ -133,6 +175,7 @@
             {:else if fallback && preferences.runFiles.diff}<span class="muted">Patch unavailable. Showing source.</span>{/if}
           </div>
         {/if}
+        {#if locationNote}<p role="status">{locationNote}</p>{/if}
         {#if !preview}
           <p>{selected ? 'Preview unavailable at this revision.' : 'This file is no longer listed. Select a file to inspect.'}</p>
         {:else if error}
@@ -142,7 +185,7 @@
         {:else if lines.length}
           {#key `${headSha}:${fileId}:${diff}:${page}`}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable source needs keyboard access.) -->
-            <pre class:numbers class:wrap class:diff tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line}<span data-number={diff ? `${line.oldLine ?? ''}`.padStart(6) + `${line.newLine ?? ''}`.padStart(7) : line.newLine} data-kind={line.kind}>{line.text}</span>{/each}</pre>
+            <pre bind:this={viewer} class:numbers class:wrap class:diff tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line}<span tabindex="-1" data-number={diff ? `${line.oldLine ?? ''}`.padStart(6) + `${line.newLine ?? ''}`.padStart(7) : line.newLine} data-kind={line.kind}>{line.text}</span>{/each}</pre>
           {/key}
           {#if lines.length > perPage}
             <div class="bar">
@@ -177,6 +220,7 @@
   pre { overflow: auto; max-block-size: 60vh; margin: 0; padding-block: var(--space-2); tab-size: 4; }
   pre span { display: block; min-block-size: 1.55em; min-inline-size: 100%; inline-size: max-content; padding-inline: var(--space-3); }
   .wrap span { white-space: pre-wrap; inline-size: auto; overflow-wrap: anywhere; }
+  pre span:focus { outline: 2px solid var(--action); outline-offset: -2px; }
   .numbers span { padding-inline-start: 8ch; }
   .numbers span::before { display: inline-block; width: 6ch; margin-inline: -7ch 1ch; text-align: end; content: attr(data-number); color: var(--muted); user-select: none; }
   .numbers.diff span { padding-inline-start: 15ch; }

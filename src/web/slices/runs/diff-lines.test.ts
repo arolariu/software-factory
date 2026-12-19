@@ -1,5 +1,10 @@
 import { expect, it } from 'vitest';
 import { parseDiffLines } from './diff-lines.js';
+import { pageFor } from './file-position.js';
+
+it('maps zero-based evidence lines at and across the 500-line boundary', () => {
+  expect([499, 500, 800, 1000].map(pageFor)).toEqual([0, 1, 1, 2]);
+});
 
 it('interprets change markers only in context and keeps both source line numbers', () => {
   const lines = parseDiffLines('--- a/foo.ts\n+++ b/foo.ts\n@@ -10,2 +10,3 @@ function check()\n x\n----\n+---divider\n+++ b/file\n\\ No newline at end of file');
