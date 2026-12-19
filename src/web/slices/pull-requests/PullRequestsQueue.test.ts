@@ -227,6 +227,34 @@ it('separates no run, awaiting approval, passed and missing checks when cross-fi
   await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).not.toBeInTheDocument();
 });
 
+it('retries only the association read once without closing the PR or losing search', async () => {
+  const stalled = Promise.withResolvers<Response>();
+  let prReads = 0, runReads = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: connections });
+    if (path.startsWith('/api/runs?')) return ++runReads === 1 ? new Response(null, { status: 503 }) : stalled.promise;
+    prReads++;
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('cursor');
+  const toggle = page.getByRole('button', { name: samplePull.title });
+  await toggle.click();
+  const retry = page.getByRole('button', { name: 'Retry run lookup' });
+  await expect.element(retry).toBeVisible();
+  const button = retry.element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
+  stalled.resolve(Response.json({ runs: [{ runId: 'r84', connectionId: 'c1', state: 'working',
+    pull: { number: 84, url: samplePull.url }, createdAt: sampleIssue.createdAt, updatedAt: sampleIssue.createdAt }] }));
+  await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).toHaveAttribute('href', '/runs/r84');
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(search).toHaveValue('cursor');
+  expect([prReads, runReads]).toEqual([1, 2]);
+});
+
 it('loads an optional ten-year runs overview without blocking pull requests', async () => {
   const stalledRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
@@ -246,7 +274,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
   expect(runsReads).toBe(1);
   stalledRuns.resolve(Response.json({ runs: [] }));
   await stalledRuns.promise;
@@ -255,12 +283,12 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Retry run lookup' })).toBeVisible();
   await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
   expect(runsReads).toBe(2);
 });
 
-it('updates the run action when the overview arrives and disables it after a failed refresh', async () => {
+it('updates the run action when the overview arrives and explains a failed refresh', async () => {
   const delayedRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -277,7 +305,7 @@ it('updates the run action when the overview arrives and disables it after a fai
 
   instance = mount(PullRequestsPage, { target, context: shellContext({}) });
   const name = 'Open run for PR contoso/catalog-api#84';
-  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
   delayedRuns.resolve(Response.json({ runs: [
     {
       runId: 'run-84', connectionId: 'c1', state: 'working',
@@ -289,7 +317,8 @@ it('updates the run action when the overview arrives and disables it after a fai
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
-  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name })).not.toBeInTheDocument();
   expect(runsReads).toBe(2);
 });
 
@@ -385,7 +414,7 @@ it('single-flights stalled runs-overview reads across pull-request polls', async
   }
 });
 
-it('opens the newest associated run and keeps unmatched pull requests disabled', async () => {
+it('opens the newest associated run and identifies unmatched pull requests without disabled actions', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/runs?range=10y') return Response.json({ runs: [
@@ -408,11 +437,8 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
   const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
   await expect.element(link).toHaveAttribute('href', '/runs/new%3Arun');
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#86' })).toHaveAttribute('href', '/runs/other');
-  const disabled = page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' });
-  await expect.element(disabled).toBeDisabled();
-  await expect.element(disabled).toHaveAttribute('title', 'No Software Factory run is associated with this pull request');
-  const descriptionId = disabled.element().getAttribute('aria-describedby');
-  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toBe('No Software Factory run is associated with this pull request.');
+  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('row', { name: /#85/ })).toMatchTextContent('No run');
   expect(target.querySelector('th')?.textContent).toBe('PR');
   expect(target.textContent).not.toContain('Failing checks');
   await expect.element(page.getByRole('columnheader', { name: 'Recorded checks' })).toBeVisible();

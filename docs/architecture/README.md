@@ -88,6 +88,13 @@ shared schema does not by itself make a capability available.
   request. Copied views exclude searches and selections. A bulk stop reports each
   request as accepted, refused, unconfirmed or not sent, never as proof that a run
   stopped. A refresh reads state without retrying the command.
+- Issues and pull requests [hold row order](../../src/web/slices/workbench/queue-inspection.svelte.ts)
+  during inspection, not on a scope or access change. Filter Undo belongs to
+  that view. Missing rows in partial results are not evidence of removal.
+  [Discussion pages](../../src/web/slices/issues/discussion.svelte.ts) and PR run
+  associations retry independently. A Classic Git conflict requires review and
+  a new explicit post. **Retry failed syncs** targets only checked, idle repositories
+  with confirmed failures in the latest manual batch, never uncertain requests.
 - **Remove** in MCP servers and **Clear** in Plugins use the same
   [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
   It names the reference, server, remote origin or local transport, and known

@@ -90,23 +90,31 @@
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
   let runs = $state<ControlRoomRun[]>([]);
   let runsRead: Promise<void> | null = null;
+  let lookup: AbortController | undefined;
   const pages = requestVersion();
 
   let expandedKey = $state<string | null>(null);
   let reopen = saved?.expandedKey;
 
   function loadRuns(signal: AbortSignal) {
-    if (runsRead !== null) return;
+    if (runsRead !== null || signal.aborted) return;
     const ticket = runReads.next();
-    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, signal).then((overview) => {
-      if (runReads.current(ticket) && !signal.aborted) {
-        runs.splice(0, runs.length, ...overview.runs);
-        runRead = 'No run';
-      }
+    const owner = shell.drafts, version = shell.accessVersion;
+    lookup = new AbortController();
+    const request = AbortSignal.any([signal, lookup.signal]);
+    const current = () => runReads.current(ticket) && !request.aborted && owner === shell.drafts && version === shell.accessVersion;
+    if (runRead === 'Unavailable') runRead = 'Loading';
+    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, request).then((overview) => {
+      if (!current()) return;
+      if (!Array.isArray(overview?.runs)) throw new Error('Invalid run overview');
+      runs.splice(0, runs.length, ...overview.runs);
+      runRead = 'No run';
     }).catch(() => {
-      if (runReads.current(ticket) && !signal.aborted) runRead = 'Unavailable';
+      if (!current()) return;
+      runs.length = 0;
+      runRead = 'Unavailable';
     }).finally(() => {
-      runsRead = null;
+      if (runReads.current(ticket)) runsRead = null;
     });
   }
 
@@ -138,6 +146,10 @@
         pages.next();
         loadingMore = false;
         if (cause === 'poll') return;
+        if (cause === 'scope' || cause === 'access') {
+          lookup?.abort();
+          runsRead = null;
+        }
         runs.length = 0;
         runRead = 'Loading';
         expandedKey = reopen ?? null;
@@ -340,6 +352,12 @@
       {/if}
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+    {#if runRead === 'Unavailable' && scopeParts.checked.length}
+      <div class="notice sync-banner">
+        Run associations are unavailable.
+        <button type="button" onclick={() => loadRuns(loader.signal)}>Retry run lookup</button>
+      </div>
+    {/if}
 
     {#if failedRepos.length > 0}
       <p class="sheet notice" role="alert">
@@ -446,7 +464,7 @@
                   { 'Source branch': pull.sourceBranch, 'Target branch': pull.targetBranch })}
                 {@const { run, checks, pieces } = entry}
                 {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
-                  : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
+                  : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Use Retry run lookup above the list'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
                   <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
@@ -470,8 +488,7 @@
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                       {/if}
                     {:else}
-                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} aria-describedby={`${uid}-no-run-${key}`} title={missing}>{runRead}</button>
-                      <span class="sr-only" id={`${uid}-no-run-${key}`}>{missing}.</span>
+                      <span class="muted" {@attach tooltip(missing)}>{runRead}</span>
                     {/if}
                   </td>
                   <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
@@ -521,7 +538,6 @@
 <style>
   .work-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
   h1 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing: -.02em; }
-  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .seg-toggle { display: inline-flex; }
   .seg-toggle button { border-radius: 0; border-color: var(--line); }
   .seg-toggle button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
@@ -562,7 +578,6 @@
   .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
   .repo-cell { overflow-wrap: anywhere; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
-  .run-unavailable { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; }
   @container (min-width: 796px) and (max-width: 980px) {
     .work-table th, .work-table td { padding-inline: 4px; }
     .number { width: 40px; }
