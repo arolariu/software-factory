@@ -2,8 +2,10 @@ import Value from 'typebox/value';
 import { proceed, refusal } from '../../../effects-runner.js';
 import { legacyPlanV1Schema, planDocumentV2Schema } from '../../../instructions/plan-v2.js';
 import { classifyFrontendWorkItem } from '../../../instructions/visual-evidence-policy.js';
-import type { Checks } from '../../../pull-checks.js';
+import { pieceOrder } from '../../../review-policy.js';
+import { finishFix, recoverOwnerFix, type ReviewFix } from '../../../review-tick.js';
 import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
+import { classifyFixCompletion, stillAtHead } from '../../../phase-handoffs.js';
 import type { PiecePatch } from '../../../store/store.js';
 import {
   runLimits,
@@ -14,10 +16,9 @@ import {
   type RunRecord,
   type SessionRecord,
   type SessionRole,
-  type Verdict,
 } from '../../../types.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceNotes, pieceOrder } from '../../github-managed/pieces.js';
+import { pieceNotes } from '../../github-managed/pieces.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from '../agent-binding.js';
 import {
   clipNote,
@@ -39,8 +40,6 @@ import type { LocalToolContextInput } from '../factory-tools.js';
 import { renderLocalInstruction } from '../instructions/builders.js';
 import { publishStagedVisualEvidence } from '../visual-evidence.js';
 import { runBranchName } from '../workspace/workspace.js';
-
-export type ReviewedRound = RoundRecord & { verdict: Verdict };
 
 export interface WorkspaceSnapshot {
   branchName: string;
@@ -67,9 +66,6 @@ export const INTERRUPTED_REVIEWER_NOTE = 'The local review session was interrupt
 /** Note recorded when the expected `run_workspaces` row is absent. */
 export const MISSING_WORKSPACE_NOTE = 'The run workspace record is missing.';
 const PRIOR_REVIEW_STATES = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
-const MAX_CHECK_NAME_CHARS = 300;
-const MAX_CHECK_URL_CHARS = 2_000;
-const UNNAMED_CHECK = 'Unnamed check';
 
 /** Returns `{ signal }` when `signal` is defined, or `{}` otherwise. */
 export const signalOpt = (signal: AbortSignal | undefined): { signal?: AbortSignal } =>
@@ -179,25 +175,6 @@ function previousReviewPath(
 ): string | null {
   const prior = rounds.findLast(({ state }) => PRIOR_REVIEW_STATES.has(state));
   return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
-}
-
-function clipCodePoints(text: string, maxChars: number): string {
-  const codePoints = Array.from(text);
-  return codePoints.length <= maxChars ? text : `${codePoints.slice(0, maxChars - 1).join('')}…`;
-}
-
-function normalizeFailingChecks(checks: Checks['failing']) {
-  return checks.map(({ name, url }) => {
-    const trimmedName = name.trim();
-    const trimmedUrl = url?.trim() ?? '';
-    return {
-      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, MAX_CHECK_NAME_CHARS) : UNNAMED_CHECK,
-      url:
-        trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= MAX_CHECK_URL_CHARS
-          ? trimmedUrl
-          : null,
-    };
-  });
 }
 
 function implementerCommitMessage(piece: PieceRecord, passKind: LocalPassKind): string {
@@ -333,12 +310,12 @@ function launchPieceTurn(
     toolContext: LocalToolContextInput;
     piecePatch?: PiecePatch;
     addReviewRound?: boolean;
-    followUpRoundAttempt?: number;
+    fix?: ReviewFix;
   },
 ): void {
   const agentScripts = input.agent.scripts.map((script) => script.name);
   const launched = ctx.store.atomic(() => {
-    if (!isWorking(ctx)) return null;
+    if (!isWorking(ctx) || input.fix?.isCurrent() === false) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
     const choice = input.role === 'reviewer' ? currentRun.reviewer : currentRun.implementer;
     ctx.store.upsertWorkspace({
@@ -383,10 +360,11 @@ function launchPieceTurn(
         reviewerSession: created.id,
       });
     }
-    if (input.followUpRoundAttempt !== undefined) {
-      ctx.store.updateRound(currentRun.id, input.piece.pieceId, input.followUpRoundAttempt, {
+    if (input.fix) {
+      input.fix.claim?.(created);
+      ctx.store.updateRound(currentRun.id, input.piece.pieceId, input.fix.round.attempt, {
         state: 'followed_up',
-        counted: true,
+        counted: input.fix.intent.origin === 'automatic',
       });
     }
     if (input.piecePatch !== undefined) {
@@ -395,7 +373,7 @@ function launchPieceTurn(
     return { session: created, run: currentRun, choice, promptSummary };
   });
 
-  if (launched === null) return;
+  if (launched === null || ctx.signal?.aborted || !isWorking(ctx)) return;
 
   ctx.supervisor.enqueue({
     runId: launched.run.id,
@@ -409,8 +387,11 @@ function launchPieceTurn(
     promptSummary: launched.promptSummary,
     agent: input.agent,
     toolContext: input.toolContext,
-    prepareRetry: (retrySignal) =>
-      ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
+    // A mid-turn retry can spend another pass. Only initial or automatic work supplies that capability.
+    ...(input.fix?.intent.origin !== 'owner' && {
+      prepareRetry: (retrySignal: AbortSignal) =>
+        ctx.workspace.resetToHead(input.workspacePath, input.snapshot.headSha, retrySignal),
+    }),
     copilotToken: ctx.copilotToken,
   });
 }
@@ -504,8 +485,10 @@ export async function followImplementer(
     piece.state === 'revising'
       ? ctx.store.rounds(run.id, piece.pieceId).findLast((round) => round.state === 'followed_up')
       : undefined;
+  if (revisingRound && ctx.effects.hasUncertainWrite(run.id)) return null;
 
   const failImplementer = async (note?: string): Promise<void> => {
+    if (revisingRound && await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return;
     blockPiece(ctx, piece, { blocker: 'implementer_failed' }, {
       ...(row !== undefined && { row }),
       ...(revisingRound !== undefined && { round: revisingRound.attempt }),
@@ -527,6 +510,7 @@ export async function followImplementer(
 
   if (turn.status === 'queued' || turn.status === 'running') {
     if (ctx.supervisor.isLive(row.id)) return null;
+    if (revisingRound && await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return null;
     ctx.store.atomic(() => {
       ctx.store.updateLocalTurn(row.id, {
         status: 'failed',
@@ -563,10 +547,29 @@ export async function followImplementer(
   let resultSha = turn.resultSha;
 
   if (resultSha === null) {
-    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal, { readHead: !!revisingRound });
     const draft = valid.ok ? checkPhaseDiff(scope, { complete: true, files: valid.files }) : valid;
     if ('code' in draft || draft.kind === 'outside') {
       await rejectLocalScope(ctx, ws, row, turn, draft, revisingRound?.attempt);
+      return null;
+    }
+    if (revisingRound && valid.ok && draft.kind === 'empty') {
+      const proof = classifyFixCompletion({
+        completed: turn.passKind === 'fix_piece' && turn.status === 'completed' && !turn.errorCode &&
+          turn.baseSha === row.headSha && ws.headSha === turn.baseSha,
+        startSha: turn.baseSha, resultSha: valid.headSha ?? null, complete: true, files: valid.files,
+      });
+      if (proof !== 'unchanged' || !await stillAtHead(ctx.host, run, pull, turn.baseSha)) {
+        await rejectLocalScope(ctx, ws, row, turn, { kind: 'incomplete' }, revisingRound.attempt);
+        return null;
+      }
+      ctx.store.atomic(() => {
+        if (!finishFix(phaseCtx, piece, row, revisingRound.attempt)) return;
+        ctx.store.updateLocalTurn(row.id, { resultSha: turn.baseSha });
+        ctx.store.updateWorkspace(run.id, { state: 'ready', retainUntil: null });
+        retireLocalSession(ctx, row);
+        ctx.store.updatePiece(run.id, piece.pieceId, { state: 'in_review', blocker: null, checksWaitStartedAt: null });
+      });
       return null;
     }
     if (ctx.visualEvidenceEnabled !== false) {
@@ -643,6 +646,7 @@ export async function followImplementer(
   const fresh = await observedPush(ctx, pull, row, turn, resultSha, revisingRound?.attempt);
   if (!fresh || !isWorking(ctx)) return null;
   ctx.store.atomic(() => {
+    if (revisingRound && !finishFix(phaseCtx, piece, row)) return;
     ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
     retireLocalSession(ctx, row);
     recordLocalHead(ctx, fresh);
@@ -737,11 +741,10 @@ export async function requestReview(
 /** Enqueues a `fix_piece` local SDK turn addressing review findings and/or failing CI checks. */
 export async function requestFix(
   ctx: LocalPhaseContext,
-  piece: PieceRecord,
-  round: ReviewedRound,
   pull: PullInfo,
-  failingChecks: Checks['failing'],
+  fix: ReviewFix,
 ): Promise<void> {
+  const { piece, round, failingChecks } = fix;
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const context = pieceInstructionContext(ctx, piece);
   if (context === null) {
@@ -752,6 +755,7 @@ export async function requestFix(
   const prepared = await prepareWorkspace(ctx, run, pull);
   if (!prepared.ok) {
     if (prepared.snapshot !== undefined) {
+      if (fix.intent.origin === 'owner' && await recoverOwnerFix(ctx.phaseCtx, piece, pull, WORKSPACE_DIVERGED_NOTE)) return;
       holdStartFailure(
         ctx,
         prepared.snapshot,
@@ -763,6 +767,7 @@ export async function requestFix(
     return;
   }
 
+  if (fix.revalidate ? !await fix.revalidate() : !await stillAtHead(ctx.host, run, pull) || !fix.isCurrent()) return;
   const phaseAgent = resolvePhaseAgent('fix_piece');
   const rendered = renderLocalInstruction({
     pass: 'fix_piece',
@@ -777,11 +782,12 @@ export async function requestFix(
     piece: context.piece,
     planContext: context.planContext,
     findings: round.verdict.findings,
-    failingChecks: normalizeFailingChecks(failingChecks),
-    retryGuidance: piece.retryGuidance,
+    failingChecks,
+    retryGuidance: fix.intent.origin === 'owner' ? fix.intent.guidance : piece.retryGuidance,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
+    if (fix.intent.origin === 'owner' && await recoverOwnerFix(ctx.phaseCtx, piece, pull, pieceNotes.instructionTooLarge)) return;
     holdStartFailure(
       ctx,
       prepared.snapshot,
@@ -806,10 +812,10 @@ export async function requestFix(
       headSha: round.headSha,
       acceptanceCheckCount: piece.acceptanceChecks.length,
     }),
-    followUpRoundAttempt: round.attempt,
+    fix,
     piecePatch: {
       state: 'revising',
-      roundsUsed: round.counted ? piece.roundsUsed : piece.roundsUsed + 1,
+      roundsUsed: fix.intent.origin === 'owner' || round.counted ? piece.roundsUsed : piece.roundsUsed + 1,
       checksWaitStartedAt: null,
       blocker: null,
       retryGuidance: null,

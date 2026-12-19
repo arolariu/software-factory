@@ -1,9 +1,9 @@
 import { ApiFailure } from '../../core/http/problems.js';
 import { classifyFrontendRelated, classifyFrontendWorkItem, validateVisualEvidence } from './instructions/visual-evidence-policy.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, knownCheckResult, runningRunsFor, touchesWorkflows } from './checks.js';
-import { proceed } from './effects-runner.js';
+import { lostAccess, proceed } from './effects-runner.js';
 import type { PhaseContext } from './phase.js';
-import type { GitHubPort, PieceBlocker, PieceRecord, PullFile, PullInfo, WorkflowRunInfo } from './types.js';
+import { RunAccessLost, type GitHubPort, type PieceBlocker, type PieceRecord, type PullFile, type PullInfo, type WorkflowRunInfo } from './types.js';
 
 export type Checks = ReturnType<typeof classifyChecks>;
 export type HeldApproval = { pending: boolean; gate: Gate | null; refused: boolean };
@@ -17,8 +17,6 @@ export type ChecksGitHubPort = Pick<
   'workflowRuns' | 'checkRuns' | 'statuses' | 'branch' | 'compareAncestry'
 >;
 
-// Rate limits and lost grants are the engine's to handle.
-const engineFailures = new Set<string>(['RATE_LIMITED', 'AUTH_REQUIRED', 'ACCESS_DENIED']);
 // What a piece in review may wait on the requester for on GitHub, and the note that says so.
 export type Gate = 'workflow_approval' | 'deployment_approval';
 /** Human-readable activity notes for workflow and deployment approval gates. */
@@ -97,7 +95,7 @@ async function changedFiles(ctx: PhaseContext, pullNumber: number): Promise<{ fi
   try {
     return await ctx.ports.github.pullFiles(pullNumber);
   } catch (error) {
-    if (error instanceof ApiFailure && engineFailures.has(error.code)) throw error;
+    if (error instanceof RunAccessLost || lostAccess(error) || (error instanceof ApiFailure && error.code === 'RATE_LIMITED')) throw error;
     return { files: [], complete: false };
   }
 }
@@ -113,12 +111,20 @@ export async function approveHeldRuns(ctx: PhaseContext, pieceId: string | null,
   const { github } = ctx.ports;
   const deployment: Gate | null = gated.length > 0 ? 'deployment_approval' : null;
   if (held.length === 0) return { pending: false, gate: deployment, refused: false };
-  if (touchesWorkflows(await changedFiles(ctx, pull.number))) {
+  const listing = await changedFiles(ctx, pull.number);
+  if (touchesWorkflows(listing)) {
     return { pending: false, gate: 'workflow_approval', refused: false };
   }
   // GitHub lists the files of whatever head is current as it serves them, so the listing clears this head's runs only if
   // this is still the head. Otherwise the next tick checks the new one.
-  if ((await github.pull(pull.number))?.headSha !== pull.headSha) return { pending: true, gate: null, refused: false };
+  const live = await github.pull(pull.number);
+  if (!live || live.state !== 'open' || live.merged || live.number !== pull.number || live.headSha !== pull.headSha ||
+      live.baseRef !== ctx.run.defaultBranch || live.headRepoId !== ctx.run.providerRepoId) {
+    return { pending: true, gate: null, refused: false };
+  }
+  if (live.changedFiles != null && live.changedFiles !== listing.files.length) {
+    return { pending: false, gate: 'workflow_approval', refused: false };
+  }
   if (!canWrite()) return { pending: true, gate: null, refused: false };
   let refused = false;
   let pending = false;
@@ -146,31 +152,44 @@ export async function observeChecks(
   const runs = await github.workflowRuns(headSha);
   const held = heldRunsFor(runs, headSha);
   const gated = gatedRunsFor(runs, headSha);
+  const running = runningRunsFor(runs, headSha);
   const checkRuns = await github.checkRuns(headSha);
   if (!checkRuns.every(knownCheckResult)) throw new ApiFailure('PROVIDER_ERROR');
   const statuses = await github.statuses(headSha);
   const checks = classifyChecks({
-    checkRuns, statuses, heldRuns: held.length, gatedRuns: gated.length, runningRuns: runningRunsFor(runs, headSha).length,
+    checkRuns, statuses, heldRuns: held.length, gatedRuns: gated.length, runningRuns: running.length,
   });
-  return { checks, checkRuns, statuses, held, gated };
+  return { checks, checkRuns, statuses, held, gated, running };
 }
 
-/** A normal tick can also approve eligible workflows and record the observed state. */
+export const checkSummary = (checks: Checks) => ({
+  checks: checks.state, checksPassed: checks.passed, checksTotal: checks.total,
+});
+
+/** Only normal ticks can approve workflows; use the same observation that supplied the review evidence. */
+export async function applyChecks(
+  ctx: PhaseContext, piece: PieceRecord, pull: { number: number; headSha: string },
+  observation: Pick<Awaited<ReturnType<typeof observeChecks>>, 'checks' | 'held' | 'gated'>,
+  canWrite: () => boolean = () => true,
+): Promise<void> {
+  const { run, store } = ctx;
+  const { checks, held, gated } = observation;
+  const { gate, refused } = await approveHeldRuns(ctx, piece.pieceId, pull, held, gated, canWrite);
+  if (!canWrite()) return;
+  store.atomic(() => {
+    const blocker = gate ?? (gates.has(piece.blocker) ? null : piece.blocker);
+    store.updatePiece(run.id, piece.pieceId, {
+      ...checkSummary(checks), blocker, ...(checks.state === 'awaiting_approval' && { checksWaitStartedAt: null }),
+    });
+    if (gate !== null && gate !== piece.blocker && !refused) store.addActivity(run.id, 'note', gateNotes[gate], piece.pieceId);
+  });
+}
+
 export async function readChecks(ctx: PhaseContext, piece: PieceRecord,
   pull: { number: number; headSha: string }): Promise<Checks> {
-  const { run, store, ports: { github } } = ctx;
-  const { checks, held, gated } = await observeChecks(github, pull.headSha);
-  const approval = await approveHeldRuns(ctx, piece.pieceId, pull, held, gated);
-  const waitFor = (gate: Gate | null, noted = true) => {
-    if (gate === piece.blocker || (gate === null && !gates.has(piece.blocker))) return;
-    store.atomic(() => {
-      store.updatePiece(run.id, piece.pieceId, { blocker: gate });
-      if (gate !== null && noted) store.addActivity(run.id, 'note', gateNotes[gate], piece.pieceId);
-    });
-  };
-  waitFor(approval.gate, !approval.refused);
-  store.updatePiece(run.id, piece.pieceId, { checks: checks.state, checksPassed: checks.passed, checksTotal: checks.total });
-  return checks;
+  const observation = await observeChecks(ctx.ports.github, pull.headSha);
+  await applyChecks(ctx, piece, pull, observation);
+  return observation.checks;
 }
 
 /** Returns `true` when `checks` test-merge evidence matches `pull`'s current base, head, and merge commit. */

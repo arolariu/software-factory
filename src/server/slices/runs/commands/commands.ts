@@ -4,6 +4,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import type { FactoryInstanceIdentity } from '../../settings/types.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { RunCapabilities } from '../capabilities.js';
+import type { RunEngine } from '../engine/types.js';
 import type { RunEffects } from '../store/run-effects.js';
 import type { RequestKind, RunStore } from '../store/store.js';
 import type { RunRecord } from '../types.js';
@@ -30,6 +31,8 @@ export interface RunCommandsDeps {
   effects: RunEffects;
   capabilities: RunCapabilities;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
+  withCurrentRun?: RunEngine['withCurrentRun'];
+  currentBinding?: (run: RunRecord) => boolean;
   requestKey: Uint8Array;
   activityIngest?: ActivityIngestPort;
   onRejected?: (runId: string) => void;
@@ -54,8 +57,12 @@ export interface RunCommandsDeps {
 export function createRunCommands(deps: RunCommandsDeps) {
   const { store, requestKey, newId = randomUUID, now = Date.now } = deps;
 
-  const fingerprint = (kind: RequestKind, target: string, input: unknown): string =>
-    createHmac('sha256', requestKey).update(JSON.stringify([kind, target, input])).digest('hex');
+  const fingerprint = (kind: RequestKind, target: string, input: unknown): string => {
+    // The new action bodies are flat. Ignore field order without changing any pre-existing receipt format.
+    const payload = kind === 'action' && input && typeof input === 'object' && ('decisionId' in input || 'holdId' in input)
+      ? Object.fromEntries(Object.entries(input).sort(([a], [b]) => a < b ? -1 : 1)) : input;
+    return createHmac('sha256', requestKey).update(JSON.stringify([kind, target, payload])).digest('hex');
+  };
 
   function owned(requester: Requester, runId: string): RunRecord {
     const run = store.run(runId);
@@ -79,6 +86,14 @@ export function createRunCommands(deps: RunCommandsDeps) {
     effects: deps.effects,
     owned,
     fingerprint,
+    withCurrentRun: deps.withCurrentRun,
+    checkAuthority(run) {
+      const requester = { id: run.requesterId };
+      if (deps.access(run.connectionId, requester) !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+      if (!deps.capabilities.offered(requester, run.connectionId, run.workMode) || deps.currentBinding?.(run) === false) {
+        throw new ApiFailure('ACTION_UNAVAILABLE');
+      }
+    },
     activityIngest: deps.activityIngest,
     onRejected: deps.onRejected,
     onStopByoc: deps.onStopByoc,

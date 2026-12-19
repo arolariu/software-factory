@@ -198,6 +198,37 @@ it('plans from the issue revision in the first checkpoint rather than a later ed
   expect((await items.issue('1', 1, null)).issue).toMatchObject({ title: 'Different scope', state: 'closed' });
 }, 75_000);
 
+it('checkpoints a committed plan withdrawal before reporting the stale approval, but not a pure refusal', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, initial } = fixture;
+  const { runs, store, launches } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Document the output' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  await runs.port.refresh!(owner, runId);
+  writePlan(launches[0]!);
+  store.updateLocalTurn(launches[0]!.sessionRowId, { status: 'completed', endedAt: Date.now() });
+  await runs.port.refresh!(owner, runId);
+
+  const checkpoints = connector.checkpoints(binding);
+  const before = await checkpoints.read(runId);
+  const approval = { requestId: 'approve', decision: 'approve', revision: 1 } as const;
+  store.addActivity(runId, 'note', 'Pending checkpoint.');
+  await expect(runs.port.decide(owner, runId, { ...approval, revision: 2 })).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(git('rev-parse', binding.artifactBranch)).toBe(before.headSha);
+
+  git('update-ref', `refs/heads/${before.snapshot.runRef}`, initial, before.snapshot.status.pull!.headSha);
+  await expect(runs.port.decide(owner, runId, approval)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  const current = store.run(runId)!;
+  const after = await checkpoints.read(runId);
+  expect(after.snapshot.status).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
+  expect(after.snapshot.snapshotVersion).toBe(current.snapshotVersion);
+  expect(current.syncedSnapshotVersion).toBe(current.snapshotVersion);
+  expect(after.snapshot.history).toEqual(before.snapshot.history);
+  expect(store.pieces(runId)).toHaveLength(0);
+}, 150_000);
+
 it('verifies superseded evidence publications in Git before permitting retirement', async () => {
   const fixture = await connectedFixture();
   const { connector, owner, connectionId, db } = fixture;
@@ -337,13 +368,20 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   expect(await issues.pullRequests()).toHaveLength(1);
 
   const decision = { requestId: 'decision', revision: 1, decision: 'approve' as const };
+  const synced = store.run(runId)!;
+  store.markSnapshotSynced(runId, '0'.repeat(40), synced.syncedSnapshotVersion);
+  await expect(runs.port.decide(owner, runId, decision)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+  expect(store.pieces(runId)).toHaveLength(0);
+  store.markSnapshotSynced(runId, synced.remoteBlobSha!, synced.syncedSnapshotVersion);
   const linked = join(data, 'inspection');
   git('worktree', 'add', '-q', linked, artifact);
   await expect(runs.port.decide(owner, runId, decision)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(store.revisions(runId)[0]?.decision).toBe('approve');
   await expect(runs.port.refresh(owner, runId)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
   expect(launches).toHaveLength(1);
   git('worktree', 'remove', linked);
-  await runs.port.decide(owner, runId, decision);
+  const receipt = await runs.port.decide(owner, runId, decision);
+  expect(await runs.port.decide(owner, runId, decision)).toEqual(receipt);
   expect(JSON.parse(git('show', `${artifact}:history/${runId}/decisions/1.json`))).toMatchObject({
     revision: 1, decision: 'approve', headSha: git('rev-parse', pull.sourceBranch),
   });

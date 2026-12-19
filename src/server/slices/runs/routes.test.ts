@@ -17,8 +17,10 @@ import type {
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { createSseSessionRegistry, type SseSessionRegistry } from '../../core/http/sse-registry.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createActivityEventBus } from './activity/bus.js';
 import type { RunActivityStreamHandle } from './activity-stream-route.js';
+import { checkedRun, pendingPiece } from './commands/checked-run.test-helper.js';
 import { registerRunRoutes, type RunRoutesPort } from './routes.js';
 
 const origin = 'https://factory.example';
@@ -169,6 +171,7 @@ describe('registerRunRoutes', () => {
   async function buildTestApp(
     runs?: RunRoutesPort | (() => RunRoutesPort | undefined),
     sseRegistry: SseSessionRegistry = createSseSessionRegistry(),
+    principal: () => typeof requester | null = () => requester,
   ): Promise<FastifyInstance> {
     const app = Fastify({
       ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } },
@@ -181,7 +184,7 @@ describe('registerRunRoutes', () => {
     const guards = createSessionGuards({
       origin,
       resolveRequester: (sid) => {
-        if (sid === 'session-one') return requester;
+        if (sid === 'session-one') return principal();
         if (sid === 'session-two') return otherRequester;
         return null;
       },
@@ -192,6 +195,102 @@ describe('registerRunRoutes', () => {
     await app.ready();
     return app;
   }
+
+  it('binds the three owner actions to the full review and only allows guidance on one fix', async () => {
+    const app = await buildTestApp(makePort());
+    const send = (payload: object) => app.inject({ method: 'POST', url: '/api/runs/run/actions', headers: writeHeaders, payload });
+    const binding = {
+      requestId: 'choice', decisionId: 'd1', reviewAttempt: 3, expectedHeadSha: 'a'.repeat(40), pieceId: 'p1',
+    };
+    const fix = { ...binding, action: 'request_fix_review' };
+    for (const input of [fix, { ...fix, guidance: 'x'.repeat(4_000) }, { ...binding, action: 'recheck_piece' },
+      { ...binding, action: 'accept_piece_risk' }, { action: 'recheck_scope', requestId: 'scope', holdId: 'h1' }]) {
+      expect((await send(input)).statusCode).toBe(202);
+    }
+    for (const input of [
+      { ...fix, guidance: '' }, { ...fix, guidance: 'x'.repeat(4_001) }, { ...fix, guidance: 'a\0b' },
+      { ...fix, decisionId: '' }, { ...fix, pieceId: '' }, { ...fix, reviewAttempt: 0 }, { ...fix, reviewAttempt: 1.5 },
+      { ...fix, expectedHeadSha: 'abc' }, { ...fix, expectedHeadSha: 'f'.repeat(41) }, { ...fix, expectedHeadSha: undefined },
+      { ...binding, action: 'recheck_piece', guidance: 'omit' }, { ...binding, action: 'accept_piece_risk', guidance: 'omit' },
+      { ...binding, action: 'recheck_scope' }, { requestId: 'scope', action: 'recheck_scope' },
+    ]) expect((await send(input)).statusCode).toBe(400);
+  });
+
+  it('returns checked command refusals and replays the original 202 even after the review is consumed', async () => {
+    const db = openMigratedTestDb();
+    try {
+      const { commands, fix, runId, ports, pull, store } = await pendingPiece(db, requester.id);
+      const app = await buildTestApp(makePort({ act: commands.act }));
+      const url = `/api/runs/${runId}/actions`;
+      const send = (payload: object) => app.inject({ method: 'POST', url, headers: writeHeaders, payload });
+      const refused = await send({ ...fix, reviewAttempt: 2 });
+      expect(refused.statusCode).toBe(409);
+      expect(refused.json().code).toBe('ACTION_UNAVAILABLE');
+      const first = await send(fix);
+      expect(first.statusCode).toBe(202);
+      expect(first.headers.location).toBe(`/api/runs/${runId}`);
+      expect(first.json()).toEqual({ operationId: expect.any(String) });
+      ports.copilot.commit(pull.number, { 'src/p1.ts': 'later' });
+      const replay = await send(fix);
+      expect(replay.statusCode).toBe(202);
+      expect(replay.json().operationId).toBe(first.json().operationId);
+      expect((await send({ ...fix, guidance: 'Changed' })).json().code).toBe('REQUEST_ID_REUSED');
+      expect((await send({ ...fix, requestId: 'second' })).json().code).toBe('ACTION_UNAVAILABLE');
+      expect(store.pieceDecisions(runId)).toHaveLength(1);
+    } finally {
+      db.close();
+    }
+  });
+
+  it('rejects stale planning at the route and rechecks a named scope hold only once', async () => {
+    const db = openMigratedTestDb();
+    try {
+      const { runId, store, pull, commands, approve } = checkedRun(db, requester.id);
+      const app = await buildTestApp(makePort({ decide: commands.decide, act: commands.act }));
+      const post = (path: string, payload: object) => app.inject({
+        method: 'POST', url: `/api/runs/${runId}/${path}`, headers: writeHeaders, payload,
+      });
+      pull.complete = false;
+      const stale = await post('plan-decisions', approve);
+      expect(stale.statusCode).toBe(409);
+      expect(stale.json().code).toBe('PLAN_REVISION_CHANGED');
+      expect(store.pieces(runId)).toEqual([]);
+      pull.complete = true;
+      const input = { requestId: 'recheck', action: 'recheck_scope', holdId: store.scopeHold(runId)!.id };
+      const first = await post('actions', input);
+      expect(first.statusCode).toBe(202);
+      expect((await post('actions', input)).json()).toEqual(first.json());
+      expect(store.run(runId)?.state).toBe('awaiting_approval');
+      expect((await post('plan-decisions', approve)).statusCode).toBe(202);
+    } finally {
+      db.close();
+    }
+  });
+
+  it.each(['plan', 'piece'])('rechecks the signed-in owner after %s evidence reads, before persisting', async (target) => {
+    const db = openMigratedTestDb();
+    try {
+      const piece = target === 'piece' ? await pendingPiece(db, requester.id) : undefined;
+      const { runId, ports, commands, store, approve } = piece ?? checkedRun(db, requester.id);
+      let signedIn = true;
+      const app = await buildTestApp(makePort({ decide: commands.decide, act: commands.act }), undefined,
+        () => signedIn ? requester : piece ? otherRequester : null);
+      const pull = ports.github.pull;
+      vi.spyOn(ports.github, 'pull').mockImplementation(async (number) => {
+        signedIn = false;
+        return pull(number);
+      });
+      const res = await app.inject({
+        method: 'POST', url: `/api/runs/${runId}/${target === 'plan' ? 'plan-decisions' : 'actions'}`,
+        headers: writeHeaders, payload: piece?.accept ?? approve,
+      });
+      expect(res.statusCode).toBe(401);
+      expect(store.pieceDecisions(runId)).toEqual([]);
+      expect(store.run(runId)?.state).toBe(target === 'plan' ? 'awaiting_approval' : 'needs_attention');
+    } finally {
+      db.close();
+    }
+  });
 
   it('returns 409 CAPABILITY_UNAVAILABLE when runs port or optional capabilities are absent', async () => {
     const unconfigured = await buildTestApp(undefined);

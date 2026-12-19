@@ -9,13 +9,21 @@ import { createRunEffects } from '../store/run-effects.js';
 import { createRunStore, type NewRun, type RunStore } from '../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../activity/bus.js';
 import { createActivityIngest } from '../activity/ingest.js';
+import { createRunEngine } from '../engine/engine.js';
 import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from './commands.js';
+import { checkedRun, pendingPiece } from './checked-run.test-helper.js';
 import { pieceActions, runActions } from '../states.js';
 import { runLimits, type Plan, type WorkMode } from '../types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
+
+function database() {
+  const db = openMigratedTestDb();
+  databases.push(db);
+  return db;
+}
 
 const alice = { id: 'alice' };
 const requestKey = new Uint8Array(32).fill(7);
@@ -42,8 +50,7 @@ const startRun = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
 });
 
 function fixture() {
-  const db = openMigratedTestDb();
-  databases.push(db);
+  const db = database();
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject)
@@ -133,10 +140,10 @@ it('returns RUN_ALREADY_ACTIVE for a second run on the issue', async () => {
   expect(db.prepare('SELECT request_id FROM run_requests').pluck().all()).toEqual(['start-1']);
 });
 
-it('rejects a stale revision with PLAN_REVISION_CHANGED', () => {
+it('rejects a stale revision with PLAN_REVISION_CHANGED', async () => {
   const { store, commands } = fixture();
   const { runId } = awaiting(store, 2);
-  expect(() => commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' })).toThrow('PLAN_REVISION_CHANGED');
+  await expect(commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' })).rejects.toThrow('PLAN_REVISION_CHANGED');
   expect(store.run(runId)?.state).toBe('awaiting_approval');
   expect(store.revisions(runId).at(-1)?.decision).toBeNull();
 });
@@ -149,12 +156,10 @@ it('closes request changes after revision 3', () => {
   expect(store.run(runId)).toMatchObject({ state: 'awaiting_approval', pendingFeedback: null });
 });
 
-it('approving moves both factory-managed and GitHub-managed runs directly to working without filing', () => {
-  const { clock, store, commands } = fixture();
-  const { runId } = awaiting(store);
+it.each(['factory_managed', 'github_managed', 'byoc'] as const)('approves only the published %s revision and replays after the head moves', async (mode) => {
+  const { clock, store, commands, runId, ports, pull, approve, changes } = checkedRun(database(), alice.id, mode);
   clock.now = 2_000;
-  const approve = { requestId: 'decision-1', revision: 1, decision: 'approve' } as const;
-  const accepted = commands.decide(alice, runId, approve);
+  const accepted = await commands.decide(alice, runId, approve);
   expect(accepted).toEqual({ operationId: expect.stringMatching(/^[0-9a-f-]{36}$/) });
   expect(store.run(runId)).toMatchObject({ state: 'working', nextPollAt: 2_000 });
   expect(store.pieces(runId).map(({ pieceId, state, dependsOn }) => [pieceId, state, dependsOn])).toEqual([
@@ -162,23 +167,563 @@ it('approving moves both factory-managed and GitHub-managed runs directly to wor
   ]);
   expect(store.revisions(runId)).toMatchObject([{ revision: 1, decision: 'approve', feedback: null, decidedAt: 2_000 }]);
   expect(store.activeSession(runId, 'planner', null)).toBeUndefined();
-
-  expect(commands.decide(alice, runId, approve)).toEqual(accepted);
+  expect(ports.calls).toContain('github.pullFiles');
+  ports.copilot.commit(pull.number, { 'src/p1.ts': 'later' });
+  ports.calls.length = 0;
+  expect(await commands.decide(alice, runId, approve)).toEqual(accepted);
   expect(() => commands.decide(alice, runId, { ...approve, decision: 'reject' })).toThrow('REQUEST_ID_REUSED');
-  expect(() => commands.decide(alice, runId, { ...approve, requestId: 'decision-2' })).toThrow('PLAN_DECISION_CLOSED');
+  await expect(commands.decide(alice, runId, { ...approve, requestId: 'decision-2' })).rejects.toThrow('PLAN_DECISION_CLOSED');
+  expect(ports.calls).toEqual([]);
+  expect(changes).toEqual([runId]);
 });
 
-it('approving a GitHub-managed plan starts its pieces without filing', () => {
-  const { clock, store, commands } = fixture();
-  const { runId } = awaiting(store, 1, 'github_managed');
-  clock.now = 2_000;
-  commands.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'approve' });
-  expect(store.run(runId)).toMatchObject({ state: 'working', nextPollAt: 2_000 });
-  expect(store.pieces(runId).map(({ pieceId, state, blocker, issueNumber }) => [pieceId, state, blocker, issueNumber])).toEqual([
-    ['p1', 'pending', null, null], ['p2', 'pending', null, null],
-  ]);
-  expect(store.revisions(runId)).toMatchObject([{ revision: 1, decision: 'approve', decidedAt: 2_000 }]);
+it.each(['moved', 'incomplete', 'renamed', 'different plan', 'invalid documents', 'missing PR', 'reported drift'])(
+  'withdraws a stale plan without creating pieces or an approval receipt: %s', async (drift) => {
+    const db = database();
+    const { runId, commands, ports, pull, initial, paths, store, approve, changes } = checkedRun(db);
+    const tree = ports.state.files.get(initial)!;
+    if (drift === 'moved') ports.copilot.commit(pull.number, { 'src/p1.ts': 'outside' });
+    if (drift === 'incomplete') pull.complete = false;
+    if (drift === 'renamed') pull.files[0]!.previousPath = 'src/removed.ts';
+    if (drift === 'different plan') tree.set(paths.plan, tree.get(paths.plan)!.replace('Encode the offset.', 'Do something else.'));
+    if (drift === 'invalid documents') tree.delete(paths.adr);
+    if (drift === 'missing PR') ports.state.pulls.length = 0;
+    if (drift === 'reported drift') ports.fault('github.pull', 'refuse', 'PULL_HEAD_CHANGED');
+    await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+    expect(store.run(runId)?.state).toBe('needs_attention');
+    expect(store.revisions(runId)[0]?.decision).toBeNull();
+    expect(store.pieces(runId)).toEqual([]);
+    expect(store.scopeHold(runId)).toMatchObject({
+      pass: 'planner_revise', baseSha: pull.baseSha, startSha: initial, pullNumber: pull.number,
+    });
+    expect(changes).toEqual([runId]);
+    expect(db.prepare('SELECT COUNT(*) FROM run_requests').pluck().get()).toBe(0);
+  },
+);
+
+it('a scope recheck uses the original base, applies once with its receipt and never publishes', async () => {
+  const { runId, commands, ports, pull, initial, paths, store, approve, changes, effects } = checkedRun(database());
+  const original = ports.state.files.get(initial)!.get(paths.plan)!;
+  const offending = ports.copilot.commit(pull.number, { 'src/addition.ts': 'outside' });
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  const hold = store.scopeHold(runId)!;
+  expect(hold.observedHeadSha).toBe(offending);
+  const input = { action: 'recheck_scope', holdId: hold.id, requestId: 'scope' } as const;
+  await expect(commands.act(alice, runId, { ...input, holdId: 'stale' })).rejects.toThrow('ACTION_UNAVAILABLE');
+  ports.calls.length = 0;
+  const receipt = await commands.act(alice, runId, input);
+  expect(store.scopeHold(runId)?.paths).toContain('src/addition.ts');
+  const corrected = ports.copilot.commit(pull.number, { 'src/addition.ts': null, [paths.plan]: `${original}\n` });
+  pull.files = pull.files.filter(({ path }) => path !== 'src/addition.ts');
+  expect(await commands.act(alice, runId, input)).toEqual(receipt);
+  expect(store.run(runId)?.state).toBe('needs_attention');
+  const retry = { ...input, requestId: 'scope-next' };
+  const cleared = await commands.act(alice, runId, retry);
+  expect(store.scopeHold(runId)).toBeNull();
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+  expect(store.revisions(runId).at(-1)).toMatchObject({ revision: 2, decision: null, headSha: corrected });
+  expect(store.pieces(runId)).toEqual([]);
+  expect(effects.all(runId)).toEqual([]);
+  expect(ports.calls.every((call) => /^github\.(pull|pullFiles|compareAncestry|compare|fileAt)$/.test(call))).toBe(true);
+  expect(await commands.act(alice, runId, retry)).toEqual(cleared);
+  expect(changes).toHaveLength(3);
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  await commands.decide(alice, runId, { ...approve, revision: 2 });
+  expect(store.run(runId)?.state).toBe('working');
+});
+
+it('does not approve a superseding revision with an unchanged plan', async () => {
+  const { runId, commands, ports, pull, paths, store, approve, plan } = checkedRun(database());
+  store.decideRevision(runId, 1, 'request_changes', 'Clarify scope.');
+  const headSha = ports.copilot.commit(pull.number, { [paths.adr]: `${ports.state.files.get(pull.headSha)!.get(paths.adr)}\n` });
+  store.setPull(runId, pull);
+  store.appendRevision(runId, plan, { headSha, outsideFiles: 0 });
+  await expect(commands.decide(alice, runId, { ...approve, revision: 2 })).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.scopeHold(runId)).toMatchObject({ pass: 'planner_revise', startSha: headSha });
+  expect(store.pieces(runId)).toEqual([]);
+});
+
+it('keeps rate limits retryable and cannot approve without a comparison base', async () => {
+  const { commands, runId, approve, store, ports, pull } = checkedRun(database(), alice.id, 'github_managed', null);
+  ports.fault('github.pull', 'refuse', 'RATE_LIMITED');
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('RATE_LIMITED');
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+  delete pull.baseSha;
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.scopeHold(runId)?.cause).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(store.pieces(runId)).toEqual([]);
+});
+
+it.each(['github_managed', 'factory_managed', 'byoc'] as const)(
+  'never substitutes the live PR base or a later planner for a missing %s launch SHA', async (mode) => {
+    const { commands, runId, approve, store, ports, pull, session } = checkedRun(database(), alice.id, mode, null);
+    const later = store.addSession({ ...session, pieceId: null, role: 'planner', headSha: pull.baseSha! });
+    store.updateSession(later.id, { active: false });
+    await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+    const hold = store.scopeHold(runId)!;
+    expect(hold).toMatchObject({ baseSha: null, cause: 'PHASE_DIFF_INCOMPLETE' });
+    await commands.act(alice, runId, { action: 'recheck_scope', requestId: 'recheck', holdId: hold.id });
+    expect(store.scopeHold(runId)).toEqual(hold);
+    expect(store.run(runId)?.state).toBe('needs_attention');
+    expect(store.revisions(runId)[0]?.decision).toBeNull();
+    expect(store.pieces(runId)).toEqual([]);
+    expect(ports.calls).not.toContain('github.compare');
+  },
+);
+
+it('does not treat a symbolic ref as a recorded planning commit', async () => {
+  const { commands, runId, approve, store, ports } = checkedRun(database(), alice.id, 'github_managed', 'main');
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.scopeHold(runId)).toMatchObject({ baseSha: null, cause: 'PHASE_DIFF_INCOMPLETE' });
+  expect(ports.calls).not.toContain('github.compareAncestry');
+});
+
+it.each(['idle', 'timed_out'] as const)('retains synchronous rejection but refuses approval with an active %s planner row', async (providerState) => {
+  const { commands, runId, approve, store, session } = checkedRun(database());
+  const planner = store.addSession({ ...session, pieceId: null, role: 'planner', headSha: null });
+  store.updateSession(planner.id, { providerState });
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  const reject = { ...approve, decision: 'reject' } as const;
+  expect(() => commands.decide(alice, runId, { ...reject, revision: 2 })).toThrow('PLAN_REVISION_CHANGED');
+  commands.decide(alice, runId, reject);
   expect(store.activeSession(runId, 'planner', null)).toBeUndefined();
+  expect(store.run(runId)?.state).toBe('rejected');
+  expect(() => commands.decide(alice, runId, { ...reject, requestId: 'late' })).toThrow('PLAN_DECISION_CLOSED');
+});
+
+it('checks the original planning baseline again when applying the command', async () => {
+  const { runId, commands, ports, pull, store, approve } = checkedRun(database());
+  vi.spyOn(ports.github, 'pullFiles').mockImplementationOnce(async () => {
+    store.upsertWorkspace({
+      runId, branchName: pull.headRef, workspacePath: 'workspace', baseSha: 'b'.repeat(40), state: 'ready',
+    });
+    return { complete: true, files: pull.files };
+  });
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.pieces(runId)).toEqual([]);
+  store.decideRevision(runId, 1, 'reject', null);
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_DECISION_CLOSED');
+});
+
+it('a later hold wins a scope recheck race', async () => {
+  const { runId, commands, ports, pull, store, approve } = checkedRun(database());
+  pull.complete = false;
+  await expect(commands.decide(alice, runId, approve)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  const held = store.scopeHold(runId)!;
+  pull.complete = true;
+  vi.spyOn(ports.github, 'pullFiles').mockImplementationOnce(async () => {
+    store.setScopeHold(runId, { ...held, id: 'newer' });
+    return { complete: true, files: pull.files };
+  });
+  await expect(commands.act(alice, runId, { action: 'recheck_scope', requestId: 'scope', holdId: held.id }))
+    .rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.scopeHold(runId)?.id).toBe('newer');
+});
+
+it('never releases an unpublished scope hold against a replaced workspace', async () => {
+  const { runId, commands, pull, initial, store, ports } = checkedRun(database(), alice.id, 'factory_managed');
+  store.upsertWorkspace({ runId, workspacePath: 'workspace', branchName: pull.headRef, headSha: initial, state: 'ready' });
+  store.setScopeHold(runId, {
+    id: 'h1', pass: 'planner_revise', sessionRowId: null, pieceId: null, attempt: null, startSha: initial,
+    observedHeadSha: initial, branchName: pull.headRef, baseSha: null, pullNumber: pull.number, cause: 'UNPUBLISHED', paths: [],
+  });
+  store.block(runId, 'needs_attention', 'PHASE_SCOPE_INVALID');
+  const input = { action: 'recheck_scope', requestId: 'scope', holdId: 'h1' } as const;
+  ports.fault('github.pull', 'refuse', 'PULL_HEAD_CHANGED');
+  await expect(commands.act(alice, runId, input)).rejects.toThrow('ACTION_UNAVAILABLE');
+  await expect(commands.act(alice, runId, input, async () => {
+    store.updateWorkspace(runId, { headSha: 'c'.repeat(40) });
+  })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.scopeHold(runId)?.id).toBe('h1');
+});
+
+it('releasing one scope hold cannot release a different piece blocker', async () => {
+  const { runId, commands, pull, initial, store, plan } = checkedRun(database());
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  store.transition(runId, ['awaiting_approval'], 'working');
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  store.setScopeHold(runId, {
+    id: 'h1', pass: 'implement_piece', sessionRowId: null, pieceId: 'p1', attempt: null, startSha: initial,
+    observedHeadSha: initial, branchName: pull.headRef, baseSha: null, pullNumber: pull.number,
+    cause: 'APPROVED_HEAD_CHANGED', paths: [],
+  });
+  store.block(runId, 'needs_attention', 'PHASE_SCOPE_INVALID');
+  expect(() => commands.act(alice, runId, { action: 'skip_piece', pieceId: 'p2', requestId: 'skip' })).toThrow('ACTION_UNAVAILABLE');
+  await commands.act(alice, runId, { action: 'recheck_scope', requestId: 'scope', holdId: 'h1' });
+  expect(store.scopeHold(runId)).toBeNull();
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+});
+
+it.each(['revision', 'stop', 'generation', 'planner', 'epoch', 'access', 'effect'] as const)(
+  'does not approve if %s changes during a provider read', async (change) => {
+    const db = database();
+    const { runId, commands, ports, pull, store, approve, access, effects, plan, session } = checkedRun(db);
+    vi.spyOn(ports.github, 'pullFiles').mockImplementationOnce(async () => {
+      expect(db.inTransaction).toBe(false);
+      if (change === 'revision') store.appendRevision(runId, plan, { headSha: pull.headSha, outsideFiles: 0 });
+      if (change === 'stop') commands.stop(alice, runId);
+      if (change === 'generation') store.advanceGeneration(runId, 2);
+      if (change === 'planner') store.addSession({ ...session, role: 'planner', headSha: pull.headSha, pieceId: null });
+      if (change === 'epoch') db.prepare('UPDATE runs SET ownership_epoch=2 WHERE id=?').run(runId);
+      if (change === 'access') access.grant = 'denied';
+      if (change === 'effect') effects.begin(effects.reserve({
+        runId, pieceId: null, kind: 'post_comment', subject: 'uncertain', generation: 1,
+      }).id);
+      return { complete: true, files: pull.files };
+    });
+    await expect(commands.decide(alice, runId, approve)).rejects.toThrow(change === 'access' ? 'NOT_FOUND' : 'PLAN_REVISION_CHANGED');
+    expect(store.pieces(runId)).toEqual([]);
+    expect(store.revisions(runId)[0]?.decision).toBeNull();
+    expect(store.scopeHold(runId)).toBeNull();
+  },
+);
+
+it('does not use a missing engine or missing approval SHA as permission to approve', async () => {
+  const { runId, commands, approve, deps, store } = checkedRun(database());
+  const { withCurrentRun: _engine, ...withoutEngine } = deps;
+  await expect(createRunCommands(withoutEngine).decide(alice, runId, approve)).rejects.toThrow('ACTION_UNAVAILABLE');
+  store.appendRevision(runId, plan);
+  await expect(commands.decide(alice, runId, { ...approve, revision: 2 })).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.pieces(runId)).toEqual([]);
+});
+
+it.each(['github_managed', 'factory_managed', 'byoc'] as const)('a lost response is replayed even after the head moves (%s)', async (mode) => {
+  const db = database();
+  const { commands, changes, deps, runId, ports, pull, fix, store, pieceId, control } = await pendingPiece(db, alice.id, true, mode);
+  const input = { ...fix, guidance: 'Guard the boundary.' };
+  const sessions = store.sessions(runId);
+  const first = await commands.act(alice, runId, input);
+  expect(store.reviewControl(runId, pieceId)).toEqual({
+    ...control, ownerCycles: 1, version: control.version + 1,
+    decision: { ...control.decision, disposition: 'requested', guidance: input.guidance },
+  });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', roundsUsed: 2, openFindings: 2 });
+  expect(store.rounds(runId, pieceId)[0]?.state).toBe('posted');
+  expect(store.sessions(runId)).toEqual(sessions);
+  expect(store.run(runId)).toMatchObject({ state: 'working', nextPollAt: deps.now(), attentionCode: null });
+  ports.copilot.commit(pull.number, { 'src/p1.ts': 'a later change' });
+  ports.calls.length = 0;
+  const restarted = createRunCommands({ ...deps, store: createRunStore(db) });
+  const replay = await restarted.act(alice, runId, input);
+  expect(replay.operationId).toBe(first.operationId);
+  expect(await restarted.act(alice, runId, { guidance: input.guidance, ...fix })).toEqual(first);
+  await expect(restarted.act(alice, runId, { ...input, guidance: 'Different' })).rejects.toThrow('REQUEST_ID_REUSED');
+  await expect(restarted.act(alice, runId, { ...input, requestId: 'second' })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(ports.calls).toEqual([]);
+  expect(changes).toEqual([runId]);
+  expect(store.pieceDecisions(runId)).toEqual([{
+    id: fix.decisionId, runId, pieceId, requestId: 'fix', action: 'request_fix', reviewAttempt: 1, ownershipEpoch: 1,
+    reviewedSha: control.decision!.reviewedSha, branchHeadSha: fix.expectedHeadSha, version: control.version,
+    reason: 'fix_limit', evidenceDigest: control.decision!.evidenceDigest, decidedAt: deps.now(),
+  }]);
+  expect(JSON.stringify(store.activity(runId, 12))).not.toMatch(/Guard the boundary|Skips a row|cursor-check/);
+});
+
+it('refuses a fix that fits as a request but has no room for the claimed session', async () => {
+  const { commands, runId, ports, store, pieceId, head, recheck, fix } = await pendingPiece(database());
+  ports.state.statuses.set(head, Array.from({ length: 32 }, (_, index) => ({
+    context: `offset-${index}`, state: 'error' as const, url: `https://example.test/${'x'.repeat(1_880)}`,
+  })));
+  await commands.act(alice, runId, recheck);
+  const pending = store.reviewControl(runId, pieceId)!.decision!;
+  const bytes = Buffer.byteLength(JSON.stringify({ ...pending, disposition: 'requested', guidance: '' }));
+  const guidance = 'a'.repeat(65_536 - bytes);
+  expect(guidance.length).toBeLessThanOrEqual(4_000);
+  const input = { ...fix, decisionId: pending.id, guidance };
+  await expect(commands.act(alice, runId, input)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.reviewControl(runId, pieceId)?.ownerCycles).toBe(0);
+  await commands.act(alice, runId, { ...input, guidance: 'Use the original evidence.' });
+  expect(store.reviewControl(runId, pieceId)?.ownerCycles).toBe(1);
+});
+
+it('serializes two different request IDs for a decision and replays the winner', async () => {
+  const { commands, changes, runId, fix, store, pieceId } = await pendingPiece(database());
+  const results = await Promise.allSettled([fix, { ...fix, requestId: 'other' }, fix].map((input) =>
+    commands.act(alice, runId, input)));
+  expect(results).toMatchObject([
+    { status: 'fulfilled' }, { status: 'rejected', reason: { code: 'ACTION_UNAVAILABLE' } }, { status: 'fulfilled' },
+  ]);
+  expect(results[0]).toEqual(results[2]);
+  expect(store.reviewControl(runId, pieceId)).toMatchObject({
+    ownerCycles: 1, decision: { disposition: 'requested', claimedSessionId: null, guidance: null },
+  });
+  expect(store.pieceDecisions(runId)).toHaveLength(1);
+  expect(changes).toEqual([runId]);
+});
+
+it('replays a queued approval before a second ownership probe, but never grants a new action on an outage', async () => {
+  const db = database();
+  const { runId, store, effects, ports, deps, approve } = checkedRun(db);
+  let probes = 0;
+  const engine = createRunEngine({
+    store, effects, access: { open: async () => ports },
+    verifyOwnershipBeforeWrite: async () => {
+      expect(db.inTransaction).toBe(false);
+      return ++probes === 1 ? 'owned' : 'unverified';
+    },
+  });
+  const commands = createRunCommands({ ...deps, withCurrentRun: engine.withCurrentRun });
+  const [first, replay] = await Promise.all([commands.decide(alice, runId, approve), commands.decide(alice, runId, approve)]);
+  expect(replay).toEqual(first);
+  expect(probes).toBe(1);
+  await expect(commands.act(alice, runId, { action: 'recheck_scope', holdId: 'h', requestId: 'new' }))
+    .rejects.toThrow('TEMPORARILY_UNAVAILABLE');
+});
+
+it.each(['denied', 'mirrored'] as const)('will not replay a queued receipt after local access becomes %s', async (loss) => {
+  const db = database();
+  const { deps, runId, access, accept } = await pendingPiece(db);
+  const commands = createRunCommands({
+    ...deps, onRunChanged() {
+      if (loss === 'denied') access.grant = 'denied';
+      else db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(runId);
+    },
+  });
+  const [first, replay] = await Promise.allSettled([commands.act(alice, runId, accept), commands.act(alice, runId, accept)]);
+  expect(first.status).toBe('fulfilled');
+  expect(replay).toMatchObject({ status: 'rejected', reason: { code: loss === 'denied' ? 'NOT_FOUND' : 'RUN_MIRRORED' } });
+});
+
+it('acceptance retains the exact review, failed checks and unresolved count and does not bypass another blocker', async () => {
+  const { commands, runId, accept, store, pieceId, control, verdict, effects } = await pendingPiece(database());
+  store.updatePiece(runId, 'p2', { state: 'failed', blocker: 'implementer_failed' });
+  const before = store.pieces(runId)[1];
+  await commands.act(alice, runId, accept);
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'ready', openFindings: 2, checks: 'failed', roundsUsed: 2 });
+  expect(store.pieces(runId)[1]).toEqual(before);
+  expect(store.rounds(runId, pieceId)[0]).toMatchObject({ state: 'concluded', verdict });
+  expect(store.reviewControl(runId, pieceId)?.decision).toEqual({ ...control.decision, disposition: 'accepted' });
+  expect(store.pieceDecisions(runId)).toMatchObject([{ id: accept.decisionId, action: 'accept' }]);
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+  expect(effects.all(runId)).toEqual([]);
+});
+
+it('rechecks replace the decision and may remove a failure but cannot clear a structured finding', async () => {
+  const { commands, runId, accept, recheck, store, pieceId, head, ports, control } = await pendingPiece(database());
+  ports.state.statuses.set(head, [{ context: 'cursor-check', state: 'success', url: null }]);
+  const first = await commands.act(alice, runId, recheck);
+  const after = store.reviewControl(runId, pieceId)!;
+  expect(after).toMatchObject({ automaticClosed: true, ownerCycles: 0, version: control.version + 1,
+    decision: { disposition: 'pending', failingChecks: [], branchHeadSha: head } });
+  expect(after.decision!.id).not.toBe(recheck.decisionId);
+  expect(after.decision!.evidenceDigest).not.toBe(control.decision!.evidenceDigest);
+  expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', openFindings: 1, checks: 'passed', checksPassed: 1 });
+  expect(store.rounds(runId, pieceId)[0]?.state).toBe('posted');
+  expect(await commands.act(alice, runId, recheck)).toEqual(first);
+  await expect(commands.act(alice, runId, accept)).rejects.toThrow('ACTION_UNAVAILABLE');
+  await commands.act(alice, runId, { ...accept, decisionId: after.decision!.id });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'ready', openFindings: 1 });
+  expect(store.run(runId)?.state).toBe('working');
+  expect(store.pieceDecisions(runId)).toMatchObject([
+    { id: recheck.decisionId, action: 'recheck', version: control.version },
+    { id: after.decision!.id, action: 'accept', version: after.version },
+  ]);
+});
+
+it('concludes a checks-only review on a clear recheck without dispatch or any effect', async () => {
+  const { commands, runId, store, pieceId, ports, recheck, head, effects } = await pendingPiece(database(), alice.id, false);
+  const sessions = store.sessions(runId);
+  ports.state.statuses.set(head, [{ context: 'cursor-check', state: 'success', url: null }]);
+  await commands.act(alice, runId, recheck);
+  expect(store.reviewControl(runId, pieceId)).toMatchObject({ automaticClosed: true, decision: null, ownerCycles: 0 });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'ready', openFindings: 0, checks: 'passed' });
+  expect(store.pieces(runId)[1]?.state).toBe('pending');
+  expect(store.run(runId)?.state).toBe('working');
+  expect(store.rounds(runId, pieceId)[0]?.state).toBe('concluded');
+  expect(store.sessions(runId)).toEqual(sessions);
+  expect(effects.all(runId)).toEqual([]);
+  expect(ports.calls.every((call) => /^github\.(pull|fileAt|compare|compareAncestry|checkRuns|statuses|workflowRuns)$/.test(call))).toBe(true);
+});
+
+it('rechecks the evidence behind an unrelated failure instead of carrying the classification forward', async () => {
+  const { commands, runId, store, ports: { state }, pieceId, recheck, initial, head } = await pendingPiece(database(), alice.id, false);
+  const failure = {
+    name: 'style', appId: 5, checkRunId: 23, diagnosticDigest: 'f'.repeat(64), sourceRule: 'trailing_whitespace',
+    path: 'src/legacy.ts', location: { startLine: 1, endLine: 1, startColumn: null, endColumn: null },
+  } as const;
+  for (const tree of state.files.values()) tree.set(failure.path, 'trailing \n');
+  state.statuses.delete(head);
+  state.checkRuns.set(head, [{ id: 23, name: 'style', appId: 5, status: 'completed', conclusion: 'failure', url: null }]);
+  state.failureEvidence.set(initial, [{ ...failure, checkRunId: 15 }]);
+  state.failureEvidence.set(head, [failure]);
+  await commands.act(alice, runId, recheck);
+  const current = store.reviewControl(runId, pieceId)!.decision!;
+  expect(current.reason).toBe('unrelated_failures');
+  expect(current.failingChecks[0]?.unrelated).toEqual({ beforeRef: `${initial}:15`, afterRef: `${head}:23` });
+  state.failureEvidence.delete(initial);
+  await commands.act(alice, runId, { ...recheck, requestId: 'again', decisionId: current.id });
+  const updated = store.reviewControl(runId, pieceId)!.decision!;
+  expect(updated.reason).not.toBe('unrelated_failures');
+  expect(updated.failingChecks[0]?.unrelated).toBeUndefined();
+  expect(store.pieces(runId)[0]?.roundsUsed).toBe(2);
+});
+
+it.each(['head', 'reported drift', 'checks', 'approval', 'pending', 'missing verdict', 'failed read'] as const)(
+  'decision tied to evidence: %s cannot be silently accepted or spent', async (drift) => {
+    const { commands, runId, fix, recheck, store, pieceId, ports, pull, head, control, effects } = await pendingPiece(database());
+    if (drift === 'head') ports.copilot.commit(pull.number, { 'src/p1.ts': 'changed' });
+    if (drift === 'reported drift') ports.fault('github.pull', 'refuse', 'PULL_HEAD_CHANGED');
+    if (drift === 'checks') ports.state.statuses.set(head, [{ context: 'other', state: 'failure', url: null }]);
+    if (drift === 'pending') ports.state.statuses.get(head)!.push({ context: 'extra', state: 'pending', url: null });
+    if (drift === 'approval') ports.state.workflowRuns.push({
+      id: 'gated', headSha: head, pullNumbers: [pull.number], status: 'action_required',
+      event: 'pull_request', conclusion: 'action_required', url: null,
+    });
+    if (drift === 'missing verdict') ports.state.files.delete(head);
+    if (drift === 'failed read') ports.fault('github.statuses', 'refuse', 'PROVIDER_ERROR');
+    const action = drift === 'approval' || drift === 'pending' ? recheck : fix;
+    await expect(commands.act(alice, runId, action)).rejects.toThrow('ACTION_UNAVAILABLE');
+    expect(store.pieceDecisions(runId)).toEqual([]);
+    expect(store.pieces(runId)[0]?.state).toBe('in_review');
+    const current = store.reviewControl(runId, pieceId)!;
+    expect(current.ownerCycles).toBe(0);
+    if (drift === 'head' || drift === 'reported drift') {
+      expect(current.decision).toBeNull();
+      expect(store.rounds(runId, pieceId)[0]?.state).toBe('discarded');
+      expect(store.run(runId)?.state).toBe('working');
+    } else if (drift === 'checks') {
+      expect(current.decision?.id).not.toBe(control.decision!.id);
+      expect(current.decision).toMatchObject({ disposition: 'pending', failingChecks: [{ name: 'other' }] });
+    } else {
+      expect(store.run(runId)?.state).toBe('needs_attention');
+      expect(current.decision?.disposition).toBe('pending');
+    }
+    expect(ports.calls).not.toContain('github.approveWorkflowRun');
+    expect(effects.all(runId)).toEqual([]);
+  },
+);
+
+it.each(['piece', 'review', 'session', 'control', 'ownership', 'access', 'offered', 'stopping', 'effect', 'binding'] as const)(
+  'refuses to spend if %s changes during the read, without a receipt or decision', async (race) => {
+    const db = database();
+    const { commands, runId, accept, store, effects, ports, pieceId, control, head, access, reviewer, pull } = await pendingPiece(db);
+    const statuses = ports.github.statuses;
+    vi.spyOn(ports.github, 'statuses').mockImplementationOnce(async (sha) => {
+      expect(db.inTransaction).toBe(false);
+      if (race === 'piece') store.updatePiece(runId, pieceId, { blocker: 'reviewer_failed' });
+      if (race === 'review') store.addRound({ runId, pieceId, reviewerSession: reviewer.id, headSha: head });
+      if (race === 'session') store.updateSession(reviewer.id, { active: true });
+      if (race === 'control') store.saveReviewControl(runId, pieceId, control.version, { ...control, version: control.version + 1 });
+      if (race === 'ownership') db.prepare('UPDATE runs SET ownership_epoch=2 WHERE id=?').run(runId);
+      if (race === 'access') access.grant = 'unverified';
+      if (race === 'offered') access.offered = false;
+      if (race === 'stopping') commands.stop(alice, runId);
+      if (race === 'binding') store.setPull(runId, { ...pull, headSha: 'f'.repeat(40) });
+      if (race === 'effect') effects.begin(effects.reserve({ runId, pieceId, generation: 1, kind: 'post_comment', subject: 'uncertain' }).id);
+      return statuses(sha);
+    });
+    await expect(commands.act(alice, runId, accept)).rejects.toThrow(race === 'access' ? 'ACCESS_UNVERIFIED' : 'ACTION_UNAVAILABLE');
+    expect(store.pieceDecisions(runId)).toEqual([]);
+    expect(store.reviewControl(runId, pieceId)?.decision?.disposition).toBe('pending');
+    expect(db.prepare('SELECT COUNT(*) FROM run_requests WHERE request_id=?').pluck().get(accept.requestId)).toBe(0);
+  },
+);
+
+it('does not spend a superseded or misaddressed review, even with a valid decision ID', async () => {
+  const db = database();
+  const { commands, runId, ports, store, fix, accept, recheck, pieceId, reviewer, head } = await pendingPiece(db);
+  await expect(commands.act(alice, runId, { ...fix, guidance: 'a\0b' })).rejects.toThrow('INVALID_REQUEST');
+  for (const input of [
+    { ...accept, pieceId: 'p2' }, { ...fix, reviewAttempt: 3 }, { ...recheck, expectedHeadSha: '1'.repeat(40) },
+    { ...fix, decisionId: 'retired' },
+  ]) await expect(commands.act(alice, runId, input)).rejects.toThrow('ACTION_UNAVAILABLE');
+  store.updateSession(reviewer.id, { active: true });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  store.updateSession(reviewer.id, { active: false });
+  store.addRound({ runId, pieceId, reviewerSession: reviewer.id, headSha: head });
+  await expect(commands.act(alice, runId, recheck)).rejects.toThrow('ACTION_UNAVAILABLE');
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(runId);
+  await expect(commands.act(alice, runId, accept)).rejects.toThrow('RUN_MIRRORED');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  expect(ports.calls).toEqual([]);
+});
+
+it('does not authorize a mismatched check disclosure, native reference or open count', async () => {
+  const { runId, commands, store, control, fix, pieceId, pull, ports } = await pendingPiece(database());
+  const decision = control.decision!;
+  store.updatePiece(runId, pieceId, { openFindings: 1 });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  store.updatePiece(runId, pieceId, { openFindings: 2 });
+  store.saveReviewControl(runId, pieceId, control.version, {
+    ...control, version: control.version + 1, decision: { ...decision, nativeReview: {
+      pullNumber: pull.number, headSha: pull.headSha, providerRef: 'unknown', findingCount: 0,
+    } },
+  });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(ports.calls).toEqual([]);
+  store.saveReviewControl(runId, pieceId, control.version + 1, {
+    ...control, version: control.version + 2, decision: { ...decision, failingChecks: [
+      { name: 'different', outcome: 'error', url: null },
+    ] },
+  });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+});
+
+it('requires the same retired reviewer even if no control version changed', async () => {
+  const db = database();
+  const { commands, runId, ports, fix, reviewer, store } = await pendingPiece(db);
+  const statuses = ports.github.statuses;
+  vi.spyOn(ports.github, 'statuses').mockImplementationOnce(async (sha) => {
+    db.prepare('UPDATE run_sessions SET session_id=? WHERE id=?').run('other', reviewer.id);
+    return statuses(sha);
+  });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  db.prepare('UPDATE run_sessions SET head_sha=? WHERE id=?').run('a'.repeat(40), reviewer.id);
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+});
+
+it('refuses an incomplete stored review rather than interpreting missing findings as none', async () => {
+  const db = database();
+  const { commands, runId, store, recheck } = await pendingPiece(db);
+  db.prepare("UPDATE run_review_rounds SET verdict_json=json_remove(verdict_json,'$.findings') WHERE run_id=?").run(runId);
+  await expect(commands.act(alice, runId, recheck)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  expect(store.pieces(runId)[0]?.state).toBe('in_review');
+});
+
+it('does not release a second pending owner decision when accepting the current piece', async () => {
+  const { commands, runId, store, control, accept } = await pendingPiece(database());
+  store.updatePiece(runId, 'p2', { state: 'in_review' });
+  store.saveReviewControl(runId, 'p2', null, { ...control, decision: { ...control.decision!, id: 'pending-p2' } });
+  await commands.act(alice, runId, accept);
+  expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.reviewControl(runId, 'p2')?.decision?.id).toBe('pending-p2');
+});
+
+it('preserves activity, choice and receipt atomicity if a control or receipt write loses', async () => {
+  const { commands, changes, runId, fix, store, pieceId, control } = await pendingPiece(database());
+  const events: string[] = [];
+  store.setActivityBus({ publish: (event) => events.push(event.title), notifyFinalized() {} });
+  vi.spyOn(store, 'saveReviewControl').mockReturnValueOnce(false);
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  vi.spyOn(store, 'recordRequest').mockImplementationOnce(() => { throw new ApiFailure('REQUEST_ID_REUSED'); });
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('REQUEST_ID_REUSED');
+  expect(store.reviewControl(runId, pieceId)).toEqual(control);
+  expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  expect(changes).toEqual([]);
+  expect(events).toEqual([]);
+  await commands.act(alice, runId, fix);
+  expect(events.length).toBeGreaterThan(0);
+});
+
+it('a pending decision or authorization bars generic retry and skip even underneath another hold', async () => {
+  const { commands, store, runId, fix, pieceId } = await pendingPiece(database());
+  for (const state of ['pending', 'requested']) {
+    if (state === 'requested') await commands.act(alice, runId, fix);
+    const run = store.run(runId)!;
+    store.block(runId, 'needs_auth', 'ACCESS_LOST');
+    store.updatePiece(runId, pieceId, { blocker: 'reviewer_failed' });
+    for (const action of ['retry_piece', 'retry_review', 'skip_piece'] as const) {
+      expect(() => commands.act(alice, runId, { action, requestId: action, pieceId })).toThrow('ACTION_UNAVAILABLE');
+    }
+    store.transition(runId, ['needs_auth'], run.state, { attentionCode: run.attentionCode });
+    store.updatePiece(runId, pieceId, { blocker: null });
+  }
 });
 
 it('requests changes on the planner that wrote the plan', () => {
@@ -695,8 +1240,8 @@ it('rejects mutating commands on mirrored runs with RUN_MIRRORED and blocks dupl
     activity: [],
   });
 
-  expect(() => commands.decide(alice, mirroredId, { requestId: 'm-dec', revision: 1, decision: 'approve' }))
-    .toThrow('RUN_MIRRORED');
+  await expect(commands.decide(alice, mirroredId, { requestId: 'm-dec', revision: 1, decision: 'approve' }))
+    .rejects.toThrow('RUN_MIRRORED');
   expect(() => commands.act(alice, mirroredId, { requestId: 'm-act', action: 'recheck' }))
     .toThrow('RUN_MIRRORED');
   expect(() => commands.stop(alice, mirroredId))
@@ -1330,22 +1875,22 @@ it('stops a run with a new operation each time, each one readable as a stop', ()
   expect(() => commands.stop(alice, runId)).toThrow('ACTION_UNAVAILABLE');
 });
 
-it("hides another requester's run", () => {
+it("hides another requester's run and requires verified access for approval", async () => {
   const { store, grants, commands } = fixture();
   const theirs = store.createRun(newRun(43, bob));
   const mine = awaiting(store).runId;
   const decision = { requestId: 'decision-1', revision: 1, decision: 'approve' } as const;
   for (const runId of [theirs, 'missing']) {
-    expect(() => commands.decide(alice, runId, decision)).toThrow('NOT_FOUND');
+    await expect(commands.decide(alice, runId, decision)).rejects.toThrow('NOT_FOUND');
     expect(() => commands.act(alice, runId, { requestId: 'action-1', action: 'recheck' })).toThrow('NOT_FOUND');
     expect(() => commands.stop(alice, runId)).toThrow('NOT_FOUND');
   }
   grants.set('conn', 'denied');
-  expect(() => commands.decide(alice, mine, decision)).toThrow('NOT_FOUND');
+  await expect(commands.decide(alice, mine, decision)).rejects.toThrow('NOT_FOUND');
   expect(() => commands.stop(alice, mine)).toThrow('NOT_FOUND');
   grants.set('conn', 'unverified');
-  commands.decide(alice, mine, decision);
-  expect(store.run(mine)?.state).toBe('working');
+  await expect(commands.decide(alice, mine, decision)).rejects.toThrow('ACCESS_UNVERIFIED');
+  expect(store.run(mine)?.state).toBe('awaiting_approval');
   expect(store.run(theirs)?.state).toBe('planning');
 });
 

@@ -1,26 +1,37 @@
+import { isDeepStrictEqual } from 'node:util';
+import Value from 'typebox/value';
 import type { OperationAcceptedDto } from '../../../../shared/slices/repositories/schemas.js';
-import type { PlanDecisionDto, RunActionDto } from '../../../../shared/slices/runs/schemas.js';
+import { RunActionRequest, type PlanDecisionDto, type RunActionDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSessionFinished, recordSessionStarted } from '../../../core/telemetry/domain.js';
 import type { ActivityIngestPort } from '../activity/types.js';
+import type { RunEngine } from '../engine/types.js';
+import type { DiffResult } from '../instructions/phase-contract.js';
+import type { PhaseContext } from '../phase.js';
+import {
+  comparePlanRevision, holdHandoff, holdScope, planBase, prepareScopeRecheck, validPull, verifyPlanHead,
+} from '../phase-handoffs.js';
 import {
   deriveWorkingState,
   isVisualEvidenceSession,
   pieceActions,
+  pieceHandoff,
   runActions,
+  scopeReason,
   visualEvidencePrefix,
   visualEvidenceSubjectPrefix,
   type Availability,
 } from '../states.js';
 import type { RunEffects } from '../store/run-effects.js';
 import type { RequestKind, RunStore } from '../store/store.js';
-import { runLimits, type PieceRecord, type RunRecord } from '../types.js';
+import { runLimits, type PieceRecord, type PullInfo, type RunRecord } from '../types.js';
 import {
   CONFLICT_MENTION_PREFIX,
   MAX_PLANNING_FEEDBACK_CHARS,
   NONTERMINAL_RUN_STATES,
 } from './constants.js';
+import { preparePieceDecision, type PieceAction } from './piece-decisions.js';
 
 /** Dependencies required to construct `decide`, `act`, and `stop` command handlers. */
 export interface DecisionsAndActionsDeps {
@@ -28,6 +39,8 @@ export interface DecisionsAndActionsDeps {
   readonly effects: RunEffects;
   owned(requester: Requester, runId: string): RunRecord;
   fingerprint(kind: RequestKind, target: string, input: unknown): string;
+  readonly withCurrentRun: RunEngine['withCurrentRun'] | undefined;
+  checkAuthority(run: RunRecord): void;
   readonly activityIngest?: ActivityIngestPort | undefined;
   readonly onRejected?: ((runId: string) => void) | undefined;
   readonly onStopByoc?: ((runId: string) => void) | undefined;
@@ -42,7 +55,18 @@ export interface DecisionsAndActionsDeps {
   now(): number;
 }
 
-const approved = () => 'working' as const;
+type Approval = Extract<PlanDecisionDto, { decision: 'approve' }>;
+type CheckedAction = PieceAction | Extract<RunActionDto, { holdId: string }>;
+type ApplyCommand = (run: RunRecord) => void | 'PLAN_REVISION_CHANGED' | 'ACTION_UNAVAILABLE';
+
+/** Unlike a thrown precondition failure, this refusal has already committed a refreshed disclosure. */
+export class CommittedCommandRefusal extends ApiFailure {}
+
+function checkedAction(input: RunActionDto): input is CheckedAction {
+  return input.action === 'recheck_scope' || input.action === 'request_fix_review' ||
+    input.action === 'accept_piece_risk' || input.action === 'recheck_piece';
+}
+
 const parked = (run: RunRecord) =>
   run.state === 'needs_attention' &&
   (run.attentionCode === 'PIECES_BLOCKED' || run.attentionCode === 'LOCAL_SESSION_TRANSFERRED');
@@ -72,7 +96,7 @@ function combinePlanningFeedback(
 }
 
 /**
- * Builds transactional `decide` (approve/request_changes/reject), `act` (retry/recheck/skip),
+ * Builds transactional `decide` (approve/request_changes/reject), `act` (piece decisions, retry/recheck/skip),
  * and `stop` command handlers for owned runs.
  */
 export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps) {
@@ -83,7 +107,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     runId: string,
     kind: 'plan_decision' | 'action',
     input: { requestId: string },
-    apply: (run: RunRecord) => void,
+    apply: ApplyCommand,
   ): OperationAcceptedDto {
     let applied = false;
     let stateChanged = false;
@@ -96,18 +120,127 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
       if (receipt) return { operationId: receipt.operationId };
       const beforeState = run.state;
       const beforeVersion = run.snapshotVersion;
-      apply(run);
+      // A stale choice can withdraw or refresh a disclosure. Commit that change, never a success receipt.
+      const refusal = apply(run);
       applied = true;
       const after = store.run(runId);
       stateChanged = after?.state !== beforeState;
       versionBumped = after?.snapshotVersion !== beforeVersion;
       store.schedule(runId, now());
+      if (refusal) return refusal;
       return { operationId: store.recordRequest(requester.id, input.requestId, kind, signed, runId).operationId };
     });
     if (applied) {
       deps.onRunChanged?.(runId, { urgent: true, stateChanged, versionBumped });
     }
+    if (typeof outcome === 'string') throw new CommittedCommandRefusal(outcome);
     return outcome;
+  }
+
+  function approvalRevision(run: RunRecord, input: Approval) {
+    if (run.state !== 'awaiting_approval') throw new ApiFailure('PLAN_DECISION_CLOSED');
+    const revisions = store.revisions(run.id);
+    const latest = revisions.at(-1);
+    if (latest?.revision !== input.revision || !latest.headSha || !run.pull) throw new ApiFailure('PLAN_REVISION_CHANGED');
+    const pieces = store.pieces(run.id);
+    if (!runActions({ run, revisions, pieces }).approve.available || pieces.length || store.scopeHold(run.id)) {
+      throw new ApiFailure('PLAN_DECISION_CLOSED');
+    }
+    return { latest, previous: revisions.at(-2), pull: run.pull };
+  }
+
+  async function prepareApproval(ctx: PhaseContext, input: Approval): Promise<ApplyCommand> {
+    const { run, ports: { github } } = ctx;
+    const before = approvalRevision(run, input);
+    const { latest, previous } = before;
+    const baseSha = planBase(ctx);
+    let pull: PullInfo | null = null;
+    let diff: DiffResult = { kind: 'incomplete' };
+    try {
+      pull = await github.pull(before.pull.number);
+      if (baseSha && pull && validPull(run, pull) && latest.headSha === pull.headSha && latest.outsideFiles === 0) {
+        const revision = previous
+          ? await comparePlanRevision(github, run.parentIssueNumber, previous.headSha, pull.headSha) : null;
+        diff = await verifyPlanHead(github, run, pull, baseSha, latest.plan);
+        if (diff.kind === 'ok' && revision) diff = revision;
+      }
+    } catch (error) {
+      // A local pull can report drift instead of returning a new head.
+      if (!(error instanceof ApiFailure) || error.code !== 'PULL_HEAD_CHANGED') throw error;
+    }
+    return (live) => {
+      if (!isDeepStrictEqual(approvalRevision(live, input), before) || planBase(ctx) !== baseSha) {
+        throw new ApiFailure('PLAN_REVISION_CHANGED');
+      }
+      if (!pull || pull.number !== before.pull.number) {
+        holdScope(ctx, {
+          id: ctx.newId(), pass: 'planner_revise', sessionRowId: null, pieceId: null, attempt: null, baseSha,
+          startSha: latest.headSha, observedHeadSha: before.pull.headSha, branchName: null,
+          pullNumber: before.pull.number, cause: 'PHASE_DIFF_INCOMPLETE', paths: [],
+        });
+        return 'PLAN_REVISION_CHANGED';
+      }
+      if (diff.kind !== 'ok') {
+        holdHandoff(ctx, diff, { pass: 'planner_revise', pull, startSha: latest.headSha, baseSha });
+        return 'PLAN_REVISION_CHANGED';
+      }
+      store.decideRevision(run.id, input.revision, 'approve', null);
+      store.createPieces(run.id, latest.plan);
+      store.transition(run.id, ['awaiting_approval'], 'working');
+      return;
+    };
+  }
+
+  async function prepareAction(ctx: PhaseContext, input: CheckedAction): Promise<ApplyCommand> {
+    if (!Value.Check(RunActionRequest, input)) throw new ApiFailure('INVALID_REQUEST');
+    if (input.action !== 'recheck_scope') return preparePieceDecision(ctx, input);
+    const hold = store.scopeHold(ctx.run.id);
+    if (!scopeReason(ctx.run) || !hold || hold.id !== input.holdId) throw new ApiFailure('ACTION_UNAVAILABLE');
+    const apply = await prepareScopeRecheck(ctx, hold);
+    return () => {
+      if (!apply()) throw new ApiFailure('ACTION_UNAVAILABLE');
+      store.addActivity(ctx.run.id, 'note', 'Rechecked the phase scope.', hold.pieceId);
+    };
+  }
+
+  async function checkedCommand(
+    requester: Requester, runId: string, input: Approval | CheckedAction, confirmOwner?: () => Promise<void>,
+  ): Promise<OperationAcceptedDto> {
+    const kind = 'action' in input ? 'action' : 'plan_decision';
+    const signed = fingerprint(kind, runId, input);
+    const checkReceipt = () => {
+      const run = owned(requester, runId);
+      if (run.syncMode !== 'owned') throw new ApiFailure('RUN_MIRRORED');
+      const receipt = store.receipt(requester.id, input.requestId, kind, signed);
+      return { run, replay: receipt && { operationId: receipt.operationId } };
+    };
+    const { run: before, replay } = checkReceipt();
+    if (replay) return replay;
+    deps.checkAuthority(before);
+    if (!('action' in input)) approvalRevision(before, input);
+    if (!deps.withCurrentRun) throw new ApiFailure('ACTION_UNAVAILABLE');
+
+    return deps.withCurrentRun(runId, async (ctx) => {
+      const assertCurrent = (live: RunRecord) => {
+        deps.checkAuthority(live);
+        if (ctx.signal?.aborted || live.requesterId !== before.requesterId || live.connectionId !== before.connectionId ||
+            live.identityId !== before.identityId || live.providerRepoId !== before.providerRepoId ||
+            live.state !== before.state || live.ownershipEpoch !== before.ownershipEpoch ||
+            live.ownerDeviceId !== before.ownerDeviceId || live.connectionGeneration !== before.connectionGeneration ||
+            live.snapshotVersion !== before.snapshotVersion || !isDeepStrictEqual(live.pull, before.pull) ||
+            ctx.effects.hasUncertainWrite(runId) || store.sessions(runId).some(({ active }) => active) ||
+            store.pieces(runId).some(({ blocker }) => blocker === 'effect_uncertain')) {
+          throw new ApiFailure(kind === 'plan_decision' ? 'PLAN_REVISION_CHANGED' : 'ACTION_UNAVAILABLE');
+        }
+      };
+      assertCurrent(ctx.run);
+      const apply = 'action' in input ? await prepareAction(ctx, input) : await prepareApproval(ctx, input);
+      if (confirmOwner) await confirmOwner();
+      return command(requester, runId, kind, input, (live) => {
+        assertCurrent(live);
+        return apply(live);
+      });
+    }, () => checkReceipt().replay);
   }
 
   function deactivatePlanner(runId: string): void {
@@ -157,6 +290,11 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
               attempts: Math.max(0, piece.attempts - 1),
             });
           } else if (piece.state === 'revising') {
+            // Leave a spent owner turn for head-bound recovery; never refund an automatic slot for it.
+            if (store.reviewControl(run.id, piece.pieceId)?.decision?.disposition === 'claimed') {
+              store.updatePiece(run.id, piece.pieceId, { blocker: null });
+              continue;
+            }
             const latestRound = store.rounds(run.id, piece.pieceId).at(-1);
             const resetFollowedUp = latestRound?.state === 'followed_up';
             if (resetFollowedUp) {
@@ -430,7 +568,8 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
   }
 
   return {
-    decide(requester: Requester, runId: string, input: PlanDecisionDto): OperationAcceptedDto {
+    decide(requester: Requester, runId: string, input: PlanDecisionDto, confirmOwner?: () => Promise<void>) {
+      if (input.decision === 'approve') return checkedCommand(requester, runId, { ...input }, confirmOwner);
       let rejected = false;
       const result = command(requester, runId, 'plan_decision', input, (run) => {
         if (run.state !== 'awaiting_approval') throw new ApiFailure('PLAN_DECISION_CLOSED');
@@ -439,7 +578,6 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         if (latest?.revision !== input.revision) throw new ApiFailure('PLAN_REVISION_CHANGED');
         const actions = runActions({ run, revisions, pieces: store.pieces(runId) });
         const decision = {
-          approve: actions.approve,
           request_changes: actions.requestChanges,
           reject: actions.reject,
         }[input.decision];
@@ -451,28 +589,26 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
           store.transition(runId, ['awaiting_approval'], 'planning', { pendingFeedback: feedback });
           return;
         }
-        if (input.decision === 'approve') store.createPieces(runId, latest.plan);
         deactivatePlanner(runId);
-        store.transition(runId, ['awaiting_approval'], input.decision === 'approve' ? approved() : 'rejected');
-        if (input.decision === 'reject') {
-          const ws = store.workspace(runId);
-          if (ws && ws.state !== 'cleaned') {
-            store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
-          }
-          if (activityIngest) {
-            activityIngest.finalize(runId, 'rejected', now());
-          } else {
-            store.markActivityFinalized(runId, now());
-          }
-          rejected = true;
+        store.transition(runId, ['awaiting_approval'], 'rejected');
+        const ws = store.workspace(runId);
+        if (ws && ws.state !== 'cleaned') {
+          store.updateWorkspace(runId, { state: 'retained', retainUntil: now() });
         }
+        if (activityIngest) {
+          activityIngest.finalize(runId, 'rejected', now());
+        } else {
+          store.markActivityFinalized(runId, now());
+        }
+        rejected = true;
       });
       if (rejected) {
         onRejected?.(runId);
       }
       return result;
     },
-    act(requester: Requester, runId: string, input: RunActionDto): OperationAcceptedDto {
+    act(requester: Requester, runId: string, input: RunActionDto, confirmOwner?: () => Promise<void>) {
+      if (checkedAction(input)) return checkedCommand(requester, runId, { ...input }, confirmOwner);
       return command(requester, runId, 'action', input, (run) => {
         const pieces = store.pieces(runId);
         if (!('pieceId' in input)) {
@@ -537,6 +673,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         const actions = pieceActions({
           run,
           piece,
+          handoff: pieceHandoff(store, run.id, piece.pieceId),
           implementerActive: store.activeSession(runId, 'implementer', piece.pieceId) !== undefined,
           reviewerActive: store.activeSession(runId, 'reviewer', piece.pieceId) !== undefined,
         });

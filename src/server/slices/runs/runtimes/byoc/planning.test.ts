@@ -4,6 +4,8 @@ import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
+import { createRunCommands } from '../../commands/commands.js';
+import { createRunEngine } from '../../engine/engine.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
@@ -188,6 +190,13 @@ function makeFixture() {
     leases,
     run,
     makeCtx,
+    recordInitialPlanner() {
+      const row = store.addSession({
+        runId: run.id, role: 'planner', pieceId: null, workMode: 'byoc', model: run.planner.model, reasoningEffort: null,
+        sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: null,
+      });
+      store.updateSession(row.id, { active: false });
+    },
     advanceClock(ms: number) {
       clock += ms;
     },
@@ -287,6 +296,16 @@ describe('byocPlanning', () => {
     expect(store.revisions(run.id)[0]!.outsideFiles).toBe(0);
     expect(store.activeSession(run.id, 'planner', null)).toBeUndefined();
     expect(effects.all(run.id).some((e) => e.kind === 'create_pull' && e.state === 'confirmed')).toBe(true);
+
+    const unused = async (): Promise<never> => { throw new Error('Unexpected admission'); };
+    const engine = createRunEngine({ store, effects, access: { open: async () => ports } });
+    const commands = createRunCommands({
+      store, effects, withCurrentRun: engine.withCurrentRun, access: () => 'valid', requestKey: new Uint8Array(32),
+      capabilities: { options: unused, admit: unused, offered: () => true },
+    });
+    await commands.decide({ id: run.requesterId }, run.id, { decision: 'approve', requestId: 'approve', revision: 1 });
+    expect(store.run(run.id)?.state).toBe('working');
+    expect(store.pieces(run.id).map((piece) => piece.pieceId)).toEqual(['p1']);
   });
 
   it('rejects a planner push modifying files outside docs/plans/issue-42/ without opening a PR', async () => {
@@ -790,6 +809,7 @@ describe('byocPlanning', () => {
 
   it.each(['missing', 'retargeted', 'moving'] as const)('requires a stable run branch at retry dispatch (%s)', async (mode) => {
     const f = makeFixture();
+    f.recordInitialPlanner();
     const id = f.run.id;
     const branch = byocBranchName(42, id);
     const head = '9'.repeat(40);
@@ -817,11 +837,24 @@ describe('byocPlanning', () => {
     await byocPlanning(f.makeCtx());
     expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
     expect(f.store.scopeHold(id)).toMatchObject({ branchName: branch, pullNumber: pr.number, startSha: head });
-    expect(f.store.sessions(id)).toHaveLength(1);
+    expect(f.store.sessions(id)).toHaveLength(2);
+    expect(f.leases.size).toBe(1);
+  });
+
+  it('cannot adopt an existing PR head as the first planning base on a replan', async () => {
+    const { store, ports, run, makeCtx, leases } = makeFixture();
+    const head = byocBranchName(42, run.id);
+    ports.state.branchHeads.set(head, 'a'.repeat(40));
+    const pull = await ports.github.createPull({ title: run.title, body: 'Closes #42', head, base: 'main', draft: true });
+    store.setPull(run.id, pull);
+    await byocPlanning(makeCtx());
+    expect(store.scopeHold(run.id)).toMatchObject({ cause: 'PHASE_DIFF_INCOMPLETE', baseSha: null });
+    expect(leases.size).toBe(0);
   });
 
   it('enqueues planner_revise when pendingFeedback is set on an existing PR', async () => {
-    const { store, ports, byoc, run, makeCtx } = makeFixture();
+    const { store, ports, byoc, run, makeCtx, recordInitialPlanner } = makeFixture();
+    recordInitialPlanner();
     const branch = byocBranchName(42, run.id);
     const sha1 = '5'.repeat(40);
     ports.state.branchHeads.set(branch, sha1);
@@ -910,6 +943,7 @@ describe('byocPlanning', () => {
 
     // 7. Replan on existing PR + completing revision 2 without creating a new PR
     const f7 = makeFixture();
+    f7.recordInitialPlanner();
     const b7 = byocBranchName(42, f7.run.id);
     const sha7a = '8'.repeat(40);
     const sha7b = '9'.repeat(40);
@@ -1062,6 +1096,7 @@ describe('byocPlanning', () => {
 
     // 5. Existing PR disappears between watchByocPull and final fetch -> throws PROVIDER_ERROR
     const f5 = makeFixture();
+    f5.recordInitialPlanner();
     const b5 = byocBranchName(42, f5.run.id);
     const sha5a = '1'.repeat(40);
     const sha5b = '2'.repeat(40);

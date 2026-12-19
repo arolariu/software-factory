@@ -17,6 +17,8 @@ sequenceDiagram
   Portal->>Engine: POST /api/runs (workMode: byoc, runnerId)
   Engine->>Byoc: Check runner preconditions and pin run loadouts (run_loadouts)
   Engine-->>Portal: 202, run planning
+  Engine->>Platform: Read the default branch SHA for the initial planner
+  Engine->>Engine: Retain the initial planning base across leases
   Engine->>Engine: Bind the role pin and scope before measuring pass Markdown
   Byoc->>Byoc: Scheduler checks runner room and account_session_limit (default 3)
   Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-N/)
@@ -38,7 +40,8 @@ sequenceDiagram
   Engine->>Platform: Verify complete file listing and stable head
   Engine->>Portal: Run awaiting_approval
   Owner->>Portal: Approve plan
-  Portal->>Engine: Plan approval to create run_pieces
+  Portal->>Engine: Approve the named plan revision
+  Engine->>Platform: Revalidate the head, documents and full planning diff before creating pieces
   loop Sequential pieces in dependency order on the run branch
     Engine->>Byoc: Enqueue implement_piece lease
     Byoc->>Runner: lease.offer (implement_piece, headMustExist: true)
@@ -73,12 +76,28 @@ sequenceDiagram
       Engine->>Platform: Verify only the assigned file changed and validate the verdict for the code head
       Engine->>Platform: Observe complete checks on the published review head and verify that head again
       Note over Engine,Platform: Evidence refresh rechecks the review-only diff and the published verdict
-      alt Changes requested and rounds remaining
-        Engine->>Byoc: Enqueue fix_piece lease (implementer)
+      opt Unresolved with no further automatic fix or only proven unrelated failures
+        Engine->>Engine: Hold the reviewed piece and record the evidence identity
+        Note over Engine,Platform: A piece command rechecks the head and evidence without offering a lease
+        opt Owner requests another fix
+          Engine->>Platform: Verify evidence and head again before dispatch
+          Engine->>Engine: Claim decision with implementer session
+          Engine->>Byoc: Enqueue one fix_piece with the original implementer pin
+        end
+      end
+      alt Actionable findings or failures and budget remaining
+        Engine->>Byoc: Enqueue fix_piece lease without proven unrelated failures
         Byoc->>Runner: lease.offer (fix_piece)
-        Runner->>Platform: Push fix commits
-      else Approved
+        Runner->>Platform: Push fix commits only if changed
+      else Waiting for checks or approval
+        Engine->>Engine: Keep the posted review without a decision
+      else Clear
         Engine->>Engine: Mark piece ready
+      end
+      opt Fix completion reports the original head and no owner question remains open
+        Engine->>Platform: Verify unchanged head and complete empty comparison
+        Engine->>Byoc: Request one fresh review without a push
+        Note over Engine,Portal: Any remaining blockers need a fresh decision
       end
     end
   end

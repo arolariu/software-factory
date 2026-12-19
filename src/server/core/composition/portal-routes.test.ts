@@ -698,7 +698,7 @@ it('returns 202 with Location for starts, decisions, actions and stop', async ()
     expect(response.json()).toEqual({ operationId });
   }
   expect(runs.start).toHaveBeenCalledExactlyOnceWith(requester, 'c', startRunBody);
-  expect(runs.decide).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', approval);
+  expect(runs.decide).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', approval, expect.any(Function));
   expect(runs.act).toHaveBeenCalledExactlyOnceWith(requester, 'run:1', retry);
   expect(runs.stop).toHaveBeenCalledExactlyOnceWith(requester, 'run:1');
   const unconfirmed = await send({ ...stop, payload: { confirmed: false } });

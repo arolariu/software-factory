@@ -143,6 +143,7 @@ export interface CreateRunsDeps {
   verifyOwnershipBeforeWrite?: (
     run: RunRecord,
     signal?: AbortSignal,
+    requireFresh?: boolean,
   ) => Promise<'owned' | 'stepped_down' | 'unverified'>;
   activityBus?: ActivityEventBus;
   now?: () => number;
@@ -272,6 +273,12 @@ export function createRuns(deps: CreateRunsDeps) {
     now,
   });
 
+  const currentBinding = (run: RunRecord) => {
+    const connection = identity.repositoryContext(run.connectionId, { id: run.requesterId });
+    return connection?.id === run.connectionId && connection.repoId === run.repoId &&
+      connection.identityId === run.identityId && connection.repositoryId === run.providerRepoId &&
+      connection.generation === run.connectionGeneration;
+  };
   const engine = createRunEngine({
     store,
     effects,
@@ -282,6 +289,7 @@ export function createRuns(deps: CreateRunsDeps) {
     ...(local && { local }),
     ...(byocEngine && { byoc: byocEngine }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
+    currentBinding: (run) => currentBinding(run) && identity.readGrant(run.connectionId, { id: run.requesterId }) === 'valid',
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
     verifyOwnershipBeforeWrite,
@@ -311,6 +319,8 @@ export function createRuns(deps: CreateRunsDeps) {
     effects,
     capabilities,
     access: identity.readGrant,
+    withCurrentRun: engine.withCurrentRun,
+    currentBinding,
     requestKey,
     instance: factoryInstance,
     activityIngest,
@@ -419,8 +429,8 @@ export function createRuns(deps: CreateRunsDeps) {
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },
     answerQuestion,
-    decide: (owner, id, input) => afterCommand(id, commands.decide(owner, id, input)),
-    act: (owner, id, input) => afterCommand(id, commands.act(owner, id, input)),
+    decide: (owner, id, input, confirmOwner) => afterCommand(id, commands.decide(owner, id, input, confirmOwner)),
+    act: (owner, id, input, confirmOwner) => afterCommand(id, commands.act(owner, id, input, confirmOwner)),
     stop: (owner, id) => afterCommand(id, commands.stop(owner, id)),
     defaults: (requester) => store.runDefaults(requester.id) ?? NO_DEFAULTS,
     saveDefaults(requester, defaults) {

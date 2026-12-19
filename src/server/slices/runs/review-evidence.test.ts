@@ -342,6 +342,48 @@ it('does not treat a pending fallback as a clean review or re-request a terminal
   expect(f.ports.calls).not.toContain('github.requestCopilotReview');
 });
 
+it.each(['REVIEW_FEEDBACK_TOO_LARGE', `FEEDBACK_${'0'.repeat(64)}`])(
+  'does not take a skipped or absent fallback with an established marker as clean: %s', async (apiReviewReason) => {
+    const f = fixture();
+    f.round.apiReviewReason = apiReviewReason;
+    for (const status of ['skipped', null] as const) {
+      f.round.apiReviewStatus = status;
+      expect((await f.read()).kind).toBe('unavailable');
+    }
+  },
+);
+
+it('does not attach an orphaned native reference to the current document head', async () => {
+  const f = fixture();
+  f.round.apiReviewProviderRef = 'RR_prior';
+  expect((await f.read()).kind).toBe('unavailable');
+  expect(f.ports.calls).not.toContain('github.observeCopilotReview');
+});
+
+it('does not return current native evidence when inline findings are missing from the feedback', async () => {
+  const f = fixture();
+  f.native([]);
+  f.state.copilotReviews[0]!.findings.push({ severity: 'high', path, summary: 'Missing row.', suggestion: 'Check parser.' });
+  expect((await f.read()).kind).toBe('unavailable');
+});
+
+it('distinguishes a fully observed failure from one with other checks still to come', async () => {
+  const f = fixture();
+  f.fail();
+  const settled = current(await f.read());
+  expect(settled.checks.state).toBe('failed');
+  f.state.workflowRuns.push({
+    id: '42', status: 'queued', event: 'push', conclusion: null, headSha: f.head, pullNumbers: [], url: null,
+  });
+  const running = current(await f.read());
+  expect(running.checks.state).toBe('failed');
+  expect(running.checksPending).toBe(true);
+  expect(running.digest).not.toBe(settled.digest);
+  f.state.workflowRuns.length = 0;
+  f.state.statuses.set(f.head, [{ context: 'external', state: 'pending', url: null }]);
+  expect(current(await f.read()).checksPending).toBe(true);
+});
+
 it('preserves the digest across reorderings, not changed evidence, suggestions or feedback', async () => {
   const f = fixture();
   f.fail();

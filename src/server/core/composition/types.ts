@@ -175,6 +175,7 @@ export interface PortalWorkers {
   verifyOwnershipBeforeWrite(
     run: RunRecord,
     signal?: AbortSignal,
+    requireFresh?: boolean,
   ): Promise<'owned' | 'stepped_down' | 'unverified'>;
   start(): void;
   stop(): void;

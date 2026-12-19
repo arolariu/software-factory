@@ -1,19 +1,18 @@
 import { proceed, refusal } from '../../../effects-runner.js';
 import { validateReviewDocument, verdictProblemNote } from '../../../instructions/verdict-v2.js';
 import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
-import { canEnterConflictStage, canStartPiece, stillAtHead } from '../../../phase-handoffs.js';
-import { gates, readChecks } from '../../../pull-checks.js';
-import { nextReviewStep } from '../../../review-policy.js';
+import { canEnterConflictStage, canStartPiece, restorePieceDecision } from '../../../phase-handoffs.js';
+import { gates } from '../../../pull-checks.js';
+import { currentPiece } from '../../../review-policy.js';
+import { actOnVerdict } from '../../../review-tick.js';
 import {
   type PieceBlocker,
   type PieceRecord,
   type PullInfo,
-  type PullRef,
   type RoundRecord,
   type RunRecord,
 } from '../../../types.js';
 import { reviewPath } from '../../github-managed/documents.js';
-import { pieceOrder } from '../../github-managed/pieces.js';
 import {
   checkCommit,
   commitSubject,
@@ -42,15 +41,9 @@ import {
   requestImplementation,
   requestReview,
   signalOpt,
-  type ReviewedRound,
 } from './turn-executor.js';
 
 const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
-
-const currentPiece = (ctx: LocalPhaseContext): PieceRecord | undefined =>
-  pieceOrder(ctx.store.pieces(ctx.run.id)).find(
-    ({ state }) => state !== 'ready' && state !== 'skipped',
-  );
 
 async function followReviewer(
   ctx: LocalPhaseContext,
@@ -224,66 +217,6 @@ async function followReviewer(
   return null;
 }
 
-function discardRound(
-  ctx: LocalPhaseContext,
-  piece: PieceRecord,
-  round: RoundRecord,
-  pull: PullInfo,
-): void {
-  const { run, store } = ctx;
-  store.atomic(() => {
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
-    store.updatePiece(run.id, piece.pieceId, { blocker: null, checksWaitStartedAt: null });
-    const fix = store.activeSession(run.id, 'implementer', piece.pieceId);
-    if (fix !== undefined) retireLocalSession(ctx, fix);
-    recordLocalHead(ctx, pull);
-  });
-}
-
-async function actOnVerdict(
-  ctx: LocalPhaseContext,
-  piece: PieceRecord,
-  round: ReviewedRound,
-  pull: PullInfo,
-): Promise<void> {
-  const { run, store } = ctx;
-  const currentRun = store.run(run.id) as RunRecord;
-  if (pull.headSha !== (currentRun.pull as PullRef).headSha) {
-    discardRound(ctx, piece, round, pull);
-    return;
-  }
-
-  const checks = await readChecks(effectivePhaseCtx(ctx), piece, pull);
-  if (!await stillAtHead(ctx.host, run, pull) || !isWorking(ctx)) return;
-  const { verdict, findings } = round.verdict;
-  const step = nextReviewStep({
-    verdict,
-    checks: checks.state,
-    roundsUsed: piece.roundsUsed,
-    checksWaitStartedAt: piece.checksWaitStartedAt,
-    now: ctx.now(),
-  });
-
-  if (step === 'follow_up' || (round.counted && step === 'ready_with_findings')) {
-    await requestFix(ctx, piece, round, pull, checks.failing);
-    return;
-  }
-
-  if (step === 'wait_for_checks') {
-    const startedAt = checks.state === 'pending' ? (piece.checksWaitStartedAt ?? ctx.now()) : null;
-    if (startedAt !== piece.checksWaitStartedAt) {
-      store.updatePiece(run.id, piece.pieceId, { checksWaitStartedAt: startedAt });
-    }
-    return;
-  }
-
-  const openFindings = step === 'ready' ? 0 : findings.length + checks.failing.length;
-  store.atomic(() => {
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings, blocker: null });
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'concluded' });
-  });
-}
-
 async function review(
   ctx: LocalPhaseContext,
   piece: PieceRecord,
@@ -295,7 +228,8 @@ async function review(
     return followReviewer(ctx, piece, round, pull);
   }
   if (round?.state === 'posted') {
-    await actOnVerdict(ctx, piece, round as ReviewedRound, pull);
+    const fix = await actOnVerdict(effectivePhaseCtx(ctx), piece, round, pull, { retryCounted: true });
+    if (fix) await requestFix(ctx, pull, fix);
     return null;
   }
   await requestReview(ctx, piece, pull, rounds);
@@ -341,7 +275,7 @@ export async function factoryPieces(
   ctx: LocalPhaseContext,
   onAllPiecesReady: (ctx: LocalPhaseContext, pull: PullInfo) => Promise<void>,
 ): Promise<void> {
-  if (ctx.store.scopeHold(ctx.run.id)) return;
+  if (ctx.store.scopeHold(ctx.run.id) || restorePieceDecision(ctx.phaseCtx)) return;
   const watched = await watchLocalPull(ctx);
   if (watched.status !== 'open' || !isWorking(ctx)) return;
   const pull = watched.pull;

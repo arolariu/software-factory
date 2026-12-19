@@ -2,7 +2,7 @@ import { domainOperation } from '../../../core/telemetry/domain.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { lostAccess } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
-import { compareTurn, holdHandoff, stablePullFiles } from '../phase-handoffs.js';
+import { compareTurn, holdHandoff, restorePieceDecision, stablePullFiles } from '../phase-handoffs.js';
 import { bindScope } from '../instructions/phase-contract.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import { retireByocSession, type ByocPhaseContext } from '../runtimes/byoc/context.js';
@@ -158,7 +158,7 @@ export function createDispatchHelpers(
         return false;
       }
       if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-      store.resume(run.id);
+      reconcile.resumeAfterGate(run);
       return true;
     }
     if (run.workMode === 'factory_managed' && localCtx) {
@@ -181,7 +181,7 @@ export function createDispatchHelpers(
         return false;
       }
       if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-      store.resume(run.id);
+      reconcile.resumeAfterGate(run);
       return true;
     }
     try {
@@ -198,7 +198,7 @@ export function createDispatchHelpers(
       return false;
     }
     if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-    store.resume(run.id);
+    reconcile.resumeAfterGate(run);
     return true;
   }
 
@@ -469,6 +469,8 @@ export function createDispatchHelpers(
     byocCtx?: ByocPhaseContext,
   ): Promise<void> {
     const { run, ports } = ctx;
+    // A generation change may have reconciled effects before reauthorization restored the run.
+    if (restorePieceDecision(ctx)) return;
     if (run.workMode === 'byoc' && byocCtx) {
       if (run.state === 'stopping') return stopByoc(byocCtx);
       const phase = isRunParked(run)

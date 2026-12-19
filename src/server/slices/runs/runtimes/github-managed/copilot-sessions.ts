@@ -205,11 +205,12 @@ export function emitGithubTaskObservations(input: {
   ingest.recordMany(events);
 }
 
-/** Returns `true` when `task` started after `row` and belongs to `row` for cost attribution. */
-export function costTaskTakenUp(store: RunStore, row: SessionRecord, task: AgentTask): boolean {
+/** A reused task's terminal state does not establish a new turn unless this row observed it working. */
+export function taskTakenUp(store: RunStore, row: SessionRecord, task: Pick<AgentTask, 'id' | 'state'>): boolean {
   const reused = store.sessions(row.runId).some((other) => other.id !== row.id && other.sessionId === task.id);
   return !reused || busy.has(task.state) || (row.sessionId === task.id && row.readMarker !== null);
 }
+export { taskTakenUp as costTaskTakenUp };
 
 /**
  * The effect that makes a request: the planner's assignment to the parent issue, or a comment on the run's pull request. Its
@@ -252,9 +253,9 @@ async function candidates(ctx: PhaseContext, since: number, pull: PullInfo): Pro
 // The task that took the request up: the running task last updated, when one runs; otherwise the row's own task, once the row
 // has seen it working and it has changed since the row was reserved; otherwise the task last updated of those that changed
 // since then. A late update of an older task so never takes over from the request's session once it was seen working.
-function takenUp(tasks: readonly AgentTask[], row: SessionRecord): AgentTask | null {
+function takenUp(tasks: readonly AgentTask[], row: SessionRecord, since: number): AgentTask | null {
   const latest = (among: readonly AgentTask[]) => [...among].sort((a, b) => b.updatedAt - a.updatedAt)[0] ?? null;
-  const changed = tasks.filter(({ updatedAt }) => updatedAt > row.createdAt);
+  const changed = tasks.filter(({ updatedAt }) => updatedAt > since);
   const own = row.readMarker === null ? undefined : changed.find(({ id }) => id === row.sessionId);
   return latest(tasks.filter(({ state }) => busy.has(state))) ?? own ?? latest(changed);
 }
@@ -278,12 +279,14 @@ export async function progressOf(ctx: PhaseContext, row: SessionRecord, pull: Pu
 }
 
 async function observeProgress(ctx: PhaseContext, row: SessionRecord, pull: PullInfo): Promise<Progress> {
-  const since = row.createdAt;
+  const since = row.sessionId === null && row.observedAt !== null && row.pieceId &&
+      ctx.store.reviewControl(row.runId, row.pieceId)?.decision?.claimedSessionId === row.id
+    ? row.observedAt : row.createdAt;
   const request = requestEffect(row.pendingTurnId as string);
   const requestedAt = ctx.effects.confirmedAt(ctx, request.kind, request.subject) ?? since;
   const lapsed = ctx.now() - requestedAt >= takeUpMs;
   const observationMarker = costObservationMarker(ctx.store, row.runId, ctx.now());
-  const selected = takenUp(await candidates(ctx, since, pull), row);
+  const selected = takenUp(await candidates(ctx, since, pull), row, since);
   if (selected === null) return lapsed ? { kind: 'failed', note: notTakenUp } : { kind: 'waiting' };
   const task = selected.hasSessionDetail === false ? (await ctx.ports.tasks.task(selected.id)) ?? selected : selected;
   const sessionUrl = verifiedSessionUrl(ctx.run, { sessionId: task.id, sessionUrl: task.url });
@@ -296,7 +299,7 @@ async function observeProgress(ctx: PhaseContext, row: SessionRecord, pull: Pull
   const providerPicked = (ctx.run.workMode === 'github_managed' && row.role !== 'planner') || configuredModel === 'auto';
   const resolvedModel = providerPicked && task.model ? task.model : undefined;
   const switchedTask = row.sessionId !== null && row.sessionId !== task.id;
-  const costEligible = costTaskTakenUp(ctx.store, row, task);
+  const costEligible = taskTakenUp(ctx.store, row, task);
   const usagePatch = measured && costEligible
     ? { usageSource: measured.source, usage: measured.usage }
     : (switchedTask || !costEligible ? { usageSource: null, usage: null } : {});

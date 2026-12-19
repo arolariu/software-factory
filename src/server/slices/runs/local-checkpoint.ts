@@ -10,6 +10,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
+import { CommittedCommandRefusal } from './commands/decisions-and-actions.js';
 import { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 import { projectRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type { RunStore } from './store/store.js';
@@ -140,7 +141,7 @@ export function buildLocalCheckpoint(input: LocalCheckpointInput) {
 export function createLocalCheckpointSync(
   connector: LocalGitConnector | undefined, store: RunStore,
   snapshotInput: (runId: string) => SerializeRunSnapshotInput | null,
-  verifyHosted?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down' | 'unverified'>,
+  verifyHosted?: (run: RunRecord, signal?: AbortSignal, requireFresh?: boolean) => Promise<'owned' | 'stepped_down' | 'unverified'>,
 ) {
   function localCheckpointWriter(requester: Requester, connectionId: string) {
     if (!connector?.resolve(connectionId, requester)) return undefined;
@@ -174,12 +175,21 @@ export function createLocalCheckpointSync(
 
   return {
     localCheckpointWriter, flushCheckpoint,
-    afterCommand<T>(runId: string, result: T) {
-      return flushCheckpoint(runId)?.then(() => result) ?? result;
+    afterCommand<T>(runId: string, result: T | Promise<T>) {
+      const finish = (receipt: T) => flushCheckpoint(runId)?.then(() => receipt) ?? receipt;
+      if (!(result instanceof Promise)) return finish(result);
+      return result.then(finish, async (error: unknown) => {
+        if (error instanceof CommittedCommandRefusal) await flushCheckpoint(runId);
+        throw error;
+      });
     },
-    async verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal): Promise<'owned' | 'stepped_down' | 'unverified'> {
+    async verifyOwnershipBeforeWrite(run: RunRecord, signal?: AbortSignal, requireFresh = false): Promise<'owned' | 'stepped_down' | 'unverified'> {
       const writer = localCheckpointWriter({ id: run.requesterId }, run.connectionId);
-      if (!writer) return verifyHosted?.(run, signal) ?? 'owned';
+      if (!writer) return verifyHosted?.(run, signal, requireFresh) ?? 'owned';
+      if (requireFresh && connector) {
+        const binding = await connector.verify(run.connectionId, { id: run.requesterId });
+        return await connector.checkpoints(binding).isCurrent(run) ? 'owned' : 'unverified';
+      }
       try {
         await writer(run.id, run.snapshotVersion);
         return 'owned';

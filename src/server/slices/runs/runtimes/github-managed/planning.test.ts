@@ -485,12 +485,43 @@ it('cannot establish a revision when the earlier plan has no recorded commit', a
   expect(f.store.revisions(f.run.id)).toHaveLength(1);
 });
 
+it.each(['planning', 'awaiting_approval'] as const)(
+  'holds proposals in %s with no recorded assignment base even when the live PR looks clean', async (state) => {
+    const f = fixture();
+    const task = await f.opened();
+    f.ports.state.pulls[0]!.baseSha = fakeBaseMainSha;
+    f.ports.copilot.task(task, 'completed');
+    if (state === 'awaiting_approval') await f.tick();
+    f.db.prepare('UPDATE run_sessions SET head_sha = NULL WHERE run_id = ?').run(f.run.id);
+    if (state === 'planning') await f.tick();
+    else await githubWatch(f.ctx());
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
+    const hold = f.store.scopeHold(f.run.id)!;
+    expect(hold.baseSha).toBeNull();
+    await recheckScope(f.ctx(), hold);
+    expect(f.store.scopeHold(f.run.id)).toEqual(hold);
+    expect(f.store.revisions(f.run.id)).toHaveLength(state === 'planning' ? 0 : 1);
+  },
+);
+
+it('cannot adopt an existing PR head as the first planning base on a replan', async () => {
+  const f = fixture();
+  f.ports.copilot.task(f.open(), 'completed');
+  const pull = f.ports.state.pulls[0]!;
+  pull.baseSha = fakeBaseMainSha;
+  f.store.setPull(f.run.id, pull);
+  await f.tick();
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ cause: 'PHASE_DIFF_INCOMPLETE', baseSha: null });
+  expect(f.store.sessions(f.run.id)).toHaveLength(0);
+  expect(f.ports.state.comments).toHaveLength(0);
+});
+
 it('requires the approved head, complete comparisons and two valid documents at the observed commit', async () => {
   const f = fixture();
   await f.planned();
   const pull = f.ports.state.pulls[0]!;
   pull.baseSha = fakeBaseMainSha;
-  const verify = () => verifyPlanHead(f.ports.github, f.current(), { ...pull });
+  const verify = () => verifyPlanHead(f.ports.github, f.current(), { ...pull }, fakeBaseMainSha);
   expect(await verify()).toEqual({ kind: 'ok' });
   pull.changedFiles = 3;
   expect(await verify()).toEqual({ kind: 'incomplete' });

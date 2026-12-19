@@ -252,6 +252,13 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
     reservePushBranch(input: ReservePushBranchInput): void {
       const run = store.run(input.runId);
       if (!run || run.workMode !== 'byoc') return;
+      const lease = byocDeps?.byoc()?.getLease?.(input.leaseId);
+      const session = lease
+        ? store.sessions(run.id).find((item) => item.id === lease.sessionRowId)
+        : undefined;
+      if (session?.headSha === input.headSha && store.localTurn(session.id)?.passKind === 'fix_piece') {
+        throw new TokenBrokerError('PROVIDER_ERROR', 'An unchanged fix must not push the run branch.');
+      }
       const subject = `push:${input.branch}:${input.headSha}`;
       const existing = effects.find(run.id, 'push_branch', subject);
       if (existing?.state === 'confirmed') return;
@@ -261,10 +268,6 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
           'Push branch effect is unsettled and cannot be retried blindly.',
         );
       }
-      const lease = byocDeps?.byoc()?.getLease?.(input.leaseId);
-      const session = lease
-        ? store.sessions(run.id).find((item) => item.id === lease.sessionRowId)
-        : undefined;
       const reserved = effects.reserve({
         runId: run.id,
         pieceId: session?.pieceId ?? null,
@@ -387,6 +390,7 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
         if (!run || run.workMode !== 'byoc') return;
         const subject = `push:${input.branch}:${input.headSha}`;
         const session = store.sessions(run.id).find((item) => item.id === input.sessionRowId);
+        if (session?.headSha === input.headSha && store.localTurn(session.id)?.passKind === 'fix_piece') return;
         store.atomic(() => {
           const effect = effects.reserve({
             runId: run.id,
@@ -423,7 +427,9 @@ export function createRunsByocBridge(deps: CreateRunsByocBridgeDeps) {
           if (turn) {
             store.updateLocalTurn(lease.sessionRowId, {
               status: turnStatus,
-              ...(lease.resultSha !== null && { resultSha: lease.resultSha }),
+              // A partial lease report cannot supply a missing completion result for an unchanged fix.
+              ...((lease.resultSha !== null || (turn.passKind === 'fix_piece' && lease.state === 'completed')) &&
+                { resultSha: lease.resultSha }),
               ...(lease.errorCode !== null && { errorCode: lease.errorCode }),
               ...(lease.errorCategory !== null && { failureCategory: lease.errorCategory }),
               ...(lease.errorNote !== null && { errorNote: lease.errorNote }),

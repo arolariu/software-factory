@@ -552,6 +552,72 @@ describe('factoryPlanning', () => {
     expect(f.mockWs.pushedCount).toBe(0);
   });
 
+  it('preserves the launch base separately from a pre-existing run branch after workspace loss', async () => {
+    const f = fixture();
+    const headSha = 'd'.repeat(40);
+    f.mockWs.committedTrees.set(headSha, new Map([[adrPath, adrMarkdown]]));
+    vi.mocked(f.mockWs.workspace.ensureWorkspace).mockResolvedValueOnce({
+      workspacePath: join(f.workspacesRoot, f.run.id), relativePath: f.run.id,
+      headSha, baseSha: fakeBaseMainSha, diverged: false,
+    });
+    await f.tick();
+    const planner = f.planner()!;
+    expect(f.store.localTurn(planner.id)?.baseSha).toBe(headSha);
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.store.updateLocalTurn(planner.id, { status: 'completed' });
+    await f.tick();
+    expect(f.current().state).toBe('awaiting_approval');
+    f.store.updateWorkspace(f.run.id, { baseSha: null });
+    f.fakePorts.state.pulls[0]!.headSha = 'e'.repeat(40);
+    await factoryWatch(f.ctx());
+    expect(f.store.scopeHold(f.run.id)?.baseSha).toBe(fakeBaseMainSha);
+  });
+
+  it.each(['recorded', 'missing'] as const)('never rebases a revision onto a new target when the original SHA is %s', async (base) => {
+    const f = fixture();
+    const id = f.run.id;
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status: 'completed' });
+    await f.tick();
+    const headSha = f.current().pull!.headSha;
+    f.store.decideRevision(id, 1, 'request_changes', 'Clarify the approach.');
+    f.store.transition(id, ['awaiting_approval'], 'planning', { pendingFeedback: 'Clarify the approach.' });
+    f.store.updateWorkspace(id, { baseSha: null });
+    if (base === 'missing') f.db.prepare('UPDATE run_sessions SET head_sha=NULL WHERE run_id=?').run(id);
+    vi.mocked(f.mockWs.workspace.ensureWorkspace).mockResolvedValueOnce({
+      workspacePath: join(f.workspacesRoot, id), relativePath: id, headSha, baseSha: 'e'.repeat(40), diverged: false,
+    });
+    await f.tick();
+    if (base === 'missing') {
+      expect(f.store.scopeHold(id)).toMatchObject({ cause: 'PHASE_DIFF_INCOMPLETE', baseSha: null });
+      expect(f.mockSup.launched).toHaveLength(1);
+    } else {
+      expect(f.store.workspace(id)?.baseSha).toBe(fakeBaseMainSha);
+      expect(f.store.localTurn(f.planner()!.id)?.baseSha).toBe(headSha);
+    }
+  });
+
+  it.each(['completed', 'failed'] as const)('cannot replace a missing launch SHA after a %s pre-PR turn', async (status) => {
+    const f = fixture();
+    await f.tick();
+    f.mockWs.workingTree.set(planPath, planMarkdown(planV2));
+    f.mockWs.workingTree.set(adrPath, adrMarkdown);
+    f.store.updateLocalTurn(f.planner()!.id, { status });
+    f.store.updateWorkspace(f.run.id, { baseSha: null });
+    f.db.prepare('UPDATE run_sessions SET head_sha=NULL WHERE run_id=?').run(f.run.id);
+    await f.tick();
+    if (status === 'failed') {
+      f.store.transition(f.run.id, ['needs_attention'], 'planning', { attentionCode: null });
+      await f.tick();
+    }
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ cause: 'PHASE_DIFF_INCOMPLETE', baseSha: null });
+    expect(f.mockSup.launched).toHaveLength(1);
+    expect(f.mockWs.pushedCount).toBe(0);
+    expect(f.store.revisions(f.run.id)).toEqual([]);
+  });
+
   it('does not create a PR after a stop during the branch freshness read', async () => {
     const f = fixture();
     await f.tick();

@@ -22,7 +22,7 @@ Local repositories do not dispatch scheduled jobs or runner leases.
 | Execution | GitHub's Copilot cloud agent | Local Copilot SDK sessions on the factory host | Paired Rust `factory-runner` on the owner's compute over `iroh 1.5.0` QUIC; hardened session container (`ghcr.io/github/copilot-cli:1.0.117`, `bollard`, `copilot-sdk 2.0.4`) per pass |
 | Planning | Assign Copilot, inspect its draft PR and plan commit | Prepare a Git workspace, run the planner, validate and push the plan, open a draft PR | Planner container writes scoped `docs/plans/issue-<N>/{adr,plan}.md` (`WriteScope`), pushes via host `push.git`; factory re-verifies paths and plan via GitHub compare/contents API and opens a draft PR |
 | Implementation | `@copilot` passes on the same PR | Sequential local turns in dependency order; the factory validates changes, commits and pushes | Sequential pieces on the run branch (parallel runs across issues up to runner capacity and `account_session_limit`); runner clones with `gitoxide`, commits in container and pushes via `push.git` with `push_branch` effect reservation |
-| Review | Mention review followed by a bounded native Copilot review request on a clean head; actionable findings return to a fix pass | Local reviewer turns produce verdict files; implementer turns address findings | Reviewer container writes scoped `docs/plans/issue-<N>/reviews/piece-<id>-round-<r>.md`; factory re-verifies modified paths via GitHub compare API, validates verdict and checks, and runs up to 2 fix rounds per piece |
+| Review | Mention review followed by a bounded native Copilot review request on a clean verdict; actionable feedback shares the piece's fix budget | Local reviewer turns produce verdict files; implementer turns address findings | Reviewer container writes scoped `docs/plans/issue-<N>/reviews/piece-<id>-round-<r>.md`; factory re-verifies modified paths via GitHub compare API and validates verdict and checks |
 | Model choice | Planner selection; GitHub controls mention execution. The merger selection is initial attribution, not a guarantee. | Planner, implementer, reviewer and merger models with supported reasoning efforts | Planner, implementer, reviewer and merger models with supported reasoning efforts |
 | Execution boundary | GitHub's agent environment and repository configuration | File and shell tools on the host, **not a container sandbox**. Use trusted repositories. | Hardened container per session (`2 CPUs`, `3 GiB`) on the runner host; `/workspace` (rw) + `/loadout` (ro). Zero local `git` or repo code on the factory host; MCP secrets stay in the factory vault. |
 | Factory customizations | No injected packages or owner loadouts | One [bundled role package](../../agents/) per turn, not the owner's saved skills, plugins or MCP servers | Pinned owner skills and [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md) plugins (`/loadout/plugin`, hooks/LSPs stripped) plus remote HTTPS MCP tools (`<server>__<tool>`) via SDK MCP shim and [mcp-gateway](../../src/server/slices/mcp-gateway/); local stdio MCP returns `SANDBOX_UNAVAILABLE`. Built-in tools: `get_run_context`, `report_progress`, `report_finding`, `ask_owner`. |
@@ -105,8 +105,14 @@ GitHub policy, entitlement and branch protection still apply.
 ## Limits and recovery
 
 - [Run limits](../../src/server/slices/runs/types.ts): up to six pieces, three plan revisions,
-  two review fix rounds and three automatic conflict attempts within a 30-minute
-  conflict stage. Owner-guided conflict retries stay on the same run.
+  two automatic fixes per piece and three automatic conflict attempts within a
+  30-minute conflict stage. Owner-guided conflict retries stay on the same run.
+- The [shared review policy](../../src/server/slices/runs/review-policy.ts) pauses
+  unresolved work for a piece decision at the limit or earlier when only
+  demonstrably unrelated failures remain. Review attempts do not consume fixes.
+  Each owner request grants one fix and one fresh review, never a new
+  automatic budget. A verified unchanged fix skips publication and still
+  gets one reassessment. Another blocker needs a fresh decision.
 - [Local sessions](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts): one active
   turn per run, two per instance by default ([configurable from 1 to 8](../../src/shared/slices/settings/schemas.ts)).
   The default turn timeout is 30 minutes. Further turns queue.

@@ -15,6 +15,7 @@ export interface PhaseContext {
   now: () => number; newId: () => string; signal: AbortSignal | undefined;
   activityIngest?: ActivityIngestPort;
   visualEvidenceEnabled?: boolean;
+  ownerFixAvailable?: (run: RunRecord) => boolean;
   onPieceIssueFiled?: (issue: FiledPieceIssue) => void;
 }
 export type Phase = (ctx: PhaseContext) => Promise<void>;

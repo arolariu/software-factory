@@ -92,6 +92,11 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
 
   return {
     write,
+    async isCurrent(run: RunRecord): Promise<boolean> {
+      // An already-synced local row does not prove that another installation hasn't taken over.
+      const head = await tracker.currentHead();
+      return run.remoteBlobSha !== null && (await trackerPaths(binding, head)).get(`runs/${run.id}.json`) === run.remoteBlobSha;
+    },
     async readAll(head: string, root?: string) {
       const paths = await trackerPaths(binding, head);
       if (root) {

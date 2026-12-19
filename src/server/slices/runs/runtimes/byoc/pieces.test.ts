@@ -1,13 +1,18 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { createLeaseCoordinator } from '../../../runners/lease-coordinator.js';
+import { createByocLeaseStore } from '../../../runners/leases.js';
 import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module.js';
+import { createByocBuiltinTools } from '../../../runners/tools.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { createRunsByocBridge } from '../../byoc-bridge.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
+import { createRunEngine } from '../../engine/engine.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
-import type { Plan, PullInfo } from '../../types.js';
+import { RunAccessLost, type Plan, type PullInfo } from '../../types.js';
 import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocPieces } from './pieces.js';
 import { recheckScope } from '../../phase-handoffs.js';
@@ -214,9 +219,26 @@ async function makeFixture() {
     ports.state.pulls[0]!.headSha = sha;
   };
 
+  const postReview = async (verdict: 'approve' | 'changes_requested') => {
+    store.updatePiece(run.id, 'p1', { state: 'in_review', blocker: null });
+    await byocPieces(makeCtx(), vi.fn());
+    const reviewer = store.activeSession(run.id, 'reviewer', 'p1')!;
+    const { attempt: round, headSha } = store.rounds(run.id, 'p1').at(-1)!;
+    const resultSha = 'b'.repeat(40);
+    setPullHead(resultSha, {
+      ...Object.fromEntries(ports.state.files.get(headSha)!),
+      [`docs/plans/issue-42/reviews/piece-p1-round-${round}.md`]: reviewMarkdown({ pieceId: 'p1', round, headSha, verdict }),
+    });
+    leases.get(reviewer.id)!.state = 'completed';
+    store.updateLocalTurn(reviewer.id, { status: 'completed', resultSha });
+    await byocPieces(makeCtx(), vi.fn());
+    return resultSha;
+  };
+
   return {
     db,
     store,
+    effects,
     ports,
     byoc,
     leases,
@@ -225,6 +247,7 @@ async function makeFixture() {
     planSha,
     makeCtx,
     setPullHead,
+    postReview,
     advanceClock(ms: number) {
       clock += ms;
     },
@@ -232,6 +255,148 @@ async function makeFixture() {
 }
 
 describe('byocPieces', () => {
+  it.each(['approve', 'changes_requested'] as const)(
+    'one reassessment after no change on a completed BYOC fix lease (%s)', async (verdict) => {
+      const f = await makeFixture();
+      const { run, store, leases, ports } = f;
+      const tick = () => byocPieces(f.makeCtx(), vi.fn());
+      const head = await f.postReview('changes_requested');
+      await tick();
+      const row = store.activeSession(run.id, 'implementer', 'p1')!;
+      leases.get(row.id)!.state = 'completed';
+      store.updateLocalTurn(row.id, { status: 'completed', resultSha: head });
+      await tick();
+      expect(store.pieces(run.id)[0]).toMatchObject({ state: 'in_review', blocker: null, roundsUsed: 1 });
+      expect(store.reviewControl(run.id, 'p1')?.lastUnchangedFixAttempt).toBe(1);
+      expect(f.effects.all(run.id).filter(({ kind }) => kind === 'push_branch')).toHaveLength(0);
+      await tick();
+      await tick();
+      const next = store.activeSession(run.id, 'reviewer', 'p1')!;
+      expect(leases.get(next.id)?.offer.prompt.includes('piece-p1-round-1.md')).toBe(true);
+      const resultSha = ports.copilot.commit(f.pull.number, {
+        'docs/plans/issue-42/reviews/piece-p1-round-2.md': reviewMarkdown({ pieceId: 'p1', round: 2, headSha: head, verdict }),
+      });
+      leases.get(next.id)!.state = 'completed';
+      store.updateLocalTurn(next.id, { status: 'completed', resultSha });
+      await tick();
+      await tick();
+      if (verdict === 'approve') expect(store.pieces(run.id)[0]?.state).toBe('ready');
+      else expect(store.reviewControl(run.id, 'p1')?.decision).toMatchObject({ reason: 'unchanged_fix', reviewAttempt: 2 });
+      expect([...leases.values()].map((lease) => lease.passKind)).toEqual(['review_piece', 'fix_piece', 'review_piece']);
+    },
+  );
+
+  it.each(['partial result', 'unanswered question'] as const)(
+    'refuses unchanged fix proof through the lease coordinator (%s)', async (reason) => {
+      const f = await makeFixture();
+      const { store, run, effects } = f;
+      const { now } = f.makeCtx();
+      const head = await f.postReview('changes_requested');
+      const leases = createByocLeaseStore(f.db, now);
+      const { byocBridge: { runPorts } } = createRunsByocBridge({
+        store, effects, now, publishRunChange: vi.fn(), visibleRun: vi.fn(),
+        activityIngest: { record: vi.fn(), recordMany: vi.fn(), finalize: vi.fn() },
+        identity: {
+          repositoryContext: vi.fn(), readGrant: vi.fn(), readTokens: vi.fn(),
+          readCopilotToken: vi.fn(), copilotLaunchAccount: vi.fn(),
+        },
+      });
+      const builtinTools = createByocBuiltinTools({ leases, now, onLeaseChanged: runPorts.onLeaseChanged });
+      const byoc = createLeaseCoordinator({
+        leases, now, builtinTools, runPorts, trackBackground: vi.fn(), resolveOwnerUserId: vi.fn(), getBridge: vi.fn(),
+        tokenBroker: { issueToken: vi.fn(), rotateIfLent: async () => {} },
+        store: {
+          listActiveRunners: () => [], getRunnerById: () => undefined,
+          getSettings: () => ({
+            version: 1, gatewayKeyRef: null, gatewayPort: null, relayMode: 'none',
+            relayUrl: null, accountSessionLimit: 1, updatedAt: now(),
+          }),
+        },
+      });
+      const tick = () => byocPieces({ ...f.makeCtx(), byoc }, vi.fn());
+      await tick();
+      const sessionId = store.activeSession(run.id, 'implementer', 'p1')!.id;
+      const { id: leaseId, epoch } = byoc.getActiveLeaseForSession(sessionId)!;
+      leases.markOffered(leaseId);
+      const lease = leases.markAccepted(leaseId, epoch)!;
+      const ref = { leaseId, epoch, sessionId };
+      if (reason === 'unanswered question') {
+        builtinTools.handleQuestionAsk(lease, { ...ref, questionId: 'q1', question: 'Continue?' });
+      }
+      byoc.handleSessionState(runnerId, lease, { ...ref, state: 'running', resultSha: head });
+      byoc.handleSessionState(runnerId, lease, {
+        ...ref, state: 'ended', ...(reason === 'unanswered question' && { resultSha: head }),
+      });
+      if (reason === 'unanswered question') expect(store.localTurn(sessionId)?.status).toBe('failed');
+      else expect(store.localTurn(sessionId)?.resultSha).toBeNull();
+      await tick();
+      await tick();
+      expect(store.reviewControl(run.id, 'p1')?.lastUnchangedFixAttempt ?? null).toBeNull();
+      expect(store.pieces(run.id)[0]?.blocker).toBe('implementer_failed');
+      expect(store.run(run.id)?.state).toBe('needs_attention');
+      expect(leases.listLeasesForRun(run.id).map(({ passKind }) => passKind)).toEqual(['fix_piece']);
+      expect(byoc.listOpenQuestions(run.id)).toEqual([]);
+    },
+  );
+
+  it.each(['active', 'failed', 'missing', 'incomplete', 'stale', 'different', 'question'] as const)(
+    'will not reassess an unverified BYOC fix (%s)', async (mode) => {
+      const f = await makeFixture();
+      const { run, store, leases, ports } = f;
+      const tick = () => byocPieces(f.makeCtx(), vi.fn());
+      const head = await f.postReview('changes_requested');
+      await tick();
+      const row = store.activeSession(run.id, 'implementer', 'p1')!;
+      const status = mode === 'failed' ? 'failed' : 'completed';
+      leases.get(row.id)!.state = mode === 'active' ? 'waiting_owner' : status;
+      const resultSha = mode === 'different' ? ports.copilot.commit(f.pull.number, {}) : mode === 'missing' ? null : head;
+      store.updateLocalTurn(row.id, { status, resultSha });
+      if (mode === 'stale') ports.copilot.commit(f.pull.number, { 'src/late.ts': 'changed' });
+      if (mode === 'question') vi.mocked(f.byoc.listOpenQuestions).mockReturnValue([{
+        id: 'question', runId: run.id, leaseId: leases.get(row.id)!.id, sessionRowId: row.id, question: 'Continue?',
+        choices: [], state: 'open', answer: null, delivered: false, createdAt: 1234, answeredAt: null,
+      }]);
+      if (mode === 'incomplete') vi.spyOn(ports.github, 'compare').mockResolvedValue({ files: [], complete: false });
+      await tick();
+      await tick();
+      if (mode === 'active' || mode === 'question') expect(store.activeSession(run.id, 'implementer', 'p1')?.id).toBe(row.id);
+      else expect(store.run(run.id)?.state).toBe('needs_attention');
+      expect(store.reviewControl(run.id, 'p1')?.lastUnchangedFixAttempt ?? null).toBeNull();
+      expect(leases.size).toBe(2);
+    },
+  );
+
+  it('restores the original BYOC comparison on recheck before closing unused automatic slots', async () => {
+    const f = await makeFixture();
+    const { run, store, ports } = f;
+    const tick = () => byocPieces(f.makeCtx(), vi.fn());
+    const head = await f.postReview('changes_requested');
+    await tick();
+    const fix = store.activeSession(run.id, 'implementer', 'p1')!;
+    f.leases.get(fix.id)!.state = 'completed';
+    store.updateLocalTurn(fix.id, { status: 'completed', resultSha: head });
+    vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ complete: false, files: [] });
+    await tick();
+    const hold = store.scopeHold(run.id)!;
+    expect(hold).toMatchObject({ attempt: 1, pass: 'fix_piece', startSha: head });
+    await recheckScope(f.makeCtx().phaseCtx, hold);
+    expect(store.reviewControl(run.id, 'p1')).toMatchObject({ lastUnchangedFixAttempt: 1, automaticClosed: true });
+    await tick();
+    expect(store.rounds(run.id, 'p1').at(-1)).toMatchObject({ attempt: 2, headSha: head });
+  });
+
+  it('does not post a BYOC verdict or move the trusted head after Stop during verification', async () => {
+    const f = await makeFixture();
+    const read = f.ports.github.fileAt;
+    f.ports.github.fileAt = async (...args) => {
+      f.store.transition(f.run.id, ['working'], 'stopping');
+      return read(...args);
+    };
+    await f.postReview('approve');
+    expect(f.store.run(f.run.id)).toMatchObject({ state: 'stopping', pull: { headSha: f.planSha } });
+    expect(f.store.rounds(f.run.id, 'p1')[0]?.state).not.toBe('posted');
+  });
+
   it.each(['protected', 'incomplete', 'retargeted'] as const)('withholds the final handoff (%s)', async (mode) => {
     const f = await makeFixture();
     f.store.updatePiece(f.run.id, 'p1', { state: 'ready', openFindings: 0 });
@@ -615,22 +780,13 @@ describe('byocPieces', () => {
 
     // 4. actOnVerdict: pending checks -> wait_for_checks, then PR head drift -> discardRound
     const f3 = await makeFixture();
-    f3.store.updatePiece(f3.run.id, 'p1', { state: 'in_review' });
-    const fakeRev = f3.store.addSession({
-      runId: f3.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
-      reasoningEffort: null, sessionId: null, headSha: f3.planSha, pendingTurnId: 'review_piece',
-    });
-    f3.store.addRound({ runId: f3.run.id, pieceId: 'p1', headSha: f3.planSha, reviewerSession: fakeRev.id });
-    f3.store.updateRound(f3.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'approve', findings: [] },
-    });
-    f3.ports.state.checkRuns.set(f3.planSha, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
+    const head = await f3.postReview('approve');
+    f3.ports.state.checkRuns.set(head, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
     await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
     expect(f3.store.pieces(f3.run.id)[0]!.checksWaitStartedAt).not.toBeNull();
 
     // Head moved externally -> discardRound
-    f3.setPullHead('e'.repeat(40), { 'README.md': '# external push', 'docs/plans/issue-42/plan.md': '# plan' });
+    f3.setPullHead('e'.repeat(40), { ...Object.fromEntries(f3.ports.state.files.get(head)!), 'README.md': '# external push' });
     await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
     expect(f3.store.rounds(f3.run.id, 'p1')[0]!.state).toBe('discarded');
 
@@ -643,6 +799,121 @@ describe('byocPieces', () => {
     await byocPieces(f4.makeCtx(), vi.fn(async () => {}));
     expect(f4.store.run(f4.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLAN_INCOMPATIBLE' });
   });
+
+  it.each(['checks only', 'structured', 'owner cycle', 'unchanged fix'] as const)(
+    'holds a posted BYOC review instead of leasing or entering conflict handling (%s)', async (mode) => {
+      const f = await makeFixture();
+      const id = f.run.id;
+      const ownerCycles = mode === 'owner cycle' ? 2 : 0;
+      const unchanged = mode === 'unchanged fix';
+      const roundsUsed = ownerCycles || unchanged ? 1 : 2;
+      f.store.updatePiece(id, 'p1', { roundsUsed });
+      const head = await f.postReview(mode === 'checks only' ? 'approve' : 'changes_requested');
+      if (ownerCycles || unchanged) f.store.saveReviewControl(id, 'p1', null, {
+        version: 4, pieceStartSha: f.planSha, ownerCycles, automaticClosed: ownerCycles > 0,
+        lastUnchangedFixAttempt: unchanged ? 1 : null, decision: null,
+      });
+      if (mode === 'checks only') f.ports.state.statuses.set(head, [{ context: 'ci', state: 'error', url: null }]);
+      const allReady = vi.fn();
+      const tick = () => byocPieces(f.makeCtx(), allReady);
+      await tick();
+      const control = f.store.reviewControl(id, 'p1');
+      expect(f.store.run(id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+      expect(f.store.pieces(id)[0]).toMatchObject({ state: 'in_review', roundsUsed, openFindings: 1, blocker: null });
+      expect(f.store.rounds(id, 'p1')[0]).toMatchObject({ state: 'posted', counted: false });
+      expect(control).toMatchObject({
+        automaticClosed: true, ownerCycles, decision: {
+          reviewAttempt: 1, reviewedSha: f.planSha, branchHeadSha: head, nativeReview: null, disposition: 'pending',
+          failingChecks: mode === 'checks only' ? [{ name: 'ci', outcome: 'error', url: null }] : [],
+        },
+      });
+      await tick();
+      await tick();
+      expect(f.store.reviewControl(id, 'p1')).toEqual(control);
+      expect(f.leases.size).toBe(1);
+      expect(allReady).not.toHaveBeenCalled();
+    },
+  );
+
+  it('keeps a BYOC fix scoped to the current actionable failures, not proven baseline failures', async () => {
+    const f = await makeFixture();
+    const head = await f.postReview('approve');
+    f.store.saveReviewControl(f.run.id, 'p1', null, {
+      version: 1, pieceStartSha: f.planSha, automaticClosed: false, ownerCycles: 0, lastUnchangedFixAttempt: null, decision: null,
+    });
+    const identity = {
+      name: 'legacy-format', path: 'README.md', appId: 2, sourceRule: 'missing_final_newline' as const,
+      diagnosticDigest: 'd'.repeat(64), location: { startLine: 1, endLine: 1, startColumn: null, endColumn: null },
+    };
+    f.ports.state.failureEvidence.set(f.planSha, [{ ...identity, checkRunId: 50 }]);
+    f.ports.state.failureEvidence.set(head, [{ ...identity, checkRunId: 51 }]);
+    f.ports.state.checkRuns.set(head, [{ name: 'legacy-format', id: 51, appId: 2, status: 'completed', conclusion: 'failure', url: null }]);
+    f.ports.state.statuses.set(head, [{ context: 'test-cursor', state: 'error', url: null }]);
+    await byocPieces(f.makeCtx(), vi.fn());
+    expect(f.store.pieces(f.run.id)[0]).toMatchObject({ state: 'revising', roundsUsed: 1, checksTotal: 2 });
+    const prompt = vi.mocked(f.byoc.enqueueLease).mock.calls.at(-1)![0].offer.prompt;
+    expect(prompt.includes('test-cursor')).toBe(true);
+    expect(prompt.includes('legacy-format')).toBe(false);
+  });
+
+  it('does not issue a BYOC fix lease if the checked head moves during base resolution', async () => {
+    const f = await makeFixture();
+    const head = await f.postReview('changes_requested');
+    delete f.ports.state.pulls[0]!.baseSha;
+    const branch = f.ports.github.branch;
+    vi.spyOn(f.ports.github, 'branch').mockImplementationOnce((ref) => {
+      f.setPullHead('c'.repeat(40), { ...Object.fromEntries(f.ports.state.files.get(head)!), 'src/changed.ts': 'late' });
+      return branch(ref);
+    });
+    await byocPieces(f.makeCtx(), vi.fn());
+    expect(f.leases.size).toBe(1);
+    expect(f.store.pieces(f.run.id)[0]).toMatchObject({ state: 'in_review', roundsUsed: 0 });
+    expect(f.store.reviewControl(f.run.id, 'p1')).toBeNull();
+  });
+
+  it.each(['reconnected', 'issue gone', 'stopped'] as const)(
+    'does not resume a pending decision during BYOC reauthorization (%s)', async (mode) => {
+      const f = await makeFixture();
+      const { id } = f.run;
+      await f.postReview('changes_requested');
+      f.store.updatePiece(id, 'p1', { roundsUsed: 2 });
+      await byocPieces(f.makeCtx(), vi.fn());
+      const control = f.store.reviewControl(id, 'p1');
+      expect(control?.decision?.disposition).toBe('pending');
+      const openRepository = vi.fn(async () => f.ports.github);
+      const byocPhase = vi.fn(async () => {});
+      const engine = createRunEngine({
+        store: f.store, effects: f.effects, now: f.makeCtx().now,
+        access: { open: async () => f.ports, openRepository },
+        byoc: { byoc: f.byoc, instructionPin: f.makeCtx().instructionPin },
+        byocPhases: { byocPieces: byocPhase },
+      });
+      f.store.block(id, 'needs_auth', 'REAUTH_REQUIRED');
+      f.ports.fault('github.issue', 'reauth');
+      await engine.refreshRun(id);
+      expect(f.store.run(id)?.state).toBe('needs_auth');
+      if (mode === 'reconnected') {
+        openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+      } else if (mode === 'issue gone') {
+        f.ports.state.issues.length = 0;
+      } else {
+        vi.spyOn(f.ports.github, 'issue').mockImplementationOnce(async () => {
+          f.store.transition(id, ['needs_auth'], 'stopping');
+          throw new RunAccessLost('REAUTH_REQUIRED');
+        });
+      }
+      await engine.refreshRun(id);
+      expect(byocPhase).not.toHaveBeenCalled();
+      expect(f.leases.size).toBe(1);
+      expect(f.store.reviewControl(id, 'p1')).toEqual(control);
+      if (mode === 'reconnected') {
+        expect(f.store.run(id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED', connectionGeneration: 2 });
+      } else {
+        expect(f.store.run(id)?.state).toBe(mode === 'issue gone' ? 'failed' : 'stopped');
+        expect(f.byoc.revokeRunLeases).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
 
   it('handles legacy v1 plans, failing-check normalization, exhausted review rounds, and missing sessions/base branches', async () => {
     // 6. Legacy v1 plan, multi-piece progress, missing base branch, failing checks normalization, and exhausted review rounds
@@ -668,24 +939,18 @@ describe('byocPieces', () => {
     await byocPieces(f5.makeCtx(), vi.fn(async () => {}));
     expect(f5.store.pieces(f5.run.id)[0]!.state).toBe('implementing');
 
-    // Failing check with empty name and oversized URL triggers fix_piece via actOnVerdict
+    // A named failing check with an oversized URL triggers fix_piece without the unsafe link.
     const f6 = await makeFixture();
-    f6.store.updatePiece(f6.run.id, 'p1', { state: 'in_review' });
-    const rev6 = f6.store.addSession({
-      runId: f6.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
-      reasoningEffort: null, sessionId: null, headSha: f6.planSha, pendingTurnId: 'review_piece',
-    });
-    f6.store.addRound({ runId: f6.run.id, pieceId: 'p1', headSha: f6.planSha, reviewerSession: rev6.id });
-    f6.store.updateRound(f6.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'approve', findings: [] },
-    });
-    f6.ports.state.checkRuns.set(f6.planSha, [
-      { name: '   ', status: 'completed', conclusion: 'failure', url: `https://example.com/${'a'.repeat(2_100)}` },
-      { name: 'x'.repeat(350), status: 'completed', conclusion: 'failure', url: 'https://example.com/ci' },
+    const head = await f6.postReview('approve');
+    f6.ports.state.checkRuns.set(head, [
+      { name: '  build  ', status: 'completed', conclusion: 'failure', url: `https://example.com/${'a'.repeat(2_100)}` },
+      { name: 'x'.repeat(300), status: 'completed', conclusion: 'failure', url: 'https://example.com/ci' },
     ]);
     await byocPieces(f6.makeCtx(), vi.fn(async () => {}));
     expect(f6.store.pieces(f6.run.id)[0]!.state).toBe('revising');
+    const prompt = vi.mocked(f6.byoc.enqueueLease).mock.calls.at(-1)![0].offer.prompt;
+    expect(prompt.includes('"name": "build"')).toBe(true);
+    expect(prompt.includes('a'.repeat(2_100))).toBe(false);
 
     // Revising implementer interrupted marks revising round failed
     const fix6 = f6.store.activeSession(f6.run.id, 'implementer', 'p1')!;
@@ -822,18 +1087,9 @@ describe('byocPieces', () => {
 
     // requestFix missing baseSha
     const f14 = await makeFixture();
+    await f14.postReview('changes_requested');
     delete f14.ports.state.pulls[0]!.baseSha;
     f14.ports.state.branchHeads.delete('main');
-    f14.store.updatePiece(f14.run.id, 'p1', { state: 'in_review' });
-    const rev14 = f14.store.addSession({
-      runId: f14.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
-      reasoningEffort: null, sessionId: null, headSha: f14.planSha, pendingTurnId: 'review_piece',
-    });
-    f14.store.addRound({ runId: f14.run.id, pieceId: 'p1', headSha: f14.planSha, reviewerSession: rev14.id });
-    f14.store.updateRound(f14.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'changes_requested', findings: [{ severity: 'high', path: 'src/a.ts', summary: 'x', suggestion: 'y' }] },
-    });
     await byocPieces(f14.makeCtx(), vi.fn(async () => {}));
     expect(f14.store.pieces(f14.run.id)[0]!.blocker).toBe('implementer_failed');
 
@@ -850,7 +1106,7 @@ describe('byocPieces', () => {
     expect(f15.store.sessions(f15.run.id).every((s) => !s.active)).toBe(true);
   });
 
-  it('covers missing localTurn on implementer, requestFix incompatible plan, head drift retiring active fix, ready_with_findings, closed PR early return, and missing piece in approved plan', async () => {
+  it('covers missing localTurn on implementer, requestFix incompatible plan, head drift retiring active fix, unverified reviews, closed PR early return, and missing piece in approved plan', async () => {
     // 1. Implementer active session with missing localTurn -> blocks implementer_failed
     const f1 = await makeFixture();
     f1.store.updatePiece(f1.run.id, 'p1', { state: 'implementing' });
@@ -863,16 +1119,7 @@ describe('byocPieces', () => {
 
     // 2. requestFix on incompatible plan holds PLAN_INCOMPATIBLE
     const f2 = await makeFixture();
-    f2.store.updatePiece(f2.run.id, 'p1', { state: 'in_review' });
-    const rev2 = f2.store.addSession({
-      runId: f2.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
-      reasoningEffort: null, sessionId: null, headSha: f2.planSha, pendingTurnId: 'review_piece',
-    });
-    f2.store.addRound({ runId: f2.run.id, pieceId: 'p1', headSha: f2.planSha, reviewerSession: rev2.id });
-    f2.store.updateRound(f2.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'changes_requested', findings: [{ severity: 'high', path: 'src/a.ts', summary: 'x', suggestion: 'y' }] },
-    });
+    await f2.postReview('changes_requested');
     f2.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?').run(JSON.stringify({ summary: 'bad', pieces: [] }), f2.run.id);
     await byocPieces(f2.makeCtx(), vi.fn(async () => {}));
     expect(f2.store.run(f2.run.id)!.attentionCode).toBe('PLAN_INCOMPATIBLE');
@@ -897,7 +1144,7 @@ describe('byocPieces', () => {
     await byocPieces(f3.makeCtx(), vi.fn(async () => {}));
     expect(f3.store.sessions(f3.run.id).find((s) => s.id === activeFix.id)!.active).toBe(false);
 
-    // 4. Exhausted fix rounds with changes_requested -> piece marked ready with openFindings > 0
+    // 4. A legacy unverified verdict at the limit is not an acceptance opportunity.
     const f4 = await makeFixture();
     f4.store.updatePiece(f4.run.id, 'p1', { state: 'in_review', roundsUsed: 2 });
     const rev4 = f4.store.addSession({
@@ -909,8 +1156,10 @@ describe('byocPieces', () => {
       state: 'posted',
       verdict: { verdict: 'changes_requested', findings: [{ severity: 'medium', path: 'src/a.ts', summary: 'x', suggestion: 'y' }] },
     });
+    f4.store.updateSession(rev4.id, { active: false });
     await byocPieces(f4.makeCtx(), vi.fn(async () => {}));
-    expect(f4.store.pieces(f4.run.id)[0]).toMatchObject({ state: 'ready', openFindings: 1 });
+    expect(f4.store.pieces(f4.run.id)[0]).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+    expect(f4.store.reviewControl(f4.run.id, 'p1')).toBeNull();
 
     // 5. Closed PR exits byocPieces immediately without advancing
     const f5 = await makeFixture();
@@ -971,17 +1220,8 @@ describe('byocPieces', () => {
 
     // 9. actOnVerdict: second pending-check tick keeps existing checksWaitStartedAt; awaiting_approval clears it; stopping during readChecks exits cleanly
     const f10 = await makeFixture();
-    f10.store.updatePiece(f10.run.id, 'p1', { state: 'in_review' });
-    const rev10 = f10.store.addSession({
-      runId: f10.run.id, pieceId: 'p1', role: 'reviewer', workMode: 'byoc', model: 'claude-sonnet-4',
-      reasoningEffort: 'high', sessionId: null, headSha: f10.planSha, pendingTurnId: 'review_piece',
-    });
-    f10.store.addRound({ runId: f10.run.id, pieceId: 'p1', headSha: f10.planSha, reviewerSession: rev10.id });
-    f10.store.updateRound(f10.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'approve', findings: [] },
-    });
-    f10.ports.state.checkRuns.set(f10.planSha, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
+    const head10 = await f10.postReview('approve');
+    f10.ports.state.checkRuns.set(head10, [{ name: 'ci', status: 'in_progress', conclusion: null, url: null }]);
     await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
     const firstWait = f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt;
     expect(firstWait).not.toBeNull();
@@ -989,10 +1229,10 @@ describe('byocPieces', () => {
     await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
     expect(f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt).toBe(firstWait);
     // Switching to awaiting_approval clears checksWaitStartedAt to null
-    f10.ports.state.checkRuns.delete(f10.planSha);
+    f10.ports.state.checkRuns.delete(head10);
     f10.ports.state.workflowRuns.push({
       id: 'wf-gate', status: 'waiting', conclusion: null, event: 'pull_request',
-      headSha: f10.planSha, pullNumbers: [f10.ports.state.pulls[0]!.number], url: null,
+      headSha: head10, pullNumbers: [f10.ports.state.pulls[0]!.number], url: null,
     });
     await byocPieces(f10.makeCtx(), vi.fn(async () => {}));
     expect(f10.store.pieces(f10.run.id)[0]!.checksWaitStartedAt).toBeNull();
@@ -1040,13 +1280,9 @@ describe('byocPieces', () => {
     expect(f12.store.pieces(f12.run.id)[0]!.blocker).toBe('reviewer_failed');
 
     // requestFix with empty headRef
-    f12.store.updatePiece(f12.run.id, 'p1', { blocker: null });
-    f12.store.updateRound(f12.run.id, 'p1', 1, {
-      state: 'posted',
-      verdict: { verdict: 'changes_requested', findings: [{ severity: 'high', path: 'src/a.ts', summary: 'fix', suggestion: 'do it' }] },
-    });
+    await f12.postReview('changes_requested');
     await byocPieces(f12.makeCtx(), vi.fn(async () => {}));
-    expect(vi.mocked(f12.byoc.enqueueLease).mock.calls[1]![0].offer.branchName).toBe(byocBranchName(42, f12.run.id));
+    expect(vi.mocked(f12.byoc.enqueueLease).mock.calls[2]![0].offer.branchName).toBe(byocBranchName(42, f12.run.id));
 
     // launchPieceLease no-op when run transitions to stopping during resolveBaseSha
     const f13 = await makeFixture();

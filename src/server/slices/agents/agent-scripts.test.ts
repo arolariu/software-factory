@@ -697,6 +697,9 @@ it('check-scope.mjs allows a verified empty fix, never an empty implementation o
   expect(verifiedEmptyFix.exitCode).toBe(0);
   expect(verifiedEmptyFix.json).toMatchObject({ ok: true, emptyDiff: true, diagnostics: [] });
   expect(runScript(CHECK_SCOPE, ['--workspace', root, '--base', '0'.repeat(40), '--allow-empty-fix']).exitCode).toBe(1);
+  for (const base of [[], ['--base', 'HEAD'], ['--base', headSha.slice(0, 7)]]) {
+    expect(runScript(CHECK_SCOPE, ['--workspace', root, ...base, '--allow-empty-fix']).exitCode).toBe(2);
+  }
 
   mkdirSync(join(root, '.github', 'workflows'), { recursive: true });
   writeFileSync(join(root, '.github', 'workflows', 'ci.yml'), 'name: CI\n');

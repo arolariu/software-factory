@@ -56,18 +56,25 @@ function noteWait(ctx: PhaseContext, pieceId: string | null, session: AgentTask)
  * it reserved earlier, so it repeats under the same subject; a new request retires the role's earlier row for the piece.
  */
 export function reserve(ctx: PhaseContext,
-  input: { role: SessionRole; pieceId: string | null; subject: string; model: string; headSha: string | null; startsPiece?: boolean }): SessionRecord {
+  input: { role: SessionRole; pieceId: string | null; subject: string; model: string; headSha: string | null; startsPiece?: boolean },
+  claim?: (row: SessionRecord) => void): SessionRecord {
   const { run, store } = ctx;
   const { subject, ...session } = input;
   let created = false;
   const row = store.atomic(() => {
     const active = store.activeSession(run.id, session.role, session.pieceId);
-    if (active?.pendingTurnId === subject) return active;
+    if (active?.pendingTurnId === subject) {
+      claim?.(active);
+      // Keep the claimed row, but exclude PR activity during a pre-execution deferral.
+      if (claim) store.updateSession(active.id, { observedAt: ctx.now() });
+      return active;
+    }
     if (active) retire(ctx, active);
     const added = store.addSession({
       runId: run.id, workMode: 'github_managed', sessionId: null, reasoningEffort: null, pendingTurnId: subject, ...session,
       ...(session.role === 'resolver' && !subject.startsWith(visualEvidencePrefix) && { modelSource: 'configured' as const }),
     });
+    claim?.(added);
     created = true;
     return added;
   });
@@ -92,26 +99,27 @@ export async function postComment(ctx: PhaseContext, pullNumber: number,
  * repeated from the same row under the same subject, and the effect ledger never posts it twice. A mention never attempted
  * waits while a Copilot session runs on the pull request, or waits there for the requester, so it never lands mid-session or
  * reads as an answer; the run's activity says so. Its row, if reserved, is retired, so the request is reserved afresh, and its
- * session followed from then, once that session ends.
+ * session followed from then, once that session ends. A claimed owner row instead keeps its identity.
  */
 export async function mention(ctx: PhaseContext, pull: PullInfo,
   request: {
     role: SessionRole; pieceId: string | null; subject: string; body: string; startsPiece?: boolean;
     canWrite?: () => boolean | Promise<boolean>;
+    claim?: (row: SessionRecord) => void;
   }): Promise<Posted> {
   const { role, pieceId, subject, body } = request;
   const session = ctx.effects.attempted(ctx, 'post_comment', subject) ? null : await runningSession(ctx, pull);
   if (session !== null) {
     ctx.store.atomic(() => {
       const reserved = ctx.store.activeSession(ctx.run.id, role, pieceId);
-      if (reserved?.pendingTurnId === subject) retire(ctx, reserved);
+      if (reserved?.pendingTurnId === subject && !request.claim) retire(ctx, reserved);
       noteWait(ctx, pieceId, session);
     });
     return { status: 'pending' };
   }
   if (request.canWrite && !await request.canWrite()) return { status: 'pending' };
   const model = role === 'resolver' && !subject.startsWith(visualEvidencePrefix) ? ctx.run.merger.model : autoModel;
-  const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha, startsPiece: request.startsPiece ?? false });
+  const row = reserve(ctx, { role, pieceId, subject, model, headSha: pull.headSha, startsPiece: request.startsPiece ?? false }, request.claim);
   const result = await postComment(ctx, pull.number, { pieceId, subject, body });
   if (result.status === 'failed') {
     retire(ctx, row);

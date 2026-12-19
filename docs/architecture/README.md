@@ -128,12 +128,16 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
    check the plan and per-piece review documents. The
    [phase handoff checks](../../src/server/slices/runs/phase-handoffs.ts) compare
-   the entire planning proposal from its original base. Only the two assigned
+   the entire planning proposal from its recorded starting commit. If that
+   commit is missing, the factory holds the proposal as incomplete. Neither
+   the live PR base nor a later planner can replace it. Only the two assigned
    documents may change. A different PR head withdraws the pending revision.
    For a new revision, the factory compares `plan.md` at the two commits.
    A merge-base file list cannot prove the text changed. The original base,
    not the previous revision, determines whether an owner correction removed
-   all unrelated edits.
+   all unrelated edits. [Approval](../../src/server/slices/runs/commands/decisions-and-actions.ts)
+   repeats the live scope check, validates both documents and matches the
+   published plan to the undecided revision before creating any pieces.
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
    [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
    [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
@@ -151,7 +155,7 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    or repository code on the factory host. Implementations and fixes protect the
    issue's plan directory. A review may change only its assigned review file; the
    verdict covers the code at the start of the review, not the document commit.
-   A reviewer edit outside that file never consumes a fix. Reviews can lead to bounded fixes. Checks,
+   A reviewer edit outside that file never consumes a fix. Checks,
    visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
    (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
    a run for owner action.
@@ -185,8 +189,64 @@ checks the final head before conflict handling. No resolver edits are authorized
 yet, so a correction at this boundary must restore the reviewed tree.
 The check does not launch an agent, approve workflows or merge.
 Only the normal engine tick may publish a verified pre-PR correction through
-the existing effect ledger. A held piece is neither skippable nor a finding the
-owner can accept.
+the existing effect ledger. The owner cannot skip a scope hold or accept it
+as a review finding.
+
+All three runtimes use [one review policy](../../src/server/slices/runs/review-policy.ts).
+Structured findings, native GitHub feedback and failing checks share **two
+automatic fixes per piece**. The [review tick](../../src/server/slices/runs/review-tick.ts)
+excludes proven unrelated failures from automatic fixes, not from disclosure.
+If only those failures remain, the factory pauses without spending a fix.
+It also pauses on blockers at the limit, after an unchanged-fix reassessment
+or once automatic spending has closed. A clean review advances normally.
+
+The run waits in `needs_attention` with `PIECE_DECISION_REQUIRED`. The piece
+stays `in_review`, its verdict stays `posted`, and the factory records the
+open count and [versioned decision](data-model.md#runs) together. Polls, restart,
+restored access and generic retry or skip cannot release it. Stop still works.
+The [owner action API](../../src/shared/slices/runs/schemas.ts) accepts
+`recheck_scope` with the hold ID. The [piece commands](../../src/server/slices/runs/commands/piece-decisions.ts)
+name the piece, decision, review attempt and expected PR head:
+
+- `request_fix_review` records one pending authorization with optional guidance.
+  It does not start a session or replenish the automatic budget.
+- `accept_piece_risk` concludes only this review, retaining the unresolved
+  count, evidence and acceptance. It grants no merge authority.
+- `recheck_piece` reads current evidence without approving workflows. A clear
+  result advances; remaining blockers get a new decision ID. Green checks
+  do not erase a finding.
+
+The engine serializes these checks and approval with normal advances. It
+rechecks local access and the receipt after waiting, before contacting the
+repository. Before committing a new choice it checks the owner session,
+connection, ownership epoch and saved versions again. A changed head invalidates
+the old decision; the next tick checks the intervening diff before review.
+If native feedback changed, the factory withdraws the decision and offers
+**Retry review**. It keeps the earlier evidence and the automatic budget closed.
+
+On the next advance, the [review tick](../../src/server/slices/runs/review-tick.ts)
+rechecks the authorization against the actual review, checks and native
+feedback, including after asynchronous preparation. It claims the decision
+with the implementer session in one transaction. Only that `fix_piece`
+gets the optional fenced guidance. A deferred GitHub mention keeps its row
+and decision-specific marker. An uncertain write must be reconciled first.
+The fix never restarts the piece or refunds automatic fixes. Failure on the
+verified original head returns unresolved work to a fresh decision. If a
+change was published, verify it and recover only review. See
+[S10](diagrams/s10-needs-you.md) and [S11](diagrams/s11-stop-and-recovery.md).
+
+A completed fix with an unchanged head and a verified empty diff gets one
+independent `review_piece` with the next attempt number and the prior
+review path. No empty commit or push is needed. The initial implementation,
+an idle task, a missing result or an incomplete comparison cannot qualify.
+The factory checks the private workspace and actual Git HEAD, or verifies
+the completed task or lease against the live branch. A BYOC fix needs a
+result SHA in the terminal report itself and no unanswered owner question.
+A verified review-only commit reuses completed native feedback on its
+original head without a new native request, even if a malformed verdict
+requires **Retry review**.
+Remaining blockers require the owner even after just one automatic fix.
+A clean result advances without another click.
 
 ### Observe and recover
 
@@ -203,19 +263,27 @@ conclusions needed to recalculate them.
 
 The [review evidence reader](../../src/server/slices/runs/review-evidence.ts)
 keeps the verdict's code commit separate from the PR head that contains the
-review document. Without a completed native review pinning that head, it
+review document. Without a completed native review pinning that head, including
+when the native review came from an unchanged fix, it
 verifies the review-only diff from the code commit and matches the published
 verdict to the stored one. It checks the PR before and after collection and
 requires complete check, status and workflow listings. Each combined status
-page must identify the requested commit.
+page must identify the requested commit. Workflow and deployment approval gates
+wait separately. An otherwise clean review waits up to 30 minutes for pending
+checks and keeps their pending status at timeout. The timeout cannot offer
+acceptance of unresolved blockers while more check results are due.
 
 The reader retrieves completed native feedback by PR, head and provider
-reference and preserves the provider's rate-limit delay. Missing, changed or
-oversized feedback is not a clean result. A review with more feedback than
-the factory can collect waits for **Retry review**. An unrelated provider
-failure before feedback is established can still skip the fallback. The reader
-neither requests a review nor approves a workflow. Only the normal engine
-tick can approve eligible workflows.
+reference and preserves the provider's rate-limit delay. The factory records
+each matching completion, even with zero findings, before confirming an
+uncertain request or rereading the PR. It never stores the body. During a
+normal tick, missing, changed or oversized feedback after completion requires
+**Retry review**, even after the fallback deadline. When checking a pending
+choice, an unavailable read refuses the command but does not prove that the
+feedback changed. A provider failure before the first
+evidence can still skip the fallback. The reader neither requests a review
+nor approves a workflow. Only the normal engine tick can approve eligible
+workflows.
 
 For a failed GitHub check, the reader can compare bounded failure annotations
 on the piece's recorded start commit and the current head. It requires the
@@ -275,7 +343,10 @@ conditional write; the prior instance checks ownership before further writes.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
-reference immutable plan, decision and verdict records. [Recovery](../../src/server/slices/runs/local-recovery.ts)
+reference immutable plan, decision and verdict records. When a stale command
+withdraws or refreshes a decision, the factory flushes the committed change
+before returning the error. It records no success receipt for that command.
+[Recovery](../../src/server/slices/runs/local-recovery.ts)
 verifies commits and prior writes before an explicit claim or retirement. Separate
 copies cannot coordinate writers. Stop the earlier instance first.
 

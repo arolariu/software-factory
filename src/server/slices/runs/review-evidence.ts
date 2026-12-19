@@ -4,16 +4,22 @@ import Value from 'typebox/value';
 import { ApiFailure } from '../../core/http/problems.js';
 import { publicHttpsUrl } from '../../core/provider/http.js';
 import { sha256Hex } from '../../core/security/digest.js';
-import { touchesWorkflows } from './checks.js';
+import { hasPendingChecks, touchesWorkflows } from './checks.js';
 import { reviewPath } from './instructions/document-contracts.js';
 import { bindScope } from './instructions/phase-contract.js';
 import { nonBlankString, repoRelativePathSchema, shaSchema } from './instructions/primitives.js';
 import { validateReviewDocument, validateReviewVerdict, verdictV2Limits, type VerdictV2 } from './instructions/verdict-v2.js';
+import {
+  carriesNativeReview, feedbackRows, hasNativeMarker, incompleteNativeMarker, matchesNativeReview, missingNativeFeedback, type CompletedReview,
+} from './native-review.js';
 import { compareTurn, stillAtHead, validPull } from './phase-handoffs.js';
 import { observeChecks, type Checks } from './pull-checks.js';
 import type {
-  CopilotReviewFeedback, CopilotReviewObservation, FailureIdentity, GitHubPort, PieceRecord, RoundRecord, RunRecord, Verdict,
+  CopilotReviewFeedback, FailureIdentity, GitHubPort, PieceDecision, PieceRecord, PullInfo, ReviewCheckEvidence,
+  RoundRecord, RunRecord, Verdict,
 } from './types.js';
+
+export { matchesNativeReview, nativeFeedbackBinding } from './native-review.js';
 
 export interface CurrentReviewEvidence {
   kind: 'current';
@@ -22,17 +28,21 @@ export interface CurrentReviewEvidence {
   verdict: Verdict;
   feedback: CopilotReviewFeedback[];
   checks: Checks;
+  checksPending?: boolean;
   unrelated: { name: string; url: string | null }[];
   onlyUnrelatedFailures: boolean;
   digest: string;
 }
 
-type NotCurrent = { kind: 'stale' | 'unavailable'; reason: string };
+type UnavailableReason = 'PULL_UNAVAILABLE' | 'VERDICT_UNAVAILABLE' | 'REVIEW_DIFF_INCOMPLETE' |
+  'NATIVE_REVIEW_INCOMPLETE' | 'NATIVE_REVIEW_UNAVAILABLE' | 'CHECK_EVIDENCE_TOO_LARGE' | 'REVIEW_EVIDENCE_UNAVAILABLE';
+type StaleReason = 'PULL_CHANGED' | 'REVIEW_CHANGED' | 'NATIVE_REVIEW_CHANGED';
+type NotCurrent = { kind: 'stale'; reason: StaleReason } | { kind: 'unavailable'; reason: UnavailableReason };
 export type ReviewEvidence = CurrentReviewEvidence | NotCurrent;
-type CompletedReview = Extract<CopilotReviewObservation, { status: 'completed' }>;
 type Observation = Awaited<ReturnType<typeof observeChecks>>;
-const unavailable = (reason: string): NotCurrent => ({ kind: 'unavailable', reason });
-const stale = (reason: string): NotCurrent => ({ kind: 'stale', reason });
+type ObservedReview = (CurrentReviewEvidence & Pick<Observation, 'held' | 'gated'>) | NotCurrent;
+const unavailable = (reason: UnavailableReason): NotCurrent => ({ kind: 'unavailable', reason });
+const stale = (reason: StaleReason): NotCurrent => ({ kind: 'stale', reason });
 const feedbackSchema = Type.Array(Type.Object({
   source: Type.Enum(['review_body', 'inline_comment', 'pull_comment']), body: nonBlankString(4_000),
   path: Type.Optional(repoRelativePathSchema), line: Type.Optional(Type.Integer({ minimum: 1 })),
@@ -40,8 +50,14 @@ const feedbackSchema = Type.Array(Type.Object({
 
 // Ordered fields, unordered rows. Preserve multiplicity and never sort the provider's or the store's own arrays.
 const canonical = (rows: readonly unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
-const feedbackRows = (items: readonly CopilotReviewFeedback[]) =>
-  canonical(items.map(({ source, path, line, body }) => [source, path, line, body]));
+const failedRows = (checks: readonly ReviewCheckEvidence[]) => canonical(checks.map(({ name, url, outcome, unrelated }) =>
+  [name, url, outcome, unrelated?.beforeRef, unrelated?.afterRef]));
+
+export function matchesDecisionEvidence(decision: PieceDecision, evidence: CurrentReviewEvidence): boolean {
+  return decision.reviewedSha === evidence.reviewedSha && decision.branchHeadSha === evidence.headSha &&
+    decision.evidenceDigest === evidence.digest && isDeepStrictEqual(failedRows(decision.failingChecks), failedRows(evidence.checks.failing));
+}
+
 const verdictRows = (verdict: VerdictV2) => [
   verdict.verdict,
   canonical(verdict.findings.map(({ severity, criterionIndex, path, line, summary, suggestion }) =>
@@ -49,37 +65,30 @@ const verdictRows = (verdict: VerdictV2) => [
   canonical(verdict.criteriaChecks.map(({ index, status, evidence }) => [index, status, evidence])),
 ];
 
-/** Fits the round's existing 80-character reason code; a count alone cannot detect an edit before a deferred dispatch. */
-export function nativeFeedbackBinding(pullNumber: number, review: CompletedReview): string {
-  return `FEEDBACK_${sha256Hex(JSON.stringify([pullNumber, review.headSha, review.providerRef, feedbackRows(review.feedback)]))}`;
-}
-
-export function matchesNativeReview(pullNumber: number, round: RoundRecord, observed: CompletedReview): boolean {
-  return round.apiReviewHeadSha === observed.headSha && round.apiReviewProviderRef === observed.providerRef &&
-    round.apiReviewFindingCount === observed.feedback.length &&
-    (!round.apiReviewReason?.startsWith('FEEDBACK_') || round.apiReviewReason === nativeFeedbackBinding(pullNumber, observed));
-}
-
 async function nativeFeedback(
-  github: GitHubPort, pullNumber: number, headSha: string, round: RoundRecord,
+  github: GitHubPort, pullNumber: number, headSha: string, round: RoundRecord, observed?: CompletedReview,
 ): Promise<CopilotReviewFeedback[] | NotCurrent> {
   const { apiReviewStatus, apiReviewHeadSha, apiReviewProviderRef: providerRef, apiReviewFindingCount } = round;
-  if (apiReviewHeadSha !== null && apiReviewHeadSha !== headSha) return stale('NATIVE_REVIEW_CHANGED');
+  if (apiReviewHeadSha !== null && apiReviewHeadSha !== headSha && !carriesNativeReview(round, headSha)) {
+    return stale('NATIVE_REVIEW_CHANGED');
+  }
   if (apiReviewStatus !== 'completed') {
-    if (apiReviewStatus === 'pending' || apiReviewFindingCount) return unavailable('NATIVE_REVIEW_INCOMPLETE');
+    if (apiReviewStatus === 'pending' || hasNativeMarker(round)) return unavailable('NATIVE_REVIEW_INCOMPLETE');
     return [];
   }
   if (!apiReviewHeadSha || !providerRef || providerRef === 'pending' || !/^\S{1,200}$/.test(providerRef) ||
-      apiReviewFindingCount === null) return unavailable('NATIVE_REVIEW_INCOMPLETE');
-  const result = await github.observeCopilotReview({ pullNumber, headSha: apiReviewHeadSha, providerRef });
+      apiReviewFindingCount === null || incompleteNativeMarker(round)) {
+    return unavailable('NATIVE_REVIEW_INCOMPLETE');
+  }
+  const result = observed ?? await github.observeCopilotReview({ pullNumber, headSha: apiReviewHeadSha, providerRef });
   if (result.status === 'retry') throw new ApiFailure(result.reason, result.retryAfter);
-  if (result.status !== 'completed' || !Value.Check(feedbackSchema, result.feedback)) {
+  if (result.status !== 'completed' || !Value.Check(feedbackSchema, result.feedback) || missingNativeFeedback(result)) {
     return unavailable('NATIVE_REVIEW_UNAVAILABLE');
   }
   return matchesNativeReview(pullNumber, round, result) ? result.feedback : stale('NATIVE_REVIEW_CHANGED');
 }
 
-async function recordedVerdict(
+export async function recordedVerdict(
   github: GitHubPort, issueNumber: number, headSha: string, piece: PieceRecord, round: RoundRecord,
 ): Promise<VerdictV2 | NotCurrent> {
   const { verdict } = round;
@@ -90,7 +99,7 @@ async function recordedVerdict(
     return unavailable('VERDICT_UNAVAILABLE');
   }
   const stored = validateReviewVerdict(verdict, expected);
-  if (round.apiReviewStatus === 'completed') {
+  if (round.apiReviewStatus === 'completed' && !carriesNativeReview(round, headSha)) {
     // Native correlation independently pins the publication head. Older rounds may contain only a placeholder.
     if (stored.ok) return stored.verdict;
     if (verdict.verdict !== 'changes_requested' || verdict.schemaVersion !== undefined ||
@@ -194,24 +203,27 @@ async function attributeFailures(
   return after;
 }
 
-/** Collect live decision inputs without issuing requests for work, approving checks, or changing the store. */
+/** Collect read-only inputs. An ordinary tick can supply its just-observed PR and correlated native response. */
 export async function readReviewEvidence(
   github: GitHubPort, run: RunRecord, piece: PieceRecord, round: RoundRecord, startSha: string | null,
-): Promise<ReviewEvidence> {
+  observed?: { pull: PullInfo; native?: CompletedReview },
+): Promise<ObservedReview> {
   if (!run.pull) return unavailable('PULL_UNAVAILABLE');
   if (piece.runId !== run.id || round.runId !== run.id || piece.pieceId !== round.pieceId ||
       !['posted', 'concluded'].includes(round.state)) return stale('REVIEW_CHANGED');
   const { number, headSha } = run.pull;
   try {
-    const pull = await github.pull(number);
+    const pull = observed?.pull ?? await github.pull(number);
     if (!pull) return unavailable('PULL_UNAVAILABLE');
     if (!validPull(run, pull) || pull.headSha !== headSha) return stale('PULL_CHANGED');
+    // Only the native adapter can supply a completed observation on an ordinary tick.
+    if (observed && round.apiReviewStatus === 'completed' && !observed.native) return unavailable('NATIVE_REVIEW_INCOMPLETE');
     const verdict = await recordedVerdict(github, run.parentIssueNumber, headSha, piece, round);
     if ('kind' in verdict) return verdict;
-    const feedback = await nativeFeedback(github, number, headSha, round);
+    const feedback = await nativeFeedback(github, number, headSha, round, observed?.native);
     if (!Array.isArray(feedback)) return feedback;
     const observation = await observeChecks(github, headSha);
-    const { checks, checkRuns, statuses, held, gated } = observation;
+    const { checks, checkRuns, statuses, held, gated, running } = observation;
     if (checks.failing.length > 100 || checks.failing.some(({ name }) => !name.trim() || Array.from(name).length > 300)) {
       return unavailable('CHECK_EVIDENCE_TOO_LARGE');
     }
@@ -229,12 +241,16 @@ export async function readReviewEvidence(
       round.apiReviewStatus, round.apiReviewProviderRef, round.apiReviewHeadSha, feedbackRows(feedback),
       checks.state, canonical(checkRuns.map(({ id, appId, name, status, conclusion, url }) => [id, appId, name, status, conclusion, url])),
       canonical(statuses.map(({ id, context, state, url }) => [id, context, state, url])),
-      held.map(({ id }) => id).sort(), gated.map(({ id }) => id).sort(),
-      canonical(checks.failing.map(({ name, url, outcome, unrelated }) => [name, url, outcome, unrelated?.beforeRef, unrelated?.afterRef])),
+      held.map(({ id }) => id).sort(), gated.map(({ id }) => id).sort(), running.map(({ id }) => id).sort(),
+      failedRows(checks.failing),
       diagnosticRows(identities, true),
     ]));
-    return { kind: 'current', reviewedSha: round.headSha, headSha, verdict, feedback, checks, unrelated, onlyUnrelatedFailures, digest };
+    return {
+      kind: 'current', reviewedSha: round.headSha, headSha, verdict, feedback, checks, held, gated,
+      checksPending: hasPendingChecks(checkRuns, statuses, running.length), unrelated, onlyUnrelatedFailures, digest,
+    };
   } catch (error) {
+    if (error instanceof ApiFailure && error.code === 'PULL_HEAD_CHANGED') return stale('PULL_CHANGED');
     if (error instanceof ApiFailure && ['PROVIDER_ERROR', 'NOT_FOUND', 'INVALID_REQUEST'].includes(error.code)) {
       return unavailable('REVIEW_EVIDENCE_UNAVAILABLE');
     }

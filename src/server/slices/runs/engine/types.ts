@@ -87,6 +87,7 @@ export interface RunEngineDeps {
   access: RunAccess;
   workModes?: (mode: WorkMode) => WorkModeStrategy;
   offered?: (run: RunRecord) => boolean;
+  currentBinding?: (run: RunRecord) => boolean;
   visualEvidenceEnabled?: () => boolean;
   activityIngest?: ActivityIngestPort;
   local?: LocalEngineDeps;
@@ -99,6 +100,7 @@ export interface RunEngineDeps {
   verifyOwnershipBeforeWrite?: (
     run: RunRecord,
     signal?: AbortSignal,
+    requireFresh?: boolean,
   ) => Promise<'owned' | 'stepped_down' | 'unverified'>;
   requestKey?: Uint8Array;
   now?: () => number;
@@ -112,6 +114,7 @@ export interface RunEngineDeps {
 export interface RunEngine {
   runNext(signal?: AbortSignal): Promise<void>;
   refreshRun(runId: string, signal?: AbortSignal, expectedState?: RunState): Promise<void>;
+  withCurrentRun<T>(runId: string, work: (ctx: PhaseContext) => Promise<T>, replay?: () => T | undefined): Promise<T>;
   mergeRun(
     requesterId: string,
     runId: string,
@@ -132,6 +135,7 @@ export interface EngineSharedState {
   readonly access: RunAccess;
   readonly workModes: (mode: WorkMode) => WorkModeStrategy;
   readonly offered: (run: RunRecord) => boolean;
+  readonly currentBinding: RunEngineDeps['currentBinding'];
   readonly visualEvidenceEnabled: () => boolean;
   readonly activityIngest: ActivityIngestPort | undefined;
   readonly local: LocalEngineDeps | undefined;

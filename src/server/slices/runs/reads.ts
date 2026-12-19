@@ -34,7 +34,7 @@ import { gateNotes } from './pull-checks.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, isVisualEvidenceSession, pieceActions, pieceLabel, runActions } from './states.js';
+import { isTerminal, isVisualEvidenceSession, pieceActions, pieceHandoff, pieceLabel, runActions } from './states.js';
 import type { RunEffects } from './store/run-effects.js';
 import type { RequestKind, RunStore } from './store/store.js';
 import {
@@ -386,6 +386,24 @@ export function createRunReads(deps: RunReadsDeps) {
     };
   }
 
+  function actionsFor(run: RunRecord, piece: PieceRecord, sessions: readonly SessionRecord[]) {
+    const active = (role: SessionRole) =>
+      sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
+    return pieceActions({
+      run, piece, handoff: pieceHandoff(store, run.id, piece.pieceId),
+      implementerActive: active('implementer'), reviewerActive: active('reviewer'),
+    });
+  }
+
+  function unavailableRetries(run: RunRecord, pieces: readonly PieceRecord[], sessions: readonly SessionRecord[]) {
+    return new Set(pieces.flatMap((piece) => {
+      if (piece.blocker !== 'implementer_failed' && piece.blocker !== 'reviewer_failed') return [];
+      const actions = actionsFor(run, piece, sessions);
+      const retry = piece.blocker === 'implementer_failed' ? actions.retryPiece : actions.retryReview;
+      return retry.available ? [] : [piece.pieceId];
+    }));
+  }
+
   function pieceView(
     run: RunRecord,
     piece: PieceRecord,
@@ -395,8 +413,6 @@ export function createRunReads(deps: RunReadsDeps) {
     closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>,
     localTurns: ReadonlyMap<string, LocalTurnRecord>,
   ): Detail['pieces'][number] {
-    const active = (role: SessionRole) =>
-      sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
     const rounds = store.rounds(run.id, piece.pieceId);
     const reviewing = rounds.some(({ state }) => OPEN_ROUNDS.has(state));
     const { checksPassed: passed, checksTotal: total } = piece;
@@ -425,12 +441,7 @@ export function createRunReads(deps: RunReadsDeps) {
       blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
       note: latestNote !== undefined && INFORMATIONAL_NOTES.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
-      actions: pieceActions({
-        run,
-        piece,
-        implementerActive: active('implementer'),
-        reviewerActive: active('reviewer'),
-      }),
+      actions: actionsFor(run, piece, sessions),
     };
   }
 
@@ -522,7 +533,7 @@ export function createRunReads(deps: RunReadsDeps) {
           NEEDS_REQUESTER_STATES.has(run.state) && run.attentionCode !== null
             ? { code: run.attentionCode, note: run.attentionNote }
             : null,
-        pendingItems: runPendingItems(run, revisions, pieces, sessions),
+        pendingItems: runPendingItems(run, revisions, pieces, sessions, unavailableRetries(run, pieces, sessions)),
         plan: latest ? planView(run, latest) : null,
         previousPlan: previous ? planView(run, previous) : null,
         revisions: revisions.map((rev) => ({
@@ -755,6 +766,7 @@ export function createRunReads(deps: RunReadsDeps) {
       const cutoff = now() - spec.windowMs;
       const allMaterials: RunMaterial[] = allRuns.map((run) => {
         const pieces = store.pieces(run.id);
+        const sessions = store.sessions(run.id);
         const inScope = !repoId || run.repoId === repoId;
         const needsDetail = inScope && (!isTerminal(run.state) || run.updatedAt >= cutoff || run.createdAt >= cutoff);
         return {
@@ -762,7 +774,8 @@ export function createRunReads(deps: RunReadsDeps) {
           repoName: nameByConnection.get(run.connectionId) ?? `${run.repoOwner}/${run.repoName}`,
           revisions: store.revisions(run.id),
           pieces,
-          sessions: store.sessions(run.id),
+          sessions,
+          unavailableRetries: unavailableRetries(run, pieces, sessions),
           costs: store.costCheckpoints(run.id),
           rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
           activity: needsDetail ? store.activity(run.id, 100) : [],

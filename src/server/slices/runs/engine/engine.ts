@@ -36,7 +36,7 @@ import {
   STEPPED_DOWN_ABORT,
 } from './constants.js';
 import { createDispatchHelpers } from './dispatch.js';
-import { createReconcileHelpers, defaultWorkMode, pollCadence } from './reconcile.js';
+import { ABSENT_TASKS, createReconcileHelpers, defaultWorkMode, pollCadence } from './reconcile.js';
 import type {
   ByocEngineDeps,
   ByocPhase,
@@ -108,6 +108,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     access,
     workModes,
     offered,
+    currentBinding: deps.currentBinding,
     visualEvidenceEnabled,
     activityIngest,
     local,
@@ -202,7 +203,12 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     let openedPorts: RunPorts | undefined;
     try {
       try {
-        const ownership = await reconcile.ensureOwnedBeforeWrite(due, linkedSignal);
+        const grant = due.state !== 'stopping' && store.pieces(due.id).some(({ pieceId, state }) => {
+          if (state !== 'in_review') return false;
+          const choice = store.reviewControl(due.id, pieceId)?.decision;
+          return choice?.disposition === 'requested' || choice?.disposition === 'claimed';
+        });
+        const ownership = await reconcile.ensureOwnedBeforeWrite(due, linkedSignal, grant);
         if (ownership === 'unverified') {
           ownershipUnverified = true;
           store.schedule(due.id, now() + POLL_MS.waiting);
@@ -333,7 +339,50 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     return outcome;
   }
 
+  // A checked command shares the tick mutex, not the tick's authority to settle effects, approve workflows or start work.
+  async function withCurrentRun<T>(
+    runId: string, work: (ctx: PhaseContext) => Promise<T>, replay?: () => T | undefined,
+  ): Promise<T> {
+    return serialize(async () => {
+      const run = store.run(runId);
+      if (!run) throw new ApiFailure('ACTION_UNAVAILABLE');
+      if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+      // The command ahead of us may have committed. Its receipt needs neither a live run nor provider access.
+      const queued = replay?.();
+      if (queued !== undefined) return queued;
+      if (isTerminal(run.state) || run.state === 'stopping') throw new ApiFailure('ACTION_UNAVAILABLE');
+      const scope = createRunScope(runId, undefined);
+      const { signal } = scope.controller;
+      function current(expected: RunRecord): RunRecord {
+        const live = store.run(runId);
+        if (signal.aborted || live?.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
+        if (!live || live.ownershipEpoch !== expected.ownershipEpoch || live.state !== expected.state ||
+            live.connectionGeneration !== expected.connectionGeneration || !offered(live)) {
+          throw new ApiFailure('ACTION_UNAVAILABLE');
+        }
+        return live;
+      }
+      try {
+        const ownership = await reconcile.ensureOwnedBeforeWrite(run, signal, true);
+        if (ownership === 'stepped_down') throw new ApiFailure('RUN_MIRRORED');
+        if (ownership === 'unverified') throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+        const owned = current(run);
+        const github = access.openRepository
+          ? await access.openRepository(owned, signal)
+          : (await access.open(owned, signal)).github;
+        return await work(reconcile.context(current(owned), { github, tasks: ABSENT_TASKS }, signal));
+      } catch (error) {
+        if (scope.isSteppedDown()) throw new ApiFailure('RUN_MIRRORED');
+        if (error instanceof RunAccessLost) throw new ApiFailure(ACCESS_LOSS_PROBLEM[error.code]);
+        throw error;
+      } finally {
+        scope.dispose();
+      }
+    });
+  }
+
   return {
+    withCurrentRun,
     runNext(signal?: AbortSignal) {
       running ??= advance(signal).finally(() => {
         running = undefined;

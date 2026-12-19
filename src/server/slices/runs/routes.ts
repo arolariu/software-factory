@@ -1,4 +1,4 @@
-import type { FastifyInstance, FastifyReply } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { ByIdParams } from '../../../shared/core/schemas.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import {
@@ -53,7 +53,7 @@ import {
   type TakeoverPreviewDto,
   type TakeoverRunDto,
 } from '../../../shared/slices/runs/schemas.js';
-import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
+import { ensureCookiePlugin, type AuthenticatedSession, type HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
 import type { SseSessionRegistry } from '../../core/http/sse-registry.js';
@@ -127,8 +127,8 @@ export interface RunRoutesPort {
         input: AnswerRunQuestionDto,
       ) => MaybePromise<ByocQuestionDto>)
     | undefined;
-  decide(requester: Requester, runId: string, input: PlanDecisionDto): MaybePromise<OperationAcceptedDto>;
-  act(requester: Requester, runId: string, input: RunActionDto): MaybePromise<OperationAcceptedDto>;
+  decide(requester: Requester, runId: string, input: PlanDecisionDto, confirmOwner?: () => Promise<void>): MaybePromise<OperationAcceptedDto>;
+  act(requester: Requester, runId: string, input: RunActionDto, confirmOwner?: () => Promise<void>): MaybePromise<OperationAcceptedDto>;
   stop(requester: Requester, runId: string): MaybePromise<OperationAcceptedDto>;
   defaults(requester: Requester): MaybePromise<RunDefaultsDto>;
   saveDefaults(requester: Requester, input: RunDefaultsDto): MaybePromise<RunDefaultsDto>;
@@ -157,6 +157,15 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
     const port = typeof options.runs === 'function' ? options.runs() : options.runs;
     if (!port) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return port;
+  }
+
+  function confirmOwner(request: FastifyRequest, original: AuthenticatedSession) {
+    return async () => {
+      const current = await guards.requireWrite(request);
+      if (current.sessionId !== original.sessionId || current.requester.id !== original.requester.id) {
+        throw new ApiFailure('AUTH_REQUIRED');
+      }
+    };
   }
 
   function sendRunAccepted(reply: FastifyReply, result: RunAcceptedDto): FastifyReply {
@@ -313,9 +322,13 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
     RUN_PLAN_DECISIONS_ROUTE_PATH,
     { params: ByIdParams, body: PlanDecisionRequest },
     async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+      const session = await guards.requireWrite(request);
       const runId = request.params.id;
-      return sendRunOperationAccepted(reply, runId, await requireRuns().decide(requester, runId, request.body));
+      const runs = requireRuns();
+      const result = request.body.decision === 'approve'
+        ? await runs.decide(session.requester, runId, request.body, confirmOwner(request, session))
+        : await runs.decide(session.requester, runId, request.body);
+      return sendRunOperationAccepted(reply, runId, result);
     },
   );
 
@@ -324,9 +337,13 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
     RUN_ACTIONS_ROUTE_PATH,
     { params: ByIdParams, body: RunActionRequest },
     async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
+      const session = await guards.requireWrite(request);
       const runId = request.params.id;
-      return sendRunOperationAccepted(reply, runId, await requireRuns().act(requester, runId, request.body));
+      const runs = requireRuns();
+      const result = 'decisionId' in request.body || 'holdId' in request.body
+        ? await runs.act(session.requester, runId, request.body, confirmOwner(request, session))
+        : await runs.act(session.requester, runId, request.body);
+      return sendRunOperationAccepted(reply, runId, result);
     },
   );
 

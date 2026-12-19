@@ -157,7 +157,8 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
       observeCopilotReview: forbiddenCall('github.observeCopilotReview'),
       closingIssueNumbers: forbiddenCall('github.closingIssueNumbers'),
       fileAt: fakePorts.github.fileAt,
-      fileForScan: forbiddenCall('github.fileForScan'),
+      fileForScan: fakePorts.github.fileForScan,
+      failureEvidence: (sha) => fakePorts.github.failureEvidence!(sha),
       previewPullFile: forbiddenCall('github.previewPullFile'),
       compare: fakePorts.github.compare,
       installationPermissions: forbiddenCall('github.installationPermissions'),
@@ -221,11 +222,12 @@ function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeo
       currentHead = expectedSha;
       workingTree.clear();
     }),
-    validateChanges: vi.fn(async () => {
+    validateChanges: vi.fn<GitWorkspacePort['validateChanges']>(async (_ws, _signal, options) => {
       if (validationOverride) return validationOverride;
       return {
         ok: true as const,
         files: [...workingTree.keys()].map((path) => ({ path, previousPath: null })),
+        ...(options?.readHead && { headSha: currentHead }),
       };
     }),
     diffFiles: vi.fn(async (_ws, baseSha, headSha): Promise<PullFile[]> => {
@@ -440,6 +442,24 @@ function fixture(options: FixtureOptions = {}) {
     };
   };
 
+  const postReview = (verdict: VerdictV2) => {
+    const { pieceId } = verdict;
+    const reviewer = store.addSession({
+      runId: run.id, pieceId, role: 'reviewer', workMode: 'factory_managed', model: 'claude-sonnet',
+      reasoningEffort: null, sessionId: null, headSha: verdict.headSha, pendingTurnId: null,
+    });
+    store.updateSession(reviewer.id, { active: false });
+    store.addRound({ runId: run.id, pieceId, headSha: verdict.headSha, reviewerSession: reviewer.id });
+    const headSha = fakePorts.copilot.commit(7, { [reviewPath(42, pieceId, verdict.round)]: reviewMarkdown(verdict) });
+    fakePorts.state.branchHeads.set(branchName, headSha);
+    mockWs.committedTrees.set(headSha, new Map(fakePorts.state.files.get(headSha)));
+    store.updateWorkspace(run.id, { headSha, pushedSha: headSha });
+    store.setPull(run.id, { ...store.run(run.id)!.pull!, headSha });
+    store.updateRound(run.id, pieceId, verdict.round, { state: 'posted', verdict });
+    store.updatePiece(run.id, pieceId, { state: 'in_review' });
+    return headSha;
+  };
+
   return {
     db,
     clock,
@@ -454,6 +474,7 @@ function fixture(options: FixtureOptions = {}) {
     mockSup,
     onAllPiecesReady,
     ctx,
+    postReview,
     tick: () => factoryPieces(ctx(), onAllPiecesReady),
     current: () => store.run(run.id)!,
     piece: (pieceId = 'stream-rows') => store.pieces(run.id).find((p) => p.pieceId === pieceId)!,
@@ -1323,32 +1344,10 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
 
   it('waits for pending checks and marks piece ready with openFindings 0 once checks pass', async () => {
     const f = fixture();
-    const rev = f.store.addSession({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      role: 'reviewer',
-      workMode: 'factory_managed',
-      model: 'claude-sonnet',
-      reasoningEffort: null,
-      sessionId: null,
-      headSha: planHeadSha,
-      pendingTurnId: null,
-    });
-    f.store.updateSession(rev.id, { active: false });
-    const round = f.store.addRound({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      headSha: planHeadSha,
-      reviewerSession: rev.id,
-    });
-    f.store.updateRound(f.run.id, 'stream-rows', round.attempt, {
-      state: 'posted',
-      verdict: approveVerdict('stream-rows', 1, planHeadSha),
-    });
-    f.store.updatePiece(f.run.id, 'stream-rows', { state: 'in_review' });
+    const head = f.postReview(approveVerdict('stream-rows', 1, planHeadSha));
 
     // Pending check run.
-    f.fakePorts.state.checkRuns.set(planHeadSha, [
+    f.fakePorts.state.checkRuns.set(head, [
       { name: 'CI', status: 'in_progress', conclusion: null, url: 'https://github.com/org/repo/actions/runs/1' },
     ]);
     await f.tick();
@@ -1356,7 +1355,7 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     expect(f.piece().checksWaitStartedAt).toBe(2_000_000);
 
     // Check passes -> piece ready, round concluded, zero Copilot review API calls.
-    f.fakePorts.state.checkRuns.set(planHeadSha, [
+    f.fakePorts.state.checkRuns.set(head, [
       { name: 'CI', status: 'completed', conclusion: 'success', url: 'https://github.com/org/repo/actions/runs/1' },
     ]);
     await f.tick();
@@ -1364,74 +1363,131 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     expect(f.store.rounds(f.run.id, 'stream-rows')[0]!.state).toBe('concluded');
   });
 
-  it('marks piece ready with open findings when out of review rounds', async () => {
-    const f = fixture();
-    const rev = f.store.addSession({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      role: 'reviewer',
-      workMode: 'factory_managed',
-      model: 'claude-sonnet',
-      reasoningEffort: null,
-      sessionId: null,
-      headSha: planHeadSha,
-      pendingTurnId: null,
-    });
-    f.store.updateSession(rev.id, { active: false });
-    const round = f.store.addRound({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      headSha: planHeadSha,
-      reviewerSession: rev.id,
-    });
-    f.store.updateRound(f.run.id, 'stream-rows', round.attempt, {
-      state: 'posted',
-      verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
-    });
-    f.store.updatePiece(f.run.id, 'stream-rows', {
-      state: 'in_review',
-      roundsUsed: runLimits.maxReviewRounds,
-    });
-    f.fakePorts.state.checkRuns.set(planHeadSha, [
+  it('parks a mixed review at the limit without launching another local turn or advancing the next piece', async () => {
+    const f = fixture({ plan: twoPiecePlanV2 });
+    const verdict = changesRequestedVerdict('stream-rows', 1, planHeadSha);
+    const head = f.postReview(verdict);
+    f.store.updatePiece(f.run.id, 'stream-rows', { roundsUsed: runLimits.maxReviewRounds });
+    f.fakePorts.state.checkRuns.set(head, [
       { name: 'Unit tests', status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/actions/runs/2' },
     ]);
 
     await f.tick();
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 2, openFindings: 2, blocker: null });
+    expect(f.store.rounds(f.run.id, 'stream-rows')[0]).toMatchObject({ state: 'posted', counted: false, verdict });
+    const control = f.store.reviewControl(f.run.id, 'stream-rows');
+    expect(control).toMatchObject({
+      automaticClosed: true, pieceStartSha: null,
+      decision: {
+        reviewedSha: planHeadSha, branchHeadSha: head, nativeReview: null, disposition: 'pending',
+        failingChecks: [{ name: 'Unit tests', outcome: 'failure' }],
+      },
+    });
+    await f.tick();
+    await f.tick();
+    expect(f.store.reviewControl(f.run.id, 'stream-rows')).toEqual(control);
+    expect(f.piece('paged-api').state).toBe('pending');
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.onAllPiecesReady).not.toHaveBeenCalled();
+  });
 
-    expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 2, blocker: null });
-    expect(f.store.rounds(f.run.id, 'stream-rows')[0]!.state).toBe('concluded');
+  it('will not use an unexpected imported native marker to skip local review verification or invoke Copilot PR review', async () => {
+    const f = fixture();
+    const head = f.postReview(approveVerdict('stream-rows', 1, planHeadSha));
+    f.store.updateRound(f.run.id, 'stream-rows', 1, {
+      apiReviewStatus: 'completed', apiReviewHeadSha: head, apiReviewProviderRef: 'RR_foreign', apiReviewFindingCount: 1,
+    });
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+    expect(f.store.reviewControl(f.run.id, 'stream-rows')).toBeNull();
+    expect(f.mockSup.launched).toHaveLength(0);
+  });
+
+  it.each(['held', 'owner cycle', 'unchanged fix', 'clean owner cycle'] as const)(
+    'preserves local waiting and owner-control gates (%s)', async (mode) => {
+      const f = fixture();
+      const id = f.run.id;
+      const head = f.postReview(approveVerdict('stream-rows', 1, planHeadSha));
+      const afterOwner = mode === 'owner cycle' || mode === 'clean owner cycle';
+      f.store.saveReviewControl(id, 'stream-rows', null, {
+        version: 5, pieceStartSha: null, automaticClosed: afterOwner, ownerCycles: afterOwner ? 3 : 0,
+        lastUnchangedFixAttempt: mode === 'unchanged fix' ? 1 : null, decision: null,
+      });
+      if (mode !== 'clean owner cycle') f.fakePorts.state.statuses.set(head, [{ context: 'build', state: 'failure', url: null }]);
+      if (mode === 'held') {
+        f.fakePorts.state.workflowRuns.push({
+          id: 'gate', status: 'waiting', event: 'pull_request', headSha: head, conclusion: null, pullNumbers: [7], url: null,
+        });
+      }
+      await f.tick();
+      const control = f.store.reviewControl(id, 'stream-rows');
+      expect(f.mockSup.launched).toHaveLength(0);
+      if (mode === 'held') {
+        expect(f.current().attentionCode).toBe('PIECES_BLOCKED');
+        expect(f.piece().blocker).toBe('deployment_approval');
+        expect(control?.decision).toBeNull();
+      } else if (mode === 'clean owner cycle') {
+        expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+        expect(control?.decision).toBeNull();
+      } else {
+        expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+        expect(f.piece()).toMatchObject({ state: 'in_review', openFindings: 1 });
+        expect(control).toMatchObject({
+          ownerCycles: afterOwner ? 3 : 0, automaticClosed: true, version: 6,
+          decision: { reason: afterOwner ? 'owner_cycle' : 'unchanged_fix', failingChecks: [{ name: 'build' }] },
+        });
+      }
+    },
+  );
+
+  it('keeps only actionable checks in a mixed local fix and preserves the original start', async () => {
+    const f = fixture();
+    const path = 'legacy.txt';
+    f.fakePorts.state.files.get(planHeadSha)!.set(path, 'old');
+    const head = f.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
+    f.store.saveReviewControl(f.run.id, 'stream-rows', null, {
+      version: 1, pieceStartSha: planHeadSha, automaticClosed: false, ownerCycles: 0, lastUnchangedFixAttempt: null, decision: null,
+    });
+    const identity = {
+      appId: 9, name: 'legacy-lint', path, sourceRule: 'missing_final_newline' as const, diagnosticDigest: 'b'.repeat(64),
+      location: { startLine: 1, endLine: 1, startColumn: null, endColumn: null },
+    };
+    f.fakePorts.state.failureEvidence.set(planHeadSha, [{ ...identity, checkRunId: 10 }]);
+    f.fakePorts.state.failureEvidence.set(head, [{ ...identity, checkRunId: 20 }]);
+    f.fakePorts.state.checkRuns.set(head, [{ name: 'legacy-lint', id: 20, appId: 9, status: 'completed', conclusion: 'failure', url: null }]);
+    f.fakePorts.state.statuses.set(head, [{ context: 'build-failure', state: 'failure', url: null }]);
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checksTotal: 2 });
+    const prompt = f.mockSup.launched[0]!.prompt;
+    expect(prompt.includes('legacy-lint')).toBe(false);
+    expect(prompt.includes('build-failure')).toBe(true);
+  });
+
+  it.each(['head', 'control'] as const)('rechecks the %s before handing a verified fix to the local supervisor', async (change) => {
+    const f = fixture();
+    f.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
+    f.mockWs.setOnResetToHead(() => {
+      if (change === 'head') f.fakePorts.copilot.commit(7, { 'src/late.ts': 'new' });
+      else f.store.saveReviewControl(f.run.id, 'stream-rows', null, {
+        version: 1, pieceStartSha: null, automaticClosed: true, ownerCycles: 1, lastUnchangedFixAttempt: null, decision: null,
+      });
+    });
+    await f.tick();
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0 });
+    expect(f.store.rounds(f.run.id, 'stream-rows')[0]?.counted).toBe(false);
   });
 
   it('launches fix_piece turn with normalized failing checks and guards against stopping and divergence', async () => {
     const f = fixture();
-    const rev = f.store.addSession({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      role: 'reviewer',
-      workMode: 'factory_managed',
-      model: 'claude-sonnet',
-      reasoningEffort: null,
-      sessionId: null,
-      headSha: planHeadSha,
-      pendingTurnId: null,
-    });
-    f.store.updateSession(rev.id, { active: false });
-    const round = f.store.addRound({
-      runId: f.run.id,
-      pieceId: 'stream-rows',
-      headSha: planHeadSha,
-      reviewerSession: rev.id,
-    });
-    f.store.updateRound(f.run.id, 'stream-rows', round.attempt, {
-      state: 'posted',
-      verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
-    });
+    const head = f.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
     f.store.updatePiece(f.run.id, 'stream-rows', {
       state: 'in_review', roundsUsed: 0, retryGuidance: 'Test an empty stream.',
     });
-    f.fakePorts.state.checkRuns.set(planHeadSha, [
-      { name: '   ', status: 'completed', conclusion: 'failure', url: 'x'.repeat(2_500) },
-      { name: 'A'.repeat(350), status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/runs/3' },
+    f.fakePorts.state.checkRuns.set(head, [
+      { name: '  Tests  ', status: 'completed', conclusion: 'failure', url: 'x'.repeat(2_500) },
+      { name: 'A'.repeat(300), status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/runs/3' },
     ]);
 
     await f.tick();
@@ -1448,24 +1504,14 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
     expect(f.store.localTurn(impl.id)!.passKind).toBe('fix_piece');
     expect(f.mockSup.launched).toHaveLength(1);
     expect(f.mockSup.launched[0]!.passKind).toBe('fix_piece');
-    expect(f.mockSup.launched[0]!.prompt).toContain('Unnamed check');
+    expect(f.mockSup.launched[0]!.prompt.includes('"name": "Tests"')).toBe(true);
+    expect(f.mockSup.launched[0]!.prompt.includes('x'.repeat(2_500))).toBe(false);
     expect(f.mockSup.launched[0]!.prompt.includes('<untrusted-data source="requester-guidance">\nTest an empty stream.')).toBe(true);
     expect(f.piece().retryGuidance).toBeNull();
 
     // Stopping guard during fix_piece start.
     const fStop = fixture();
-    const revStop = fStop.store.addSession({
-      runId: fStop.run.id, pieceId: 'stream-rows', role: 'reviewer', workMode: 'factory_managed',
-      model: 'claude-sonnet', reasoningEffort: null, sessionId: null, headSha: planHeadSha, pendingTurnId: null,
-    });
-    fStop.store.updateSession(revStop.id, { active: false });
-    const roundStop = fStop.store.addRound({
-      runId: fStop.run.id, pieceId: 'stream-rows', headSha: planHeadSha, reviewerSession: revStop.id,
-    });
-    fStop.store.updateRound(fStop.run.id, 'stream-rows', roundStop.attempt, {
-      state: 'posted', verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
-    });
-    fStop.store.updatePiece(fStop.run.id, 'stream-rows', { state: 'in_review' });
+    fStop.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
     fStop.mockWs.setOnResetToHead(() => {
       fStop.store.transition(fStop.run.id, ['working'], 'stopping');
     });
@@ -1475,18 +1521,7 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
 
     // Divergence guard during fix_piece start.
     const fDiv = fixture();
-    const revDiv = fDiv.store.addSession({
-      runId: fDiv.run.id, pieceId: 'stream-rows', role: 'reviewer', workMode: 'factory_managed',
-      model: 'claude-sonnet', reasoningEffort: null, sessionId: null, headSha: planHeadSha, pendingTurnId: null,
-    });
-    fDiv.store.updateSession(revDiv.id, { active: false });
-    const roundDiv = fDiv.store.addRound({
-      runId: fDiv.run.id, pieceId: 'stream-rows', headSha: planHeadSha, reviewerSession: revDiv.id,
-    });
-    fDiv.store.updateRound(fDiv.run.id, 'stream-rows', roundDiv.attempt, {
-      state: 'posted', verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
-    });
-    fDiv.store.updatePiece(fDiv.run.id, 'stream-rows', { state: 'in_review' });
+    fDiv.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
     fDiv.mockWs.setDiverged(true);
     await fDiv.tick();
     expect(fDiv.piece().blocker).toBe('implementer_failed');
@@ -1496,6 +1531,54 @@ describe('factoryPieces — posted verdict, checks, and fix_piece rounds', () =>
 });
 
 describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
+  it('one reassessment after no change in a validated workspace never creates or pushes an empty commit', async () => {
+    const f = fixture({ plan: twoPiecePlanV2, visualEvidenceEnabled: false });
+    const pieceId = 'stream-rows';
+    const head = f.postReview(changesRequestedVerdict(pieceId, 1, planHeadSha));
+    await f.tick();
+    const fix = f.store.activeSession(f.run.id, 'implementer', pieceId)!;
+    f.store.updateLocalTurn(fix.id, { status: 'completed' });
+    await f.tick();
+    expect(f.store.localTurn(fix.id)?.resultSha).toBe(head);
+    expect(f.mockWs.commitCalls).toHaveLength(0);
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, blocker: null });
+    await f.tick();
+    await f.tick();
+    const next = f.mockSup.launched.at(-1)!;
+    expect(next.passKind).toBe('review_piece');
+    expect(next.prompt.includes(reviewPath(42, pieceId, 1)) && next.prompt.includes(reviewPath(42, pieceId, 2))).toBe(true);
+    f.mockWs.workingTree.set(reviewPath(42, pieceId, 2), reviewMarkdown(changesRequestedVerdict(pieceId, 2, head)));
+    f.store.updateLocalTurn(next.sessionRowId, { status: 'completed' });
+    await f.tick();
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(f.store.reviewControl(f.run.id, pieceId)).toMatchObject({
+      lastUnchangedFixAttempt: 1, automaticClosed: true, ownerCycles: 0, decision: { reason: 'unchanged_fix', reviewAttempt: 2 },
+    });
+    expect(f.piece().roundsUsed).toBe(1);
+    expect(f.mockSup.launched.map((item) => item.passKind)).toEqual(['fix_piece', 'review_piece']);
+  });
+
+  it.each(['moved', 'missing', 'failed', 'staging'] as const)('does not infer unchanged work from a null local commit (%s)', async (mode) => {
+    const f = fixture({ visualEvidenceEnabled: false });
+    const pieceId = 'stream-rows';
+    f.postReview(changesRequestedVerdict(pieceId, 1, planHeadSha));
+    await f.tick();
+    const fix = f.store.activeSession(f.run.id, 'implementer', pieceId)!;
+    f.store.updateLocalTurn(fix.id, { status: mode === 'failed' ? 'failed' : 'completed' });
+    f.mockWs.setCommitReturnsNull(true);
+    if (mode === 'moved') f.mockWs.setValidationOverride({ ok: true, files: [], headSha: 'd'.repeat(40) });
+    if (mode === 'missing') f.mockWs.setValidationOverride({ ok: true, files: [] });
+    if (mode === 'staging') f.mockWs.workingTree.set('src/caller.ts', 'new');
+    await f.tick();
+    await f.tick();
+    expect(f.current().state).toBe('needs_attention');
+    expect(f.store.reviewControl(f.run.id, pieceId)?.lastUnchangedFixAttempt ?? null).toBeNull();
+    expect(f.mockSup.launched.map((item) => item.passKind)).toEqual(['fix_piece']);
+    expect(f.mockWs.pushCalls).toHaveLength(0);
+  });
+
   function expectBoundScopeCommand(launch: LocalTurnLaunch, startSha: string, fix: boolean) {
     const command = launch.prompt.match(/`node "[^"]*check-scope\.mjs" [^`]+`/)?.[0] ?? '';
     const hasBoundBase = command.includes(`--workspace "${launch.workspacePath}" --base "${startSha}"`);
@@ -1626,18 +1709,7 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
     // fix_piece PLAN_INCOMPATIBLE & instructionTooLarge
     for (const mode of ['incompat', 'tooLarge'] as const) {
       const ff = fixture();
-      const rev = ff.store.addSession({
-        runId: ff.run.id, pieceId: 'stream-rows', role: 'reviewer', workMode: 'factory_managed',
-        model: 'claude-sonnet', reasoningEffort: null, sessionId: null, headSha: planHeadSha, pendingTurnId: null,
-      });
-      ff.store.updateSession(rev.id, { active: false });
-      const rd = ff.store.addRound({
-        runId: ff.run.id, pieceId: 'stream-rows', headSha: planHeadSha, reviewerSession: rev.id,
-      });
-      ff.store.updateRound(ff.run.id, 'stream-rows', rd.attempt, {
-        state: 'posted', verdict: changesRequestedVerdict('stream-rows', 1, planHeadSha),
-      });
-      ff.store.updatePiece(ff.run.id, 'stream-rows', { state: 'in_review' });
+      ff.postReview(changesRequestedVerdict('stream-rows', 1, planHeadSha));
       if (mode === 'incompat') {
         ff.db.prepare('UPDATE run_plan_revisions SET plan_json = ? WHERE run_id = ?')
           .run(JSON.stringify({ summary: '', pieces: [] }), ff.run.id);
@@ -1791,20 +1863,10 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
 
     // awaiting_approval gate parks run via settle, then unparks via settle once gate clears
     const fGate = fixture();
-    const revG = fGate.store.addSession({
-      runId: fGate.run.id, pieceId: 'stream-rows', role: 'reviewer', workMode: 'factory_managed',
-      model: 'claude-sonnet', reasoningEffort: null, sessionId: null, headSha: planHeadSha, pendingTurnId: null,
-    });
-    fGate.store.updateSession(revG.id, { active: false });
-    const rdG = fGate.store.addRound({
-      runId: fGate.run.id, pieceId: 'stream-rows', headSha: planHeadSha, reviewerSession: revG.id,
-    });
-    fGate.store.updateRound(fGate.run.id, 'stream-rows', rdG.attempt, {
-      state: 'posted', verdict: approveVerdict('stream-rows', 1, planHeadSha),
-    });
+    const gateHead = fGate.postReview(approveVerdict('stream-rows', 1, planHeadSha));
     fGate.store.updatePiece(fGate.run.id, 'stream-rows', { state: 'in_review', checksWaitStartedAt: fGate.clock.now });
     fGate.fakePorts.state.workflowRuns.push({
-      id: 'wf-1', status: 'waiting', conclusion: null, event: 'pull_request', headSha: planHeadSha, pullNumbers: [7], url: null,
+      id: 'wf-1', status: 'waiting', conclusion: null, event: 'pull_request', headSha: gateHead, pullNumbers: [7], url: null,
     });
     await fGate.tick();
     expect(fGate.piece().blocker).toBe('deployment_approval');

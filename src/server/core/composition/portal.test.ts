@@ -3545,7 +3545,7 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     const commit4 = '5'.repeat(40);
     const treeSha = '4'.repeat(40);
 
-    const seedOwnedReadyRun = (issueNumber: number, pullNumber: number) => {
+    const seedOwnedRun = (issueNumber: number, pullNumber: number, awaiting = false) => {
       const runId = runStore.createRun({
         requesterId: requester.id,
         connectionId: connection.id,
@@ -3577,13 +3577,18 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
         headSha,
         draft: false,
       });
+      if (awaiting) {
+        runStore.appendRevision(runId, { summary: 'Proposal', pieces: [] }, { headSha, outsideFiles: 0 });
+        runStore.transition(runId, ['planning'], 'awaiting_approval');
+        return runId;
+      }
       runStore.transition(runId, ['planning'], 'ready_for_review');
       runStore.startConflictStage(runId, headSha);
       runStore.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
       return runId;
     };
 
-    const runStepDownMerge = seedOwnedReadyRun(101, 201);
+    const runStepDownMerge = seedOwnedRun(101, 201);
     const runStepDownRefresh = runStore.createRun({
       requesterId: requester.id,
       connectionId: connection.id,
@@ -3609,10 +3614,11 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
       ownerDeviceId: 'local-device',
       ownerDeviceName: 'Local-PC',
     });
-    const runFailOpenMerge = seedOwnedReadyRun(103, 203);
-    const runNotModifiedMerge = seedOwnedReadyRun(104, 204);
-    const runMovedOtherMerge = seedOwnedReadyRun(105, 205);
-    const runDriftedBranchMerge = seedOwnedReadyRun(106, 206);
+    const runFailOpenMerge = seedOwnedRun(103, 203);
+    const runNotModifiedMerge = seedOwnedRun(104, 204);
+    const runMovedOtherMerge = seedOwnedRun(105, 205);
+    const runDriftedBranchMerge = seedOwnedRun(106, 206);
+    const awaiting = seedOwnedRun(107, 207, true);
 
     auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownMerge, 1, { urgent: true });
     auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runStepDownRefresh, 1, { urgent: true });
@@ -3897,6 +3903,15 @@ it('guards owned runs with pre-write conditional ETag checks, steps down automat
     const outageLogs = new InMemoryLogRecordExporter();
     logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter: outageLogs })] }));
     refMode = 'outage_503';
+    const beforeApproval = pullCalls.length;
+    const paused = await server.inject({
+      method: 'POST', url: `/api/runs/${awaiting}/plan-decisions`, headers,
+      payload: { requestId: 'approval-unverified', revision: 1, decision: 'approve' },
+    });
+    expect(paused.statusCode).toBe(503);
+    expect(paused.json().code).toBe('TEMPORARILY_UNAVAILABLE');
+    expect(pullCalls.length).toBe(beforeApproval);
+    expect(runStore.revisions(awaiting)[0]?.decision).toBeNull();
     const failOpenMerge = await server.inject({
       method: 'POST', url: `/api/runs/${runFailOpenMerge}/merge`, headers,
       payload: { requestId: 'req-503-merge', method: 'squash', expectedHeadSha: headSha },

@@ -7,6 +7,7 @@ import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
 import { createRunCommands } from '../../commands/commands.js';
+import { createRunEngine } from '../../engine/engine.js';
 import { copilotReviewWaitMs, createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
@@ -171,9 +172,13 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
   store.transition(run.id, ['planning'], 'working');
   const runner = createEffectsRunner({ effects, store, now });
   const requestKey = new Uint8Array(32);
-  const commands = createRunCommands({ store, effects, capabilities, access: () => 'valid', requestKey, now });
+  const engine = createRunEngine({ store, effects, access: { open: async () => ports }, now });
+  const commands = createRunCommands({
+    store, effects, capabilities, access: () => 'valid', requestKey, now, withCurrentRun: engine.withCurrentRun,
+  });
+  let ids = 0;
   const ctx = (): PhaseContext => ({
-    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined,
+    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => `phase-${++ids}`, signal: undefined,
     ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
   });
   const tick = () => githubPieces(ctx());
@@ -297,6 +302,193 @@ it('asks for a review once the implement session changed files', async () => {
   expect(rounds()).toEqual([
     expect.objectContaining({ attempt: 1, state: 'reviewing', headSha: head(), reviewerSession: reviewer.id, counted: false }),
   ]);
+});
+
+async function unchangedNativeFix() {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const head = f.head();
+  const prior = { pullNumber: 43, headSha: head, providerRef: 'RR_unchanged' };
+  f.ports.state.copilotReviews.push({ ...prior, state: 'completed', findings });
+  vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: prior.providerRef });
+  await f.tick();
+  const started = f.rounds()[0]!;
+  f.clock.now += 1_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now += 1_000;
+  f.ports.copilot.task(task, 'completed');
+  await f.tick();
+  return { f, head, prior, started };
+}
+
+it.each([[approved, 0], [changes, 0], [approved, 1], [changes, 2]] as const)(
+  'one reassessment after no change preserves native feedback (%s, %i malformed review-only retries)', async (verdict, retries) => {
+    const { f, head, prior, started } = await unchangedNativeFix();
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, blocker: null });
+    expect(f.current().pull?.headSha).toBe(head);
+    expect(f.store.reviewControl(f.run.id, 'a')?.lastUnchangedFixAttempt).toBe(1);
+    const attempt = 2 + retries;
+    for (let n = 2; n < attempt; n++) {
+      await f.step({ [reviewPath(42, 'a', n)]: '# Review without a verdict' });
+      expect(f.rounds().at(-1)).toMatchObject({ attempt: n, state: 'failed', verdict: null });
+      expect(f.current().pull?.headSha).toBe(f.head());
+      expect(f.piece().blocker).toBe('reviewer_failed');
+      f.retry('retry_review');
+    }
+    const reviewedSha = f.head();
+    await f.reviewed(verdict, attempt);
+    expect(f.head()).not.toBe(reviewedSha);
+    await f.tick();
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(f.piece().openFindings).toBe(verdict === 'approve' ? 2 : 4);
+    expect(f.store.reviewControl(f.run.id, 'a')?.decision).toMatchObject({
+      nativeReview: { ...prior, findingCount: 2 }, reason: 'unchanged_fix', reviewAttempt: attempt,
+      reviewedSha, branchHeadSha: f.head(),
+    });
+    const latest = f.rounds().at(-1)!;
+    expect(latest).toMatchObject({
+      apiReviewStatus: 'completed', apiReviewReason: started.apiReviewReason, apiReviewHeadSha: head,
+      apiReviewProviderRef: prior.providerRef, apiReviewFindingCount: 2,
+    });
+    const evidence = await readReviewEvidence(f.ports.github, f.current(), f.piece(), latest, null);
+    expect(evidence).toMatchObject({ kind: 'current', feedback: [{ path: 'src/rows.ts' }, { path: 'docs/imports.md' }] });
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+    expect(f.subjects().filter((subject) => subject?.startsWith('mention:review:'))).toHaveLength(attempt);
+    expect(f.subjects().filter((subject) => subject?.startsWith('mention:fix:'))).toHaveLength(1);
+  },
+);
+
+it('keeps native feedback when a reviewer fails after publishing only the assigned document', async () => {
+  const { f, prior } = await unchangedNativeFix();
+  await f.tick();
+  f.clock.now += 1_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.ports.copilot.commit(43, { [reviewPath(42, 'a', 2)]: reviewFile(makeVerdict(approved, 'a', 2, f.head())) });
+  f.ports.copilot.task(task, 'failed');
+  await f.tick();
+  expect(f.rounds().at(-1)).toMatchObject({ state: 'failed', verdict: null });
+  f.retry('retry_review');
+  await f.reviewed(approved, 3);
+  await f.tick();
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision?.nativeReview).toMatchObject(prior);
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+});
+
+it.each(['code', 'incomplete', 'moved'] as const)(
+  'does not carry native feedback through an unverified review publication (%s)', async (reason) => {
+    const { f, head } = await unchangedNativeFix();
+    const { github, copilot } = f.ports;
+    await f.tick();
+    if (reason === 'incomplete') vi.spyOn(github, 'compare').mockResolvedValue({ files: [], complete: false });
+    if (reason === 'moved') {
+      const read = github.fileAt;
+      github.fileAt = async (...args) => {
+        copilot.commit(43, { 'src/a.ts': 'late edit' });
+        return read(...args);
+      };
+    }
+    await f.work({
+      [reviewPath(42, 'a', 2)]: '# Review without a verdict',
+      ...(reason === 'code' && { 'src/a.ts': 'changed' }),
+    });
+    expect(f.current().pull?.headSha).toBe(head);
+    expect(f.current().attentionCode).toBe(reason === 'code' ? 'PHASE_SCOPE_INVALID' : 'PHASE_DIFF_INCOMPLETE');
+    expect(f.rounds().at(-1)).toMatchObject({ state: 'discarded', apiReviewHeadSha: null, followUpRef: null });
+  },
+);
+
+it('does not carry native feedback across a code change before a review-only retry', async () => {
+  const { f } = await unchangedNativeFix();
+  f.ports.copilot.commit(43, { 'src/a.ts': 'updated implementation' });
+  await f.step({ [reviewPath(42, 'a', 2)]: '# Review without a verdict' });
+  f.retry('retry_review');
+  await f.reviewed(approved, 3);
+  await f.tick();
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledTimes(2);
+  expect(f.rounds().at(-1)).toMatchObject({ apiReviewHeadSha: f.head(), followUpRef: null });
+  expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+});
+
+it.each(['incomplete', 'idle', 'failed'] as const)('requires a completed task and full no-change proof (%s)', async (mode) => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  await f.tick();
+  f.clock.now += 1_000;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now += 1_000;
+  f.ports.copilot.task(task, mode === 'incomplete' ? 'completed' : mode);
+  if (mode === 'incomplete') vi.spyOn(f.ports.github, 'compare').mockResolvedValue({ files: [], complete: false });
+  await f.tick();
+  if (mode === 'incomplete') expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  else expect(f.piece().blocker).toBe('implementer_failed');
+  expect(f.store.reviewControl(f.run.id, 'a')?.lastUnchangedFixAttempt).toBeNull();
+  expect(f.rounds()).toHaveLength(1);
+});
+
+it('rechecks an incomplete unchanged fix before allowing one review, not a budget reset or another automatic fix', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  await f.tick();
+  f.clock.now++;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now++;
+  f.ports.copilot.task(task, 'completed');
+  const compare = vi.spyOn(f.ports.github, 'compare').mockResolvedValue({ files: [], complete: false });
+  await f.tick();
+  const held = f.store.scopeHold(f.run.id)!;
+  await recheckScope(f.ctx(), held);
+  expect(f.store.scopeHold(f.run.id)?.id).toBe(held.id);
+  compare.mockRestore();
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.store.reviewControl(f.run.id, 'a')?.lastUnchangedFixAttempt).toBe(1);
+  await f.reviewed(changes, 2);
+  await f.tick();
+  const decision = f.store.reviewControl(f.run.id, 'a')!.decision!;
+  expect(decision.disposition).toBe('pending');
+  await f.commands.act({ id: 'alice' }, f.run.id, {
+    action: 'request_fix_review', requestId: 'new-fix', pieceId: 'a', decisionId: decision.id, reviewAttempt: 2,
+    expectedHeadSha: decision.branchHeadSha,
+  });
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
+  expect(f.piece('b').state).toBe('pending');
+  await f.work({ 'src/a.ts': 'owner repair' });
+  await f.reviewed(changes, 3);
+  await f.tick();
+  expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+    automaticClosed: true, ownerCycles: 1, decision: { disposition: 'pending', reason: 'owner_cycle' },
+  });
+  expect(f.piece().roundsUsed).toBe(1);
+});
+
+it('Stop during the fresh review read cannot publish a late reassessment', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  await f.tick();
+  f.clock.now++;
+  const task = f.ports.copilot.newTask(43, 'in_progress');
+  await f.tick();
+  f.clock.now++;
+  f.ports.copilot.task(task, 'completed');
+  await f.tick();
+  const before = f.head();
+  const read = f.ports.github.fileAt;
+  f.ports.github.fileAt = async (...args) => {
+    f.commands.stop({ id: 'alice' }, f.run.id);
+    return read(...args);
+  };
+  await f.reviewed(approved, 2);
+  expect(f.current()).toMatchObject({ state: 'stopping', pull: { headSha: before } });
+  expect(f.rounds()[1]?.state).not.toBe('posted');
 });
 
 it('blocks a piece whose session made no changes', async () => {
@@ -532,16 +724,39 @@ it('restarts mention review when the head moves before the API fallback starts',
   expect(posted('mention:review:a:2')).toHaveLength(1);
 });
 
-it('does not treat a changes-requested verdict with no findings as an API-clean verdict', async () => {
-  const { run, store, ports, tick, implemented, reviewed, posted } = fixture();
+it('does not spend a fix or request native review on an unverified changes-requested placeholder', async () => {
+  const { run, store, ports, tick, implemented, reviewed, posted, piece } = fixture();
   await implemented();
   await reviewed(approved);
   // Seed a posted changes_requested round with empty findings directly (e.g. legacy stored state) to verify review() guard.
   store.updateRound(run.id, 'a', 1, { verdict: { verdict: 'changes_requested', findings: [] } });
   await tick();
   expect(ports.calls).not.toContain('github.requestCopilotReview');
-  expect(posted('mention:fix:a:1')).toHaveLength(1);
+  expect(posted('mention:fix:a:1')).toHaveLength(0);
+  expect(piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
 });
+
+it.each(['different verdict', 'later code', 'incomplete comparison'] as const)(
+  'checks publication provenance before triggering native review (%s)', async (mode) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    f.store.updatePiece(f.run.id, 'a', { roundsUsed: 2 });
+    if (mode === 'different verdict') {
+      f.ports.state.files.get(f.head())!.set(reviewPath(42, 'a', 1), reviewFile(makeVerdict(changes, 'a', 1, f.rounds()[0]!.headSha)));
+    } else if (mode === 'later code') {
+      const headSha = f.ports.copilot.commit(43, { 'src/a.ts': 'unreviewed' });
+      f.store.setPull(f.run.id, { ...f.current().pull!, headSha });
+    } else {
+      vi.spyOn(f.ports.github, 'compare').mockResolvedValueOnce({ complete: false, files: [] });
+    }
+    await f.tick();
+    expect(f.piece().state).toBe('in_review');
+    expect(f.ports.calls).not.toContain('github.requestCopilotReview');
+    expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'review_piece', startSha: f.rounds()[0]!.headSha });
+  },
+);
 
 it('feeds Copilot API findings through the existing fix pass and round budget', async () => {
   const { run, ports, tick, piece, rounds, row, head, posted, implemented, reviewed } = fixture();
@@ -920,7 +1135,7 @@ it('bounds the complete remediation comment without dropping oversized feedback'
     const providerRef = 'RR_large';
     const subject = `mention:fix:a:1:${createHash('sha256')
       .update(JSON.stringify([43, providerRef, head()])).digest('hex')}`;
-    const feedback = Array.from({ length: 14 }, () => ({ source: 'pull_comment' as const, body: 'x'.repeat(4_000) }));
+    const feedback = Array.from({ length: 15 }, () => ({ source: 'pull_comment' as const, body: 'x'.repeat(4_000) }));
     const renderBody = () => renderGitHubInstruction({
       pass: 'fix_piece', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
       reviewPath: reviewPath(42, 'a', 1), round: 1, piece: pieceA, planContext, findings: [], failingChecks: [],
@@ -936,7 +1151,8 @@ it('bounds the complete remediation comment without dropping oversized feedback'
     const overhead = withOne.bytes - base.bytes - 1;
     // plan-summary is 28 bytes (truncatable to '[truncated]', saving 17 bytes), so +18 bytes overflows even after truncation.
     const extraOver = over ? 20 : 0;
-    feedback[14]!.body = 'x'.repeat(remaining - overhead + extraOver);
+    feedback.at(-1)!.body = 'x'.repeat(remaining - overhead + extraOver);
+    expect(Math.max(...feedback.map((item) => item.body.length))).toBeLessThanOrEqual(4_000);
     const finalRendered = renderBody();
     expect(finalRendered.ok).toBe(!over);
     if (over) expect(finalRendered.bytes).toBeGreaterThan(limit);
@@ -967,11 +1183,12 @@ it('stores no review prose while sending all large inline feedback', async () =>
   await reviewed(approved);
   const largeFindings: Finding[] = Array.from({ length: 11 }, (_, i) => ({
     severity: 'high', path: `src/file-${i}.ts`, line: i + 1,
-    summary: `${i}:` + '\\'.repeat(100) + 'x'.repeat(3_898), suggestion: 'Address the Copilot code review finding.',
+    summary: `${i}:${'\\'.repeat(100)}`.padEnd(4_000, 'x'), suggestion: 'Address the Copilot code review finding.',
   }));
   const feedback = largeFindings.map(({ path, line, summary }) => ({
     source: 'inline_comment' as const, path, ...(line === undefined ? {} : { line }), body: summary,
   }));
+  expect(Math.max(...feedback.map((item) => item.body.length))).toBeLessThanOrEqual(4_000);
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
     ports.state.copilotReviews.push({
       pullNumber, headSha: head(), providerRef: 'RR_large_inline', state: 'completed', findings: largeFindings, feedback,
@@ -1067,9 +1284,10 @@ it('does not post API feedback if the head changes during collection or after a 
   expect(other.rounds()[0]).toMatchObject({ state: 'discarded' });
 });
 
-it('leaves API findings open when the shared review limit is exhausted', async () => {
-  const { run, store, ports, tick, piece, rounds, notes, implemented, reviewed } = fixture();
+it('holds native findings without replacing the structured approval or opening the next piece', async () => {
+  const { run, store, ports, tick, piece, rounds, notes, implemented, reviewed, head, current, subjects } = fixture();
   await implemented();
+  const reviewedSha = head();
   await reviewed(approved);
   store.updatePiece(run.id, 'a', { roundsUsed: runLimits.maxReviewRounds });
   vi.mocked(ports.github.requestCopilotReview).mockImplementation(async ({ pullNumber }) => {
@@ -1079,9 +1297,239 @@ it('leaves API findings open when the shared review limit is exhausted', async (
     return { status: 'pending', providerRef: 'RR_limit' };
   });
   await tick();
-  expect(piece()).toMatchObject({ state: 'ready', openFindings: findings.length, roundsUsed: runLimits.maxReviewRounds });
-  expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'completed', counted: false });
-  expect(notes().flat()).toContain('Copilot remediation: skipped (review round limit)');
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  expect(piece()).toMatchObject({ state: 'in_review', openFindings: findings.length, roundsUsed: 2 });
+  expect(rounds()[0]).toMatchObject({
+    state: 'posted', apiReviewStatus: 'completed', counted: false, verdict: makeVerdict(approved, 'a', 1, reviewedSha),
+  });
+  const control = store.reviewControl(run.id, 'a')!;
+  const evidence = await readReviewEvidence(ports.github, current(), piece(), rounds()[0]!, control.pieceStartSha);
+  if (evidence.kind !== 'current') throw new Error(evidence.reason);
+  expect(control).toMatchObject({
+    automaticClosed: true, ownerCycles: 0, version: 2, decision: {
+      disposition: 'pending', evidenceDigest: evidence.digest, reviewedSha, branchHeadSha: head(),
+      nativeReview: { pullNumber: 43, headSha: head(), providerRef: 'RR_limit', findingCount: 2 },
+    },
+  });
+  expect(JSON.stringify([control, notes()]).includes(findings[0]!.summary)).toBe(false);
+  const calls = ports.calls.length;
+  await tick();
+  await tick();
+  expect(ports.calls).toHaveLength(calls);
+  expect(store.reviewControl(run.id, 'a')).toEqual(control);
+  expect(piece('b').state).toBe('pending');
+  expect(subjects()).toEqual(['comment:decision:1', 'mention:implement:a:1', 'mention:review:a:1']);
+});
+
+it('waits on native review, gated and running checks before disclosing all unresolved sources', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const headSha = f.head();
+  f.store.updatePiece(f.run.id, 'a', { roundsUsed: 2 });
+  const review = { pullNumber: 43, headSha, providerRef: 'RR_pending' };
+  f.ports.state.copilotReviews.push({ ...review, state: 'pending', findings: [] });
+  vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: review.providerRef });
+  f.ports.state.checkRuns.set(headSha, [lint]);
+  await f.tick();
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  f.ports.copilot.completeReview(43, headSha, findings);
+  f.ports.state.workflowRuns.push({ ...held('911', headSha), status: 'waiting', conclusion: null });
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'deployment_approval', checks: 'awaiting_approval' });
+  expect(f.current().attentionCode).toBe('PIECES_BLOCKED');
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  f.ports.state.workflowRuns.length = 0;
+  f.ports.state.checkRuns.set(headSha, [testing]);
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: null, checks: 'pending' });
+  f.clock.now += checksWaitMs;
+  f.ports.state.checkRuns.set(headSha, [lint, testing]);
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', checks: 'failed' });
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  f.ports.state.checkRuns.set(headSha, [lint, passing]);
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(f.piece()).toMatchObject({ blocker: null, openFindings: 3, checksWaitStartedAt: null });
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toMatchObject({
+    nativeReview: { ...review, findingCount: 2 }, failingChecks: [{ name: 'lint', outcome: 'failure', url: lint.url }],
+  });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+  expect(f.row('implementer')).toBeUndefined();
+});
+
+it.each(['REVIEW_FEEDBACK_TOO_LARGE', `FEEDBACK_${'a'.repeat(64)}`])(
+  'does not declare a partial native record clean when its count and completion status are lost (%s)', async (apiReviewReason) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    f.store.updateRound(f.run.id, 'a', 1, {
+      apiReviewStatus: 'skipped', apiReviewHeadSha: f.head(), apiReviewProviderRef: 'RR_known',
+      apiReviewReason, apiReviewFindingCount: null,
+    });
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+    expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+    expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  },
+);
+
+it('cannot infer clean evidence from an established zero count after the native review disappears', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.ports.state.checkRuns.set(f.head(), [testing]);
+  await f.tick();
+  f.ports.state.copilotReviews.length = 0;
+  f.ports.state.checkRuns.set(f.head(), [passing]);
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+});
+
+it('holds an orphaned native reference without retargeting it or sending another request', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.store.updateRound(f.run.id, 'a', 1, { apiReviewProviderRef: 'RR_prior' });
+  await f.tick();
+  expect(f.piece().blocker).toBe('reviewer_failed');
+  expect(f.rounds()[0]).toMatchObject({ state: 'posted', apiReviewHeadSha: null, apiReviewProviderRef: 'RR_prior' });
+  expect(f.ports.calls).not.toContain('github.observeCopilotReview');
+  expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+});
+
+it('does not announce a clean native review when the provider omits the feedback for a finding', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const review = { pullNumber: 43, headSha: f.head(), providerRef: 'RR_partial' };
+  f.ports.state.copilotReviews.push({ ...review, state: 'completed', findings, feedback: [] });
+  vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: review.providerRef });
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.notes().flat()).not.toContain('Copilot API review: nothing to address');
+  f.clock.now += copilotReviewWaitMs;
+  f.ports.state.copilotReviews.length = 0;
+  f.retry('retry_review');
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+});
+
+it('bounds a recovered pending native observation without restarting the deadline or the request', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.store.updateRound(f.run.id, 'a', 1, {
+    apiReviewStatus: 'pending', apiReviewHeadSha: f.head(), apiReviewProviderRef: 'RR_pending', apiReviewRequestedAt: null,
+  });
+  await f.tick();
+  expect(f.piece().state).toBe('in_review');
+  f.clock.now += copilotReviewWaitMs;
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'skipped', apiReviewReason: 'TIMEOUT' });
+  expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+});
+
+it('will not let a pending native observation pin an incomplete publication after recovery', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.store.updateRound(f.run.id, 'a', 1, {
+    apiReviewStatus: 'pending', apiReviewHeadSha: f.head(), apiReviewProviderRef: 'RR_saved', apiReviewRequestedAt: f.clock.now,
+  });
+  f.ports.state.copilotReviews.push({ pullNumber: 43, headSha: f.head(), providerRef: 'RR_saved', state: 'completed', findings: [] });
+  vi.spyOn(f.ports.github, 'compare').mockResolvedValueOnce({ complete: false, files: [] });
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+});
+
+it('cannot lose an already known native digest when the stored count is missing and the reread changes', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.store.updateRound(f.run.id, 'a', 1, {
+    apiReviewStatus: 'completed', apiReviewHeadSha: f.head(), apiReviewProviderRef: 'RR_bound',
+    apiReviewFindingCount: null, apiReviewReason: `FEEDBACK_${'d'.repeat(64)}`,
+  });
+  f.ports.state.copilotReviews.push({ pullNumber: 43, headSha: f.head(), providerRef: 'RR_bound', state: 'completed', findings: [] });
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.rounds()[0]?.apiReviewFindingCount).toBeNull();
+});
+
+it.each([0, 2])('recovers the actual verdict for a prior native placeholder before making the decision at %i fixes', async (roundsUsed) => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const original = f.rounds()[0]!.verdict;
+  f.store.updatePiece(f.run.id, 'a', { roundsUsed });
+  f.store.updateRound(f.run.id, 'a', 1, {
+    verdict: { verdict: 'changes_requested', findings: [] },
+    apiReviewStatus: 'completed', apiReviewHeadSha: f.head(), apiReviewProviderRef: 'RR_old', apiReviewFindingCount: 2,
+  });
+  f.ports.state.copilotReviews.push({ pullNumber: 43, headSha: f.head(), providerRef: 'RR_old', state: 'completed', findings });
+  vi.spyOn(f.ports.github, 'statuses').mockImplementationOnce(async () => { f.clock.now += 5_000; return []; });
+  await f.tick();
+  expect(f.rounds()[0]?.verdict).toEqual(original);
+  expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+  if (roundsUsed === 0) {
+    expect(f.piece()).toMatchObject({ state: 'revising', roundsUsed: 1 });
+    expect(f.row('implementer')?.pendingTurnId).toMatch(/^mention:fix:a:1:/);
+  } else {
+    expect(f.piece()).toMatchObject({ state: 'in_review', openFindings: 2 });
+    expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  }
+});
+
+it('drops an unposted checks-only fix after a passing rerun', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.ports.state.checkRuns.set(f.head(), [lint]);
+  f.ports.fault('github.createComment', 'rate_limit');
+  await f.tick();
+  expect(f.row('implementer')?.pendingTurnId).toBe('mention:fix:a:1');
+  f.ports.state.checkRuns.set(f.head(), [passing]);
+  f.clock.now += 5_000;
+  await f.tick();
+  expect(f.row('implementer')).toBeUndefined();
+  expect(f.posted('mention:fix:a:1')).toHaveLength(0);
+  expect(f.piece()).toMatchObject({ state: 'ready', roundsUsed: 0 });
+});
+
+it('cannot send a new automatic mention after the control changes during dispatch', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  const control = f.store.reviewControl(f.run.id, 'a')!;
+  const running = f.ports.tasks.tasksSince;
+  vi.spyOn(f.ports.tasks, 'tasksSince').mockImplementationOnce((actor, since) => {
+    f.store.saveReviewControl(f.run.id, 'a', control.version, { ...control, version: 2, automaticClosed: true });
+    return running(actor, since);
+  });
+  await f.tick();
+  expect(f.posted('mention:fix:a:1')).toHaveLength(0);
+  expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0 });
+});
+
+it('does not issue a fix or accept partial disclosure if the checks fit but the whole decision does not', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  f.store.updatePiece(f.run.id, 'a', { roundsUsed: 2 });
+  f.ports.state.statuses.set(f.head(), Array.from({ length: 32 }, (_, n) => ({
+    context: `ci-${n}`, state: 'failure' as const, url: `https://ci.example/${'a'.repeat(1_980)}`,
+  })));
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 2 });
+  expect(f.current().attentionCode).toBe('PIECES_BLOCKED');
+  expect(f.rounds()[0]?.state).toBe('posted');
+  expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
 });
 
 it('discards a stale pending API review and returns the new head to mention review', async () => {
@@ -1215,6 +1663,29 @@ it.each([['oversized', 'timeout'], ['actionable', 'provider skip']] as const)(
   },
 );
 
+it('keeps a zero-finding completion across a failed PR reread and rejects changed feedback', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const observe = f.ports.github.observeCopilotReview;
+  vi.spyOn(f.ports.github, 'observeCopilotReview').mockImplementationOnce((input) => {
+    f.ports.fault('github.pull', 'lose');
+    return observe(input);
+  });
+  await expect(f.tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  const saved = f.rounds()[0];
+  f.ports.copilot.completeReview(43, f.head(), findings);
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(saved).toMatchObject({
+    state: 'posted', apiReviewStatus: 'completed', apiReviewHeadSha: f.head(),
+    apiReviewProviderRef: f.ports.state.copilotReviews[0]!.providerRef, apiReviewFindingCount: 0,
+  });
+  expect(f.rounds()[0]).toEqual(saved);
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+  expect(f.row('implementer')).toBeUndefined();
+});
+
 it('holds oversized first-time feedback across the fallback deadline and a failed or empty reread', async () => {
   const f = fixture();
   await f.implemented();
@@ -1262,6 +1733,149 @@ it('keeps oversized feedback discovered while reconciling a lost native review a
   expect(f.rounds()[0]).toMatchObject({ apiReviewStatus: 'completed', apiReviewProviderRef: providerRef, apiReviewFindingCount: null });
   expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
 });
+
+it('requires review retry when a reconciled zero-finding completion disappears after the deadline', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.ports.fault('github.requestCopilotReview', 'lose');
+  await f.tick();
+  f.ports.copilot.completeReview(43, f.head(), []);
+  f.clock.now += reconcileDelayMs;
+  expect(await f.runner.settle(f.ctx())).toEqual([]);
+  f.clock.now += copilotReviewWaitMs;
+  f.ports.state.copilotReviews.length = 0;
+  await f.tick();
+  expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED' });
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.rounds()[0]).toMatchObject({ state: 'posted', apiReviewStatus: 'completed', apiReviewFindingCount: 0 });
+  f.retry('retry_review');
+  await f.tick();
+  expect(f.piece().blocker).toBe('reviewer_failed');
+  expect(f.piece('b').state).toBe('pending');
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+});
+
+it.each(['missing', 'edited', 'current'] as const)(
+  'binds actionable feedback first seen on reconciliation before the native fallback deadline (%s)', async (condition) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    f.store.updatePiece(f.run.id, 'a', { roundsUsed: 2 });
+    f.ports.fault('github.requestCopilotReview', 'lose');
+    await f.tick();
+    f.ports.copilot.completeReview(43, f.head(), findings);
+    f.clock.now += reconcileDelayMs;
+    await f.runner.settle(f.ctx());
+    const saved = f.rounds()[0]!;
+    expect(saved).toMatchObject({
+      state: 'posted', apiReviewStatus: 'completed', apiReviewFindingCount: 2,
+      apiReviewReason: expect.stringMatching(/^FEEDBACK_[a-f0-9]{64}$/),
+    });
+    if (condition === 'missing') f.ports.state.copilotReviews.length = 0;
+    if (condition === 'edited') f.ports.state.copilotReviews[0]!.findings[0]!.summary = 'Edited.';
+    f.clock.now += copilotReviewWaitMs;
+    await f.tick();
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 2 });
+    expect(f.rounds()[0]).toEqual(saved);
+    if (condition === 'current') {
+      expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+      expect(f.store.reviewControl(f.run.id, 'a')?.decision?.nativeReview?.findingCount).toBe(2);
+    } else {
+      expect(f.piece().blocker).toBe('reviewer_failed');
+      expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+    }
+  },
+);
+
+it('never lets an incomplete reread replace a prior feedback digest with a missing count', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const apiReviewReason = `FEEDBACK_${'a'.repeat(64)}`;
+  f.store.updateRound(f.run.id, 'a', 1, {
+    apiReviewStatus: 'completed', apiReviewProviderRef: 'RR_old', apiReviewHeadSha: f.head(),
+    apiReviewFindingCount: null, apiReviewReason,
+  });
+  vi.spyOn(f.ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'incomplete', headSha: f.head(), providerRef: 'RR_old', reason: 'REVIEW_FEEDBACK_TOO_LARGE',
+  });
+  await f.tick();
+  expect(f.rounds()[0]).toMatchObject({ apiReviewReason, apiReviewFindingCount: null });
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
+});
+
+it.each(['different review', 'closed round'] as const)(
+  'does not bind an earlier native request over a %s during reconciliation', async (cause) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    f.ports.fault('github.requestCopilotReview', 'lose');
+    await f.tick();
+    f.ports.copilot.completeReview(43, f.head(), findings);
+    if (cause === 'different review') f.store.updateRound(f.run.id, 'a', 1, { apiReviewProviderRef: 'RR_another' });
+    else f.store.updateRound(f.run.id, 'a', 1, { state: 'discarded' });
+    const prior = f.rounds()[0];
+    f.clock.now += reconcileDelayMs;
+    await f.runner.settle(f.ctx());
+    expect(f.rounds()[0]).toEqual(prior);
+    expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+  },
+);
+
+it('does not replace stop with a review failure if publication becomes unavailable mid-read', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  vi.spyOn(f.ports.github, 'fileAt').mockImplementationOnce(async () => {
+    f.store.transition(f.run.id, ['working'], 'stopping');
+    return null;
+  });
+  await f.tick();
+  expect(f.current().state).toBe('stopping');
+  expect(f.piece().blocker).toBeNull();
+  expect(f.rounds()[0]?.state).toBe('posted');
+  expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
+});
+
+it('does not let an unposted fix reservation authorize a protected edit while the rate limit clears', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(changes);
+  const reviewHead = f.head();
+  f.ports.fault('github.createComment', 'rate_limit');
+  await f.tick();
+  expect(f.row('implementer')?.pendingTurnId).toBe('mention:fix:a:1');
+  f.ports.copilot.commit(43, { [planPath]: 'external' });
+  f.clock.now += 5_000;
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.store.scopeHold(f.run.id)?.startSha).toBe(reviewHead);
+  expect(f.row('implementer')).toBeUndefined();
+  expect(f.piece().roundsUsed).toBe(0);
+});
+
+it.each(['checks', 'mention preparation'] as const)(
+  'discards without accepting or spending when new code arrives during %s', async (when) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(changes);
+    const move = () => f.ports.copilot.commit(43, { 'src/a.ts': 'external' });
+    if (when === 'checks') {
+      f.store.updatePiece(f.run.id, 'a', { roundsUsed: 2 });
+      vi.spyOn(f.ports.github, 'statuses').mockImplementationOnce(async () => { move(); return []; });
+    } else {
+      vi.spyOn(f.ports.tasks, 'tasksSince').mockImplementationOnce(async () => { move(); return []; });
+    }
+    await f.tick();
+    expect(f.rounds()[0]).toMatchObject({ state: 'discarded', counted: false });
+    expect(f.store.reviewControl(f.run.id, 'a')?.decision).toBeNull();
+    expect(f.current().pull?.headSha).toBe(f.head());
+    expect(f.row('implementer')).toBeUndefined();
+    expect(f.posted('mention:fix:a:1')).toHaveLength(0);
+  },
+);
 
 it('acts on the verdict read on the tick that records the head it was read at', async () => {
   const { tick, current, piece, rounds, head, posted, implemented, reviewed } = fixture();
@@ -1342,8 +1956,8 @@ it('treats failing checks with a round left as a fix round that names them', asy
   ]);
 });
 
-it('readies a piece with open findings when no round is left', async () => {
-  const { ports, tick, piece, rounds, head, subjects, implemented, reviewed, step } = fixture();
+it('asks for a decision, retaining findings and check failures after two automatic fixes', async () => {
+  const { ports, tick, piece, rounds, head, subjects, implemented, reviewed, step, current, store, run } = fixture();
   await implemented();
   await reviewed(changes, 1);
   await step({ 'src/a.ts': 'export const a = 2;' });
@@ -1353,16 +1967,64 @@ it('readies a piece with open findings when no round is left', async () => {
   ports.state.checkRuns.set(head(), [lint]);
   await tick();
   expect(piece()).toMatchObject({
-    state: 'ready', roundsUsed: 2, checks: 'failed', openFindings: findings.length + 1, blocker: null,
+    state: 'in_review', roundsUsed: 2, checks: 'failed', openFindings: findings.length + 1, blocker: null,
   });
+  expect(current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.reviewControl(run.id, 'a')?.decision).toMatchObject({
+    reviewAttempt: 3, nativeReview: null, failingChecks: [{ name: lint.name, outcome: 'failure', url: lint.url }],
+  });
+  await tick();
+  expect(piece('b').state).toBe('pending');
   expect(rounds().map(({ attempt, state, counted }) => [attempt, state, counted])).toEqual([
-    [1, 'followed_up', true], [2, 'followed_up', true], [3, 'concluded', false],
+    [1, 'followed_up', true], [2, 'followed_up', true], [3, 'posted', false],
   ]);
   expect(subjects()).toEqual([
     'comment:decision:1', 'mention:implement:a:1', 'mention:review:a:1', 'mention:fix:a:1', 'mention:review:a:2',
     'mention:fix:a:2', 'mention:review:a:3',
   ]);
 });
+
+it.each(['unrelated only', 'new failure', 'structured', 'native'] as const)(
+  'uses current proof to exclude unrelated failures from automatic mentions (%s)', async (mode) => {
+    const f = fixture();
+    const start = f.head();
+    const path = 'legacy.txt';
+    f.ports.state.files.get(start)!.set(path, 'pre-existing  \n');
+    await f.implemented();
+    await f.reviewed(mode === 'structured' ? changes : approved);
+    const head = f.head();
+    const failed = { ...lint, name: 'legacy-whitespace', id: 15, appId: 43 };
+    const diagnostic = {
+      name: failed.name, appId: failed.appId, diagnosticDigest: 'd'.repeat(64), path, sourceRule: 'trailing_whitespace' as const,
+      location: { startLine: 1, endLine: 1, startColumn: null, endColumn: null },
+    };
+    f.ports.state.failureEvidence.set(start, [{ ...diagnostic, checkRunId: 1 }]);
+    f.ports.state.failureEvidence.set(head, [{ ...diagnostic, checkRunId: 15 }]);
+    f.ports.state.checkRuns.set(head, mode === 'new failure' ? [failed, { ...lint, name: 'new-check' }] : [failed]);
+    if (mode === 'native') {
+      f.ports.state.copilotReviews.push({ pullNumber: 43, headSha: head, providerRef: 'RR_native', state: 'completed', findings });
+      vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: 'RR_native' });
+    }
+    await f.tick();
+    if (mode === 'unrelated only') {
+      expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+      expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0, checks: 'failed', openFindings: 1 });
+      expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+        pieceStartSha: start, automaticClosed: true, decision: {
+          reason: 'unrelated_failures', failingChecks: [{
+            name: failed.name, outcome: 'failure', unrelated: { beforeRef: `${start}:1`, afterRef: `${head}:15` },
+          }],
+        },
+      });
+      expect(f.row('implementer')).toBeUndefined();
+      return;
+    }
+    expect(f.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, checks: 'failed' });
+    const comment = f.posted(f.row('implementer')!.pendingTurnId!)[0]!;
+    expect(comment.includes(failed.name)).toBe(false);
+    expect(comment.includes(mode === 'new failure' ? 'new-check' : findings[0]!.summary)).toBe(true);
+  },
+);
 
 it('waits up to 30 minutes for pending checks, then readies the piece', async () => {
   const { clock, ports, tick, current, piece, rounds, head, implemented, reviewed } = fixture();
@@ -1933,7 +2595,7 @@ it('handles API fix comment-limit retirement, stale head during write, and refus
   vi.mocked(oversized.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
     oversized.ports.state.copilotReviews.push({
       pullNumber, headSha: oversized.head(), providerRef: 'RR_huge', state: 'completed', findings: [],
-      feedback: Array.from({ length: 40 }, (_, i) => ({ source: 'pull_comment' as const, body: `item-${i}-${'x'.repeat(2_000)}` })),
+      feedback: Array.from({ length: 20 }, (_, i) => ({ source: 'pull_comment' as const, body: `item-${i}-${'x'.repeat(3_900)}` })),
     });
     return { status: 'pending', providerRef: 'RR_huge' };
   });
@@ -2139,7 +2801,10 @@ it('handles legacy completed API review rounds with null apiReviewFindingCount s
     );
     await f.tick();
     if (mode === 'skipped') expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed' });
-    else expect(f.piece()).toMatchObject({ state: 'ready', openFindings: mode === 'limit' ? 1 : 0 });
+    else if (mode === 'limit') {
+      expect(f.piece()).toMatchObject({ state: 'in_review', openFindings: 1 });
+      expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    } else expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
     expect(f.ports.github.requestCopilotReview).not.toHaveBeenCalled();
   }
 });
@@ -2200,7 +2865,7 @@ it('handles uncertain, refused, rate-limited, absent, and single-finding Copilot
   await refusedRun.tick();
   expect(refusedRun.rounds()[0]).toMatchObject({ apiReviewStatus: 'skipped', apiReviewReason: 'ACCESS_DENIED' });
   expect(refusedRun.notes()[0]).toEqual([
-    'Copilot API review: skipped (ACCESS_DENIED); continuing to merge readiness.', 'a',
+    expect.stringContaining('Copilot API review: skipped (ACCESS_DENIED)'), 'a',
   ]);
   expect(refusedRun.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
 
@@ -2390,12 +3055,10 @@ it('retires existing active session rows on INSTRUCTION_TOO_LARGE in implement, 
   expect(() => fix.retry('retry_piece')).not.toThrow();
 });
 
-it('normalizes unbounded or malformed failing checks and API review feedback before rendering fix_piece', async () => {
+it('withholds a fix instead of truncating malformed check identities or native evidence', async () => {
   const overlongUrl = `https://example.test/${'u'.repeat(2_000)}`;
   const emojiCheckName = '😀'.repeat(320);
-  const clippedCheckName = `${'😀'.repeat(299)}…`;
 
-  // 1. requestFix normalizes blank/overlong failing check names and blank/overlong URLs without throwing.
   const fix = fixture();
   await fix.implemented();
   await fix.reviewed(changes);
@@ -2407,21 +3070,15 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
     { context: '', state: 'failure', url: '  https://github.com/org/repo/runs/9  ' },
   ]);
   await fix.tick();
-  expect(fix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
-  const fixBody = fix.posted('mention:fix:a:1')[0]!;
-  expect(fixBody).toContain('<untrusted-data source="failing-checks">');
-  expect(fixBody).toContain('"name": "Unnamed check"');
-  expect(fixBody).toContain('"url": "https://github.com/org/repo/runs/9"');
-  expect(fixBody).toContain(`"name": "${clippedCheckName}"`);
-  expect(fixBody).not.toContain(overlongUrl);
+  expect(fix.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0, blocker: 'reviewer_failed' });
+  expect(fix.posted('mention:fix:a:1')).toHaveLength(0);
 
-  // 2. requestApiFix normalizes malformed failing checks and preserves verbatim reviewFeedback paths (moving >300-char paths into fenced body).
   const apiFix = fixture();
   await apiFix.implemented();
   await apiFix.reviewed(approved);
   const overlongPath = `src/${'p'.repeat(320)}.ts`;
   apiFix.ports.state.checkRuns.set(apiFix.head(), [
-    { name: '', status: 'completed', conclusion: 'failure', url: overlongUrl },
+    { name: 'ci', status: 'completed', conclusion: 'failure', url: overlongUrl },
   ]);
   vi.mocked(apiFix.ports.github.requestCopilotReview).mockImplementationOnce(async ({ pullNumber }) => {
     apiFix.ports.state.copilotReviews.push({
@@ -2435,18 +3092,9 @@ it('normalizes unbounded or malformed failing checks and API review feedback bef
     return { status: 'pending', providerRef: 'RR_malformed' };
   });
   await apiFix.tick();
-  expect(apiFix.piece()).toMatchObject({ state: 'revising', roundsUsed: 1, blocker: null });
-  const apiFixBody = apiFix.ports.state.comments.at(-1)?.body ?? '';
-  expect(apiFixBody).toContain('<untrusted-data source="failing-checks">');
-  expect(apiFixBody).toContain('"name": "Unnamed check"');
-  expect(apiFixBody).not.toContain(overlongUrl);
-  expect(apiFixBody).toContain(`Path: ${overlongPath}\\nOverlong path with valid line.`);
-  expect(apiFixBody).not.toContain(`"path": "${overlongPath.slice(0, 299)}…"`);
-  expect(apiFixBody).toContain('"line": 12');
-  expect(apiFixBody).toContain('"path": "  src/a.ts  "');
-  expect(apiFixBody).not.toContain('"line": 0');
-  expect(apiFixBody).not.toContain('"line": -3');
-  expect(apiFixBody).not.toContain('"path": ""');
+  expect(apiFix.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0, blocker: 'reviewer_failed' });
+  expect(apiFix.rounds()[0]).toMatchObject({ state: 'posted', apiReviewStatus: 'completed', apiReviewFindingCount: 3 });
+  expect(apiFix.row('implementer')).toBeUndefined();
 });
 
 it('continues runs approved with a valid legacy v1 plan across implement, review, fix, and API fix while inferring UI visual evidence', async () => {
@@ -2624,9 +3272,9 @@ it('rebinds a deferred unattempted review reservation to the live head while pre
   // Absent observed Copilot API review returns early without advancing past reviewing state.
   const absent = fixture();
   await absent.implemented();
-  await absent.reviewed({ verdict: 'approve', findings: [] });
+  await absent.reviewed(approved);
   absent.store.updateRound(absent.run.id, 'a', 1, {
-    apiReviewStatus: 'pending', apiReviewProviderRef: 'RR_absent', apiReviewRequestedAt: absent.clock.now,
+    apiReviewStatus: 'pending', apiReviewHeadSha: absent.head(), apiReviewProviderRef: 'RR_absent', apiReviewRequestedAt: absent.clock.now,
   });
   vi.spyOn(absent.ports.github, 'observeCopilotReview').mockResolvedValueOnce({
     status: 'absent', headSha: absent.head(), providerRef: 'RR_absent',

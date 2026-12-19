@@ -461,6 +461,9 @@ function parseCli(argv, cwd = process.cwd()) {
     }
     baseRef = trimmedBase;
   }
+  if (values['allow-empty-fix'] && !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(baseRef ?? '')) {
+    failUsage('--allow-empty-fix requires --base with the full starting commit SHA.');
+  }
 
   let expectedConfigSha256 = null;
   if (values['git-config-sha256'] !== undefined) {
@@ -594,7 +597,7 @@ function main(argv = process.argv.slice(2), cwd = process.cwd()) {
       changed.add(filePath);
     }
   } catch {
-    if (baseRef !== null || allowEmptyFix) {
+    if (baseRef !== null) {
       emit(
         {
           ok: false,

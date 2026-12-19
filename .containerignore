@@ -499,6 +499,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/local-recovery.ts
 !src/server/slices/runs/module.test.ts
 !src/server/slices/runs/module.ts
+!src/server/slices/runs/native-review.ts
+!src/server/slices/runs/owner-cycle.test-helper.ts
 !src/server/slices/runs/phase.ts
 !src/server/slices/runs/phase-handoffs.ts
 !src/server/slices/runs/phase-handoffs.test.ts
@@ -513,6 +515,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/reads.ts
 !src/server/slices/runs/review-policy.test.ts
 !src/server/slices/runs/review-policy.ts
+!src/server/slices/runs/review-tick.ts
 !src/server/slices/runs/review-evidence.test.ts
 !src/server/slices/runs/review-evidence.ts
 !src/server/slices/runs/routes.test.ts
@@ -547,11 +550,13 @@ src/server/slices/runs/activity/**
 !src/server/slices/runs/activity/types.ts
 !src/server/slices/runs/commands/
 src/server/slices/runs/commands/**
+!src/server/slices/runs/commands/checked-run.test-helper.ts
 !src/server/slices/runs/commands/commands.test.ts
 !src/server/slices/runs/commands/commands.ts
 !src/server/slices/runs/commands/constants.ts
 !src/server/slices/runs/commands/decisions-and-actions.ts
 !src/server/slices/runs/commands/merge-and-takeover.ts
+!src/server/slices/runs/commands/piece-decisions.ts
 !src/server/slices/runs/commands/start.ts
 !src/server/slices/runs/engine/
 src/server/slices/runs/engine/**

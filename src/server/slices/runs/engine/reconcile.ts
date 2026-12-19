@@ -13,7 +13,7 @@ import {
   RunStopping,
 } from '../effects-runner.js';
 import type { FiledPieceIssue, PhaseContext, WorkModeStrategy } from '../phase.js';
-import { holdScope, pendingPlanPublication } from '../phase-handoffs.js';
+import { holdScope, pendingPlanPublication, restorePieceDecision } from '../phase-handoffs.js';
 import { visualEvidenceAttention } from '../pull-checks.js';
 import { InvalidInstructionPin, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import {
@@ -26,7 +26,7 @@ import {
   GitExecError,
 } from '../runtimes/factory-managed/git-exec.js';
 import { isApiFixSubject } from '../runtimes/github-managed/pieces.js';
-import { isVisualEvidenceSession } from '../states.js';
+import { isPieceDecision, isVisualEvidenceSession } from '../states.js';
 import {
   RunAccessLost,
   type AccessLostCode,
@@ -143,6 +143,7 @@ export function createReconcileHelpers(
       pieces: pieces.map((p) => [
         p.pieceId, p.state, p.blocker, p.issueNumber, p.issueId, p.prNumber,
         p.headSha, p.roundsUsed, p.openFindings, p.attempts, p.retryGuidance,
+        store.reviewControl(runId, p.pieceId)?.version,
       ]),
       rounds: rounds.map((pieceRounds) =>
         pieceRounds.map((r) => [
@@ -195,6 +196,7 @@ export function createReconcileHelpers(
       store,
       effects: runner,
       workMode: workModes(run.workMode),
+      ownerFixAvailable: (live) => offered(live) && state.currentBinding?.(live) !== false,
       now,
       newId,
       signal,
@@ -279,6 +281,7 @@ export function createReconcileHelpers(
     }
     const piece = store.pieces(run.id).find(({ pieceId }) => pieceId === session.pieceId);
     if (!piece) return undefined;
+    const grant = store.reviewControl(run.id, piece.pieceId)?.decision;
     const effect =
       session.pendingTurnId === null
         ? undefined
@@ -292,7 +295,7 @@ export function createReconcileHelpers(
             (effect?.state === 'confirmed' ||
               effect?.state === 'uncertain' ||
               effect?.state === 'in_flight'))) &&
-        isApiFixSubject(piece, candidate, run.pull!.number, session.pendingTurnId),
+        isApiFixSubject(piece, candidate, run.pull!.number, session.pendingTurnId, grant?.id),
     );
     return round ? { piece, round } : undefined;
   }
@@ -445,7 +448,8 @@ export function createReconcileHelpers(
         holdScope(ctx, scope);
         return false;
       }
-      return true;
+      // An already-held decision does not prevent the reconciled grant generation from being advanced.
+      return isPieceDecision(run) || !restorePieceDecision(ctx);
     });
   }
 
@@ -524,12 +528,19 @@ export function createReconcileHelpers(
     }
   }
 
+  function resumeAfterGate(run: RunRecord): void {
+    store.atomic(() => {
+      if (store.run(run.id)?.state !== run.state) return;
+      if (!restorePieceDecision({ run, store, effects: runner, signal: undefined }, true)) store.resume(run.id);
+    });
+  }
+
   function offer(runId: string): boolean {
     const run = store.run(runId) as RunRecord;
     if (run.state === 'stopping') return true;
     if (offered(run)) {
       if (!isRunDisabled(run)) return true;
-      store.resume(runId);
+      resumeAfterGate(run);
       schedule(runId, now() + pollCadence(store.run(runId) as RunRecord));
       return true;
     }
@@ -743,6 +754,7 @@ export function createReconcileHelpers(
   async function ensureOwnedBeforeWrite(
     run: RunRecord,
     signal: AbortSignal | undefined,
+    requireFresh = false,
   ): Promise<'owned' | 'stepped_down' | 'unverified'> {
     const current = store.run(run.id);
     if (!current || current.syncMode === 'mirrored') return 'stepped_down';
@@ -750,10 +762,12 @@ export function createReconcileHelpers(
     signal?.throwIfAborted();
     let result: 'owned' | 'stepped_down' | 'unverified';
     try {
-      result = await state.verifyOwnershipBeforeWrite(current, signal);
+      result = requireFresh
+        ? await state.verifyOwnershipBeforeWrite(current, signal, true)
+        : await state.verifyOwnershipBeforeWrite(current, signal);
     } catch (error) {
       if (signal?.aborted) throw error;
-      return 'owned';
+      return requireFresh ? 'unverified' : 'owned';
     }
     if (result === 'stepped_down') return 'stepped_down';
     if (result === 'unverified') return 'unverified';
@@ -776,6 +790,7 @@ export function createReconcileHelpers(
     settled,
     open,
     openForMerge,
+    resumeAfterGate,
     offer,
     recover,
     expireConflict,
