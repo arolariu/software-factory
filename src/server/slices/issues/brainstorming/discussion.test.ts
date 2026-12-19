@@ -6,7 +6,7 @@ import { runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, type Peer, type PeerReply, type PeerRequest } from './peer.js';
 import { createBrainstormStore } from './store.js';
 
-function scenario(agents: 2 | 3, object = false) {
+function scenario(agents: number, object = false) {
   const db = openMigratedTestDb();
   onTestFinished(() => { db.close(); });
   const binding = { ownerId: 'a', connectionId: 'c', generation: 1, provider: 'github', repositoryId: 'repo' } as const;
@@ -37,12 +37,30 @@ function scenario(agents: 2 | 3, object = false) {
   return { run, store, id, binding, read, peers, calls, release };
 }
 
-it.each([2, 3] as const)('every one of %i peers critiques the same normalized candidate', async n => {
+it.each([[2, 5], [3, 7], [5, 11], [10, 21], [20, 41]] as const)('every one of %i peers critiques the same normalized candidate', async (n, turns) => {
   const f = scenario(n);
+  const busy = new Set<number>();
+  let peak = 0, overlap = false;
+  f.peers.forEach((peer, index) => {
+    const ask = peer.ask;
+    peer.ask = async (request, signal) => {
+      const client = index % 3;
+      if (busy.has(client)) overlap = true;
+      busy.add(client);
+      peak = Math.max(peak, busy.size);
+      await Promise.resolve();
+      try { return await ask(request, signal); }
+      finally { busy.delete(client); }
+    };
+  });
   await f.run();
-  expect(f.calls).toHaveLength(n === 3 ? 7 : 5);
+  expect(overlap).toBe(false);
+  expect(peak).toBe(n === 2 ? 2 : 3);
+  expect(f.calls).toHaveLength(turns);
   const reviews = f.calls.filter(c => c.request.stage === 'review');
-  expect(reviews.map(c => c.request.current?.version)).toEqual(n === 3 ? [1, 1, 1] : [1, 1]);
+  expect(new Set(reviews.map(c => c.peer)).size).toBe(n);
+  expect(reviews.every(c => c.request.current?.version === 1)).toBe(true);
+  expect(reviews.every(c => c.request.posts.every(p => p.kind !== 'agree'))).toBe(true);
   expect(reviews[0]!.request.current?.body).toContain('## Before and after');
   expect(reviews[0]!.request.posts.filter(p => p.kind === 'proposal')).toHaveLength(n);
   expect(f.read().state).toBe('ready');
@@ -90,8 +108,11 @@ it('keeps the measured cost of a malformed SDK reply without publishing it to th
           const content = ++calls === 1 ? '{"text":"Check limits"}' : '```json\n' + ' '.repeat(99_980) + 'invalid';
           return { data: { content } };
         },
-        async disconnect() {}, async abort() {},
-        rpc: { usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: calls * 250_000_000 }) } },
+        async disconnect() {},
+        rpc: {
+          abort: async () => ({ success: true }),
+          usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: calls * 250_000_000 }) },
+        },
       };
     },
   }))();
@@ -151,13 +172,15 @@ it('pauses without further requests on lost access or mandatory context overflow
   expect(f.calls).toHaveLength(0);
 });
 
-it('ends an unresponsive round at three minutes and releases all workers', async () => {
-  const f = scenario(2);
+it.each([[2, 180_000], [20, 720_000]] as const)('bounds the round deadline for %i peers and releases all workers', async (count, limit) => {
+  const f = scenario(count);
   vi.useFakeTimers();
   try {
     f.peers[0]!.ask = () => new Promise(() => {});
     const pending = f.run();
-    await vi.advanceTimersByTimeAsync(180_000);
+    await vi.advanceTimersByTimeAsync(limit - 1);
+    expect(f.read().state).toBe('discussing');
+    await vi.advanceTimersByTimeAsync(1);
     await pending;
     expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT' });
     expect(f.read().roster[0]).toMatchObject({ credits: null, usageIncomplete: true });
@@ -186,6 +209,38 @@ it('never settles a partial team, a reply for the wrong stage, or a draft exceed
     : original(request, signal);
   await oversize.run();
   expect(oversize.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null, votes: [] });
+});
+
+it('fits every distinct long proposal and last objection at 20 peers without spending the reserve on history', async () => {
+  const f = scenario(20);
+  const guidance = 'g'.repeat(4_000);
+  f.store.command(f.binding, f.id, { requestId: 'scope', action: 'post', text: guidance, expectedSequence: f.read().sequence });
+  const note = (peer: number, round: number) => `${peer}:${round}`.padEnd(1_000, 'x');
+  f.peers.forEach((peer, index) => {
+    const ask = peer.ask;
+    peer.ask = async (request, signal) => {
+      const reply = await ask(request, signal);
+      const text = note(index + 1, request.round);
+      if (reply.stage === 'contribute') return { ...reply, text };
+      if (reply.stage === 'revise') return { ...reply, summary: text };
+      return { ...reply, explanation: text, verdict: request.round === 3 ? 'agree' : 'object' };
+    };
+  });
+  await f.run();
+  expect(f.read()).toMatchObject({ state: 'ready', round: 3, problem: null });
+  expect(f.calls).toHaveLength(123);
+  const last = f.calls.at(-1)!.request;
+  expect(last.omitted).toBe(true);
+  expect(last.posts).toHaveLength(42);
+  expect(last.posts[0]).toMatchObject({ kind: 'guidance', text: guidance });
+  expect(last.posts.every(post => !('at' in post))).toBe(true);
+  for (let peer = 1; peer <= 20; peer++) {
+    expect(last.posts.find(p => p.kind === 'object' && p.peer === peer)?.text).toBe(note(peer, 2));
+    expect(last.posts.find(p => p.kind === 'proposal' && p.peer === peer)?.text).toBe(note(peer, 3));
+  }
+  expect(JSON.stringify(last.posts).length).toBeLessThanOrEqual(49_000);
+  const before = f.calls.filter(c => c.request.stage === 'contribute' && c.request.round === 3)[0]!.request;
+  expect(JSON.stringify(before.posts).length).toBeLessThanOrEqual(32_000);
 });
 
 it('preserves owner messages and the latest blocker when a long board drops optional context', async () => {

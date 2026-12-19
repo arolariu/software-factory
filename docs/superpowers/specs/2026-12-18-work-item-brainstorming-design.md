@@ -12,7 +12,7 @@
 ## Intent
 
 Generate with AI answers "can you write this up?" Brainstorm with AI helps
-the owner decide **what to ask for**. Two or three Copilot peers challenge one
+the owner decide **what to ask for**. Two to twenty Copilot peers challenge one
 another, make disagreements explicit and revise a shared draft with the owner.
 Agreement makes one version eligible for publication. Only the owner publishes it.
 
@@ -35,6 +35,15 @@ installations, owner loadouts, agent tools or automatic creation.
 | Extend one-shot generation with several suggestions | Least new state; useful for rewriting an existing draft. | No live exchange, shared candidate or owner steering. Keep it as the quick path. |
 | **Factory-coordinated peers and a private SQLite board** | Real independent sessions, explicit votes, bounded cost, restart recovery and one publication authority. | Requires a small worker pool, versioned discussion and publication receipts. **Selected** for the MVP. |
 | Also publish archive checkpoints to the managed Git branch | Another installation could recover a sanitized draft and decision summary. | Repository readers can see it; requires new formats, synchronization and conflict rules. Not selected. |
+
+### Event horizon and larger discussions
+
+The owner chose **Event horizon** over a filter-first signal desk and a
+draft-first weave. It keeps the shared discussion visible while showing where
+each post came from. The owner also chose independent sessions on at most
+three local processes over a process per peer. The latter could finish a large
+round faster but would multiply idle memory and concurrent provider calls.
+Larger groups are real participants, not extra animated copies of three peers.
 
 The useful idea from [Agensh 1.5](https://agens-harness.github.io/project/v1-5/)
 is sharing findings and challenging peers rather than sharing a long-lived
@@ -66,12 +75,18 @@ those choices and the mechanics below are engineering proposals.
   labels, or an empty idea field. Require some nonblank text to start. Show
   what goes to Copilot, the destination and the extra usage risk. Opening,
   configuring and cancelling never start a discussion or write to a connector.
-- Choose **2 or 3 agents** (default 2), a model and supported reasoning effort
-  (default: model default). **Include a second model family** adds a second
+- Choose **2 to 20 agents** (default 2), a model and supported reasoning effort.
+  Suggest the lowest comparable published cost for four input tokens per
+  output token, normalizing billing units and batch sizes. Prefer supported
+  `none`, `minimal` or `low` effort in that order, including as a price
+  tie-breaker. This is a starting choice, not a price or speed guarantee.
+  Without complete rates, keep the first enabled model at model default and
+  disclose the missing comparison. Refresh must not replace a selection.
+  **Include a second model family** adds a second
   model and its own effort. Show the actual distribution before starting:
-  A/B or A/B/A. Without it all peers use A. Every peer contributes and reviews.
+  alternate A/B starting with A. Without it all peers use A. Every peer contributes and reviews.
   There is no extra agent, weighted vote, vetoing moderator or deciding model.
-- Show available capacity and any concrete remedy: e.g. "1 of 3 agents
+- Show available capacity and any concrete remedy: e.g. "1 of 20 agents
   available. Wait for another discussion to pause." Recheck on **Start
   brainstorming**. Never substitute a model, effort, account or smaller group.
   If no second family is verifiable, explain why only that choice is unavailable.
@@ -106,6 +121,15 @@ Private to this Factory                                [Archive] [Pause]
   check, reply or vote. Show what is unresolved, not just a spinner. Never
   expose private model reasoning, raw token streams, prompts or SDK transcripts.
   Don't steal focus or scroll away from older posts; show new-message counts.
+  Above a ruled time, sender, type and message log, show the rose accretion
+  disk between the agents. A committed message travels from its author into
+  the shared board, not to an invented recipient. Select an agent or earlier
+  post to inspect it locally without repeating a turn. Link to outstanding
+  objections. Adapt names to numbered positions for larger groups and narrow
+  windows; retain model, effort, vote and usage details. Cache the static
+  artwork. Stop the animation when hidden, inactive or motion is reduced;
+  the log and all actions must work without canvas. Stopping the animation
+  is not pausing the discussion.
 - **Work item** shows the current immutable version, title, safe Markdown
   preview and labels, what changed since the previous version, each peer's
   verdict and unresolved points. Show "No draft yet" before the first version.
@@ -159,11 +183,12 @@ text, attributes every post. One active round per brainstorm.
    workers. The owner may steer, continue **one** more round at a time or
    archive. No override, endless polling or reset of the budget on a message.
 
-Each round uses at most `2N + 1` model turns: 5 for two peers or 7 for three,
-not counting any hidden provider behavior. The first automatic discussion
-therefore has a ceiling of 15 or 21 factory-initiated turns. No automatic
-resends. Use a three-minute round deadline, individual deadlines within it,
-and bounded teardown. Report measured usage per peer and total when available;
+Each round uses at most `2N + 1` model turns: 5 for two peers, 7 for three
+or 41 for twenty. Show the three-round maximum before starting (15, 21 or
+123 respectively). No automatic resends. Allow three minutes per round plus
+90 seconds for each additional group of up to three peers (at most twelve
+minutes), with individual deadlines and bounded teardown.
+Report measured usage per peer and total when available;
 unreported usage is unknown, never zero. Agreement is not evidence of correctness.
 
 **Steering has precedence.** Persist an owner message immediately, increment
@@ -179,14 +204,20 @@ exclusive transitions checked against the displayed version and board state.
 - Add one factory-owned **brainstorming pool** in Issues, separate from runs
   and the current whole-draft and field-draft counters. The latter each cap
   their own calls; [neither is a pool](../../../src/server/slices/issues/drafting/drafter.ts).
-  Propose three warm slots per instance. Acquire the requested set atomically
-  before dispatch, or explain that capacity is busy. Never hold half a team.
+  Keep three warm processes per instance. Atomically reserve two for a pair
+  or all three for a larger discussion. With all three available, admit up
+  to twenty peers; otherwise offer only the number of healthy idle processes.
+  Never hold half a team or substitute a smaller group.
 - Keep only blank SDK processes warm, never conversations. After authorized
   setup, prepare clients in isolated temporary homes with stripped environments,
   no implicit login and no model traffic while idle. Check readiness, lease
-  each to one discussion only, and create fresh tool-free sessions with
-  per-session authorization. Drain on pause, completion, cancellation, access
-  loss or shutdown; terminate used clients and remove their homes before
+  each to one discussion only, and create a fresh tool-free session per peer
+  with per-session authorization. Assign peer numbers round-robin to processes.
+  Open all sessions before the first turn. Allow one turn per process at a
+  time; all peers see the same snapshot for each stage, including peers that
+  start later. Cancel queued and in-flight work on interruption. Drain on
+  pause, completion, cancellation, access loss or shutdown; terminate used
+  clients and remove their homes before
   replacing them. Do not reuse credentials or context between discussions.
 - This differs from the per-call [runtime helper](../../../src/server/core/copilot/runtime.ts).
   Verify [startup](https://github.com/microsoft/copilot-sdk/blob/v1.0.34/nodejs/src/client.ts#L1428)
@@ -214,6 +245,11 @@ exclusive transitions checked against the displayed version and board state.
   generated body, ten known labels of up to 50 characters each. Bound peer
   explanations to 1,000 characters. In addition to the bounded seed, candidate
   and repository excerpts, allow 32,000 characters of discussion context.
+  Send ordered posts without timestamps. The owner chose a bounded reserve
+  over either clipping required text or increasing every prompt: for each
+  peer beyond three, allow up to 1,000 additional characters **only for
+  required posts**, up to 49,000 with twenty peers. Older optional history
+  never consumes this reserve.
   Include every owner instruction and the latest outstanding objection from
   each peer first. Only that peer's newer vote replaces its objection. Include
   current contributions before older optional posts; signal any omission.

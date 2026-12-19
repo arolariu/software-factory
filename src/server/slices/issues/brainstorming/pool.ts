@@ -1,5 +1,5 @@
 import type { BrainstormMember } from '../../../../shared/slices/issues/brainstorm.js';
-import { BRAINSTORM_SLOTS } from '../../../../shared/slices/issues/constants.js';
+import { BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_SLOTS } from '../../../../shared/slices/issues/constants.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
 import type { Peer } from './peer.js';
@@ -14,6 +14,20 @@ export interface PeerLease {
   readonly peers: readonly Peer[];
   open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal, checkAccess: () => void): Promise<void>;
   release(): Promise<void>;
+}
+
+// Opening and dispatch must use the same assignment: one outstanding operation per process.
+export async function forEachPeer(count: number, visit: (index: number, slot: number) => Promise<void>) {
+  const width = Math.min(count, BRAINSTORM_SLOTS);
+  let stopped = false;
+  await Promise.all(Array.from({ length: width }, async (_, slot) => {
+    try {
+      for (let i = slot; i < count && !stopped; i += width) await visit(i, slot);
+    } catch (error) {
+      stopped = true;
+      throw error;
+    }
+  }));
 }
 
 export function createBrainstormPool(factory: WorkerFactory) {
@@ -67,10 +81,19 @@ export function createBrainstormPool(factory: WorkerFactory) {
     await warming;
   }
 
-  function acquire(count: 2 | 3): PeerLease {
-    if (closed || idle.length < count) throw new ApiFailure('BRAINSTORM_BUSY');
-    const workers = idle.splice(0, count);
+  function available() {
+    if (closed) return 0;
+    return idle.length === BRAINSTORM_SLOTS ? BRAINSTORM_MAX_AGENTS : idle.length;
+  }
+
+  function acquire(count: number): PeerLease {
+    if (!Number.isInteger(count) || count < BRAINSTORM_MIN_AGENTS || count > BRAINSTORM_MAX_AGENTS) {
+      throw new ApiFailure('INVALID_REQUEST');
+    }
+    if (available() < count) throw new ApiFailure('BRAINSTORM_BUSY');
+    const workers = idle.splice(0, Math.min(count, BRAINSTORM_SLOTS));
     const peers: Peer[] = [];
+    const lifetime = new AbortController();
     let releasing: Promise<void> | undefined;
     let opened = false;
     const lease: PeerLease = {
@@ -79,9 +102,14 @@ export function createBrainstormPool(factory: WorkerFactory) {
         if (opened || releasing || roster.length !== count) throw new ApiFailure('BRAINSTORM_CHANGED');
         opened = true;
         try {
-          signal.throwIfAborted();
-          const results = await Promise.all(workers.map((worker, i) => worker.open(roster[i]!, token, signal, checkAccess)));
-          signal.throwIfAborted();
+          const opening = AbortSignal.any([signal, lifetime.signal]);
+          const results: Peer[] = [];
+          await forEachPeer(count, async (i, slot) => {
+            opening.throwIfAborted();
+            checkAccess();
+            results[i] = await workers[slot]!.open(roster[i]!, token, opening, checkAccess);
+          });
+          opening.throwIfAborted();
           peers.push(...results);
         } catch (error) {
           await lease.release();
@@ -89,6 +117,7 @@ export function createBrainstormPool(factory: WorkerFactory) {
         }
       },
       release() {
+        lifetime.abort();
         releasing ??= Promise.allSettled(workers.map(retire)).then(async results => {
           leases.delete(lease);
           peers.length = 0;
@@ -103,8 +132,7 @@ export function createBrainstormPool(factory: WorkerFactory) {
   }
 
   return {
-    warm, acquire,
-    available: () => idle.length,
+    warm, acquire, available,
     async close() {
       closed = true;
       const results = await Promise.allSettled([

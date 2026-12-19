@@ -46,7 +46,7 @@ const changed = (): never => { throw new ApiFailure('BRAINSTORM_CHANGED'); };
 
 export function rosterFor(input: StartBrainstormDto): BrainstormMember[] {
   return Array.from({ length: input.agents }, (_, index) => {
-    const choice = index === 1 && input.secondary ? input.secondary : input.primary;
+    const choice = index % 2 === 1 && input.secondary ? input.secondary : input.primary;
     return { peer: index + 1, model: choice.model, reasoningEffort: choice.reasoningEffort ?? null,
       credits: null, usageIncomplete: false };
   });
@@ -61,10 +61,11 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     if (!scoped.get({ ...binding, id })) throw new ApiFailure('NOT_FOUND');
     return byId.get(id)!;
   }
-  const listeners = new Map<string, Set<(notice: BrainstormNoticeDto) => void>>();
+  type Listener = (notice: BrainstormNoticeDto, guidanceSequence: number) => void;
+  const listeners = new Map<string, Set<Listener>>();
   function notify(id: string) {
-    const { sequence, state } = byId.get(id)!;
-    for (const listener of listeners.get(id) ?? []) listener({ id, sequence, state });
+    const { sequence, state, guidanceSequence } = byId.get(id)!;
+    for (const listener of listeners.get(id) ?? []) listener({ id, sequence, state }, guidanceSequence);
   }
   const publication = createPublicationStore(db, now, notify);
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
@@ -289,8 +290,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       if (recorded) notify(key.id);
       return recorded;
     },
-    subscribe(id: string, listener: (notice: BrainstormNoticeDto) => void) {
-      const set = listeners.get(id) ?? new Set();
+    subscribe(id: string, listener: Listener) {
+      const set = listeners.get(id) ?? new Set<Listener>();
       set.add(listener);
       listeners.set(id, set);
       return () => {

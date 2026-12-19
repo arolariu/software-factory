@@ -3,6 +3,7 @@ import type {
   BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormListDto,
   BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
+import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
 import type { Connection } from '../workbench/scope-sync.js';
@@ -18,6 +19,29 @@ export function supportsBrainstorm(connection: Connection) {
 }
 
 export const brainstormRepositoryHint = 'Choose a GitHub.com or Classic Git repository to brainstorm.';
+
+const lowEfforts = ['none', 'minimal', 'low'];
+
+export function suggestBrainstormModel(models: BrainstormOptionsDto['models']) {
+  let selected = models[0];
+  let best = Infinity;
+  let effortIndex = lowEfforts.length;
+  for (const model of models) {
+    const price = model.tokenPricing;
+    if (price?.inputPrice == null || price.outputPrice == null) continue;
+    // Peers read the shared brief and draft, then produce comparatively short responses.
+    const units = price.unit === 'nano_aiu' ? NANO_AIU_PER_CREDIT : 1;
+    const cost = (4 * price.inputPrice + price.outputPrice) / (price.batchSize * units);
+    const supported = lowEfforts.findIndex(e => model.reasoning.includes(e));
+    const rank = supported < 0 ? lowEfforts.length : supported;
+    if (cost < best || (cost === best && rank < effortIndex)) {
+      selected = model;
+      best = cost;
+      effortIndex = rank;
+    }
+  }
+  return { id: selected?.id ?? '', effort: lowEfforts[effortIndex] ?? '', priced: Number.isFinite(best) };
+}
 
 async function post<T>(url: string, input: object, signal: AbortSignal) {
   const ctx = context.active();

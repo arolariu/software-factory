@@ -3,13 +3,13 @@
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
-  import { tabKeys } from '../../shell/ui/keys.js';
   import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
   import { readRun } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
   import RunActivityTab from './components/RunActivityTab.svelte';
   import RunCostTab from './components/RunCostTab.svelte';
+  import RunDetailTabs from './components/RunDetailTabs.svelte';
   import RunFiles from './components/RunFiles.svelte';
   import RunHeader from './components/RunHeader.svelte';
   import RunOverview from './components/RunOverview.svelte';
@@ -31,7 +31,6 @@
     runDestination,
     runHashDestination,
     runTabUrl,
-    runTabs,
     sortSessionsForRun,
     type TabId,
   } from './model.js';
@@ -376,32 +375,7 @@
       onConfirmMerge={confirmMerge}
     />
 
-    <div class="proof-tabs" role="tablist" aria-label="Run views" use:tabKeys={(index) => selectTab(runTabs[index]!)}>
-      {#each runTabs as tab (tab)}
-        {@const count =
-          tab === 'pieces'
-            ? detail.pieces.length
-            : tab === 'plan' && detail.plan
-              ? `v${detail.plan.revision}`
-              : tab === 'files' && livePull
-                ? `${livePull.files.length}${livePull.filesComplete ? '' : '+'}`
-                : tab === 'sessions'
-                  ? detail.sessions.length
-                  : null}
-        <button
-          type="button"
-          role="tab"
-          id={`${uid}-${tab}`}
-          aria-controls={`${uid}-panel`}
-          tabindex={tab === activeTab ? 0 : -1}
-          aria-selected={tab === activeTab}
-          onclick={() => selectTab(tab)}
-        >
-          {tab[0]!.toUpperCase() + tab.slice(1)}
-          {#if count !== null}<span class="tab-count" aria-hidden="true" data-numeric>{count}</span>{/if}
-        </button>
-      {/each}
-    </div>
+    <RunDetailTabs {uid} {detail} {livePull} {activeTab} onSelectTab={selectTab} />
 
     <div class="workspace-cols" class:summary={activeTab === 'overview'} role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-${activeTab}`}>
       <div class="tab-main">
@@ -481,7 +455,6 @@
 <style>
   .run-detail-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .tab-count { margin-inline-start: 4px; font-size: var(--text-label); }
   .workspace-cols, .tab-main { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; gap: var(--space-3); }
   @media (min-width: 970px) { .workspace-cols.summary { grid-template-columns: minmax(0, 1fr) minmax(276px, 29%); } }
 </style>

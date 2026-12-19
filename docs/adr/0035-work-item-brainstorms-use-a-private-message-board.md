@@ -9,7 +9,7 @@ amended_by: []
 
 # Work-item brainstorms use a private message board and publish only on owner approval
 
-**Brainstorm with AI** lets the owner shape a new work item with two or three
+**Brainstorm with AI** lets the owner shape a new work item with 2 to 20
 tool-free Copilot peers. Each peer contributes and reviews the same draft.
 The factory stores the board locally, and the connector receives the reviewed
 work item only when the owner approves it. A brainstorm is not an issue run.
@@ -27,14 +27,19 @@ is visible to repository readers.
 ## Decision
 
 1. Brainstorming MUST remain in Issues. A factory-owned pool MUST lease the
-   requested peers together for one discussion, with fresh tool-free
-   [drafting sessions](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md).
+   processes for one discussion, with one fresh tool-free
+   [drafting session](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+   per peer. The pool MUST limit itself to three clients, each serving one
+   board and account and dispatching one turn at a time. All sessions MUST
+   open before the first turn.
    Idle capacity MUST NOT run model turns. Sessions MUST NOT use repository
    tools, customizations or a coding run's credentials or history.
 2. The owner MUST choose the number of peers and the model and supported
    reasoning effort per selected family. Optional cross-family review MUST
    use two distinct known families. Every peer MUST contribute and vote;
-   there is no separate judge or fallback to fewer peers.
+   there is no separate judge or fallback to fewer peers. A price-based
+   suggestion MAY initialize the form but MUST NOT override the owner's
+   choice or treat a missing price as zero.
 3. The factory MUST bind consensus to one immutable candidate and the
    current owner guidance. All assigned peers MUST explicitly agree. Changed
    guidance invalidates existing votes. Automatic work MUST stop at consensus
@@ -56,6 +61,9 @@ is visible to repository readers.
   or let the owner steer a group toward a specific version.
 - **Factory-managed peers with a local board.** Chosen. One process retains
   authority for access, ordering, capacity, consent and recovery.
+- **One local process per peer.** Rejected for large groups. Independent
+  sessions on three clients trade some latency for bounded host and provider
+  concurrency without sharing conversations.
 - **Repository-backed archives.** Rejected for the MVP. They would publish
   work before approval and introduce synchronization and ownership concerns.
 
@@ -63,10 +71,11 @@ is visible to repository readers.
 
 - **Good:** the owner can inspect objections and return to a discussion
   without depending on a live model session.
-- **Cost:** even a small group consumes multiple model calls and local
-  resources. Recovery on a new installation requires the factory backup.
-- **Follow-up:** before shipping, complete the [live proofs](../live-proofs.md#work-item-brainstorming).
-  Simulated peers cannot establish account entitlement, quota or real concurrency.
+- **Cost:** twenty peers can consume 123 model turns in three rounds.
+  Recovery on a new installation requires the factory backup.
+- **Follow-up:** the [Windows worker benchmarks](../live-proofs.md#work-item-brainstorming)
+  verify bounded concurrency, not packaged authentication or publication.
+  Repeat the remaining live checks before shipping.
 
 ## Diagrams
 

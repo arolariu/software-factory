@@ -1,6 +1,6 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
 import IssuesPage from './IssuesPage.svelte';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
@@ -27,7 +27,7 @@ async function open(local = false, respond?: Transport) {
   const target = document.createElement('div');
   document.body.append(target);
   const writes: Array<{ url: string; input: Record<string, unknown> }> = [];
-  const control = { state: 'discussing', sequence: 2, available: 3, models, fail: false, closed: false, respond };
+  const control = { state: 'discussing', sequence: 2, available: 20, models, fail: false, closed: false, respond };
   let source: EventTarget | undefined;
   vi.stubGlobal('EventSource', class extends EventTarget {
     constructor() { super(); source = this; control.closed = false; }
@@ -57,7 +57,7 @@ async function open(local = false, respond?: Transport) {
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
     if (url.endsWith('/issues/42')) return Response.json({ issue: { ...sampleIssue, run: null }, description: { format: 'markdown', content: 'All pages' }, comments: { items: [], nextCursor: null } });
     if (url.endsWith('/brainstorms/options')) return Response.json({
-      availability: { available: true }, accountId: 'account', models: control.models, available: control.available, total: 3,
+      availability: { available: true }, accountId: 'account', models: control.models, available: control.available, total: 20,
     });
     if (init?.method === 'POST') {
       const input = JSON.parse(String(init.body));
@@ -107,6 +107,296 @@ it('opens without a title, pins the connection and two families, and never submi
   expect(control.closed).toBe(true);
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'post']);
   await expect.element(button('Generate with AI')).toBeVisible();
+});
+
+it('compares enabled token prices across units and batches, then keeps manual model and effort choices on refresh', async () => {
+  const { control, writes } = await open();
+  const candidates = [
+    { ...models[0]!, tokenPricing: { unit: 'ai_credits', batchSize: 100, inputPrice: 0, outputPrice: null } },
+    { ...models[1]!, tokenPricing: { unit: 'ai_credits', batchSize: 1_000, inputPrice: 2.5, outputPrice: 2 } },
+    { ...models[2]!, reasoning: ['high', 'low'], tokenPricing: { unit: 'ai_credits', batchSize: 1_000, inputPrice: 1, outputPrice: 7 } },
+    { ...models[1]!, id: 'fast', name: 'Fast', reasoning: ['high', 'low', 'none'],
+      tokenPricing: { unit: 'nano_aiu', batchSize: 100, inputPrice: 100_000_000, outputPrice: 700_000_000 } },
+  ];
+  control.respond = url => url.endsWith('/options') ? Response.json({
+    availability: { available: true }, accountId: 'account', models: candidates, available: 20, total: 20,
+  }) : undefined;
+  await button('Brainstorm with AI').click();
+  const model = page.getByLabelText('Model', { exact: true });
+  const effort = page.getByLabelText('Reasoning effort', { exact: true });
+  await expect.element(model).toHaveValue('fast');
+  await expect.element(effort).toHaveValue('none');
+  await expect.element(page.getByText(/4 input tokens/)).toBeVisible();
+  await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
+  await expect.element(page.getByLabelText('Second model', { exact: true })).toHaveValue('claude');
+  await expect.element(page.getByLabelText('Second reasoning effort')).toHaveValue('low');
+  await model.selectOptions('gpt-5');
+  await effort.selectOptions('high');
+  await button('Refresh availability').click();
+  await expect.element(model).toHaveValue('gpt-5');
+  await expect.element(effort).toHaveValue('high');
+  await page.getByLabelText('What are you exploring?').fill('Export');
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes[0]?.input).toMatchObject({
+    primary: { model: 'gpt-5', reasoningEffort: 'high' }, secondary: { model: 'claude', reasoningEffort: 'low' },
+  });
+});
+
+it('prices the full requested group before start and never silently reduces it on contention', async () => {
+  const { control, writes } = await open();
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('Export orders');
+  const size = page.getByLabelText('Agents', { exact: true });
+  await expect.element(size).toHaveValue('2');
+  await expect.element(page.getByText(/no complete token prices/i)).toBeVisible();
+  await size.selectOptions('20');
+  await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
+  await expect.element(page.getByText(/10 × GPT-5 \+ 10 × Claude/)).toBeVisible();
+  await expect.element(page.getByText(/up to 123 model turns/i)).toBeVisible();
+  control.available = 2;
+  await button('Refresh availability').click();
+  await expect.element(page.getByText(/2 of 20 agents available/)).toBeVisible();
+  await expect.element(size).toHaveValue('20');
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  expect(writes).toHaveLength(0);
+  control.available = 20;
+  await button('Refresh availability').click();
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes[0]?.input).toMatchObject({ agents: 20, primary: { model: 'gpt-5' }, secondary: { model: 'claude' } });
+});
+
+it('selects real posts and current objections locally without mistaking motion controls for a discussion pause', async () => {
+  const { control, detail, writes, change } = await open();
+  const roster = Array.from({ length: 20 }, (_, i) => ({
+    peer: i + 1, model: i % 2 ? 'claude' : 'gpt-5', reasoningEffort: null, credits: 1,
+  }));
+  const posts = roster.map(({ peer }) => ({
+    sequence: peer, peer, round: 2, version: 2, kind: peer === 14 ? 'object' : 'proposal', at, text: `Check ${peer}`,
+  }));
+  const votes = [{ peer: 14, verdict: 'object', explanation: 'Check 14' }];
+  control.sequence = 20;
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), roster, posts, votes }) : undefined;
+  const motion = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
+  const emulate = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+  try {
+    await emulate('no-preference');
+    await button('Brainstorms').click();
+    await page.getByRole('button', { name: /Export orders/ }).click();
+    const sky = page.getByRole('region', { name: 'Event horizon' });
+    const agent = (n: number) => sky.getByRole('button', { name: new RegExp(`^Agent ${n} ·`) });
+    const log = page.getByRole('log', { name: 'Shared messages' });
+    await expect.element(sky).toBeVisible();
+    await expect.element(agent(20)).toHaveAttribute('aria-current', 'true');
+    expect(sky.getByRole('button', { name: /^Agent \d+ ·/ }).elements()).toHaveLength(20);
+    await button('Pause animation').click();
+    await expect.element(button('Pause')).toBeEnabled();
+    await tab(/Work item/).click();
+    await tab(/Message board/).click();
+    await button('Play animation').click();
+    await agent(1).click();
+    await expect.element(log.getByRole('row', { name: /Check 1$/ })).toHaveAttribute('aria-current', 'true');
+    await button('View objection').click();
+    await expect.element(agent(14)).toHaveAttribute('aria-current', 'true');
+    await expect.element(log.getByRole('row', { name: /Check 14$/ })).toHaveAttribute('aria-current', 'true');
+    await emulate('reduce');
+    await expect.element(button('Pause animation')).not.toBeInTheDocument();
+    await expect.element(log.getByRole('table')).toBeVisible();
+    posts.push({ ...posts[0]!, sequence: 21, peer: 4, text: 'Updated proposal' });
+    change('discussing');
+    await expect.element(button('Jump to 1 new message')).toBeVisible();
+    await expect.element(agent(14)).toHaveAttribute('aria-current', 'true');
+    await button('Jump to 1 new message').click();
+    await expect.element(agent(4)).toHaveAttribute('aria-current', 'true');
+    await tab(/Work item/).click();
+    await expect.element(sky).not.toBeInTheDocument();
+    expect(writes).toHaveLength(0);
+  } finally { await emulate(motion); }
+});
+
+it('attributes the initial idea to the owner and submits keyboard guidance without spending a blank turn', async () => {
+  const { control, detail, writes, change } = await open();
+  control.sequence = 1;
+  control.respond = url => url.includes('/brainstorms/board?') && control.sequence === 1 ? Response.json({
+    ...detail(), round: 0, remaining: 3, current: null, previous: null, votes: [], posts: [detail().posts[0]],
+  }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText('Preparing agents')).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Event horizon' })).toMatchTextContent(/You.*All agents/);
+  const field = page.getByLabelText('Message the agents');
+  const send = () => userEvent.keyboard('{Control>}{Enter}{/Control}');
+  await field.fill('  ');
+  await send();
+  expect(writes).toHaveLength(0);
+  await field.fill('Include every match');
+  await send();
+  await expect.element(field).toHaveValue('');
+  expect(writes[0]?.input).toMatchObject({ action: 'post', text: 'Include every match' });
+  change('ready');
+  await button('Refine').click();
+  await field.fill('Keep the sort order');
+  await send();
+  await expect.element(field).toHaveValue('');
+  expect(writes[1]?.input).toMatchObject({ action: 'refine', text: 'Keep the sort order' });
+});
+
+it('moves committed posts into the disk without replaying a historical selection as new activity', async () => {
+  const { control, detail, change, writes } = await open();
+  const roster = [1, 2, 3].map(peer => ({ ...detail().roster[0], peer }));
+  const posts = [
+    { ...detail().posts[0]!, sequence: 1 },
+    { ...detail().posts[1]!, sequence: 2, peer: 1, kind: 'revision', text: 'Updated the acceptance criteria for exports.' },
+  ];
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), roster, posts, votes: [] }) : undefined;
+  const query = matchMedia('(prefers-reduced-motion: reduce)');
+  const previous = query.matches ? 'reduce' : 'no-preference';
+  const emulate = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+  const original = [innerWidth, innerHeight] as const;
+  try {
+    await emulate('no-preference');
+    await page.viewport(1080, 720);
+    await button('Brainstorms').click();
+    await page.getByRole('button', { name: /Export orders/ }).click();
+    const sky = page.getByRole('region', { name: 'Event horizon' });
+    await expect.element(sky.getByRole('button', { name: /^Agent 3 ·/ })).toBeDisabled();
+    const [disk, foreground] = sky.element().querySelectorAll('canvas');
+    const overlay = foreground!.getContext('2d')!;
+    await sky.getByRole('button', { name: /^Agent 1 ·/ }).click();
+    await expect.element(button('Back to latest')).toBeVisible();
+    const snapshot = foreground!.toDataURL();
+    await new Promise(resolve => setTimeout(resolve, 140));
+    expect(foreground!.toDataURL() === snapshot).toBe(true);
+    const draw = vi.spyOn(overlay, 'fillText');
+    const repaint = vi.spyOn(disk!.getContext('2d')!, 'fillRect');
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    try {
+      (button('Back to latest').element() as HTMLButtonElement).click();
+      await tick();
+      draw.mockClear();
+      posts.push(
+        { ...posts[1]!, sequence: 3, peer: 2, kind: 'proposal', text: 'Keep the sort order.' },
+        { ...posts[1]!, sequence: 4, peer: 3, kind: 'proposal', text: 'Check the last page.' },
+      );
+      control.sequence = 3;
+      change('discussing');
+      await expect.element(sky.getByRole('button', { name: /^Agent 3 ·/ })).toHaveAttribute('aria-current', 'true');
+      vi.advanceTimersByTime(800);
+      const positions = draw.mock.calls.filter(([text]) => text === 'Check the last page.').map(([, x]) => x);
+      expect(new Set(positions).size).toBeGreaterThan(2);
+      vi.advanceTimersByTime(1600);
+      draw.mockClear();
+      vi.advanceTimersByTime(500);
+      expect(draw).not.toHaveBeenCalled();
+      expect(repaint.mock.calls.length).toBe(0);
+      change('paused');
+      await expect.element(button('Continue one round')).toBeEnabled();
+      expect(writes).toHaveLength(0);
+    } finally { vi.useRealTimers(); draw.mockRestore(); repaint.mockRestore(); }
+  } finally { await emulate(previous); await page.viewport(...original); }
+});
+
+it('keeps a ten-agent log navigable without canvas, including multiple objections and a keyboard-accessible roster', async () => {
+  const { control, detail, writes } = await open();
+  const roster = Array.from({ length: 10 }, (_, i) => ({ ...detail().roster[0], peer: i + 1 }));
+  const votes = [6, 9].map(peer => ({ peer, verdict: 'object', explanation: `Check ${peer}` }));
+  const posts = votes.map(({ peer, explanation }, i) => ({
+    ...detail().posts[1], peer, sequence: i + 2, kind: 'object', version: 2, text: explanation,
+  }));
+  control.sequence = 3;
+  control.state = 'paused';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), roster, votes, posts }) : undefined;
+  const unavailable = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(null);
+  try {
+    await button('Brainstorms').click();
+    await page.getByRole('button', { name: /Export orders/ }).click();
+    await expect.element(page.getByText('Animation unavailable')).toBeVisible();
+    await button('Objections (2)').click();
+    await expect.element(page.getByRole('row', { name: /Check 6$/ })).toHaveAttribute('aria-current', 'true');
+    await button('Objections (2)').click();
+    await expect.element(page.getByRole('row', { name: /Check 9$/ })).toHaveAttribute('aria-current', 'true');
+    const usage = button('Usage not measured');
+    await usage.click();
+    await userEvent.keyboard('{Tab}');
+    await expect.element(page.getByRole('region', { name: 'Agents' })).toHaveFocus();
+    await usage.click();
+    await tab(/Work item/).click();
+    await userEvent.keyboard('{Tab}');
+    await expect.element(page.getByRole('tabpanel')).toHaveFocus();
+    expect(writes).toHaveLength(0);
+  } finally { unavailable.mockRestore(); }
+});
+
+it('keeps a blocker visible across guidance and a new draft until that same agent replaces its vote', async () => {
+  const { control, detail, writes, change } = await open();
+  const posts = [
+    { ...detail().posts[1]!, sequence: 2, kind: 'object', peer: 1, version: 1, text: 'Check page size.' },
+    { ...detail().posts[1]!, sequence: 3, kind: 'guidance', peer: null, version: 1, text: 'Use all pages.' },
+    { ...detail().posts[1]!, sequence: 4, kind: 'revision', peer: 2, version: 2, text: 'Updated scope.' },
+    { ...detail().posts[1]!, sequence: 5, kind: 'agree', peer: 2, version: 2, text: 'Verified the scope.' },
+  ];
+  control.sequence = 5;
+  control.state = 'paused';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), guidanceSequence: 3, posts, votes: detail().votes.filter(v => v.peer === 2 || control.state === 'ready')
+      .map(v => ({ ...v, verdict: 'agree' })),
+  }) : undefined;
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText('1 of 2 agree')).toBeVisible();
+  await button('View objection').click();
+  await expect.element(page.getByRole('row', { name: /Check page size/ })).toHaveAttribute('aria-current', 'true');
+  await button('Back to latest').click();
+  posts.push({ ...posts[3]!, peer: 1, sequence: 6, text: 'Page size confirmed.' });
+  change('ready');
+  await expect.element(button('Review work item')).toBeVisible();
+  await expect.element(button('View objection')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('keeps the latest row and the owner controls in view through a narrow reflow, then follows keyboard selection', async () => {
+  const { control, detail, writes } = await open();
+  const roster = Array.from({ length: 5 }, (_, i) => ({ ...detail().roster[0], peer: i + 1 }));
+  const posts = Array.from({ length: 24 }, (_, i) => ({
+    ...detail().posts[1], sequence: i + 1, peer: i % 5 + 1, text: `Check ${i + 1}: Keep all the matching rows in their original order.`,
+  }));
+  control.sequence = 24;
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), title: 'W'.repeat(256), roster, posts, votes: [],
+  }) : undefined;
+  const original = [innerWidth, innerHeight] as const;
+  try {
+    await page.viewport(1080, 720);
+    await button('Brainstorms').click();
+    await page.getByRole('button', { name: /Export orders/ }).click();
+    const messages = page.getByRole('log');
+    await expect.element(messages).toBeVisible();
+    const log = messages.element();
+    const gap = () => log.scrollHeight - log.scrollTop - log.clientHeight;
+    await vi.waitFor(() => expect(gap()).toBeLessThan(2));
+    await page.viewport(390, 720);
+    await vi.waitFor(() => expect(gap()).toBeLessThan(2));
+    const dialog = page.getByRole('dialog').element().getBoundingClientRect();
+    expect(button('Pause').element().getBoundingClientRect().bottom).toBeLessThanOrEqual(dialog.bottom);
+    const sky = page.getByRole('region', { name: 'Event horizon' });
+    const box = (n: number) => sky.getByRole('button', { name: new RegExp(`^Agent ${n} ·`) }).element().getBoundingClientRect();
+    expect(box(1).bottom).toBeLessThanOrEqual(box(3).top);
+    await tab(/Message board/).click();
+    await userEvent.keyboard('{Tab}{Tab}{ArrowUp}');
+    await expect.element(messages.getByRole('row', { name: /Check 23:/ })).toHaveAttribute('aria-current', 'true');
+    await userEvent.keyboard('{ArrowDown}');
+    await expect.element(messages.getByRole('row', { name: /Check 24:/ })).toHaveAttribute('aria-current', 'true');
+    await userEvent.keyboard('{ArrowDown}{ArrowRight}');
+    await expect.element(messages.getByRole('row', { name: /Check 24:/ })).toHaveAttribute('aria-current', 'true');
+    log.scrollTop = 160;
+    await new Promise(requestAnimationFrame);
+    await button('Usage not measured').click();
+    await new Promise(requestAnimationFrame);
+    expect(log.scrollTop).toBe(160);
+    await button('Back to latest').click();
+    expect(writes).toHaveLength(0);
+  } finally { await page.viewport(...original); }
 });
 
 it('keeps a confirmed issue and the Sync remedy when a lost reply is followed by a failed detail read', async () => {
@@ -188,7 +478,7 @@ it('keeps the original draft, exposes capacity and model limits, and reopens arc
   await title.fill('Original draft');
   await button('Brainstorm with AI').click();
   await expect.element(page.getByRole('checkbox', { name: 'Include a second model family' })).toBeDisabled();
-  await expect.element(page.getByText(/1 of 3 agents available/)).toBeVisible();
+  await expect.element(page.getByText(/1 of 20 agents available/)).toBeVisible();
   await expect.element(page.getByText(/up to 15 model turns/i)).toBeVisible();
   await page.getByLabelText('Model', { exact: true }).selectOptions('gpt-4');
   await expect.element(page.getByLabelText('Reasoning effort', { exact: true })).toBeDisabled();
@@ -391,7 +681,9 @@ it('marks partial usage for the board and only the affected peer even when both 
   }) : undefined;
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
-  await expect.element(page.getByText('2 measured credits (partial)')).toBeVisible();
+  const usage = button('2 measured credits (partial)');
+  await expect.element(usage).toBeVisible();
+  await usage.click();
   await expect.element(page.getByText(/Agent 1.*1\.5 credits \(partial\)/)).toBeVisible();
   await expect.element(page.getByText(/Agent 2.*0\.5 credits$/)).toBeVisible();
 });
@@ -439,7 +731,7 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await button('Brainstorm with AI').click();
   await page.getByLabelText('What are you exploring?').fill('All orders');
   await button('Start brainstorming').click();
-  await expect.element(page.getByText('1.5 measured credits (partial)')).toBeVisible();
+  await expect.element(button('1.5 measured credits (partial)')).toBeVisible();
   const messages = page.getByRole('log', { name: 'Shared messages' });
   await expect.element(messages.getByText(/Agent 2.*claude/)).toBeVisible();
   await expect.element(messages.getByText(/Round 2.*Proposal/)).toBeVisible();
@@ -553,7 +845,7 @@ it('rejects a stale approval and shows the new direction without inventing votes
   await expect.element(page.getByText(/discussion changed/)).toBeVisible();
   await expect.element(page.getByText('No votes on the current direction yet.')).toBeVisible();
   await expect.element(page.getByText('Labels: None')).toBeVisible();
-  await expect.element(page.getByText('0.5 measured credits', { exact: true })).toBeVisible();
+  await expect.element(button('0.5 measured credits')).toBeVisible();
   await expect.element(approve).not.toBeInTheDocument();
   expect(writes).toHaveLength(2);
 });
