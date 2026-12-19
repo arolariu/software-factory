@@ -704,6 +704,41 @@ it('keeps output controls on refresh but resets them for the same job and execut
   await expect.element(pinned.getByText('Separate result.')).toBeVisible();
 });
 
+it('rejects delayed discard across identical jobs but retains the reviewed pinned execution on refresh', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.executions = [{ ...job.executions[1]!, number: 28, runKey: 'manual-28' }, makeExecution({ number: 42, runKey: 'manual-42' })];
+  const other = { ...structuredClone(job), connectionId: 'conn-2', repositoryId: 'repo-2', targetRepo: 'org/repo-b' };
+  const { writes } = installMockApi({ jobs: [job, other], repositories: [makeRepo(), makeRepo({
+    connectionId: other.connectionId, repositoryId: other.repositoryId, name: other.targetRepo,
+  })] });
+  const stale = Promise.withResolvers<boolean>(), current = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce(false).mockReturnValueOnce(current.promise);
+  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  const discard = page.getByRole('button', { name: 'Discard', exact: true }).first();
+  const pin = async () => {
+    await page.getByRole('tab', { name: 'Last job runs' }).click();
+    await page.getByRole('button', { name: /Execution #28/ }).click();
+  };
+  await pin();
+  await discard.click();
+  expect(ask).toHaveBeenCalledOnce();
+  expect(ask.mock.calls[0]![0].message).toMatch(/Timeout in e2e suite.*org\/repo-a.*#28/s);
+  await page.getByRole('button', { name: /ci-triage.*org\/repo-b/ }).click();
+  await pin();
+  stale.resolve(true);
+  await new Promise(requestAnimationFrame);
+  await discard.click();
+  expect(writes).toEqual([]);
+  await discard.click();
+  other.executions.push(makeExecution({ number: 43, runKey: 'manual-43' }));
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.element(page.getByText(/Synced 2 repositories from GitHub/)).toBeVisible();
+  await expect.element(page.getByText('Pinned #28')).toBeVisible();
+  writes.length = 0;
+  current.resolve(true);
+  await expect.poll(() => writes).toEqual(['POST /api/connections/conn-2/jobs/ci-triage/runs/manual-28/drafts/draft-1/discard']);
+});
+
 it('renders Run Output (sanitized markdown, contextSummary, externalRef links) and resolves drafts via backend APIs', async () => {
   const seeded = makeSeededJobs();
   seeded[0]!.executions.push(makeExecution({
@@ -729,7 +764,8 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  const confirm = vi.fn().mockResolvedValue(true);
+  app = mount(JobsPage, { target, context: shellContext({ confirm }) });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   // Inspect Execution #1 (failed)
@@ -770,8 +806,10 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   await page.getByRole('button', { name: 'Publish to GitHub' }).first().click();
   expect(calls.some((c) => c.method === 'POST' && c.url.includes('/drafts/draft-1/publish'))).toBe(true);
   await expect.element(page.getByRole('link', { name: /Issue #142/ })).toBeVisible();
+  expect(confirm).not.toHaveBeenCalled();
 
   await page.getByRole('button', { name: 'Discard' }).first().click();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ tone: 'danger', cancelLabel: 'Keep draft' }));
   expect(calls.some((c) => c.method === 'POST' && c.url.includes('/drafts/draft-2/discard'))).toBe(true);
   await expect.element(page.getByText('Draft discarded.')).toBeVisible();
 });

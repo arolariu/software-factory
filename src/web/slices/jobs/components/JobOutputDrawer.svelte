@@ -1,10 +1,14 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
+  import { useShell } from '../../../shell/context.js';
+  import { discardJobPrompt } from '../job-confirmations.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import {
     jobKey,
     publishedDraftLabel,
     type JobExecution,
     type ScheduledJob,
+    type StagedDraft,
   } from '../model.js';
   import JobRunEvidence from './JobRunEvidence.svelte';
 
@@ -16,6 +20,7 @@
     selectedRun,
     selectedRunNumber,
     busy,
+    stale,
     onFollowLatest,
     onResolveDraft,
   }: {
@@ -26,18 +31,44 @@
     selectedRun: JobExecution;
     selectedRunNumber: number | null;
     busy: boolean;
+    stale: boolean;
     onFollowLatest: () => void;
-    onResolveDraft: (run: JobExecution, draftId: string, resolution: 'published' | 'discarded') => void;
+    onResolveDraft: (run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) => Promise<void>;
   } = $props();
+  const shell = useShell();
+  const identity = $derived(JSON.stringify([jobKey(job), job.repositoryId, job.targetRepo, job.currentVersion,
+    selectedRunNumber, selectedRun.number, selectedRun.runKey, selectedRun.version]));
+  const selection = $derived({ identity, owner: shell.drafts, access: shell.accessVersion });
+  let retired = false;
+  let message = $state('');
+  let heading: HTMLElement;
+  onDestroy(() => { retired = true; });
+
+  async function discard(draft: StagedDraft) {
+    if (busy || stale || draft.status !== 'pending') return;
+    message = '';
+    const reviewed = selection, snapshot = JSON.stringify(draft);
+    const store = shell.drafts.forConnection(job.connectionId);
+    const valid = () => !retired && !stale && reviewed === selection && shell.drafts.forConnection(job.connectionId) === store &&
+      selectedRun.drafts.some((item) => item.id === draft.id && item.status === 'pending' && JSON.stringify(item) === snapshot);
+    if (!await shell.confirm?.(discardJobPrompt(job, selectedRun, draft)) || retired) return;
+    if (busy || !valid()) { message = 'The selected draft or access changed. Review the output again.'; return; }
+    await onResolveDraft(selectedRun, draft.id, 'discarded', () => {
+      if (!valid()) throw new DOMException('Draft changed before dispatch', 'AbortError');
+    });
+    await tick();
+    if (!retired && document.activeElement === document.body) heading.focus();
+  }
 </script>
 
 <section class="pinned" id={`${uid}-output`} aria-label="Pinned output" style:block-size={split ? `${outputHeight}px` : undefined}>
   <div class="pin-head">
-    <strong>{selectedRunNumber === null ? 'Following latest' : `Pinned #${selectedRun.number}`}</strong>
+    <strong tabindex="-1" bind:this={heading}>{selectedRunNumber === null ? 'Following latest' : `Pinned #${selectedRun.number}`}</strong>
     {#if selectedRunNumber !== null}
       <button type="button" class="quiet-action" onclick={onFollowLatest}>Follow latest</button>
     {/if}
   </div>
+  {#if message}<p role="alert">{message}</p>{/if}
   {#key `${jobKey(job)}:${selectedRun.number}`}<JobRunEvidence {job} execution={selectedRun} />{/key}
   {#if selectedRun.drafts.length > 0}
     <ul class="draft-list">
@@ -62,8 +93,8 @@
                 </button>
                 <button
                   type="button"
-                  disabled={busy}
-                  onclick={() => onResolveDraft(selectedRun, draft.id, 'discarded')}
+                  disabled={busy || stale}
+                  onclick={() => void discard(draft)}
                 >
                   Discard
                 </button>

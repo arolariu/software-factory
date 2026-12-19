@@ -3,17 +3,26 @@ import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { JobsApiError, runTriggerJobAction } from './api.js';
 import {
   contractsEqual, hasRunningExecution, isRepoReadyForJobs, jobKey, jobRevisionKey, outputPolicyHints, outputPolicyLabels,
-  runtimeLabels, type JobExecution, type JobRepositoryStatus, type ScheduledJob,
+  runtimeLabels, type JobExecution, type JobRepositoryStatus, type ScheduledJob, type StagedDraft,
 } from './model.js';
 
 export const REVIEW_JOB = 'The job, selection or access changed. Sync and review the saved job again.';
 export const STALE_JOB = 'The saved job may be out of date. Sync and review the saved job again.';
 export const UNKNOWN_RUN = 'Run outcome unknown. Sync and check Last job runs before starting another run.';
 
-export function discardJobPrompt(name: string): ConfirmRequest {
+export function discardNewJobPrompt(name: string): ConfirmRequest {
   return {
     title: 'Discard the new job?', message: `The unsaved instructions and schedule for ${name || 'this job'} will be lost.`,
     tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard job',
+  };
+}
+
+export function discardJobPrompt(job: ScheduledJob, run: JobExecution, draft: StagedDraft): ConfirmRequest {
+  return {
+    title: 'Discard this staged draft?',
+    message: `Discard “${draft.title}” in ${job.targetRepo}, ${job.name} execution #${run.number}?`,
+    detail: 'This draft will no longer be available to publish. Other staged drafts will not change.',
+    tone: 'danger', cancelLabel: 'Keep draft', confirmLabel: 'Discard draft',
   };
 }
 

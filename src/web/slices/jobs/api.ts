@@ -256,6 +256,7 @@ export function discardJobDraft(
   draftId: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${jobPath(connectionId, jobId)}/runs/${encodeURIComponent(runKey)}/drafts/${encodeURIComponent(draftId)}/discard`,
@@ -263,6 +264,7 @@ export function discardJobDraft(
     { requestId: newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -413,6 +415,7 @@ export function runResolveDraftAction(
   runKey: string,
   draftId: string,
   resolution: 'published' | 'discarded',
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   const name = resolution === 'published' ? 'ui.action.job.draft_publish' : 'ui.action.job.draft_discard';
   return trackAction(
@@ -421,7 +424,7 @@ export function runResolveDraftAction(
     (ctx) =>
       resolution === 'published'
         ? publishJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx)
-        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx),
+        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx, beforeDispatch),
   );
 }
 

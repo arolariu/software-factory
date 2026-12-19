@@ -23,7 +23,7 @@
     JOBS_POLL_INTERVAL_MS, MAX_CONTRACT_WIDTH, MAX_REGISTER_WIDTH, MIN_CONTRACT_WIDTH,
     MIN_OUTPUT_HEIGHT, MIN_REGISTER_WIDTH, SPLIT_WORKBENCH_MIN_WIDTH,
   } from './constants.js';
-  import { discardJobPrompt, includeJobRun, jobRunGuard, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, UNKNOWN_RUN } from './job-confirmations.js';
+  import { discardNewJobPrompt, includeJobRun, jobRunGuard, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, UNKNOWN_RUN } from './job-confirmations.js';
   import {
     buildBlankJobCreateInput, buildTemplateCreateInput, canInitializeRepoBranch, cloneContract,
     computeTotalMeasuredCredits, contractChanges, ContractDraft, contractsEqual,
@@ -56,7 +56,7 @@
   let driftReview = $state<DriftReviewState | null>(null);
   const controller = new AbortController(), { signal } = controller;
   const runHolds = new Map<string, string>();
-  let poll: AbortController | undefined, syncFailed = false, pollFailed = false;
+  let poll: AbortController | undefined, syncFailed = $state(false), pollFailed = $state(false);
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
   let syncedBaseKey = '', syncedJobKey = '', selectionVersion = 0;
@@ -187,7 +187,7 @@
   }
 
   async function leaveNewJob() {
-    if (creating && newJobEdited && !await shell.confirm?.(discardJobPrompt(newJob.name))) return false;
+    if (creating && newJobEdited && !await shell.confirm?.(discardNewJobPrompt(newJob.name))) return false;
     creating = false; return true;
   }
   const chooseRegister = async (next: RailMode) => { if (next !== railMode && await leaveNewJob()) railMode = next; };
@@ -268,9 +268,9 @@
     });
   }
 
-  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded') {
+  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) {
     return runAction('Could not resolve draft.', async () => {
-      replaceJob(await runResolveDraftAction(job, run.runKey, draftId, resolution));
+      replaceJob(await runResolveDraftAction(job, run.runKey, draftId, resolution, guard));
       statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
     });
   }
@@ -465,9 +465,9 @@
             <PaneDivider storageKey="jobs.output" label="Output height" axis="y" value={outputHeight} initial={DEFAULT_OUTPUT_HEIGHT} min={MIN_OUTPUT_HEIGHT}
               max={inspectorHeight - 332} endPane={`${uid}-output`} onResize={(n) => { outputHeight = n; }} />
           {/if}
-          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} {selectedRunNumber} {busy}
+          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} {selectedRunNumber} {busy} stale={syncFailed || pollFailed || syncing || !selectedJobRepo}
             onFollowLatest={() => { selectedRunNumber = null; }}
-            onResolveDraft={(run, draftId, res) => void resolveDraft(job, run, draftId, res)} />
+            onResolveDraft={(run, draftId, res, guard) => resolveDraft(job, run, draftId, res, guard)} />
         {/if}
       {:else}
         <JobContractPane mode="empty" {uid} {busy}
