@@ -18,6 +18,7 @@
     sessions,
     activeSessionFilter,
     query,
+    contextSeq, surrounding, onContext,
   }: {
     viewMode: 'timeline' | 'raw';
     timelineRoots: readonly FoldedActivityNode[];
@@ -25,6 +26,7 @@
     sessions: RunDetail['sessions'];
     activeSessionFilter: string | null;
     query: string;
+    contextSeq: number | null; surrounding: readonly ActivityEvent[]; onContext: (seq: number) => void;
   } = $props();
 
   let expandedDetails = $state<Record<string, boolean>>({});
@@ -45,6 +47,21 @@
     return parts.join(' · ');
   }
 </script>
+
+{#snippet context(seq: number)}
+  {#if query}
+    <button type="button" class="context-toggle" aria-expanded={seq === contextSeq}
+      onclick={() => onContext(seq)}>{seq === contextSeq ? 'Hide' : 'Show'} surrounding events</button>
+    {#if seq === contextSeq}
+      <section aria-label="Surrounding events" class="surrounding">
+        <strong>Loaded context</strong>
+        {#each surrounding as event (event.seq)}
+          <div><span>{event.seq === seq ? 'Match' : 'Context'} · <When at={event.occurredAt} /></span> {event.title}</div>
+        {/each}
+      </section>
+    {/if}
+  {/if}
+{/snippet}
 
 {#snippet activityNode(node: FoldedActivityNode, depth: number)}
   {@const childrenCollapsed = Boolean(collapsedNodes[node.key])}
@@ -82,6 +99,7 @@
       detailKey={`node:${node.key}`}
       bind:expandedDetails
     />
+    {@render context(node.firstSeq)}
     {#if node.children.length > 0 && !childrenCollapsed}
       <div class="node-children" role="group" aria-label={`Children of ${node.title}`}>
         {#each node.children as child (child.key)}
@@ -112,11 +130,16 @@
         rawMode
         bind:expandedDetails
       />
+      {@render context(ev.seq)}
     </div>
   {/each}
 {/if}
 
 <style>
+  .context-toggle { justify-self: start; font-size: var(--text-label); }
+  .surrounding { padding: var(--space-2); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .surrounding span { color: var(--muted); font-size: var(--text-label); }
+  .raw-row .surrounding :global(span), .raw-row .surrounding :global(time) { color: var(--log-muted); }
   .activity-row,
   .raw-row {
     display: grid;

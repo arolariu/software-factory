@@ -236,8 +236,37 @@ it('uses the raw status and focus palette without recoloring light controls or T
   await page.getByRole('button', { name: 'Timeline' }).click();
   expect(getComputedStyle(log).backgroundColor).toBe(themeColor('--surface'));
   expect(getComputedStyle(trimmed.element()).color).toBe(themeColor('--muted'));
-  (page.getByRole('button', { name: 'Export .jsonl' }).element() as HTMLElement).focus();
+  (page.getByRole('button', { name: /^Export .* matching/ }).element() as HTMLElement).focus();
   await tabTo(log, '--link');
+});
+
+it('exports only 18 matches from 200 loaded events even when the context includes a distant parent', async () => {
+  const events = Array.from({ length: 200 }, (_, index) => makeEvent({
+    seq: index + 1, eventId: `event:${index}`, parentEventId: index === 9 ? 'event:1' : null,
+    title: index >= 9 && index < 27 ? `Match ${index}` : `Other ${index}`,
+    occurredAt: new Date(Date.UTC(2026, 10, 10, 0, 0, index)).toISOString(),
+  }));
+  vi.stubGlobal('fetch', async () => Response.json(makeActivityResponse({ events })));
+  const makeBlob = vi.spyOn(URL, 'createObjectURL');
+  let filename = '';
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { filename = this.download; });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await expect.element(page.getByText('Other 1', { exact: true })).toBeVisible();
+  const search = page.getByLabelText('Search loaded activity');
+  await search.fill('Match');
+  await page.getByRole('button', { name: 'Show surrounding events' }).first().click();
+  const context = page.getByRole('region', { name: 'Surrounding events' });
+  await expect.element(context).toMatchTextContent(/Other 1.*Other 7.*Other 8.*Match 9/);
+  await page.getByRole('button', { name: 'Raw log' }).click();
+  await expect.element(context).toBeVisible();
+  await page.getByRole('button', { name: 'Export 18 matching events' }).click();
+  expect(filename).toMatch(/^run-activity-\d{8}T\d{6}Z\.jsonl$/);
+  const data = makeBlob.mock.calls[0]![0];
+  if (!(data instanceof Blob)) throw new Error('Expected a JSONL download');
+  expect((await data.text()).trim().split('\n').map((row) => JSON.parse(row).seq)).toEqual(events.slice(9, 27).map((event) => event.seq));
+  await search.fill('unknown');
+  await expect.element(context).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Export 0 matching events' })).toBeDisabled();
 });
 
 it('searches loaded titles and keys, copies one payload and exports just matching events', async () => {
@@ -257,7 +286,7 @@ it('searches loaded titles and keys, copies one payload and exports just matchin
   expect(target.textContent).not.toContain('Final check');
   await page.getByRole('button', { name: 'Copy payload' }).click();
   expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ fileCount: 2 });
-  await page.getByRole('button', { name: 'Export .jsonl' }).click();
+  await page.getByRole('button', { name: 'Export 1 matching event' }).click();
   const blob = makeBlob.mock.calls[0]![0];
   expect(blob instanceof Blob && JSON.parse(await blob.text())).toMatchObject({ seq: 1 });
   await search.fill('Final');

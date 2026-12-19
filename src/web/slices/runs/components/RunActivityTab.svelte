@@ -16,6 +16,7 @@
     buildActivityTimeline,
     resolveActivityBadge,
     sortActivityEventsChronologically,
+    surroundingEvents,
     type ActivityFilters,
     type ActivityLevelName,
   } from '../activity-model.js';
@@ -97,6 +98,9 @@
   const filtered = $derived(query ? events.filter(matches) : events);
   const timelineRoots = $derived(buildActivityTimeline(filtered));
   const chronologicalEvents = $derived(sortActivityEventsChronologically(filtered));
+  let contextSeq = $state<number | null>(null);
+  const surrounding = $derived(contextSeq === null ? [] : surroundingEvents(events, contextSeq));
+  $effect.pre(() => { void events; void query; contextSeq = null; });
 
   const totalCount = $derived(
     levelCounts.error + levelCounts.warn + levelCounts.info + levelCounts.debug + levelCounts.trace,
@@ -422,7 +426,8 @@
           </div>
         {:else}
           <ErrorBoundary label="Activity">
-            <ActivityEventTree {query} {viewMode} {timelineRoots} {chronologicalEvents} {sessions} {activeSessionFilter} />
+            <ActivityEventTree {query} {viewMode} {timelineRoots} {chronologicalEvents} {sessions} {activeSessionFilter}
+              {contextSeq} {surrounding} onContext={(seq) => { contextSeq = seq === contextSeq ? null : seq; }} />
           </ErrorBoundary>
         {/if}
       </div>
