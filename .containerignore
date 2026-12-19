@@ -1177,6 +1177,7 @@ src/web/slices/runs/**
 !src/web/slices/runs/activity-client.ts
 !src/web/slices/runs/activity-model.test.ts
 !src/web/slices/runs/activity-model.ts
+!src/web/slices/runs/activity-window.svelte.ts
 !src/web/slices/runs/api.test.ts
 !src/web/slices/runs/api.ts
 !src/web/slices/runs/constants.ts

@@ -14,6 +14,7 @@
     id,
     badgeText,
     badgeTone,
+    frozen, canFreeze, unreadCount, onFreeze,
     hasActiveFilters,
     collapsed = $bindable(false),
     viewMode = $bindable<'timeline' | 'raw'>('timeline'),
@@ -30,6 +31,7 @@
     id: string;
     badgeText: string;
     badgeTone: 'muted' | 'info' | 'warn' | 'live';
+    frozen: boolean; canFreeze: boolean; unreadCount: number; onFreeze: () => void;
     hasActiveFilters: boolean;
     collapsed?: boolean;
     viewMode?: 'timeline' | 'raw';
@@ -77,6 +79,8 @@
     </span>
   </div>
   <div class="header-right">
+    {#if frozen}<span data-numeric>Frozen · {unreadCount} new</span>{/if}
+    {#if canFreeze || frozen}<button type="button" onclick={onFreeze}>{frozen ? 'Resume live view' : 'Freeze view'}</button>{/if}
     <button type="button" aria-expanded={!collapsed} aria-controls={id} onclick={() => { collapsed = !collapsed; }}>Filters</button>
     {#if hasActiveFilters}<button class="quiet-action" type="button" onclick={onResetFilters}>Reset filters</button>{/if}
     <div class="segmented" role="group" aria-label="Activity view mode">

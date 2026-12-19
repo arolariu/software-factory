@@ -388,6 +388,40 @@ it('keeps activity scope when collapsed, and resets the entire intersection with
   await vi.waitFor(() => expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1));
 });
 
+it('freezes a reading position across deferred history and 2001 unique live events then resumes one tail', async () => {
+  const earlier = Promise.withResolvers<Response>();
+  let reads = 0;
+  const event = (seq: number) => makeEvent({ seq, eventId: `row:${seq}`, title: `Record ${seq}` });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('beforeSeq')) return earlier.promise;
+    const events = ++reads === 1 ? [{ ...event(2), payload: { detail: 'line\n'.repeat(20) } }] : [event(2003)];
+    return Response.json(makeActivityResponse({ events, hasEarlier: true }));
+  });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: 'Show full details' }).click();
+  const expanded = page.getByRole('button', { name: 'Collapse details' }).element();
+  await page.getByRole('button', { name: 'Load earlier' }).click();
+  await page.getByRole('button', { name: 'Freeze view' }).click();
+  const stream = FakeEventSource.instances[0]!;
+  for (let seq = 3; seq <= 2003; seq++) stream.emit('activity', event(seq));
+  stream.emit('activity', event(2003));
+  earlier.resolve(Response.json(makeActivityResponse({ events: [event(1)] })));
+  await expect.element(page.getByText(/2001 new/)).toBeVisible();
+  expect(page.getByRole('button', { name: 'Collapse details' }).element()).toBe(expanded);
+  expect(target.textContent).not.toMatch(/Record 1\b|Record 2003/);
+  const search = page.getByRole('searchbox', { name: 'Search loaded activity' });
+  await search.fill('2003');
+  expect(target.textContent).not.toContain('2001 new');
+  stream.emit('activity', event(2004));
+  stream.emit('activity', { ...event(2005), title: 'Another 2003' });
+  await expect.element(page.getByText(/1 new/)).toBeVisible();
+  await page.getByRole('button', { name: 'Resume live view' }).click();
+  await expect.element(page.getByText('Record 2003')).toBeVisible();
+  expect(reads).toBe(2);
+  expect(stream.closed).toBe(true);
+  expect(FakeEventSource.instances.filter((s) => !s.closed)).toHaveLength(1);
+});
+
 it('replays earlier events within the filter intersection and ignores history from the previous selection', async () => {
   const pending = Promise.withResolvers<Response>();
   let historyReads = 0;
@@ -1128,10 +1162,12 @@ it('hides trivial lifecycle label-only payloads, deduplicates live SSE events, s
   await expect.element(page.getByText('Duplicate ignored')).not.toBeInTheDocument();
 
   // Trigger 3 SSE errors -> fallback poll hits 401 -> onError sets streamError notice
+  await page.getByRole('button', { name: 'Freeze view' }).click();
   es.onerror?.();
   es.onerror?.();
   es.onerror?.();
   await expect.element(page.getByText(/Live activity updates stopped/)).toBeVisible();
+  await expect.element(page.getByText('Session started')).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Raw log', exact: true }).click();
   expect(getComputedStyle(page.getByText(/Live activity updates stopped/).element()).color).toBe(themeColor('--log-muted'));
   const retry = getComputedStyle(page.getByRole('button', { name: 'Retry' }).element());

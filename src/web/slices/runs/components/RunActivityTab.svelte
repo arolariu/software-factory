@@ -1,5 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { createActivityWindow } from '../activity-window.svelte.js';
+  import { accessProblem } from '../../../shell/http/client.js';
   import ActivitySearch from './ActivitySearch.svelte';
   import ErrorBoundary from '../../../shell/ui/ErrorBoundary.svelte';
   import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
@@ -57,7 +59,8 @@
     maxEvents?: number;
   } = $props();
 
-  let events = $state<ActivityEvent[]>([]);
+  const activity = $derived(createActivityWindow(maxEvents));
+  const events = $derived(activity.events);
   let levelCounts = $state<LevelCounts>({ ...EMPTY_ACTIVITY_LEVEL_COUNTS });
   const uid = $props.id();
   let localSessionFilter = $state<string | null>(null);
@@ -68,10 +71,9 @@
   let earlierError = $state('');
   let streamError = $state('');
   let hasEarlier = $state(false);
-  let trimmedCount = $state(0);
-  let browsingHistory = $state(false);
+  const trimmedCount = $derived(activity.trimmed);
+  const browsingHistory = $derived(activity.history);
   let reloadNonce = $state(0);
-  const countedLiveSeqs = new Set<number>();
   let countsWatermarkSeq = 0;
 
   let isLiveRun = $state(false);
@@ -81,8 +83,7 @@
 
   let autoScroll = $state(true);
   let search = $state('');
-  let unreadCount = $state(0);
-  let lastLiveSeq = 0;
+  const unreadCount = $derived(activity.unread);
   let logEl = $state<HTMLDivElement | null>(null);
   let loadGeneration = 0;
   let earlierController: AbortController | null = null;
@@ -121,33 +122,33 @@
   }
 
   function incrementLevelCount(seq: number, level: ActivityLevelName): void {
-    if (seq <= countsWatermarkSeq || countedLiveSeqs.has(seq)) return;
-    countedLiveSeqs.add(seq);
+    if (seq <= countsWatermarkSeq) return;
+    countsWatermarkSeq = seq;
     levelCounts = { ...levelCounts, [level]: levelCounts[level] + 1 };
   }
 
   function appendEvent(incoming: ActivityEvent): void {
     incrementLevelCount(incoming.seq, incoming.level);
-    if (incoming.seq > lastLiveSeq && (browsingHistory || !autoScroll) && matches(incoming)) unreadCount++;
-    lastLiveSeq = Math.max(lastLiveSeq, incoming.seq);
-    if (browsingHistory) return;
-    if (events.some((e) => e.seq === incoming.seq)) return;
-    const next = [...events, incoming];
-    if (next.length > maxEvents) {
-      const overflow = next.length - maxEvents;
-      trimmedCount += overflow;
-      events = next.slice(overflow);
-      hasEarlier = true;
+    activity.append(incoming, matches(incoming), autoScroll);
+    if (activity.frozen || browsingHistory) return;
+    if (activity.trimmed) hasEarlier = true;
+    if (autoScroll) void tick().then(scrollToBottom);
+  }
+
+  function toggleFreeze() {
+    if (activity.frozen) {
+      autoScroll = true;
+      reloadNonce++;
     } else {
-      events = next;
-    }
-    if (autoScroll) {
-      void tick().then(scrollToBottom);
+      earlierController?.abort();
+      earlierController = null;
+      loadingEarlier = false;
+      activity.freeze();
     }
   }
 
   function scrollToBottom(): void {
-    if (!logEl) return;
+    if (!logEl || activity.frozen) return;
     logEl.scrollTop = logEl.scrollHeight;
   }
 
@@ -155,14 +156,13 @@
     if (!logEl) return;
     const distance = logEl.scrollHeight - logEl.scrollTop - logEl.clientHeight;
     autoScroll = distance <= 32;
-    if (autoScroll && !browsingHistory) unreadCount = 0;
+    if (autoScroll && !browsingHistory && !activity.frozen) activity.markRead();
   }
 
   function jumpToLatest(): void {
-    unreadCount = 0;
+    activity.markRead();
     autoScroll = true;
     if (browsingHistory) {
-      browsingHistory = false;
       reloadNonce += 1;
       return;
     }
@@ -175,7 +175,7 @@
 
   async function loadEarlier(): Promise<void> {
     const oldest = events[0]?.seq;
-    if (loadingEarlier || !hasEarlier || oldest === undefined) return;
+    if (activity.frozen || loadingEarlier || !hasEarlier || oldest === undefined) return;
     const gen = loadGeneration;
     earlierController?.abort();
     const ac = new AbortController();
@@ -201,23 +201,11 @@
           ),
       );
       if (gen !== loadGeneration || ac.signal.aborted) return;
-      const existing = new Set(events.map((e) => e.seq));
-      const fresh = page.events.filter((e) => !existing.has(e.seq));
-      if (fresh.length > 0) {
-        const combined = [...fresh, ...events];
-        if (combined.length > maxEvents) {
-          events = combined.slice(0, maxEvents);
-          browsingHistory = true;
-          autoScroll = false;
-        } else {
-          events = combined;
-        }
-        hasEarlier = Boolean(page.hasEarlier);
-      } else {
-        hasEarlier = false;
-      }
-    } catch {
+      hasEarlier = activity.prepend(page.events) && Boolean(page.hasEarlier);
+      if (browsingHistory) autoScroll = false;
+    } catch (error) {
       if (gen !== loadGeneration || ac.signal.aborted) return;
+      if (accessProblem(error)) { activity.reset([]); reloadNonce++; return; }
       earlierError = 'Could not load earlier activity.';
     } finally {
       if (earlierController === ac) {
@@ -240,16 +228,13 @@
     earlierController?.abort();
     earlierController = null;
     loadingEarlier = false;
-    browsingHistory = false;
 
     const ac = new AbortController();
     let streamHandle: { close(): void } | null = null;
     loading = true;
     loadError = '';
     earlierError = '';
-    events = [];
-    unreadCount = 0;
-    trimmedCount = 0;
+    activity.reset([]);
     hasEarlier = false;
 
     const categoriesArg = activeCats.length > 0 ? activeCats : undefined;
@@ -270,22 +255,11 @@
         );
         if (ac.signal.aborted) return;
 
-        let collected = snapshot.events;
-        let omitted = 0;
-        if (collected.length > maxEvents) {
-          omitted = collected.length - maxEvents;
-          collected = collected.slice(omitted);
-        }
-
-        events = collected;
-        countedLiveSeqs.clear();
+        activity.reset(snapshot.events);
         countsWatermarkSeq = snapshot.nextSeq ?? 0;
-        lastLiveSeq = countsWatermarkSeq;
-        for (const ev of collected) countedLiveSeqs.add(ev.seq);
         levelCounts = { ...snapshot.levelCounts };
         streamError = '';
-        trimmedCount = omitted;
-        hasEarlier = Boolean(snapshot.hasEarlier) || omitted > 0;
+        hasEarlier = Boolean(snapshot.hasEarlier) || activity.trimmed > 0;
         isLiveRun = snapshot.live;
         finalized = snapshot.finalized;
         serverMirrored = snapshot.mirrored;
@@ -311,9 +285,8 @@
               incrementLevelCount(seq, level);
             },
             onLevelCounts: (counts, watermarkSeq) => {
-              if (watermarkSeq !== undefined && watermarkSeq > countsWatermarkSeq) {
-                countsWatermarkSeq = watermarkSeq;
-              }
+              if (watermarkSeq !== undefined && watermarkSeq < countsWatermarkSeq) return;
+              countsWatermarkSeq = watermarkSeq ?? countsWatermarkSeq;
               levelCounts = { ...counts };
             },
             onDone: () => {
@@ -321,6 +294,9 @@
               isLiveRun = false;
             },
             onError: () => {
+              earlierController?.abort();
+              activity.reset([]);
+              levelCounts = { ...EMPTY_ACTIVITY_LEVEL_COUNTS };
               isLiveRun = false;
               streamError = 'Live activity updates stopped because access expired or this run is no longer available.';
             },
@@ -355,6 +331,10 @@
     badgeText={badge.text}
     badgeTone={badge.tone}
     {hasActiveFilters}
+    frozen={activity.frozen}
+    canFreeze={!loading && !streamError && !finalized}
+    {unreadCount}
+    onFreeze={toggleFreeze}
     bind:collapsed
     bind:viewMode
     {levelCounts}
@@ -375,7 +355,7 @@
     </div>
   {:else}
     <div class="activity-body-wrap">
-      <ActivitySearch bind:search events={chronologicalEvents} loaded={events.length} onSearch={() => { unreadCount = 0; }} />
+      <ActivitySearch bind:search events={chronologicalEvents} loaded={events.length} onSearch={activity.markRead} />
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div
         class="activity-log"
@@ -392,7 +372,7 @@
             <button
               type="button"
               class="load-earlier"
-              disabled={loadingEarlier}
+              disabled={loadingEarlier || activity.frozen}
               onclick={() => { void loadEarlier(); }}
             >
               {loadingEarlier ? 'Loading earlier…' : 'Load earlier'}
@@ -447,7 +427,7 @@
         {/if}
       </div>
 
-      {#if (!autoScroll || browsingHistory) && events.length > 0}
+      {#if !activity.frozen && (!autoScroll || browsingHistory) && events.length > 0}
         <button type="button" class="jump-latest" onclick={jumpToLatest}>
           {unreadCount ? `↓ ${unreadCount} new ${unreadCount === 1 ? 'event' : 'events'} · ` : ''}Jump to latest
         </button>
