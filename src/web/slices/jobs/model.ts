@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/slices/artifacts/schemas.js';
 import {
   describeCron,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,
@@ -40,6 +41,7 @@ import {
 
 export {
   describeCron,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,

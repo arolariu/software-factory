@@ -184,16 +184,14 @@ export function describeCron(expr: string): { valid: boolean; text: string } {
   return { valid: true, text: `Custom schedule (${expr.trim()})` };
 }
 
-/** Compute in the job timezone; the optional preview timezone changes presentation only. */
-export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3, displayZone = timezone): string[] {
+/** Future epoch milliseconds in the job's calendar, counting a repeated wall time once. */
+export function nextScheduledInstants(expr: string, timezone: string, fromDate = new Date(), count = 3): number[] {
   const parsed = parseCron(expr);
   const formatter = getFormatter(timezone);
-  const display = getFormatter(displayZone);
-  if (!parsed || !formatter || !display || count <= 0 || !Number.isFinite(fromDate.getTime())) return [];
+  if (!parsed || !formatter || count <= 0 || !Number.isFinite(fromDate.getTime())) return [];
 
-  const results: string[] = [];
+  const results: number[] = [];
   const seenWallClock = new Set<string>();
-  const tzTag = displayZone === 'UTC' ? '' : ` ${displayZone.split('/').at(-1)}`;
   const startMs = Math.floor(fromDate.getTime() / MINUTE_MS) * MINUTE_MS + MINUTE_MS;
   const endMs = startMs + MAX_LOOKAHEAD_MINUTES * MINUTE_MS;
 
@@ -203,12 +201,7 @@ export function nextScheduledRuns(expr: string, timezone: string, fromDate = new
       const key = wallClockKey(parts);
       if (!seenWallClock.has(key) && !isRepeatedFallbackWallClock(formatter, cursorMs, parts)) {
         seenWallClock.add(key);
-        const shown = displayZone === timezone ? parts : readLocalParts(display, cursorMs);
-        const day = CRON_DAY_NAMES[shown.dow]!;
-        const mon = CRON_MONTH_NAMES[shown.month - 1]!;
-        const hh = String(shown.hour).padStart(2, '0');
-        const mm = String(shown.minute).padStart(2, '0');
-        results.push(`${day} ${mon} ${shown.day} ${hh}:${mm}${tzTag}`);
+        results.push(cursorMs);
       }
       cursorMs += MINUTE_MS;
     } else if (!parsed.hours.has(parts.hour)) {
@@ -219,6 +212,21 @@ export function nextScheduledRuns(expr: string, timezone: string, fromDate = new
     }
   }
   return results;
+}
+
+/** Compute in the job timezone; the optional preview timezone changes presentation only. */
+export function nextScheduledRuns(expr: string, timezone: string, fromDate = new Date(), count = 3, displayZone = timezone): string[] {
+  const display = getFormatter(displayZone);
+  if (!display) return [];
+  const tzTag = displayZone === 'UTC' ? '' : ` ${displayZone.split('/').at(-1)}`;
+  return nextScheduledInstants(expr, timezone, fromDate, count).map((instant) => {
+    const shown = readLocalParts(display, instant);
+    const day = CRON_DAY_NAMES[shown.dow]!;
+    const mon = CRON_MONTH_NAMES[shown.month - 1]!;
+    const hh = String(shown.hour).padStart(2, '0');
+    const mm = String(shown.minute).padStart(2, '0');
+    return `${day} ${mon} ${shown.day} ${hh}:${mm}${tzTag}`;
+  });
 }
 
 /** Computes all due epoch-millisecond cron slots within `[windowStartMs, nowMs]`, deduplicating DST fall-back repeats. */

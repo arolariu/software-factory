@@ -832,8 +832,18 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByLabelText('Schedule & timezone')).toHaveValue('0 9 * * 1-5');
   await page.getByRole('searchbox', { name: 'Find timezone' }).fill('Bucharest');
   await page.getByLabelText('Timezone').selectOptions('Europe/Bucharest');
-  await page.getByRole('button', { name: 'Local timezone' }).click();
-  await expect.element(page.getByRole('button', { name: 'Job timezone' })).toBeVisible();
+  const next = page.getByRole('list', { name: 'Next scheduled times' });
+  const local = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  const rows = next.getByRole('listitem').elements();
+  expect(rows).toHaveLength(3);
+  for (const row of rows) {
+    const times = [...row.querySelectorAll('time')];
+    expect(times).toHaveLength(local === 'Europe/Bucharest' ? 1 : 2);
+    expect(new Set(times.map((time) => time.dateTime)).size).toBe(1);
+    expect(times[0]?.textContent).toMatch(/09:00.*GMT\+[23]/);
+  }
+  expect(next.element().textContent).toContain('Europe/Bucharest');
+  expect(next.element().textContent).toContain(local);
   await expect.element(page.getByLabelText('Timezone')).toHaveValue('Europe/Bucharest');
   await page.getByLabelText('Model & reasoning effort').selectOptions('claude-haiku-4.5');
   await page.getByLabelText('Target branch').fill('release');
