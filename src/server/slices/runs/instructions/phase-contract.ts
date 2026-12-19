@@ -64,9 +64,13 @@ export function bindScope(binding: PhaseBinding): PhaseScope {
   return { pass, kind: phaseRules[pass].kind, protectedRoot, allowedDocuments: [plan, adr] };
 }
 
+export function isProtectedPath(root: string, path: string): boolean {
+  return path === root || path.startsWith(`${root}/`);
+}
+
 function permits(scope: PhaseScope, path: string): boolean {
   if (scope.kind === 'plan' || scope.kind === 'review') return scope.allowedDocuments.includes(path);
-  if (path === scope.protectedRoot || path.startsWith(`${scope.protectedRoot}/`)) return false;
+  if (isProtectedPath(scope.protectedRoot, path)) return false;
   if (scope.kind === 'evidence') {
     return scope.evidenceChannel === 'workspace' && path.startsWith(`${visualEvidenceStagingDir}/`);
   }

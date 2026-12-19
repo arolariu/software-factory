@@ -4,8 +4,8 @@
   <p>For conflict resolution in a prepared workspace. Preparation may start while the pull request is a draft or required checks are not green.</p>
   <p>## Steps</p>
   <p>1. Read repository policy. Verify `HEAD` and `MERGE_HEAD` against the assigned head and base. If MERGE_HEAD is missing, escalate rather than starting a merge. Stop and call `ask_requester` if either head moves unexpectedly.</p>
-  <p>2. For each conflict, inspect both sides and relevant history. Preserve both intended behaviors. Ask before resolving an ambiguity.</p>
-  <p>3. Run the affected build, lint and test commands, then `node #lt;skill-dir#gt;/scripts/check-merge-state.mjs --workspace #lt;workspace#gt; --mode active-merge --base-ref #lt;ref#gt; --expected-head #lt;head#gt; --expected-base #lt;base#gt;`. If a required check cannot pass, stop and report the blocker.</p>
+  <p>2. For each conflict, inspect both sides against the approved intent. Keep both behaviors and leave inherited changes intact. If they are incompatible, explain the consequences of each choice and ask the owner which behavior to keep. Never guess.</p>
+  <p>3. Run the affected build, lint and test commands. Restore lost behavior only in conflicted files when both parents and a failing check prove a merge regression. Rerun the check, then use the supplied `check-merge-state.mjs` command with `--mode active-merge`. If a required check cannot pass, stop and report the blocker.</p>
   <p>4. Leave resolved files in the working tree with the merge active. Recheck the bound heads. Stop and call `ask_requester` on any unexpected change.</p>
   <list>
     <item>Complete only when local validation passes, no conflict markers remain and the changes are ready for the factory. Do not wait for the owner to merge.</item>
@@ -13,7 +13,7 @@
   </list>
   <p>## Format</p>
   <list>
-    <item>Input: `pullRequest`, `baseBranch`, `headShas` and approved `syncStrategy`.</item>
+    <item>Input: `pullRequest`, `baseBranch`, `headShas` and a fixed `syncStrategy`: the factory has prepared the merge.</item>
     <item>Output: `resolvedConflicts` and `validationResults`, or a blocker.</item>
   </list>
   <p>Handoff only: the factory rechecks the live base and pull request heads; after publication, the factory checks the resulting head.</p>

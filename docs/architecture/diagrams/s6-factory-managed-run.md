@@ -33,9 +33,18 @@ sequenceDiagram
   Engine->>Workspace: Test merge against base
   opt Resolution required
     Engine->>Workspace: Prepare merge at the bound heads
-    Engine->>SDK: Resolve the prepared merge without publishing
-    Engine->>Workspace: Verify resolution and commit
+    break Missing or inconsistent MERGE_HEAD
+      Engine-->>Owner: Hold without starting a resolver turn
+    end
+    Engine->>SDK: Supply approved intent, bound commits and actual conflicts
+    break Incompatible intentions
+      SDK->>Engine: ask_requester explains consequences and ends the attempt
+      Engine-->>Owner: Ask for a choice without publishing
+    end
+    Engine->>Workspace: Compare edits with the untouched merge tree and check conflicted paths
+    Engine->>Workspace: Commit and recheck parents, scope and markers
     Engine->>Repo: Publish resolution
+    Engine->>Repo: Validate the resulting PR head and checks
   end
   opt Successful Classic Git review
     Engine->>Repo: Pin final reviewed head and base

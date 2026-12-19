@@ -1,1 +1,1 @@
-<poml><p>Checks failed after resolution. Confirm the active merge before investigating in-scope regressions. Escalate if it is absent.</p></poml>
+<poml><p>Checks failed after resolution. Investigate only the prepared merge. Restore a proven loss of behavior in a conflicted file and rerun the failing check. Escalate if the merge is absent or the failure is unrelated or uncertain.</p></poml>

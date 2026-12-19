@@ -1,1 +1,1 @@
-<poml><p>If MERGE_HEAD is missing, either bound commit differs, a conflict is ambiguous or verification fails, stop and escalate. Do not switch to clean-mode validation or try a different repair.</p></poml>
+<poml><p>If MERGE_HEAD is missing, either bound commit differs or the prepared merge is inconsistent, stop before editing and escalate. Never restart the merge or switch to clean-mode validation. Ask about any unresolved ambiguity or failed verification instead of claiming success.</p></poml>

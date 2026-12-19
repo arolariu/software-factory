@@ -471,13 +471,20 @@ export function createLeasesQuestionsStore(
           return null;
         }
         const at = now();
+        const normalizedState = input.state.trim().toLowerCase();
+        const completed = normalizedState === 'ended' || normalizedState === 'completed';
+        const failed = normalizedState === 'failed' || normalizedState === 'timed_out' || normalizedState === 'aborted';
+        const completingFix = completed && existing.pass_kind === 'fix_piece';
+        const endingResolution = (completed || failed) && existing.pass_kind === 'resolve_conflicts';
+        // Preserve the blocker before terminal cleanup cancels the open question.
+        const unanswered = (completingFix || endingResolution) && selectHasOpenQuestionForLease.get(leaseId) !== undefined;
+        const fallbackSha = completingFix ? null : existing.result_sha;
         const validSha =
           input.resultSha !== undefined && GIT_SHA_HEX_PATTERN.test(input.resultSha)
             ? input.resultSha
-            : existing.result_sha;
-        const normalizedState = input.state.trim().toLowerCase();
+            : fallbackSha;
 
-        if (normalizedState === 'ended' || normalizedState === 'completed') {
+        if (completed && !unanswered) {
           db.prepare(`
             UPDATE byoc_leases
             SET state = 'completed', result_sha = ?, ended_at = ?, updated_at = ?
@@ -487,12 +494,18 @@ export function createLeasesQuestionsStore(
           return mapLease(selectLeaseById.get(leaseId)!);
         }
 
-        if (normalizedState === 'failed' || normalizedState === 'timed_out' || normalizedState === 'aborted') {
+        if (unanswered || failed) {
           const defaultCode = normalizedState === 'timed_out' ? 'SESSION_TIMEOUT' : 'SESSION_FAILED';
           const defaultCat: ByocErrorCategory = normalizedState === 'timed_out' ? 'timeout' : 'unknown';
-          const errorCode = sanitizeCode(input.errorCode, defaultCode);
-          const errorCategory = sanitizeCategory(input.errorCategory, defaultCat);
-          const errorNote = input.errorNote !== undefined ? sanitizeText(input.errorNote, 2000) : null;
+          const failure = unanswered ? {
+            errorCode: 'AGENT_QUESTION', errorCategory: 'validation',
+            errorNote: endingResolution
+              ? 'Conflict resolution ended before the owner answered an open question.'
+              : 'The fix ended before the owner answered an open question.',
+          } : input;
+          const errorCode = sanitizeCode(failure.errorCode, defaultCode);
+          const errorCategory = sanitizeCategory(failure.errorCategory, defaultCat);
+          const errorNote = failure.errorNote !== undefined ? sanitizeText(failure.errorNote, 2000) : null;
           db.prepare(`
             UPDATE byoc_leases
             SET state = 'failed', result_sha = ?, error_code = ?, error_category = ?,

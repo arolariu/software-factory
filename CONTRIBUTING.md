@@ -54,6 +54,13 @@ once to update the reviewer package, BYOC skill variants and all three
 review passes. The [build mapping](scripts/run-prompt-map.mjs) lists which
 sections each assignment uses, plus agent and skill metadata.
 
+Lead with what the pass may change and when it must stop. Keep the wire
+format in the validators, not a worked answer in the assignment. When a
+role changes, check the [phase contract](src/server/slices/runs/instructions/phase-contract.ts)
+and the [delivery cases](src/server/slices/runs/instructions/pass-sections.test.ts)
+together. A shorter prompt must still carry the required facts and respect
+the actual tools and publication rules of each runtime.
+
 1. Write a complete `<poml>` document. Use `role`, `task`, `output-format`,
    `p` or `list` with `item` children. Use `#lt;`, `#gt;` and `#amp;` for
    special characters. Attributes, expressions, includes, file access and
@@ -70,7 +77,8 @@ sections each assignment uses, plus agent and skill metadata.
    or revert the sources, mapping and generated files together. Do not save
    live prompts as fixtures.
 
-See [ADR 0035](docs/adr/0035-author-run-instructions-in-poml.md) and the
+See [ADR 0035](docs/adr/0035-author-run-instructions-in-poml.md),
+[offline size comparison](docs/live-proofs.md#offline-instruction-sizes) and the
 [separately authorized behavior comparison](docs/live-proofs.md#compare-run-instructions).
 
 ## Review before submitting

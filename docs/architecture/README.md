@@ -331,7 +331,22 @@ native feedback and guidance when available. Classic Git recovery still verifies
 older verdicts against the recorded documents without requiring new links.
 
 The [resolver handoff](runtime-capability-matrix.md#instruction-handoff)
-distinguishes a repair on a GitHub PR from a prepared merge on a runner.
+binds both commits, the approved plan summary when available, the previous
+failure and owner guidance. The resolver must ask before choosing between
+incompatible behaviors. Only GitHub-managed work can repair an already
+integrated base. Local and BYOC work requires a prepared merge.
+
+The [local workspace](../../src/server/slices/runs/runtimes/factory-managed/workspace/workspace.ts)
+reconstructs Git's untouched merge tree from the two commits. It checks the
+resolver's edits against the actual conflicts before committing and checks the
+commit and its parents before publishing, including after restart. This excludes
+unchanged inherited files. The [remote check](../../src/server/slices/runs/github/mergeability.ts)
+protects the plan and reviews without treating a PR file list as a conflict
+list. A protected change counts as inherited only if the base alone changed
+that path since the common ancestor and the result retains the base version.
+Both rename paths count. GitHub does not expose the runner's or cloud
+agent's unmerged index.
+Ancestry, file checks and passing tests cannot establish semantic intent.
 
 ## Building blocks
 

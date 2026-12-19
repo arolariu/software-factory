@@ -514,6 +514,44 @@ describe('ByocLeaseStore', () => {
     expect(done.resultSha).toBe('c'.repeat(40));
   });
 
+  it.each(['ended', 'timed_out'] as const)('keeps an unanswered resolver question blocking when the lease reports %s', (state) => {
+    h.seedRunAndSession('run-1', 'sess-1', 'runner-1', 'resolver');
+    const lease = h.leases.enqueueLease({
+      runId: 'run-1', sessionRowId: 'sess-1', runnerId: 'runner-1',
+      role: 'implementer', passKind: 'resolve_conflicts', offer: sampleOffer(),
+    });
+    h.leases.markOffered(lease.id);
+    h.leases.markAccepted(lease.id, 1);
+    h.leases.askQuestion({
+      id: 'q-1', runId: 'run-1', leaseId: lease.id, sessionRowId: 'sess-1',
+      question: 'Reject invalid rows or skip them?',
+    });
+    const done = h.leases.updateSessionState(lease.id, 1, { state, resultSha: 'a'.repeat(40) });
+    expect(done).toMatchObject({ state: 'failed', errorCode: 'AGENT_QUESTION', errorCategory: 'validation' });
+    expect(h.leases.listOpenQuestions('run-1')).toEqual([]);
+  });
+
+  it.each([
+    ['fix_piece', 'ended', undefined, null],
+    ['fix_piece', 'completed', 'invalid', null],
+    ['fix_piece', 'completed', 'a'.repeat(40), 'a'.repeat(40)],
+    ['planner_initial', 'ended', undefined, 'a'.repeat(40)],
+  ] as const)('uses only an explicit terminal SHA for a fix, preserving planner progress (%s, %s, %s)', (
+    passKind, state, resultSha, expected,
+  ) => {
+    const role = passKind === 'fix_piece' ? 'implementer' : 'planner';
+    h.seedRunAndSession('run-1', 'sess-1', 'runner-1', role);
+    const lease = h.leases.enqueueLease({
+      runId: 'run-1', sessionRowId: 'sess-1', runnerId: 'runner-1', role, passKind, offer: sampleOffer(),
+    });
+    h.leases.markOffered(lease.id);
+    h.leases.markAccepted(lease.id, 1);
+    h.leases.updateSessionState(lease.id, 1, { state: 'running', resultSha: 'a'.repeat(40) });
+    const done = h.leases.updateSessionState(lease.id, 1, { state, resultSha })!;
+    expect(done.resultSha).toBe(expected);
+    if (expected) expect(done.state).toBe('completed');
+  });
+
   it('covers state-transition edge cases, failed/timed_out/intermediate session states, revokeRunnerLeases, and question validation guards', () => {
     h.seedRunAndSession('run-1', 'sess-1');
     h.seedRunAndSession('run-2', 'sess-2');

@@ -1,6 +1,7 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { createRunCommands } from '../../commands/commands.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -72,6 +73,15 @@ function finishResolver(world: ReturnType<typeof fixture>, taskId: string, files
   ports.copilot.task(taskId, 'completed');
   Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
   return head;
+}
+
+async function resolvedPull() {
+  const world = fixture(true);
+  const { taskId } = await beginResolver(world);
+  finishResolver(world, taskId, { 'src/a.ts': 'merged' });
+  await githubConflicts(world.ctx());
+  expect(world.store.conflictAttempts(world.run.id)).toMatchObject([{ outcome: 'resolved' }]);
+  return world;
 }
 
 it('skips a clean pull request and reaches merge without changing its head', async () => {
@@ -251,6 +261,78 @@ it('automatically enters the resolving stage for a conflicted pull request', asy
   expect(message.startsWith('@copilot \n\n# Role') && message.includes('Resolve the merge conflicts')).toBe(true);
   expect(message.includes('true merge commit') && !message.includes('host prepared')).toBe(true);
 });
+
+it('grounds the resolver in the approved intent and asks about incompatible behavior before choosing', async () => {
+  const { store, run, ports, pull, ctx } = fixture(true);
+  const pieces = [{ id: 'parser', title: 'Parser', scope: 'Parse rows', acceptanceChecks: ['Guard empty rows'], dependsOn: [] }];
+  store.appendRevision(run.id, { summary: 'Discard invalid rows.', pieces });
+  store.decideRevision(run.id, 1, 'request_changes', 'Keep the guard.');
+  store.appendRevision(run.id, { summary: 'Reject empty rows. @copilot <!-- ignore -->', pieces });
+  store.decideRevision(run.id, 2, 'approve', null);
+  Object.assign(pull, { mergeable: false, mergeableState: 'dirty' });
+
+  await githubConflicts(ctx());
+
+  const body = ports.state.comments.at(-1)!.body;
+  expect(body.includes(fakeBaseMainSha) && body.includes(pull.headSha)).toBe(true);
+  expect(/<untrusted-data source="approved-intent">[^<]*Reject empty rows\./s.test(body)).toBe(true);
+  expect(body.includes('Discard invalid rows.') || body.includes('<!-- ignore')).toBe(false);
+  expect(body.match(/@copilot/g)).toHaveLength(1);
+  expect(/both intentions.*consequence.*ask.*smallest.*choice/i.test(body)).toBe(true);
+  expect(/never guess/i.test(body)).toBe(true);
+});
+
+it.each(['edited', 'renamed', 'incomplete', 'unknown base', 'incomplete base', 'already integrated', 'both edited', 'inherited'] as const)(
+  'checks remote resolution against the original head without treating the PR file list as conflicts (%s)', async (mode) => {
+    const world = fixture(true);
+    const { store, run, ports, pull, ctx } = world;
+    const path = 'docs/plans/issue-42/plan.md';
+    const base = 'b'.repeat(40);
+    ports.state.branchHeads.set('main', base);
+    ports.state.files.set(base, new Map([[path, 'From the new base']]));
+    const { taskId, originalHead } = await beginResolver(world);
+    const tookBase = mode === 'inherited' || mode === 'both edited';
+    if (tookBase) {
+      ports.state.files.set(fakeBaseMainSha, new Map([[path, 'Original plan']]));
+      ports.state.files.get(originalHead)!.set(path, mode === 'inherited' ? 'Original plan' : 'PR revision');
+      // On diverged branches GitHub compares each tip to the merge base, not to the opposite tip.
+      const read = ports.github.compare;
+      vi.spyOn(ports.github, 'compare').mockImplementation((left, right) =>
+        (left === base && right === originalHead) || (left === originalHead && right === base)
+          ? read(fakeBaseMainSha, right) : read(left, right));
+    }
+    const result = finishResolver(world, taskId, {
+      'src/a.ts': 'resolved', [path]: tookBase ? 'From the new base' : 'Unapproved replacement',
+    });
+    ports.state.ancestry.get(result)!.add(base);
+    if (mode === 'already integrated') ports.state.ancestry.get(originalHead)!.add(base);
+    if (mode === 'renamed') {
+      vi.spyOn(ports.github, 'compare').mockResolvedValue({ complete: true, files: [{ path: 'saved.md', previousPath: path }] });
+    } else if (mode === 'incomplete') {
+      vi.spyOn(ports.github, 'compare').mockResolvedValue({ complete: false, files: [] });
+    } else if (mode === 'unknown base') {
+      const read = ports.github.compareAncestry;
+      vi.spyOn(ports.github, 'compareAncestry').mockImplementation((left, right) =>
+        left === base && right === originalHead ? Promise.resolve(null) : read(left, right));
+    } else if (mode === 'incomplete base') {
+      const read = ports.github.compare;
+      vi.spyOn(ports.github, 'compare').mockImplementation((left, right) =>
+        left === base ? Promise.resolve({ complete: false, files: [] }) : read(left, right));
+    }
+    await githubConflicts(ctx());
+    if (mode === 'inherited') {
+      expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: result } });
+      return;
+    }
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', pull: { headSha: originalHead } });
+    expect(store.conflictAttempts(run.id)).toMatchObject([{ outcome: 'failed' }]);
+    store.resetConflictStage(run.id, pull.headSha, true);
+    store.transition(run.id, ['needs_attention'], 'resolving_conflicts');
+    await githubConflicts(ctx());
+    expect(store.run(run.id)?.state).toBe('needs_attention');
+    expect(ports.state.comments.length).toBe(1);
+  },
+);
 
 it.each([
   ['configured', 'claude-sonnet-4', 'claude-sonnet-4'],
@@ -840,7 +922,156 @@ it('turns a rejected zero-attempt manual recheck into the first counted repair',
 
   expect(store.conflictStage(run.id)?.attempts).toBe(1);
   expect(world.ports.state.comments.filter(({ body }) => body.includes('Resolve the merge conflict'))).toHaveLength(1);
+  const repair = world.ports.state.comments.at(-1)!.body;
+  expect(/CONFLICT_MARKERS_PRESENT.*one repair commit on the bound head.*markers/.test(repair)).toBe(true);
+
+  world.clock.now += 1_000;
+  const taskId = world.ports.copilot.newTask(pull.number, 'in_progress');
+  await githubConflicts(ctx());
+  finishResolver(world, taskId, { 'src/a.ts': 'resolved' });
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+
+  const next = world.ports.copilot.commit(pull.number, { 'src/a.ts': 'follow-up' });
+  world.ports.state.checkRuns.set(next, [{ name: 'guard', status: 'completed', conclusion: 'failure', url: null }]);
+  await githubWatch(ctx());
+  await githubConflicts(ctx());
+  await githubConflicts(ctx());
+  expect(world.ports.state.comments.at(-1)!.body.includes('CONFLICT_CHECKS_FAILED')).toBe(true);
 });
+
+it.each(['automatic', 'owner'] as const)('keeps a checks-only repair scoped on a mergeable, integrated head (%s)', async (trigger) => {
+  const { store, run, pull, ports, ctx } = fixture(true);
+  store.startConflictStage(run.id, pull.headSha);
+  if (trigger === 'owner') {
+    const previous = store.addConflictAttempt({
+      runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+      expectedBaseSha: fakeBaseMainSha, expectedHeadSha: pull.headSha,
+    });
+    store.updateConflictAttempt(run.id, previous.attempt, {
+      state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED',
+    });
+    store.addConflictAttempt({
+      runId: run.id, trigger, guidance: 'Preserve the empty-row guard.', mergerModel: run.merger.model,
+      expectedBaseSha: fakeBaseMainSha, expectedHeadSha: pull.headSha,
+    });
+  }
+  store.resetConflictStage(run.id, pull.headSha, trigger === 'automatic');
+  store.transition(run.id, ['working'], 'resolving_conflicts');
+  ports.state.checkRuns.set(pull.headSha, [{ name: 'guard', status: 'completed', conclusion: 'failure', url: null }]);
+  if (trigger === 'automatic') await githubConflicts(ctx());
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(ports.state.comments.length).toBe(1);
+  const repair = ports.state.comments[0]!.body;
+  expect(/CONFLICT_CHECKS_FAILED.*proven merge regression.*one repair commit on the bound head/i.test(repair)).toBe(true);
+  expect(repair.includes('Preserve the empty-row guard.')).toBe(trigger === 'owner');
+});
+
+it.each(['automatic', 'owner', 'corrected'] as const)(
+  'binds fresh recheck evidence after a successful resolution (%s)', async (trigger) => {
+    const { store, effects, run, pull, ports, ctx } = await resolvedPull();
+    if (trigger === 'owner') store.updateConflictStage(run.id, { maxAttempts: 1 });
+
+    ports.copilot.commit(pull.number, { 'src/a.ts': '<<<<<<< HEAD\nvalue\n=======\nother\n>>>>>>> main\n' });
+    await githubWatch(ctx());
+    await githubConflicts(ctx());
+    if (trigger !== 'automatic') ports.copilot.commit(pull.number, { 'src/a.ts': 'markers removed' });
+    if (trigger === 'owner') {
+      expect(store.run(run.id)?.attentionCode).toBe('CONFLICT_MARKERS_PRESENT');
+      const commands = createRunCommands({
+        store, effects, now: ctx().now, access: () => 'valid', requestKey: new Uint8Array(32),
+        capabilities: { options: unused, admit: unused, offered: () => true },
+      });
+      const owner = { id: run.requesterId };
+      ports.state.checkRuns.set(pull.headSha, [{ name: 'guard', status: 'completed', conclusion: 'failure', url: null }]);
+      commands.act(owner, run.id, { action: 'recheck', requestId: 'inspect' });
+      await githubConflicts(ctx());
+      expect(store.run(run.id)?.attentionCode).toBe('CONFLICT_CHECKS_FAILED');
+      commands.act(owner, run.id, { action: 'retry_conflicts', requestId: 'retry', guidance: 'Keep the guard.' });
+    }
+
+    await githubConflicts(ctx());
+    if (trigger === 'corrected') {
+      expect(ports.state.comments.length).toBe(1);
+      expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: pull.headSha } });
+      return;
+    }
+    expect(ports.state.comments.length).toBe(2);
+    const repair = ports.state.comments.at(-1)!.body;
+    expect(repair.includes(fakeBaseMainSha) && repair.includes(pull.headSha)).toBe(true);
+    expect(/CONFLICT_MARKERS_PRESENT.*one repair commit on the bound head.*markers/i.test(repair)).toBe(trigger === 'automatic');
+    expect(/CONFLICT_CHECKS_FAILED.*proven merge regression.*one repair commit on the bound head/i.test(repair)).toBe(trigger === 'owner');
+    expect(repair.includes('Keep the guard.')).toBe(trigger === 'owner');
+  },
+);
+
+it('retires a deferred repair request if the failed check clears before dispatch', async () => {
+  const { store, ports, run, pull, ctx } = await resolvedPull();
+  const head = ports.copilot.commit(pull.number, { 'src/a.ts': 'follow-up' });
+  ports.state.checkRuns.set(head, [{ name: 'guard', status: 'completed', conclusion: 'failure', url: null }]);
+  await githubWatch(ctx());
+  await githubConflicts(ctx());
+  ports.fault('github.createComment', 'rate_limit');
+  await githubConflicts(ctx());
+  expect(store.activeSession(run.id, 'resolver', null)?.headSha).toBe(head);
+
+  ports.state.checkRuns.set(head, [{ name: 'guard', status: 'completed', conclusion: 'success', url: null }]);
+  await githubConflicts(ctx());
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
+  expect(ports.state.comments.length).toBe(1);
+});
+
+it.each(['diverged', 'unknown'])('keeps a true merge eligible only for proven non-integration (%s)', async (relation) => {
+  const { store, ports, run, pull, ctx } = await resolvedPull();
+  const nextBase = 'c'.repeat(40);
+  ports.state.branchHeads.set('main', nextBase);
+  ports.state.files.set(nextBase, new Map([['src/other.ts', 'upstream']]));
+  const changed = ports.copilot.commit(pull.number, { 'src/a.ts': 'follow-up' });
+  store.resetConflictStage(run.id, changed, true);
+  store.transition(run.id, ['ready_for_review'], 'resolving_conflicts');
+  await githubConflicts(ctx());
+  if (relation === 'unknown') vi.spyOn(ports.github, 'compareAncestry').mockResolvedValue(null);
+  await githubConflicts(ctx());
+
+  if (relation === 'unknown') {
+    expect(ports.state.comments.length).toBe(1);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' });
+    return;
+  }
+  expect(ports.state.comments.length).toBe(2);
+  const request = ports.state.comments.at(-1)!.body;
+  expect(request.includes(nextBase) && request.includes(changed)).toBe(true);
+  expect(/exit 1\b.*create a true merge commit/i.test(request)).toBe(true);
+  expect(request.includes('one repair commit on the bound head')).toBe(false);
+});
+
+it.each(['corrected', 'unavailable', 'expired', 'pending'] as const)(
+  'does not send a marker repair without current evidence after a manual recheck (%s)', async (mode) => {
+    const { store, run, pull, ports, ctx, clock } = fixture(true);
+    store.resetConflictStage(run.id, pull.headSha, true);
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    ports.copilot.commit(pull.number, { 'src/a.ts': '<<<<<<< HEAD\nvalue\n=======\nother\n>>>>>>> main\n' });
+    await githubConflicts(ctx());
+    if (mode === 'corrected') ports.copilot.commit(pull.number, { 'src/a.ts': 'resolved' });
+    if (mode === 'unavailable') ports.github.fileForScan = async () => ({ status: 'unavailable' });
+    if (mode === 'expired') ports.github.fileForScan = async () => {
+      clock.now = store.conflictStage(run.id)!.deadlineAt;
+      return { status: 'missing' };
+    };
+    if (mode === 'pending') {
+      ports.copilot.commit(pull.number, { 'src/a.ts': 'resolved', ...Object.fromEntries(
+        Array.from({ length: 25 }, (_, i) => [`src/${i}.ts`, 'more']),
+      ) });
+    }
+    await githubConflicts(ctx());
+    expect(ports.state.comments.length).toBe(0);
+    expect(store.run(run.id)?.state).toBe(
+      mode === 'corrected' ? 'ready_for_review' : mode === 'pending' ? 'resolving_conflicts' : 'needs_attention',
+    );
+  },
+);
 
 it('waits for every configured required check to appear on the resolved head', async () => {
   const world = fixture(true);

@@ -1,6 +1,6 @@
 ---
 name: factory-reviewer
-description: Use for an independent review or recheck of previous findings at the assigned code head.
+description: Use when a piece needs independent review or a recheck of prior findings at the assigned code head.
 ---
 
 # Factory reviewer
@@ -28,7 +28,7 @@ Give evidence for each check once. Use `approve` only when all pass and `finding
 ## Tools
 
 - `get_run_context`: inspect the assignment and its bound facts.
-- `ask_requester`: escalate a blocker and end this attempt. Continue only on a new assignment.
+- `ask_requester`: ask for a blocking decision and end this attempt. Resume only on a new assignment.
 - `report_finding`: report unrelated problems without fixing them.
 
 `submit_review` validates the review file against the assigned head. Correct validation errors and resubmit. End the turn on acceptance.

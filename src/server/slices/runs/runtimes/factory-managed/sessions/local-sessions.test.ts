@@ -2368,6 +2368,28 @@ describe('createLocalSessionSupervisor', () => {
     expect(askTurn.errorNote).toContain('2. Remove immediately');
   });
 
+  it('ends a real resolver question without a successful turn, retry or publishable result', async () => {
+    const { store } = createTestStore();
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({ store, createClient: factory, platform: 'linux' });
+    const turn = seedTurn(store, 995, { passKind: 'resolve_conflicts', role: 'resolver' });
+    supervisor.enqueue(turn);
+    await waitFor(() => handles[0]?.sendPrompt != null);
+    const resolver = handles[0]!;
+    const question = resolver.sessionConfig.tools!.find(({ name }) => name === 'ask_requester')!;
+    const result = await question.handler({
+      question: 'Reject empty rows (report input errors) or skip them (keep importing)?',
+      choices: ['Reject', 'Skip'],
+    });
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+    expect(resolver.aborted).toBe(true);
+    expect(store.localTurn(turn.sessionRowId)).toMatchObject({
+      status: 'failed', errorCode: 'AGENT_QUESTION', errorNote: expect.stringContaining('2. Skip'),
+      retryCount: 0, resultSha: null,
+    });
+    expect(JSON.parse(result.textResultForLlm).message).toMatch(/new assignment/i);
+  });
+
   it('redacts active copilotToken from factory-tools activity events, activity summary, and error_note while preserving report_finding envelope summary', async () => {
     const { store, clock } = createTestStore();
     const activityBus = createActivityEventBus();

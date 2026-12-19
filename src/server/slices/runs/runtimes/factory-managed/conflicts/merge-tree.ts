@@ -1,6 +1,10 @@
 import { recordConflictAttempt } from '../../../../../core/telemetry/domain.js';
 import { proceed, refusal } from '../../../effects-runner.js';
 import { classifyMergeability } from '../../../github/mergeability.js';
+import { documentPaths } from '../../../instructions/document-contracts.js';
+import { resolverIntent } from '../../../instructions/pass-facts.js';
+import { bindScope } from '../../../instructions/phase-contract.js';
+import { checkedFiles } from '../../../phase-handoffs.js';
 import {
   checkEvidenceCurrent,
   checksReady,
@@ -139,12 +143,11 @@ export function conflictToolContext(
   run: RunRecord,
   conflict?: LocalToolContextInput['conflict'],
 ): LocalToolContextInput {
-  const approvedPlan = ctx.store.revisions(run.id).find(({ decision }) => decision === 'approve')?.plan;
   return {
     issueNumber: run.parentIssueNumber,
     issueTitle: run.title,
     repository: `${run.repoOwner}/${run.repoName}`,
-    planSummary: approvedPlan?.summary ?? null,
+    planSummary: resolverIntent(ctx.store.revisions(run.id)),
     ...(conflict !== undefined && { conflict }),
   };
 }
@@ -420,6 +423,21 @@ export async function validateCleanPull(
   });
 }
 
+async function resolutionProblem(
+  ctx: LocalPhaseContext, workspacePath: string, headSha: string, baseSha: string | null, resultSha?: string,
+): Promise<string | null> {
+  const diff = baseSha && await ctx.workspace.resolutionDiff({
+    workspacePath, headSha, baseSha, ...(resultSha && { resultSha }), ...signalOpt(ctx.signal),
+  });
+  if (!diff) return 'The prepared merge is missing or its heads do not match the assignment. Recheck the branch.';
+  const scope = bindScope({
+    pass: 'resolve_conflicts', planDirectory: documentPaths(ctx.run.parentIssueNumber).directory,
+    conflictedFiles: diff.conflictedFiles,
+  });
+  const result = checkedFiles(scope, diff.files);
+  return result.kind === 'outside' ? formatForbiddenPathsNote('PHASE_SCOPE_INVALID', result.paths) : null;
+}
+
 /** Advances an active local conflict-resolver session through post-turn commit, marker scan, and push. */
 export async function handleActiveResolver(
   ctx: LocalPhaseContext,
@@ -449,6 +467,16 @@ export async function handleActiveResolver(
     return;
   }
 
+  if (turn.errorCode === 'AGENT_QUESTION') {
+    if (wsPath) {
+      await ctx.workspace.abortMergeIfActive(wsPath, ctx.signal);
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+    }
+    await failConflict(ctx, pull, CONFLICT_CODES.failed,
+      turn.errorNote ?? 'The resolver needs an owner decision. Review the conflict and provide guidance.');
+    return;
+  }
+
   if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
     const code =
       turn.errorCode === 'LOCAL_SESSION_TIMEOUT' || turn.status === 'timed_out'
@@ -460,10 +488,6 @@ export async function handleActiveResolver(
         ? 'The conflict resolver session timed out.'
         : 'The conflict resolver session failed. Automatic resolution will retry within the limit.');
     await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true, 'Conflict resolver session failed');
-    if (turn.errorCode === 'AGENT_QUESTION') {
-      await failConflict(ctx, pull, code, note);
-      return;
-    }
     await retryOrFail(ctx, pull, code, note);
     return;
   }
@@ -476,6 +500,11 @@ export async function handleActiveResolver(
 
   const stage = stageOf(ctx);
   let resultSha = turn.resultSha;
+  if (turn.baseSha !== resolver.headSha || turn.baseSha !== stage.expectedHeadSha ||
+      (pull.headSha !== turn.baseSha && pull.headSha !== resultSha)) {
+    await failConflict(ctx, pull, CONFLICT_CODES.failed, 'The bound pull request head changed. Recheck the branch.');
+    return;
+  }
 
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal, {
@@ -486,6 +515,14 @@ export async function handleActiveResolver(
       recordPostTurnValidationFailure(ctx, resolver.id, { code: valid.code, summary: note });
       await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
       await retryOrFail(ctx, pull, CONFLICT_CODES.failed, note);
+      return;
+    }
+
+    const problem = await resolutionProblem(ctx, wsPath, turn.baseSha, stage.expectedBaseSha);
+    if (problem) {
+      recordPostTurnValidationFailure(ctx, resolver.id, { code: CONFLICT_CODES.failed, summary: problem });
+      await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, true);
+      await failConflict(ctx, pull, CONFLICT_CODES.failed, problem);
       return;
     }
 
@@ -533,10 +570,6 @@ export async function handleActiveResolver(
       return;
     }
 
-    store.atomic(() => {
-      store.updateLocalTurn(resolver.id, { resultSha: committed.sha });
-      store.updateWorkspace(run.id, { headSha: committed.sha });
-    });
     resultSha = committed.sha;
   }
 
@@ -544,6 +577,22 @@ export async function handleActiveResolver(
 
   const phaseCtx = effectivePhaseCtx(ctx);
   const pushSubj = commitSubject(ws.branchName, resultSha);
+  const problem = await resolutionProblem(ctx, wsPath, turn.baseSha, stage.expectedBaseSha, resultSha);
+  if (problem) {
+    recordPostTurnValidationFailure(ctx, resolver.id, { code: CONFLICT_CODES.failed, summary: problem });
+    if (!ctx.effects.attempted(phaseCtx, 'push_branch', pushSubj)) {
+      await resetAndRetireResolver(ctx, resolver, wsPath, turn.baseSha, false);
+    }
+    await failConflict(ctx, pull, CONFLICT_CODES.failed, problem);
+    return;
+  }
+  if (store.run(run.id)?.state !== 'resolving_conflicts') return;
+  if (turn.resultSha === null) {
+    store.atomic(() => {
+      store.updateLocalTurn(resolver.id, { resultSha });
+      store.updateWorkspace(run.id, { headSha: resultSha });
+    });
+  }
   const pushResult = await ctx.effects.perform(
     phaseCtx,
     { pieceId: null, kind: 'push_branch', subject: pushSubj },

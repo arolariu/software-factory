@@ -1,5 +1,6 @@
 import type { LocalInstructionSpec } from '../runtimes/factory-managed/instructions/prompts.js';
 import type { GitHubInstructionSpec } from '../runtimes/github-managed/instructions.js';
+import type { RevisionRecord } from '../types.js';
 import type { InstructionBlueprint } from './blueprint.js';
 import { documentPaths, planContract, reviewContract } from './document-contracts.js';
 import { conditionalSections as copy, type PassSections } from './pass-sections.generated.js';
@@ -20,6 +21,10 @@ interface Formatting {
 
 function json(source: string, preamble: string, content: unknown): Entry {
   return { source, preamble, format: 'json', content, truncatable: false };
+}
+
+export function resolverIntent(revisions: readonly RevisionRecord[]): string | null {
+  return revisions.find(({ decision }) => decision === 'approve')?.plan.summary ?? null;
 }
 
 export function guidance(
@@ -132,6 +137,9 @@ export function bindPassFacts(spec: Pass, sections: PassSections, format: Format
         { label: 'Bound PR head', value: safeCode(spec.headSha) },
         { label: 'Attempt', value: `${spec.attempt} of ${spec.maxAttempts}` },
       );
+      if (spec.approvedIntent?.trim()) {
+        brief.untrusted.push(guidance('approved-intent', 'Approved plan summary:', spec.approvedIntent.trim(), 5));
+      }
     } else {
       brief.context.push(
         { label: 'Base branch', value: safeCode(spec.baseBranch) },

@@ -163,6 +163,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
       baseSha: fakeBaseMainSha, headSha: committedSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => {}),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),

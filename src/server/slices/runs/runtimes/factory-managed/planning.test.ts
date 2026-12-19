@@ -236,6 +236,7 @@ function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeo
       conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => undefined),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),

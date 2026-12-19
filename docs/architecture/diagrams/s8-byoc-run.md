@@ -88,11 +88,25 @@ sequenceDiagram
     break Incompatible legacy merger skill
       Engine-->>Portal: Pinned loadout unavailable, stop and start a new run
     end
-    Engine->>Byoc: Enqueue resolve_conflicts with implementer pin
+    Engine->>Platform: Check ancestry of bound base and head
+    break Base already integrated or ancestry unavailable
+      Engine-->>Portal: Hold without offering a lease
+    end
+    Engine->>Byoc: Enqueue resolve_conflicts with approved intent and implementer pin
     Byoc->>Runner: lease.offer (resolve_conflicts)
     Runner->>Runner: Prepare merge before container start
     Runner->>Session: Resolve the prepared merge and verify
+    opt Incompatible intentions
+      Session->>Runner: Ask for the smallest owner choice via ask_owner or native ask_user
+      Runner->>Byoc: question.ask
+    end
     Runner->>Platform: Commit in container and push after validation
+    break Unanswered question at lease end
+      Byoc->>Engine: Report failure even if the runner reported a commit
+      Engine-->>Portal: Hold for an owner retry or a verified correction
+      Note over Portal,Engine: Recheck cannot accept the questioned head or request another lease
+    end
+    Engine->>Platform: Verify both ancestors, protected paths on both branches, markers and checks
   end
   Byoc->>Platform: Rotate runner Copilot token when idle or stopped
   Engine->>Portal: Run ready_for_review (owner explicitly merges in portal or on GitHub)

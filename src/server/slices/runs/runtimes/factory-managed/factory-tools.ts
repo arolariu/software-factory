@@ -573,7 +573,7 @@ export function createLocalFactoryTools(options: {
   const askRequesterTool: LocalSdkTool = {
     name: 'ask_requester',
     description:
-      "Asks the requester a question and waits for the answer. Use it only when you can't continue without their decision.",
+      'Ask the owner for the smallest decision blocking the work. Asking ends this attempt. Continue only on a new assignment.',
     parameters: {
       type: 'object',
       properties: {
@@ -644,7 +644,7 @@ export function createLocalFactoryTools(options: {
         escalated: true,
         question: cleanQuestion,
         choices: cleanChoices,
-        message: 'Question escalated to the requester. End your turn and wait for their reply.',
+        message: 'Question sent to the owner. End this attempt. Continue only on a new assignment.',
       });
     },
   };

@@ -19,7 +19,7 @@ const roles = {
   },
   reviewer: {
     description: 'Reviews one piece at its bound commit and records a verdict for each acceptance criterion.',
-    trigger: 'Use for an independent review or recheck of previous findings at the assigned code head.',
+    trigger: 'Use when a piece needs independent review or a recheck of prior findings at the assigned code head.',
     script: 'validate-verdict.mjs',
     policy: ['shared/verdict'],
     tools: 'delivery/local-review',

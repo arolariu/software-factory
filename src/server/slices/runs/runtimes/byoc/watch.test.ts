@@ -7,6 +7,7 @@ import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
 import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
+import { byocConflicts } from './conflicts.js';
 import { byocWatch, watchByocPull } from './watch.js';
 
 const databases: SQLite.Database[] = [];
@@ -133,6 +134,45 @@ describe('byocWatch', () => {
 
     await byocWatch(makeCtx());
     expect(store.run(run.id)!.state).toBe('resolving_conflicts');
+  });
+
+  it.each([
+    { change: 'rewind', attentionCode: 'CONFLICT_BASE_NOT_CONTAINED' },
+    { change: 'forward replay', attentionCode: 'CONFLICT_RESOLUTION_WAITING' },
+    { change: 'new correction', attentionCode: null },
+  ])('revalidates a watched branch after a verified correction ($change)', async ({ change, attentionCode }) => {
+    const { store, ports, run, headSha, makeCtx, byoc } = await makeFixture();
+    const pull = ports.state.pulls[0]!;
+    const merge = ports.copilot.commit(pull.number, { 'src/app.ts': 'integrated base' });
+    ports.state.ancestry.get(merge)!.add(fakeBaseMainSha);
+    const questioned = ports.copilot.commit(pull.number, { 'src/app.ts': 'unconfirmed choice' });
+    const session = store.addSession({
+      runId: run.id, pieceId: null, role: 'resolver', workMode: 'byoc', model: 'gpt-5',
+      reasoningEffort: null, sessionId: null, headSha, pendingTurnId: null,
+    });
+    store.addLocalTurn({ sessionRowId: session.id, runId: run.id, passKind: 'resolve_conflicts', baseSha: headSha });
+    store.updateLocalTurn(session.id, {
+      status: 'failed', errorCode: 'AGENT_QUESTION', resultSha: change === 'rewind' ? null : questioned,
+    });
+    store.updateSession(session.id, { active: false });
+    store.transition(run.id, ['planning'], 'resolving_conflicts');
+    store.resetConflictStage(run.id, questioned);
+    store.updateConflictStage(run.id, { attempts: 1 });
+    const corrected = change === 'rewind' ? ports.copilot.commit(pull.number, { 'src/app.ts': 'owner correction' }) : merge;
+    pull.headSha = corrected;
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: corrected } });
+
+    pull.headSha = questioned;
+    if (change === 'new correction') ports.copilot.commit(pull.number, { 'src/app.ts': 'owner correction' });
+    await byocWatch(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'resolving_conflicts', pull: { headSha: corrected } });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: attentionCode ? 'needs_attention' : 'ready_for_review', attentionCode,
+      pull: { headSha: attentionCode ? corrected : pull.headSha },
+    });
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
   });
 
   it('handles missing PR, draft sync, first-time clean skip, changed head recheck, and preserved expectedBaseSha', async () => {

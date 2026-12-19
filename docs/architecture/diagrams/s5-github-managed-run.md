@@ -42,10 +42,14 @@ sequenceDiagram
   Factory->>GitHub: Verify the final PR target and reviewed head before checking conflicts
   Factory->>GitHub: Check conflicts, checks and required evidence
   opt Checks fail or markers remain after resolution and a retry is available
-    Factory->>GitHub: Request repair at the current head and base
+    Factory->>GitHub: Refresh evidence on an integrated head when a skipped or resolved stage reopens
+    Factory->>GitHub: Bind approved intent, failure, head and base to the repair request
     GitHub->>Agent: Verify ancestry before editing
-    Agent->>GitHub: If the base is already integrated, push only a verified repair commit
-    Factory->>GitHub: Recheck ancestry, checks and markers
+    break Incompatible intentions or uncertain diagnosis
+      Agent->>GitHub: Explain consequences and ask the owner on the PR
+    end
+    Agent->>GitHub: On an integrated base, repair only markers or a proven merge regression
+    Factory->>GitHub: Recheck ancestry, protected paths on both branches, checks and markers
   end
   Factory-->>Owner: Ready for review or action required
 ```

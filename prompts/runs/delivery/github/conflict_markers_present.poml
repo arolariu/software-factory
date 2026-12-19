@@ -1,1 +1,1 @@
-<poml><p>Conflict markers remained. Scan every changed file and resolve all markers before pushing. If the base is already integrated, make one repair commit on the bound head limited to resolving those markers.</p></poml>
+<poml><p>Conflict markers remained. Scan every changed file. On an integrated base, only if markers still remain may you make one repair commit on the bound head limited to resolving those markers. If none remain, report that without pushing.</p></poml>

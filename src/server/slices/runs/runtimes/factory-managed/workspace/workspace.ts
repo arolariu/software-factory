@@ -42,6 +42,14 @@ export interface MergeCheckResult {
   conflictedFiles: string[];
 }
 
+interface ResolutionInput {
+  workspacePath: string;
+  headSha: string;
+  baseSha: string;
+  resultSha?: string;
+  signal?: AbortSignal;
+}
+
 /** Port managing isolated local Git clones, protected-path validation, commits, and pushes. */
 export interface GitWorkspacePort {
   ensureWorkspace(input: {
@@ -104,10 +112,12 @@ export interface GitWorkspacePort {
   startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
+    expectedHeadSha?: string;
     auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
-  }): Promise<{ baseSha: string; conflictedFiles: string[] }>;
+  }): Promise<{ baseSha: string; conflictedFiles: string[] } | null>;
+  resolutionDiff(input: ResolutionInput): Promise<{ conflictedFiles: string[]; files: PullFile[] } | null>;
   abortMergeIfActive(workspacePath: string, signal?: AbortSignal): Promise<void>;
   scanConflictMarkers(
     workspacePath: string,
@@ -651,6 +661,27 @@ export function createGitWorkspacePort(options: {
       { auth, signal });
   }
 
+  async function mergeTree(workspacePath: string, head: string, base: string, signal?: AbortSignal) {
+    let stdout: string;
+    let hasConflicts = false;
+    try {
+      ({ stdout } = await git(
+        workspacePath,
+        ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', head, base],
+        { signal, expectedExitCodes: [1] },
+      ));
+    } catch (error) {
+      if (!(error instanceof GitExecError && error.code === 1)) throw error;
+      hasConflicts = true;
+      stdout = error.stdout;
+    }
+    return {
+      treeSha: stdout.split('\0', 1)[0]!.trim(),
+      hasConflicts,
+      conflictedFiles: hasConflicts ? parseMergeTreeConflictsZ(stdout) : [],
+    };
+  }
+
   async function syncBaseAndTestMerge(input: {
     workspacePath: string;
     defaultBranch: string;
@@ -671,34 +702,18 @@ export function createGitWorkspacePort(options: {
     ).stdout.trim();
     const behindCount = Number.parseInt(behindRaw, 10);
 
-    try {
-      await git(
-        input.workspacePath,
-        ['merge-tree', '--write-tree', '--name-only', '--no-messages', '-z', 'HEAD', baseRef],
-        { signal: input.signal, expectedExitCodes: [1] },
-      );
-      return { baseSha, headSha, behindCount, hasConflicts: false, conflictedFiles: [] };
-    } catch (error) {
-      if (error instanceof GitExecError && error.code === 1) {
-        return {
-          baseSha,
-          headSha,
-          behindCount,
-          hasConflicts: true,
-          conflictedFiles: parseMergeTreeConflictsZ(error.stdout),
-        };
-      }
-      throw error;
-    }
+    const { hasConflicts, conflictedFiles } = await mergeTree(input.workspacePath, 'HEAD', baseRef, input.signal);
+    return { baseSha, headSha, behindCount, hasConflicts, conflictedFiles };
   }
 
   async function startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
+    expectedHeadSha?: string;
     auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
-  }): Promise<{ baseSha: string; conflictedFiles: string[] }> {
+  }): Promise<{ baseSha: string; conflictedFiles: string[] } | null> {
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
 
     await fetchBase(input.workspacePath, input.defaultBranch, input.auth, input.signal);
@@ -722,6 +737,11 @@ export function createGitWorkspacePort(options: {
       if (!(error instanceof GitExecError && error.code === 1)) throw error;
     }
 
+    // A successful "already up to date" is not a prepared merge.
+    if (await readGitObjectOid(input.workspacePath, 'MERGE_HEAD', input.signal) !== baseSha ||
+        (input.expectedHeadSha && await readGitObjectOid(input.workspacePath, 'HEAD', input.signal) !== input.expectedHeadSha)) {
+      return null;
+    }
     const { stdout } = await git(
       input.workspacePath,
       ['diff', '--name-only', '--diff-filter=U', '-z'],
@@ -733,6 +753,34 @@ export function createGitWorkspacePort(options: {
       .map(normalizeGitPath);
 
     return { baseSha, conflictedFiles };
+  }
+
+  async function resolutionDiff({ workspacePath, headSha, baseSha, resultSha, signal }: ResolutionInput) {
+    assertSafeSha(headSha, 'headSha');
+    assertSafeSha(baseSha, 'baseSha');
+    if (resultSha !== undefined) {
+      assertSafeSha(resultSha, 'resultSha');
+      const parents = await git(workspacePath, ['show', '-s', '--format=%P', resultSha], { signal });
+      if (parents.stdout.trim() !== `${headSha} ${baseSha}`) return null;
+    } else if (await readGitObjectOid(workspacePath, 'HEAD', signal) !== headSha ||
+               await readGitObjectOid(workspacePath, 'MERGE_HEAD', signal) !== baseSha) {
+      return null;
+    }
+
+    // Rebuild the untouched merge from the bound commits, even after staging or a restart.
+    // A first-parent diff would incorrectly attribute every inherited base change to the resolver.
+    const { treeSha, conflictedFiles } = await mergeTree(workspacePath, headSha, baseSha, signal);
+    if (resultSha !== undefined) {
+      return { conflictedFiles, files: await diffFiles(workspacePath, treeSha, resultSha, signal) };
+    }
+    assertSafeSha(treeSha, 'merge tree');
+    const diff = await git(workspacePath, ['diff', '--name-status', '-M', '-z', treeSha, '--'], { signal });
+    const others = await git(workspacePath, ['ls-files', '--others', '--exclude-standard', '-z'], { signal });
+    const files = parseNameStatusZ(diff.stdout);
+    for (const path of others.stdout.split('\0')) {
+      if (path) files.push({ path: normalizeGitPath(path), previousPath: null });
+    }
+    return { conflictedFiles, files };
   }
 
   async function scanConflictMarkers(
@@ -842,6 +890,7 @@ export function createGitWorkspacePort(options: {
     push,
     syncBaseAndTestMerge,
     startConflictMerge,
+    resolutionDiff,
     abortMergeIfActive,
     scanConflictMarkers,
     isAncestor,

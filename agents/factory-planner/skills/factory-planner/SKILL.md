@@ -30,7 +30,7 @@ Write only the assigned plan and ADR for owner approval. Do not implement the is
 ## Tools
 
 - `get_run_context`: inspect the assignment and its bound facts.
-- `ask_requester`: escalate a blocker and end this attempt. Continue only on a new assignment.
+- `ask_requester`: ask for a blocking decision and end this attempt. Resume only on a new assignment.
 - `report_finding`: report unrelated problems without fixing them.
 
 `submit_plan` validates the workspace documents. Fix diagnostics and resubmit. End the turn on acceptance; the owner decides whether to approve.

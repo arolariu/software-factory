@@ -61,6 +61,24 @@ describe('conflictFailureGuidance', () => {
 });
 
 describe('renderGitHubInstruction', () => {
+  it('permits restoration of a lost guard only with evidence from both parents and a failing check', () => {
+    const result = renderGitHubInstruction({
+      pass: 'resolve_conflicts', baseRef: 'main', baseSha, headSha: sha, keepDraft: false,
+      planDirectory: 'docs/plans/issue-42', attempt: 2, maxAttempts: 3,
+      previousFailure: conflictFailureGuidance('CONFLICT_CHECKS_FAILED'),
+    });
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    const { text } = result;
+    expect(/exit 0.*already an ancestor/i.test(text)).toBe(true);
+    expect(/exit 1\b.*create a true merge commit/i.test(text)).toBe(true);
+    expect(/other exit.*stop/i.test(text)).toBe(true);
+    expect(/both parents.*failing check.*merge regression/i.test(text)).toBe(true);
+    expect(/restore.*lost.*guard/i.test(text)).toBe(true);
+    expect(/escalate.*unrelated.*unconfirmed/i.test(text)).toBe(true);
+    expect(text.includes('approved-intent')).toBe(false);
+  });
+
   it.each([
     ['CONFLICT_CHECKS_FAILED', true],
     ['CONFLICT_MARKERS_PRESENT', true],
@@ -82,6 +100,9 @@ describe('renderGitHubInstruction', () => {
       expect(/Previous attempt failed: [^\n]*one repair commit on the bound head/i.test(result.text)).toBe(canRepair);
       expect(/already an ancestor[^.]*do not merge again/i.test(result.text)).toBe(true);
       expect(/unless [^.]*previous failure guidance[^.]*stop without pushing/i.test(result.text)).toBe(true);
+      if (failure === 'CONFLICT_MARKERS_PRESENT') {
+        expect(/only if.*markers.*remain.*one repair commit/i.test(result.text)).toBe(true);
+      }
     },
   );
 

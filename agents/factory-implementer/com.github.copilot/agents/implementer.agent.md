@@ -14,7 +14,7 @@ Implement one approved piece, fix verified defects in it or repair evidence only
 ## Tools
 
 - `get_run_context`: inspect the assignment and its bound facts.
-- `ask_requester`: escalate a blocker and end this attempt. Continue only on a new assignment.
+- `ask_requester`: ask for a blocking decision and end this attempt. Resume only on a new assignment.
 - `report_finding`: report unrelated problems without fixing them.
 
 `report_progress` records a short milestone at most once per minute.

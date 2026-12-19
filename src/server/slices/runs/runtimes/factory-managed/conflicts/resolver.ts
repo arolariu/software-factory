@@ -198,6 +198,13 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  const settling = currentAttempt(ctx);
+  if (stage.manualRecheck && settling?.state === 'running' && pull.headSha !== stage.expectedHeadSha) {
+    if (pull.headSha === settling.expectedHeadSha) return;
+    await failConflict(ctx, pull, CONFLICT_CODES.failed, 'The pull request moved after the resolver push. Recheck the branch.');
+    return;
+  }
+
   const branchName = branchNameFor(ctx, currentRun);
   const ensured = await ctx.workspace.ensureWorkspace({
     runId: currentRun.id,
@@ -279,6 +286,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const started = await ctx.workspace.startConflictMerge({
     workspacePath: ensured.workspacePath,
     defaultBranch: currentRun.defaultBranch,
+    expectedHeadSha: pull.headSha,
     auth: await ctx.gitAuth(),
     author: ctx.author,
     ...signalOpt(ctx.signal),
@@ -288,6 +296,14 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
     await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
     await failConflict(ctx, pull, CONFLICT_CODES.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+
+  if (!started) {
+    await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
+    await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
+    await failConflict(ctx, pull, CONFLICT_CODES.failed,
+      'There is no prepared merge matching the base and pull request head. Check the branch and recheck the run.');
     return;
   }
 
@@ -303,6 +319,12 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
 
   const phaseAgent = resolvePhaseAgent('resolve_conflicts');
   const agentScripts = phaseAgent.scripts.map((script) => script.name);
+  const toolContext = conflictToolContext(ctx, currentRun, {
+    pullNumber: pull.number,
+    baseBranch: currentRun.defaultBranch,
+    expectedBaseSha: started.baseSha,
+    expectedHeadSha: pull.headSha,
+  });
   const rendered = renderLocalInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
@@ -315,6 +337,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     conflictedFiles: started.conflictedFiles,
     attempt: currentStage.attempts + 1,
     maxAttempts: currentStage.maxAttempts,
+    approvedIntent: toolContext.planSummary,
     failureGuidance,
     ownerGuidance: requestedOwnerAttempt?.guidance ?? null,
     customInstructions: currentRun.customInstructions,
@@ -425,12 +448,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     prompt: rendered.text,
     promptSummary: `Resolve merge conflicts for PR #${pull.number} (attempt ${currentStage.attempts + 1} of ${currentStage.maxAttempts})`,
     agent: phaseAgent,
-    toolContext: conflictToolContext(ctx, launched.run, {
-      pullNumber: pull.number,
-      baseBranch: currentRun.defaultBranch,
-      expectedBaseSha: started.baseSha,
-      expectedHeadSha: pull.headSha,
-    }),
+    toolContext,
     copilotToken: ctx.copilotToken,
   });
 }
