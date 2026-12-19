@@ -595,6 +595,27 @@ it('restores Overview when Back returns from Files to the run URL without a frag
   expect(overview.element()).toHaveAttribute('aria-selected', 'true');
 });
 
+it('opens the recorded request beside the adjacent diff when a revision retires unsent feedback', async () => {
+  const initial = { ...sampleDetail, plan: { ...sampleDetail.plan!, revision: 1 }, revisions: [] };
+  let refreshed = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/pull')) return Response.json({});
+    return Response.json(refreshed ? sampleDetail : initial);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Request changes…' }).click();
+  await page.getByLabelText('What should the planner change?').fill('Unsent draft');
+  refreshed = true;
+  await page.getByRole('button', { name: 'Check GitHub status' }).click();
+  await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Compare v1 and v2' }).click();
+  const review = page.getByRole('region', { name: 'Review v1 and v2' });
+  await expect.element(review).toMatchTextContent(sampleDetail.revisions![0]!.feedback!);
+  await expect.element(review.getByRole('region', { name: 'Plan revision changes' })).toBeVisible();
+  expect(target.textContent).not.toContain('Unsent draft');
+});
+
 it('shows dependency-only edits in the detailed plan diff, including reordered references', async () => {
   const revision = sampleDetail.revisions![1]!;
   const last = { id: 'p3', title: 'Publish metrics', scope: 'dashboard', acceptanceChecks: [], dependsOn: ['p1', 'p2'] };
@@ -660,6 +681,7 @@ it.each(['resolved', 'revised'])('releases a parked decision when a refreshed ru
   await page.getByRole('button', { name: 'Check GitHub status' }).click();
   await expect.element(page.getByLabelText('What should the planner change?')).not.toBeInTheDocument();
   expect(unsafe()).toBe(false);
+  expect(target.textContent).toContain(change === 'resolved' ? 'no longer accepts feedback' : 'replaced by v3');
   expect(drafts.hasAny()).toBe(false);
 });
 
@@ -1870,6 +1892,11 @@ it('supports retrying a failed piece with additional context, skipping a failed 
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Skip', exact: true }).click();
   await expect.element(page.getByText(/Skip piece 1\?/)).toBeVisible();
+  const impact = page.getByRole('group', { name: 'Skip Publish verified installer' });
+  await expect.element(impact).toMatchTextContent('Direct dependents');
+  await impact.getByRole('button', { name: 'Piece 2: Skipped piece' }).click();
+  await expect.element(page.getByText('Depends on: p1')).toBeVisible();
+  expect(posts).toHaveLength(1);
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
 
   // Skip piece from recovery card confirms and posts skip_piece

@@ -52,6 +52,7 @@
   let selectedPath = $state<string | null>(savedPath ?? null);
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
+  let comparison = $state.raw<{ revision: number }>();
   let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
   let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
@@ -321,6 +322,14 @@
       onRunCommand={actions.runCommand}
       onPieceCommand={actions.pieceCommand}
       onSubmitQuestionAnswer={actions.submitQuestionAnswer}
+      retiredFeedback={inputs.retiredFeedback}
+      onReviewRevision={(revision) => { comparison = { revision }; selectTab('plan'); }}
+      onSelectPiece={(id) => {
+        expandedPieceId = id;
+        selectTab('pieces');
+        const piece = detail.pieces.find((item) => item.id === id);
+        if (piece) void tick().then(() => document.getElementById(`piece-${piece.ordinal}`)?.querySelector('button')?.focus());
+      }}
       onOpenMergeConfirm={openMergeConfirm}
       onConfirmMerge={actions.confirmMerge}
     />
@@ -374,7 +383,7 @@
             onSelectPiece={(id) => { expandedPieceId = id; selectTab('pieces'); }}
           />
         {:else if activeTab === 'plan'}
-          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc />
+          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc {comparison} />
         {:else if activeTab === 'files'}
           <RunFiles
             {runId}

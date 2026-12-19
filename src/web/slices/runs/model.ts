@@ -22,6 +22,27 @@ export type { GroupedCheck, LivePull, Piece, Revision, Station, StationState, Ta
 /** Ordered tab list for `RunDetailPage`. */
 export const runTabs = RUN_DETAIL_TABS;
 
+export function skipImpact(pieces: readonly Piece[], id: string) {
+  const direct: Piece[] = [], indirect: Piece[] = [];
+  const children = new Map<string, Piece[]>();
+  if (!pieces.some((piece) => piece.id === id)) return { direct, indirect };
+  for (const piece of pieces) for (const dependency of piece.dependsOn) {
+    const list = children.get(dependency) ?? [];
+    list.push(piece);
+    children.set(dependency, list);
+  }
+  const seen = new Set([id]);
+  for (const parent of seen) {
+    for (const piece of children.get(parent) ?? []) {
+      if (seen.has(piece.id)) continue;
+      seen.add(piece.id);
+      (parent === id ? direct : indirect).push(piece);
+    }
+  }
+  const order = (a: Piece, b: Piece) => a.ordinal - b.ordinal;
+  return { direct: direct.sort(order), indirect: indirect.sort(order) };
+}
+
 /** Recoverable owner edits for one run. Only plan feedback is bound to the revision. */
 export class RunDraft {
   readonly revision: number | undefined;

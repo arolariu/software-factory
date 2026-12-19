@@ -13,7 +13,7 @@
     type PendingItem,
     type RunDetail,
   } from '../control-room-client.js';
-  import { pendingCopy, type LivePull, type Piece } from '../model.js';
+  import { pendingCopy, skipImpact, type LivePull, type Piece } from '../model.js';
   import type { MergeMethod } from '../types.js';
   import RunMergeDialog from './RunMergeDialog.svelte';
 
@@ -40,6 +40,9 @@
     onRunCommand,
     onPieceCommand,
     onSubmitQuestionAnswer,
+    retiredFeedback,
+    onReviewRevision,
+    onSelectPiece,
     onOpenMergeConfirm,
     onConfirmMerge,
   }: {
@@ -72,11 +75,16 @@
       rawGuidance?: string,
     ) => void;
     onSubmitQuestionAnswer: (questionId: string, rawAnswer: string) => void;
+    retiredFeedback: { from: number; to: number | null } | null;
+    onReviewRevision: (revision: number) => void;
+    onSelectPiece: (id: string) => void;
     onOpenMergeConfirm: (headSha: string) => void;
     onConfirmMerge: () => void;
   } = $props();
 
   const run = $derived(detail.run);
+  let cancelSkip = $state<HTMLButtonElement>();
+  $effect(() => { if (confirmingSkipPieceId) cancelSkip?.focus(); });
   const pendingItems: readonly PendingItem[] = $derived(detail.pendingItems ?? []);
   const openQuestions = $derived((detail.byocQuestions ?? []).filter((q) => q.state === 'open'));
   let reply = $state.raw<{ id: string; lease: string; option: string; original: string; inserted: string; caret: number }>();
@@ -140,6 +148,17 @@
     {/each}
   </div>
 {/snippet}
+
+{#if retiredFeedback && !mirrored}
+  {@const { from, to } = retiredFeedback}
+  <div class="notice" role="status">
+    {to ? `Plan v${from} was replaced by v${to}.` : `Plan v${from} no longer accepts feedback.`}
+    Unsent feedback was not submitted.
+    {#if to && to === from + 1 && detail.revisions?.some((r) => r.revision === from) && detail.revisions.some((r) => r.revision === to)}
+      <button type="button" onclick={() => onReviewRevision(to)}>Compare v{from} and v{to}</button>
+    {/if}
+  </div>
+{/if}
 
 {#if openQuestions.length > 0}
   <section class="pending-stack" aria-label="Runner questions">
@@ -295,12 +314,23 @@
             </div>
           </div>
           {#if !mirrored && targetPiece && targetPiece.actions.retryPiece.available}
-            {#if confirmingSkipPieceId === targetPiece.id}
-              <div class="inline-confirm">
-                <p>{`Skip piece ${targetPiece.ordinal}? Software Factory marks this piece skipped and moves the run forward without implementing it.`}</p>
+            {#if confirmingSkipPieceId === targetPiece.id && targetPiece.actions.skipPiece?.available}
+              {@const impact = skipImpact(detail.pieces, targetPiece.id)}
+              <div class="inline-confirm" role="group" aria-label={`Skip ${targetPiece.title}`}>
+                <p>Skip piece {targetPiece.ordinal}? <strong>{targetPiece.title}</strong> will be skipped without implementation.</p>
+                {#each [{ name: 'Direct dependents', items: impact.direct }, { name: 'Indirect dependents', items: impact.indirect }] as group (group.name)}
+                  {#if group.items.length}
+                    <div class="inline-actions">
+                      <span>{group.name}</span>
+                      {#each group.items as piece (piece.id)}
+                        <button type="button" class="quiet-action" onclick={() => onSelectPiece(piece.id)}>Piece {piece.ordinal}: {piece.title}</button>
+                      {/each}
+                    </div>
+                  {/if}
+                {/each}
                 <div class="inline-actions">
+                  <button type="button" bind:this={cancelSkip} onclick={() => { confirmingSkipPieceId = null; }} disabled={busy}>Cancel</button>
                   <button type="button" class="danger-solid" onclick={() => onPieceCommand('skip_piece', targetPiece)} disabled={busy}>Confirm skip</button>
-                  <button type="button" onclick={() => { confirmingSkipPieceId = null; }} disabled={busy}>Cancel</button>
                 </div>
               </div>
             {:else}

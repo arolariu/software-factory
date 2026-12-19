@@ -21,6 +21,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
   let fields = $state(empty());
   let requesting = $state(false);
   let revision = $state<number>();
+  let retiredFeedback = $state.raw<{ from: number; to: number | null } | null>(null);
   const draft = $derived(new RunDraft(revision, fields));
   const dirty = $derived(!!draft.unsentText || !!fields.conflict?.pending);
 
@@ -29,6 +30,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
     // A late account read can enable persistence, but must not overwrite active typing.
     const saved = untrack(() => owner?.read(key, (value): value is RunDraft => value instanceof RunDraft));
     revision = saved?.revision;
+    retiredFeedback = null;
     fields = saved?.fields ?? empty();
     requesting = !!saved?.fields.feedback;
   });
@@ -38,17 +40,22 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
     if (!next) return;
     const pending = next.pendingItems ?? [];
     untrack(() => {
-      if (next.run.runId !== runId || (next.ownership ?? next.run.ownership)?.syncMode === 'mirrored' || isRunTerminal(next.run.state)) {
+      if (next.run.runId !== runId || (next.ownership ?? next.run.ownership)?.syncMode === 'mirrored') {
+        retiredFeedback = null;
         fields = empty();
         requesting = false;
         return;
       }
-      if (revision !== next.plan?.revision || !pending.some((item) => item.type === 'plan_approval') ||
+      if (isRunTerminal(next.run.state) || revision !== next.plan?.revision || !pending.some((item) => item.type === 'plan_approval') ||
           !next.actions.requestChanges.available) {
+        if (fields.feedback && revision !== undefined) {
+          retiredFeedback = { from: revision, to: next.plan && next.plan.revision !== revision ? next.plan.revision : null };
+        }
         requesting = false;
         fields.feedback = '';
       }
       revision = next.plan?.revision;
+      if (isRunTerminal(next.run.state)) { fields = empty(); return; }
       if (!pending.some((item) => item.type === 'retry_planning')) fields.planning = '';
       if (!pending.some((item) => item.id === 'visual-evidence')) fields.visual = '';
       for (const id of Object.keys(fields.answers)) {
@@ -89,7 +96,8 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
   return {
     get fields() { return fields; },
     get requesting() { return requesting; },
-    set requesting(value: boolean) { requesting = value; },
+    set requesting(value: boolean) { requesting = value; if (value) retiredFeedback = null; },
+    get retiredFeedback() { return retiredFeedback; },
     get guidance() { return fields.conflict?.guidance ?? ''; },
     set guidance(value: string) { if (fields.conflict && !fields.conflict.pending) fields.conflict.guidance = value; },
     get dirty() { return dirty; },

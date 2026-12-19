@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
   activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
-  revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, sortSessionsForRun, type Piece, type Revision,
+  revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, skipImpact, sortSessionsForRun, type Piece, type Revision,
 } from './model.js';
 
 const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
@@ -20,6 +20,16 @@ const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
+});
+
+it('separates direct and transitive skip impact across a cyclic diamond and ignores missing or duplicate IDs', () => {
+  const first = basePiece({ dependsOn: ['last'] });
+  const second = basePiece({ id: 'p2', ordinal: 2, dependsOn: ['p1', 'p1'] });
+  const third = basePiece({ id: 'p3', ordinal: 3, dependsOn: ['missing', 'p1'] });
+  const last = basePiece({ id: 'last', ordinal: 4, dependsOn: ['p3', 'p2'] });
+  const rows = [last, first, third, second, third];
+  expect(skipImpact(rows, 'p1')).toEqual({ direct: [second, third], indirect: [last] });
+  expect(skipImpact(rows, 'missing')).toEqual({ direct: [], indirect: [] });
 });
 
 it('uses durable pass costs for the cost table, role cards and pieces', () => {
