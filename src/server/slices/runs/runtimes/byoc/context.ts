@@ -16,8 +16,12 @@ const maxForbiddenPathsShown = 10;
 const maxForbiddenPathChars = 200;
 const maxForbiddenPathsNoteChars = 1_500;
 
-// The pre-POML factory-merger at a126fd19, hashed after substituting ask_owner.
+// Match the delivered bytes at a126fd19, not just a skill name that an owner can reuse.
 const legacyMergerSha256 = 'a487d6577323af8d412ed77609533d849886272cd4314614aa683be0efbdcfe1';
+const legacyOwnerQuestionSkills = new Map([
+  ['skills/factory-planner/SKILL.md', '5d82dc86625b9ad7b4823d87b208e0a2d5f9e7d53e3f3b744a7b9f5c47538fc8'],
+  ['skills/factory-reviewer/SKILL.md', '7a16e4f1748ec99ca99acf54aef9435519ab01ff5e5d22f790268602498a67c0'],
+]);
 
 export type ByocRuntimePort = Pick<
   ByocModule,
@@ -54,6 +58,10 @@ export function resolveInstructionPin(
   if (sessionRole === 'resolver' && manifest.files.some(({ path, sha256 }) =>
     path === 'skills/factory-merger/SKILL.md' && sha256 === legacyMergerSha256)) {
     throw new InvalidInstructionPin('The pinned factory-merger skill conflicts with the merge prepared by the runner.');
+  }
+  if (!manifest.builtinTools.includes('ask_owner') &&
+      manifest.files.some(({ path, sha256 }) => legacyOwnerQuestionSkills.get(path) === sha256)) {
+    throw new InvalidInstructionPin('A pinned skill requires ask_owner, which is unavailable in this loadout.');
   }
   // Mirror factory_tools.rs: the catalogue also declares submission tools which no runner role can use.
   const builtinTools = manifest.builtinTools.filter((name) =>

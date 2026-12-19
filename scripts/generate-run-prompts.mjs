@@ -3,17 +3,19 @@ import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import Value from 'typebox/value';
 import { stringify } from 'yaml';
 import { parseAgentMd } from '../src/shared/slices/agents/format.ts';
-import { instructionTextSchemas } from '../src/server/slices/runs/instructions/primitives.ts';
+import { assertSafeGitHubBody, instructionTextSchemas } from '../src/server/slices/runs/instructions/primitives.ts';
 import { parseSkill } from '../src/server/slices/skills/format.ts';
 import { renderSection } from './poml-render.mjs';
 import { byocDocuments, byocPath, nativeDocuments, passes, passPath, questions, shortGuidance } from './run-prompt-map.mjs';
 
 const sourceDir = 'prompts/runs';
 const consumers = new Map();
+const githubSectionIds = new Set();
 for (const { profile, pass, fields, optional } of passes) {
   const ids = [...Object.values(fields).flat(), ...optional];
   if (ids.length !== new Set(ids).size) throw new Error(`Duplicate section in ${profile}:${pass}`);
   for (const id of ids) {
+    if (profile === 'github') githubSectionIds.add(id);
     if (!consumers.has(id)) consumers.set(id, []);
     consumers.get(id).push(`${profile}:${pass}`);
   }
@@ -88,6 +90,7 @@ function passModule(sections) {
     const schema = roles.has(id) ? instructionTextSchemas.role
       : shortGuidance.has(id) ? instructionTextSchemas.guidance : instructionTextSchemas.directive;
     if (!Value.Check(schema, text)) throw new Error(`Invalid section: ${id} (expected 1 to ${schema.maxLength} characters)`);
+    if (githubSectionIds.has(id)) assertSafeGitHubBody(text, `GitHub section ${id}`);
     lines.push(sectionLine(id, text));
   }
   lines.push('} as const;', '', 'export const conditionalSections = {');

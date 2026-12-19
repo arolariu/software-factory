@@ -13,6 +13,6 @@
   <p>## Format</p>
   <list>
     <item>Input: view, capture state and workspace root.</item>
-    <item>Output: `.software-factory/visual-evidence/manifest.json` with `before.path`, `before.alt`, `after.path`, `after.alt` and both images.</item>
+    <item>Output: `.software-factory/visual-evidence/manifest.json` with `before.path`, `before.alt`, `after.path`, `after.alt` and both images. Use paths relative to `.software-factory/visual-evidence/`, such as `before.png` and `after.png`, not workspace-relative paths.</item>
   </list>
 </poml>

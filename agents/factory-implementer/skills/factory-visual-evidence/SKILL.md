@@ -23,7 +23,7 @@ When the assignment requests matched screenshots or correction of missing eviden
 ## Format
 
 - Input: view, capture state and workspace root.
-- Output: `.software-factory/visual-evidence/manifest.json` with `before.path`, `before.alt`, `after.path`, `after.alt` and both images.
+- Output: `.software-factory/visual-evidence/manifest.json` with `before.path`, `before.alt`, `after.path`, `after.alt` and both images. Use paths relative to `.software-factory/visual-evidence/`, such as `before.png` and `after.png`, not workspace-relative paths.
 
 ## Tools
 

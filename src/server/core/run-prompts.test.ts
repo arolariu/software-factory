@@ -180,6 +180,27 @@ describe('run instruction generation', () => {
   });
 
   it.each([
+    ['delivery/assignment', '@ops'],
+    ['shared/retry', '#amp;commat;ops'],
+    ['delivery/github/conflict_checks_failed', '#amp;#64'],
+    ['delivery/keep-draft', '#amp;#x40'],
+    ['delivery/pr-review', '#lt;!-- marker --#gt;'],
+  ] as const)('rejects unsafe GitHub delivery in %s before writing any output', async (id, content) => {
+    const { dir, generate } = await fixture();
+    writeFileSync(join(dir, `prompts/runs/${id}.poml`), `<poml><p>${content}</p></poml>`);
+    await expect(generate('check')).rejects.toThrow(id);
+    await expect(generate('write')).rejects.toThrow(id);
+    expect(existsSync(join(dir, 'src'))).toBe(false);
+  });
+
+  it('allows literal mentions in workspace-only instructions', async () => {
+    const { dir, generate } = await fixture();
+    writeFileSync(join(dir, 'prompts/runs/delivery/local-paths.poml'), '<poml><p>Run @scope/check.</p></poml>');
+    await generate('write');
+    expect(await generate('check')).toEqual([]);
+  });
+
+  it.each([
     ['shared/retry', 500],
     ['shared/owner', 500],
     ['shared/previous-failure', 500],

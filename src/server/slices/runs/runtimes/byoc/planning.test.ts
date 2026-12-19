@@ -213,6 +213,25 @@ describe('byocPlanning', () => {
     },
   );
 
+  it.each([
+    ['planner', 1_954, '5d82dc86625b9ad7b4823d87b208e0a2d5f9e7d53e3f3b744a7b9f5c47538fc8'],
+    ['reviewer', 1_973, '7a16e4f1748ec99ca99acf54aef9435519ab01ff5e5d22f790268602498a67c0'],
+  ] as const)('refuses a legacy %s skill only when its required ask_owner tool is missing', (role, size, sha256) => {
+    const pin = (builtinTools: string[], hash: string = sha256) => resolveInstructionPin({
+      getDigest: () => 'bound',
+      getManifest: () => ({
+        digest: 'bound', builtinTools, mcpTools: [],
+        files: [{ path: `skills/factory-${role}/SKILL.md`, size, sha256: hash, mode: '100644' }],
+      }),
+    }, 'run', role);
+    expect(() => pin(['get_run_context'])).toThrow(expect.objectContaining({
+      attentionCode: 'BYOC_LOADOUT_INVALID',
+      note: expect.stringMatching(/ask_owner.*Stop this run.*start a new run/),
+    }));
+    expect(pin(['get_run_context', 'ask_owner']).builtinTools).toContain('ask_owner');
+    expect(pin(['get_run_context'], 'a'.repeat(64)).digest).toBe('bound');
+  });
+
   it('intersects pinned factory tools with the actual runner role policy', () => {
     const tools = ['get_run_context', 'submit_plan', 'submit_review', 'report_progress', 'unavailable'];
     const pins = {

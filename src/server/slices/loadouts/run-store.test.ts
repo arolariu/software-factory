@@ -620,6 +620,33 @@ it('pins the correct question channel for every built-in, independent of later l
   expect(runLoadouts.getManifest(first, 'implementer', previous)).toEqual(manifest);
 });
 
+it('pins owner skill and plugin Markdown to the native question channel when ask_owner is absent', () => {
+  const skill = skillStore.create(owner, {
+    files: md('repo-guide', 'Repository conventions.', 'Call `ask_requester` for clarification.'),
+  }).detail.skill.id;
+  const plugin = pluginStore.create(owner, {
+    name: 'team-pack',
+    files: [{ path: 'agents/guide.md', text: '# Guide\nCall `ask_requester` before guessing.\n' }],
+  }).detail.plugin.id;
+  const defaults = loadoutStore.read(owner);
+  const tools = defaults.roles.planner.tools.filter((tool) => tool.name === 'get_run_context');
+  loadoutStore.update(owner, {
+    ...defaults, roles: { ...defaults.roles, planner: { skills: [skill], plugins: [plugin], tools } },
+  });
+
+  const runId = insertRun();
+  const { digest } = runLoadouts.pinForRun(owner, runId).planner;
+  const pinned = runLoadouts.getManifest(runId, 'planner', digest)!;
+  expect(pinned.builtinTools).not.toContain('ask_owner');
+  for (const path of ['skills/repo-guide/SKILL.md', 'plugin/agents/team-pack-guide.md']) {
+    const file = pinned.files.find((entry) => entry.path === path)!;
+    const blob = runLoadouts.readBlobChunk(runId, 'planner', file.sha256, 0, 262_144)!;
+    const text = Buffer.from(blob.dataBase64, 'base64').toString('utf8');
+    expect(text.includes('ask_user'), path).toBe(true);
+    expect(/ask_owner|ask_requester/.test(text), path).toBe(false);
+  }
+});
+
 it('keeps an owner skill with a historical built-in name and refuses a stale version before pinning', () => {
   const versions = skillStore.latestVersions();
   const id = loadoutStore.read(owner).roles.planner.skills[0]!;

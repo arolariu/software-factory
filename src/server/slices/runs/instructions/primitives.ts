@@ -35,6 +35,20 @@ export const instructionTextSchemas = {
   guidance: nonBlankString(500),
   directive: nonBlankString(2_000),
 };
+export const encodedGitHubMention = /&(?:#0*64|#x0*40|commat;)/i;
+
+export function assertSafeGitHubBody(body: string, label = 'Rendered GitHub instruction'): void {
+  if (/@(?!\u200b)/.test(body)) {
+    throw new Error(`${label} contains an unneutralized "@" mention.`);
+  }
+  if (encodedGitHubMention.test(body)) {
+    throw new Error(`${label} contains an unneutralized encoded "@" reference.`);
+  }
+  if (body.includes('<!--')) {
+    throw new Error(`${label} contains a raw HTML comment marker "<!--".`);
+  }
+}
+
 export const pieceIdPattern = '^[a-z][a-z0-9-]{0,31}$';
 export const pieceIdSchema = Type.String({ pattern: pieceIdPattern });
 /** TypeBox schema for 7-to-64-character hexadecimal Git commit SHAs. */

@@ -697,6 +697,7 @@ describe('renderLocalInstruction', () => {
     });
     expect(visualFixRes.ok).toBe(true);
     if (!visualFixRes.ok) return;
+    expect(/relative to `\.software-factory\/visual-evidence\/`.*`before\.png`/.test(visualFixRes.text)).toBe(true);
     expect(visualFixRes.text).toContain(
       'node "/opt/factory/dist/agents/factory-implementer/scripts/stage-evidence.mjs" --workspace "/tmp/ws-42" --before <before-file> --before-alt "<before-alt>" --after <after-file> --after-alt "<after-alt>"',
     );

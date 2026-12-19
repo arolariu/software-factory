@@ -276,6 +276,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const started = await ctx.workspace.startConflictMerge({
     workspacePath: ensured.workspacePath,
     defaultBranch: currentRun.defaultBranch,
+    expectedHeadSha: pull.headSha,
     auth: await ctx.gitAuth(),
     author: ctx.author,
     ...signalOpt(ctx.signal),
@@ -285,6 +286,14 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
     await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
     await failConflict(ctx, pull, CONFLICT_CODES.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+
+  if (!started) {
+    await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
+    await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
+    await failConflict(ctx, pull, CONFLICT_CODES.failed,
+      'There is no prepared merge matching the base and pull request head. Check the branch and recheck the run.');
     return;
   }
 

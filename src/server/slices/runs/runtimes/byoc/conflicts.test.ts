@@ -233,6 +233,7 @@ describe('byocConflicts', () => {
     expect(enqueued.offer.pushBranch).toBe(true);
     expect(enqueued.offer.headMustExist).toBe(true);
     expect(enqueued.offer.expectedHeadSha).toBe(headSha);
+    expect(enqueued.offer.baseSha).toBe(fakeBaseMainSha);
 
     const resolver = store.activeSession(run.id, 'resolver', null)!;
     expect(resolver.workMode).toBe('byoc');
@@ -289,6 +290,53 @@ describe('byocConflicts', () => {
 
     await byocConflicts(makeCtx());
     expect(store.conflictAttempts(run.id)[0]!.problemCode).toBe('CONFLICT_MARKERS_PRESENT');
+
+    ports.state.pulls[0]!.headSha = badSha;
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_MARKERS_PRESENT' });
+    expect(store.conflictStage(run.id)?.attempts).toBe(1);
+    expect(leases.size).toBe(1);
+  });
+
+  it.each(['automatic', 'owner'] as const)('does not spend an %s retry on an already integrated base', async (trigger) => {
+    const { store, ports, byoc, run, headSha, makeCtx } = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    store.startConflictStage(run.id, headSha);
+    const prior = store.addConflictAttempt({
+      runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+      expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+    });
+    store.updateConflictAttempt(run.id, prior.attempt, {
+      state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED',
+    });
+    if (trigger === 'owner') {
+      store.addConflictAttempt({
+        runId: run.id, trigger, guidance: 'Keep the guard.', mergerModel: run.merger.model,
+        expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+      });
+    } else store.updateConflictStage(run.id, { attempts: 1 });
+    ports.state.ancestry.set(headSha, new Set([fakeBaseMainSha]));
+
+    await byocConflicts(makeCtx());
+
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_FAILED' });
+    expect(store.conflictStage(run.id)?.attempts).toBe(trigger === 'owner' ? 0 : 1);
+    expect(store.conflictAttempts(run.id).at(-1)).toMatchObject({ state: 'completed', outcome: 'failed' });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'expired'] as const)('holds when the pre-lease ancestry check is %s', async (mode) => {
+    const { store, ports, run, makeCtx, advanceClock } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    vi.spyOn(ports.github, 'compareAncestry').mockImplementationOnce(async () => {
+      if (mode === 'missing') return null;
+      advanceClock(2_000_000);
+      return 'diverged';
+    });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)?.attentionCode).toBe(mode === 'missing' ? 'CONFLICT_BASE_NOT_CONTAINED' : 'CONFLICT_RESOLUTION_TIMEOUT');
+    expect(store.conflictAttempts(run.id)).toHaveLength(0);
   });
 
   it('revokes leases and fails conflict stage on deadline timeout', async () => {

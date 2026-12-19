@@ -18,6 +18,9 @@ sequenceDiagram
   Engine->>Byoc: Check runner preconditions and pin run loadouts (run_loadouts)
   Engine-->>Portal: 202, run planning
   Engine->>Engine: Bind the role pin and scope before measuring pass Markdown
+  break Legacy skill requires an unavailable question tool
+    Engine-->>Portal: Stop the run, check the loadout and restart
+  end
   Byoc->>Byoc: Scheduler checks runner room and account_session_limit (default 3)
   Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-N/)
   Runner-->>Byoc: { accepted: true }
@@ -82,9 +85,13 @@ sequenceDiagram
     break Incompatible legacy merger skill
       Engine-->>Portal: Pinned loadout unavailable, stop and start a new run
     end
+    Engine->>Platform: Check ancestry of the base and PR head
+    break Base already integrated or comparison unavailable
+      Engine-->>Portal: Hold for correction or recheck without a resolver lease
+    end
     Engine->>Byoc: Enqueue resolve_conflicts with implementer pin
-    Byoc->>Runner: lease.offer (resolve_conflicts)
-    Runner->>Runner: Prepare merge before container start
+    Byoc->>Runner: lease.offer (resolve_conflicts, baseSha, expectedHeadSha)
+    Runner->>Runner: Merge the offered base and verify HEAD and MERGE_HEAD before container start
     Runner->>Session: Resolve the prepared merge and verify
     Runner->>Platform: Commit in container and push after validation
   end

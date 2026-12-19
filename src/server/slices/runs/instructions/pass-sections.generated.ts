@@ -19,7 +19,7 @@ const text = {
   "delivery/github/conflict_resolution_timeout": "The previous attempt timed out. Prioritize the conflicted files and leave time to verify and push safely.",
   "delivery/github/conflict_resolution_waiting": "The previous attempt waited for interactive input. Use non-interactive checks. Escalate missing decisions rather than guessing.",
   "delivery/keep-draft": "Keep the pull request a draft.",
-  "delivery/local-evidence": "Save distinct PNG, JPEG, WebP or GIF images under `.software-factory/visual-evidence/`. Stage `.software-factory/visual-evidence/manifest.json` with \"before\" and \"after\" entries, each containing the relative image path and descriptive alt text. Keep the staging directory untracked for factory publication.",
+  "delivery/local-evidence": "Save distinct PNG, JPEG, WebP or GIF images under `.software-factory/visual-evidence/`. Stage `.software-factory/visual-evidence/manifest.json` with \"before\" and \"after\" entries, each containing a `path` and descriptive `alt` text. Write paths relative to `.software-factory/visual-evidence/`, such as `before.png` and `after.png`, without the staging directory prefix. Keep the staging directory untracked for factory publication.",
   "delivery/local-paths": "For built-in file tools, use absolute paths rooted at the assigned workspace root, not a temporary home directory.",
   "delivery/local-plan": "`submit_plan` validates the workspace documents. Fix diagnostics and resubmit. End the turn on acceptance; the owner decides whether to approve.",
   "delivery/local-review": "`submit_review` validates the review file against the assigned head. Correct validation errors and resubmit. End the turn on acceptance.",

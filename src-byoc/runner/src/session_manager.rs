@@ -1784,6 +1784,15 @@ impl SessionManager {
                 ),
             ));
         }
+        if offer.pass_kind == "resolve_conflicts"
+            && workspace.merge_base_head.as_deref() != Some(offer.base_sha.as_str())
+        {
+            return Err(LeaseFailure::new(
+                "WORKSPACE_DIVERGED",
+                "validation",
+                "The prepared merge does not match the offered base commit.",
+            ));
+        }
 
         check_revoked()?;
 
@@ -3366,6 +3375,7 @@ fn prepare_workspace_blocking(
             &req.repo_url,
             Protocol::Https,
             &req.default_branch,
+            &req.base_sha,
             req.token.as_ref(),
             &req.git_home,
         )?)
@@ -3421,13 +3431,13 @@ fn isolated_git_command(git_home: &Path, extra_configs: &[(&str, &OsStr)]) -> Co
     cmd
 }
 
-/// Fetches `default_branch` and starts a `--no-commit --no-ff` merge into a freshly cloned
-/// checkout BEFORE the session container starts (checkout is guaranteed untouched by any agent).
+/// Fetch the default branch for reachability, but merge only the commit named in the lease.
 fn merge_default_branch_isolated(
     checkout: &Path,
     repo_url: &str,
     protocol: Protocol,
     default_branch: &str,
+    base_sha: &str,
     token: Option<&SecretToken>,
     git_home: &Path,
 ) -> Result<String, BackendError> {
@@ -3437,6 +3447,8 @@ fn merge_default_branch_isolated(
     let remote_ref = format!("refs/heads/{default_branch}");
     gix::refs::FullName::try_from(remote_ref.as_str())
         .map_err(|_| BackendError::Git(format!("{default_branch:?} is not a valid branch name")))?;
+    gix::ObjectId::from_hex(base_sha.as_bytes())
+        .map_err(|_| BackendError::Git("invalid conflict base commit".to_owned()))?;
 
     prepare_isolated_git_home(git_home)?;
     let allowed_key = format!("protocol.{}.allow", protocol.scheme());
@@ -3485,33 +3497,21 @@ fn merge_default_branch_isolated(
         )));
     }
 
-    let rev_out = isolated_git_command(git_home, &[])
+    let ancestry = isolated_git_command(git_home, &[])
         .current_dir(checkout)
-        .args([
-            "rev-parse",
-            "--verify",
-            &format!("refs/remotes/origin/{default_branch}^{{commit}}"),
-        ])
+        .args(["merge-base", "--is-ancestor", base_sha, "FETCH_HEAD"])
         .stdin(Stdio::null())
         .output()
-        .map_err(|err| BackendError::Git(format!("git rev-parse default branch failed: {err}")))?;
-    if !rev_out.status.success() {
-        let stderr = String::from_utf8_lossy(&rev_out.stderr);
-        return Err(BackendError::Git(format!(
-            "could not resolve fetched default branch commit: {}",
-            stderr.trim()
-        )));
+        .map_err(|err| BackendError::Git(format!("git merge-base failed: {err}")))?;
+    if !ancestry.status.success() {
+        return Err(BackendError::WorkspaceDiverged(
+            "The fetched default branch does not contain the offered base commit.".to_owned(),
+        ));
     }
-    let fetched_head = String::from_utf8_lossy(&rev_out.stdout).trim().to_owned();
 
     let merge_out = isolated_git_command(git_home, &[])
         .current_dir(checkout)
-        .args([
-            "merge",
-            "--no-commit",
-            "--no-ff",
-            &format!("refs/remotes/origin/{default_branch}"),
-        ])
+        .args(["merge", "--no-commit", "--no-ff", base_sha])
         .stdin(Stdio::null())
         .output()
         .map_err(|err| BackendError::Git(format!("git merge failed: {err}")))?;
@@ -3532,7 +3532,20 @@ fn merge_default_branch_isolated(
             )));
         }
     }
-    Ok(fetched_head)
+    let merge_head = isolated_git_command(git_home, &[])
+        .current_dir(checkout)
+        .args(["rev-parse", "--verify", "MERGE_HEAD"])
+        .stdin(Stdio::null())
+        .output()
+        .map_err(|err| BackendError::Git(format!("git rev-parse MERGE_HEAD failed: {err}")))?;
+    if !merge_head.status.success() {
+        return Err(BackendError::WorkspaceDiverged(
+            "Git did not prepare an active merge for the offered base commit.".to_owned(),
+        ));
+    }
+    Ok(String::from_utf8_lossy(&merge_head.stdout)
+        .trim()
+        .to_owned())
 }
 
 /// Copies `refs/heads/<branch_name>` from `<session>/checkout` into `<session>/push.git` via

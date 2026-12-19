@@ -171,9 +171,11 @@ function mapPluginFilePath(pluginName: string, filePath: string, partKind: Plugi
   return mapped.delivered ? mapped.relativePath : null;
 }
 
-function adaptMarkdownForByoc(text: string): string {
+type QuestionTool = 'ask_owner' | 'ask_user';
+
+function adaptMarkdownForByoc(text: string, question: QuestionTool): string {
   return text
-    .replaceAll('ask_requester', 'ask_owner')
+    .replaceAll('ask_requester', question)
     .replace(/,\s*`?submit_plan`?/g, '')
     .replace(/,\s*`?submit_review`?/g, '')
     .replace(/^\s*-\s*`?submit_plan`?:.*\r?\n/gm, '')
@@ -188,9 +190,9 @@ function adaptMarkdownForByoc(text: string): string {
     );
 }
 
-function adaptOwnerFileForByoc(deliveredPath: string, bytes: Buffer): Buffer {
+function adaptOwnerFileForByoc(deliveredPath: string, bytes: Buffer, question: QuestionTool): Buffer {
   if (!deliveredPath.toLowerCase().endsWith('.md')) return bytes;
-  const adapted = adaptMarkdownForByoc(bytes.toString('utf8'));
+  const adapted = adaptMarkdownForByoc(bytes.toString('utf8'), question);
   return Buffer.from(adapted, 'utf8');
 }
 
@@ -314,7 +316,7 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
                 const rel = assertSafeRelativePath(file.path);
                 let bytes = fileBytes(file);
                 if (current.origin === 'owner') {
-                  bytes = adaptOwnerFileForByoc(rel, bytes);
+                  bytes = adaptOwnerFileForByoc(rel, bytes, question);
                 } else if (rel === 'SKILL.md') {
                   const text = byocSkills[skillName]?.[question];
                   if (!text) throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: skillName, code: 'SKILL_MISSING' }]);
@@ -340,7 +342,7 @@ export function createRunLoadoutStore(db: SQLite.Database, deps: RunLoadoutDeps)
                 const safeSource = assertSafeRelativePath(file.path);
                 const deliveredPath = mapPluginFilePath(pluginName, safeSource, file.partKind);
                 if (deliveredPath === null) continue;
-                const bytes = adaptOwnerFileForByoc(deliveredPath, fileBytes(file));
+                const bytes = adaptOwnerFileForByoc(deliveredPath, fileBytes(file), question);
                 pushFile({
                   path: deliveredPath,
                   sha256: sha256Hex(bytes),

@@ -741,6 +741,7 @@ describe('factory-implementer Open Plugin package', () => {
     const visualSection = (heading: string) => visualBody.split(`## ${heading}\n`)[1]!.split('\n## ')[0]!;
     expect(visualSection('Format')).toContain('- Input: ');
     expect(visualSection('Format')).toContain('- Output: ');
+    expect(/relative to `\.software-factory\/visual-evidence\/`.*`before\.png`/.test(visualSection('Format'))).toBe(true);
     expect(visualSection('Steps')).toContain('- Complete only when ');
     expect(visualSection('Steps')).toContain('- Stop when required context is missing');
     expect(visualSection('Steps')).toContain('stage-evidence.mjs');

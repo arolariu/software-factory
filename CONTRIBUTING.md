@@ -60,6 +60,8 @@ sections each assignment uses, plus agent and skill metadata.
    media are disabled. Keep live data and validation limits in TypeScript.
    Rendered roles allow 64 characters, input preambles and GitHub retry
    guidance 500, and other directives 2,000. Optional sections count too.
+   Sections used on GitHub must not render live mentions, encoded mentions
+   or HTML comment openers. Only the adapter adds the leading mention.
 2. Run `npm run prompts:check` to identify stale outputs and affected passes.
    Run `npm run prompts:generate`, inspect the changes and rerun the check.
    Both `npm run check` and `npm run build` reject drift without fixing it.

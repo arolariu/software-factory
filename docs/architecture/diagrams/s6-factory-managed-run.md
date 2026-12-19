@@ -29,6 +29,9 @@ sequenceDiagram
   Engine->>Workspace: Test merge against base
   opt Resolution required
     Engine->>Workspace: Prepare merge at the bound heads
+    break No matching active merge
+      Engine-->>Owner: Check the branch and recheck without spending a resolver turn
+    end
     Engine->>SDK: Resolve the prepared merge without publishing
     Engine->>Workspace: Verify resolution and commit
     Engine->>Repo: Publish resolution

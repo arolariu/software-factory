@@ -13,6 +13,8 @@ import {
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
 import {
+  assertSafeGitHubBody,
+  encodedGitHubMention,
   findingSchema,
   formatTypeBoxDiagnostics,
   instructionTextSchemas,
@@ -26,8 +28,6 @@ import {
 import { verdictV2Limits } from '../../instructions/verdict-v2.js';
 import { runLimits } from '../../types.js';
 
-const bareMention = /@(?!\u200b)/;
-const encodedMention = /&(?:#0*64|#x0*40|commat;)/i;
 const safeAutolinkUrl = /^https?:\/\/[^\s\x00-\x1f\x7f`"'<>\\@]+$/;
 const maxContextItemChars = 1_000;
 const maxDiagnosticPathChars = 500;
@@ -42,7 +42,7 @@ const code = (text: string) => {
 };
 const safeCode = (text: string) => code(inertOneLine(text));
 const canAutolink = (url: string | null): url is string =>
-  url !== null && safeAutolinkUrl.test(url) && !encodedMention.test(url);
+  url !== null && safeAutolinkUrl.test(url) && !encodedGitHubMention.test(url);
 
 function fitPrefix(text: string, maxChars: number, format: (neutralized: string) => string): string {
   const normalized = oneLine(text);
@@ -70,18 +70,6 @@ function formatDiagnosticLine(diagnostic: ValidationDiagnostic): string {
   const boundedPath = fitPrefix(diagnostic.path, maxDiagnosticPathChars, code);
   const boundedMessage = fitPrefix(diagnostic.message, maxContextItemChars - boundedPath.length - 2, identity);
   return `${boundedPath}: ${boundedMessage}`;
-}
-
-function assertSafeGitHubBody(body: string): void {
-  if (bareMention.test(body)) {
-    throw new Error('Rendered GitHub instruction contains an unneutralized "@" mention.');
-  }
-  if (encodedMention.test(body)) {
-    throw new Error('Rendered GitHub instruction contains an unneutralized encoded "@" reference.');
-  }
-  if (body.includes('<!--')) {
-    throw new Error('Rendered GitHub instruction contains a raw HTML comment marker "<!--".');
-  }
 }
 
 /** Transport profile for `@copilot` GitHub pull-request comments (`64 KiB` budget). */

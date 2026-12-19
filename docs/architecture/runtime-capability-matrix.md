@@ -52,9 +52,17 @@ is a separate request, not another prompt.
 GitHub-managed resolvers check ancestry before merging. If the bound head
 already contains the base, only a retry for failed checks or remaining
 markers permits one repair commit on that head. Other cases escalate.
-Local and BYOC resolvers inspect a prepared merge and escalate a missing
-or unexpected merge state. No pass authorizes final integration.
+Local and BYOC resolvers require a prepared merge. If the head already
+contains the base, the factory holds the run without starting another
+resolver. Correct the branch and recheck. The runner fetches the default
+branch but merges only the offered `baseSha`, even if the tip advances.
+It checks `MERGE_HEAD` before starting the container. No pass authorizes
+final integration.
 
+At pinning, owner skills and plugin Markdown use the same replacement for
+`ask_requester` as the role's built-in instructions: `ask_owner` when
+available, otherwise `ask_user`. A pre-POML planner or reviewer skill that
+requires the missing `ask_owner` tool blocks dispatch.
 The BYOC resolver uses the implementer pin. If it contains the pre-POML
 `factory-merger` that starts synchronization, the factory holds conflict
 resolution before offering a lease. It never replaces the pinned bytes.

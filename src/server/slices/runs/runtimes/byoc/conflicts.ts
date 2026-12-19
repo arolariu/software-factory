@@ -548,6 +548,23 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     failConflict(ctx, pull, error.attentionCode, error.note);
     return;
   }
+  // The runner prepares a --no-commit merge. Git leaves no MERGE_HEAD for an integrated base.
+  const ancestry = await ctx.github.compareAncestry(baseInfo.sha, pull.headSha);
+  if (store.run(currentRun.id)?.state !== 'resolving_conflicts') return;
+  if (ctx.now() >= currentStage.deadlineAt) {
+    failConflict(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+  if (ancestry === null) {
+    failConflict(ctx, pull, codes.base, 'Cannot verify the base and pull request commits. Recheck the branch.');
+    return;
+  }
+  if (ancestry === 'ahead' || ancestry === 'identical') {
+    const code = latestFailed?.problemCode;
+    failConflict(ctx, pull, code === codes.checks || code === codes.markers ? code : codes.failed,
+      'The head already contains the base. No prepared merge is possible. Correct the branch and recheck.');
+    return;
+  }
   const rendered = renderByocInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,

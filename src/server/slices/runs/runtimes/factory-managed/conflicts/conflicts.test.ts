@@ -815,6 +815,27 @@ describe('factoryConflicts', () => {
     expect(f5.store.run(f5.run.id)?.attentionCode).toBe('CONFLICT_RESOLUTION_TIMEOUT');
   });
 
+  it('holds a failed-check retry without another resolver when Git cannot prepare a merge', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    f.seedPull({ headSha: resolvedSha1, mergeable: true, mergeableState: 'clean' });
+    f.store.startConflictStage(f.run.id, resolvedSha1);
+    f.store.updateConflictStage(f.run.id, { attempts: 1, expectedBaseSha: baseSha2, manualRecheck: true });
+    f.fakePorts.state.checkRuns.set(resolvedSha1, [
+      { name: 'ci/test', status: 'completed', conclusion: 'failure', url: null },
+    ]);
+    await factoryConflicts(f.ctx());
+    vi.mocked(f.workspace.startConflictMerge).mockResolvedValueOnce(null);
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention', attentionNote: expect.stringMatching(/prepared merge.*recheck/i),
+    });
+    expect(f.store.conflictStage(f.run.id)).toMatchObject({ attempts: 1, outcome: 'failed' });
+    expect(f.launched).toHaveLength(0);
+    expect(f.store.sessions(f.run.id)).toHaveLength(0);
+  });
+
   it('handles checks failed, checks blocked, pending checks, and test-merge commit checks', async () => {
     // 1. Checks failed at cap -> CONFLICT_CHECKS_FAILED
     const f1 = fixture();
