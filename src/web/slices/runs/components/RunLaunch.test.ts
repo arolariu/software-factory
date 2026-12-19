@@ -97,6 +97,8 @@ it('shows only eligible work modes for Classic Git and submits the factory-manag
     bodies.push(JSON.parse(String(init.body)));
     return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
   });
+  await expect.element(startButton()).toBeEnabled();
+  expect(target.textContent).toMatch(/Factory-managed.*Planner: gpt-5-mini/);
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeChecked();
   expect(target.querySelectorAll('input[type=radio]')).toHaveLength(1);
@@ -366,9 +368,14 @@ it.each(['loading run options', 'starting'] as const)('hands an access problem w
   expect(onStarted).not.toHaveBeenCalled();
 });
 
-it('explains when run options cannot be loaded', async () => {
-  const { onAccessLost } = launch(new Response(null, { status: 502 }));
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options. Reopen this issue to try again.');
+it('retries an option read without starting work and links the unmet prerequisite', async () => {
+  const { onAccessLost, fetcher } = launch(new Response(null, { status: 502 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({ start: unavailable('COPILOT_ACCOUNT_REQUIRED') })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
+  await expect.element(startButton()).toBeDisabled();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/r.1/run-options'));
   expect(onAccessLost).toHaveBeenCalledOnce();
 });
 

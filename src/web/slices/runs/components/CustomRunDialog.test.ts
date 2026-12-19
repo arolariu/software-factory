@@ -47,8 +47,9 @@ it('loads supported models, preselects the default, and returns the custom launc
     target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
   });
   const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
-  await expect.element(page.getByLabelText('Model')).toHaveValue('gpt-5');
-  await page.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
+  await expect.element(dialog.getByRole('list', { name: 'Launch preview' })).toMatchTextContent(/Planner: claude-sonnet-4.*GitHub.*Auto/);
   await page.getByLabelText('Custom instructions (optional)').fill('  Prefer a small change.\nAdd focused tests.  ');
   await expect.element(dialog.getByText('Ctrl Enter')).toBeVisible();
   await userEvent.keyboard('{Control>}{Enter}{/Control}');
@@ -62,6 +63,19 @@ it('loads supported models, preselects the default, and returns the custom launc
   trigger.remove();
 });
 
+it('retries only the failed launch read in the same dialog', async () => {
+  const fetcher = vi.fn().mockResolvedValueOnce(new Response(null, { status: 502 })).mockResolvedValueOnce(Response.json(options));
+  vi.stubGlobal('fetch', fetcher);
+  const onConfirm = vi.fn();
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/c1/run-options'));
+  expect(onConfirm).not.toHaveBeenCalled();
+});
+
 it('cancels on Escape without confirming and restores focus', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(options)));
   const onConfirm = vi.fn();
@@ -72,7 +86,7 @@ it('cancels on Escape without confirming and restores focus', async () => {
   app = mount(CustomRunDialog, {
     target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
   });
-  await expect.element(page.getByLabelText('Model')).toBeVisible();
+  await expect.element(page.getByLabelText('Planner model')).toBeVisible();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByRole('dialog', { name: 'Custom agentic run' })).not.toBeInTheDocument();
   await expect.element(page.elementLocator(trigger)).toHaveFocus();
@@ -96,7 +110,7 @@ it('shows loading state, falls back to first supported model, and closes on back
     ...options,
     defaults: { ...options.defaults, planner: { model: 'missing-model' } },
   }));
-  await expect.element(page.getByLabelText('Model')).toHaveValue('gpt-5');
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
   const dialogEl = target.querySelector('dialog') as HTMLDialogElement;
   dialogEl.querySelector('.head')?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
   expect(dialogEl.open).toBe(true);
@@ -189,7 +203,7 @@ it('displays the single active runtime when only one mode is available, includin
   const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
   await expect.element(dialog.getByText('Factory-managed (local SDK)')).toBeVisible();
   expect(target.querySelectorAll('input[type="radio"]')).toHaveLength(0);
-  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await dialog.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
   await dialog.getByLabelText('Custom instructions (optional)').fill('Keep it concise.');
   await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
   expect(onConfirm).toHaveBeenCalledWith({
@@ -226,12 +240,14 @@ it('allows switching between GitHub-managed and Factory-managed when both runtim
   const ghRadio = dialog.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
   const factoryRadio = dialog.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(ghRadio).toBeChecked();
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gh-only');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gh-only');
 
   await factoryRadio.click();
   await expect.element(factoryRadio).toBeChecked();
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
-  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
+  await expect.element(dialog.getByRole('list', { name: 'Launch preview' }))
+    .toMatchTextContent(/Implementer: gpt-5.*default.*Reviewer: claude-sonnet-4.*Conflict resolution: claude-sonnet-4.*fallback/i);
   await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
   expect(onConfirm).toHaveBeenCalledWith({
     copilotAccountId: 'copilot-1', workMode: 'factory_managed',

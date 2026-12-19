@@ -505,6 +505,7 @@
         {/key}
       </div>
     </div>
+    <p class="muted">Create and start publishes the issue first. If the run cannot start, the issue stays published.</p>
     <div class="composer-actions">
       <button type="submit" class="primary" value="create" disabled={waiting} {@attach disabledReason(() => blocked)}>
         {composer.createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}

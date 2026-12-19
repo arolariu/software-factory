@@ -4,8 +4,8 @@
   import { submitKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
-  import { reasonText, workModeLabel } from '../labels.js';
-  import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, readRunOptions, type RunLaunch } from '../api.js';
+  import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
+  import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
 
   type WorkMode = keyof RunOptionsDto['workModes'];
 
@@ -33,6 +33,7 @@
   let loading = $state(false);
   let error = $state('');
   let loadSerial = 0;
+  let request: AbortController | undefined;
 
   const availableModes = $derived(
     modes.filter(([mode]) => options?.workModes[mode]?.available === true),
@@ -60,24 +61,28 @@
   }
 
   $effect(() => {
-    if (open) untrack(() => void load());
+    const subject = connectionId;
+    if (open) untrack(() => void load(subject));
+    return () => { request?.abort(); loadSerial++; };
   });
   $effect(() => {
     if (open && !loading && !error && modelSelect) modelSelect.focus();
   });
 
   const availableMode = (loaded: RunOptionsDto, mode: string | undefined): mode is WorkMode =>
-    (mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc')
-    && loaded.workModes[mode]?.available === true;
+    isWorkMode(mode) && loaded.workModes[mode]?.available === true;
 
-  async function load() {
+  async function load(subject: string) {
+    request?.abort();
+    request = new AbortController();
+    const signal = AbortSignal.any([lifetime, request.signal]);
     const serial = ++loadSerial;
     loading = true;
     error = '';
     options = undefined;
     try {
-      const loaded = await readRunOptions(connectionId, null, lifetime);
-      if (serial !== loadSerial || !open) return;
+      const loaded = await readRunOptions(subject, null, signal);
+      if (serial !== loadSerial || !open || signal.aborted || subject !== connectionId) return;
       options = loaded;
       const defaultMode = loaded.defaults?.workMode;
       const initialMode: WorkMode = availableMode(loaded, defaultMode)
@@ -87,19 +92,20 @@
       runnerId = defaultByocRunnerId(loaded.byocRunners) ?? '';
       model = pickModel(loaded, initialMode);
     } catch {
-      if (serial === loadSerial && open) error = 'Could not load run options. Try again.';
+      if (serial === loadSerial && open && !signal.aborted) error = 'Could not load run options. Try again.';
     } finally {
       if (serial === loadSerial) loading = false;
     }
   }
 
   function close() {
+    request?.abort();
     loadSerial++;
     open = false;
   }
 
   function confirm() {
-    if (!launch || loading) return;
+    if (!open || !launch || loading || lifetime.aborted) return;
     const confirmed = launch;
     open = false;
     onConfirm(confirmed);
@@ -113,9 +119,14 @@
       <p class="muted" role="status">Loading run options…</p>
     {:else if error}
       <p class="notice" role="alert">{error}</p>
+      <button type="button" onclick={() => void load(connectionId)}>Retry loading options</button>
     {:else if options}
       {#if !options.start.available || !options.defaults}
         <p class="notice" role="alert">Runs are not available for this repository right now.</p>
+        {#if !options.start.available}
+          {@const fix = prerequisiteHref(options.start.reasonCode)}
+          <p>{reasonText(options.start.reasonCode)} {#if fix}<a href={fix}>Open settings</a>{/if}</p>
+        {:else}<p>Choose default models in <a href="/settings/factory">Factory settings</a>.</p>{/if}
       {:else}
         {#if availableModes.length > 1}
           <fieldset class="runtime-group">
@@ -154,12 +165,19 @@
         {#if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}
-          <label for={`${fieldId}-model`}>Model</label>
+          <label for={`${fieldId}-model`}>Planner model</label>
           <select bind:this={modelSelect} id={`${fieldId}-model`} bind:value={model}>
             {#each models as choice (choice.id)}
               <option value={choice.id}>{choice.name}</option>
             {/each}
           </select>
+          {#if launch}
+            <ul aria-label="Launch preview">
+              {#each launchFacts(launch, options) as fact (fact.label)}
+                <li><strong>{fact.label}:</strong> {fact.value}</li>
+              {/each}
+            </ul>
+          {/if}
           <label for={`${fieldId}-instructions`}>Custom instructions (optional)</label>
           <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions} onkeydown={(event) => submitKey(event, confirm)}
             placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
@@ -178,6 +196,8 @@
 
 <style>
   p { margin: 0; }
+  ul { margin: 0; padding: 0; list-style: none; font-size: var(--text-label); }
+  li { padding-block: var(--space-1); border-bottom: 1px solid var(--line); }
   .hint { display: block; color: var(--muted); font-size: var(--text-label); }
   .body { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); padding: var(--space-4) var(--space-5); overflow-wrap: anywhere; }
   label, legend, .runtime-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }

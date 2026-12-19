@@ -5,6 +5,7 @@ import type { OperationAcceptedDto } from '../../../shared/slices/repositories/s
 import type { ByocQuestionDto, MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
+import { workModeLabel } from './labels.js';
 
 export type { RunLaunch };
 
@@ -69,7 +70,7 @@ export function confirmedRunId(receipt: RunAcceptedDto): string {
 }
 
 type WorkMode = keyof RunOptionsDto['workModes'];
-const isWorkMode = (mode: string | undefined): mode is WorkMode =>
+export const isWorkMode = (mode: string | undefined): mode is WorkMode =>
   mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc';
 
 /** Selects the default online and engine-ready BYOC runner ID from `runners`. */
@@ -176,6 +177,29 @@ export function customRunLaunch(
     ...(merger && { merger }),
     ...(instructions && { customInstructions: instructions }),
   };
+}
+
+export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly { label: string; value: string }[] {
+  const describe = (choice: RunLaunch['planner']) => choice
+    ? choice.model + (choice.reasoningEffort ? ` (${choice.reasoningEffort} effort)` : '') : 'Not specified';
+  const facts = [
+    { label: 'Runtime', value: isWorkMode(input.workMode) ? workModeLabel[input.workMode] : input.workMode },
+    { label: 'Planner', value: describe(input.planner) },
+  ];
+  const runner = options.byocRunners?.find((item) => item.id === input.runnerId);
+  if (runner) facts.push({ label: 'Runner', value: runner.name });
+  for (const [role, label] of [['implementer', 'Implementer'], ['reviewer', 'Reviewer'], ['merger', 'Conflict resolution']] as const) {
+    const choice = input[role];
+    const saved = options.defaults?.[role];
+    if (!choice || choice.model === 'auto') {
+      facts.push({ label, value: input.implementer ? `${input.implementer.model} (implementer fallback)` : 'GitHub Auto (provider-controlled)' });
+    } else {
+      const fallback = saved && !options.models.items.some((model) => model.id === saved.model && model.workModes.includes(input.workMode));
+      const source = choice.model === saved?.model ? 'default' : fallback && choice.model === input.planner?.model ? 'planner fallback' : 'configured';
+      facts.push({ label, value: `${describe(choice)} · ${source}` });
+    }
+  }
+  return facts;
 }
 
 /** Lists active runs for `connectionId` (`GET /api/connections/:id/runs?state=active`). */

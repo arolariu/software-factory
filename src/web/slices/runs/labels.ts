@@ -4,6 +4,17 @@ import { WORK_MODE_LABELS } from './constants.js';
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
 export const workModeLabel = WORK_MODE_LABELS;
 
+export function prerequisiteHref(code: string): string | null {
+  switch (code) {
+    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED':
+    case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
+    case 'BYOC_NO_RUNNER': case 'BYOC_RUNNER_OFFLINE': case 'BYOC_RUNNER_NEEDS_COPILOT':
+    case 'BYOC_ENGINE_UNAVAILABLE': return '/settings/runners';
+    case 'RUNS_DISABLED': case 'MODE_DISABLED': case 'BYOC_LOADOUT_INVALID': return '/settings/factory';
+    default: return null;
+  }
+}
+
 const REASONS = new Map(
   Object.entries({
     RUNS_DISABLED: 'Team runs are turned off for this Factory.',

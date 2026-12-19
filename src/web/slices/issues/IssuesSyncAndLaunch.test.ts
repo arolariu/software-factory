@@ -523,7 +523,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   await page.getByLabelText('Title').fill('Custom start');
   await custom.click();
   const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gpt-5');
   await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
@@ -531,8 +531,8 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   expect(issueRequests).toBe(0);
 
   await custom.click();
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
-  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
   await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
   await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
   await vi.waitFor(() => expect(starts).toHaveLength(1));
