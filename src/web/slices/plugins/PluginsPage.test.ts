@@ -636,8 +636,13 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
 
   mountPlugins();
   await expect.element(page.getByRole('button', { name: 'Show more plugins' })).toBeVisible();
+  const query = page.getByLabelText('Filter plugins');
+  await query.fill('beta-kit');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: 'Show more plugins' }));
+  await expect.element(query).toHaveValue('beta-kit');
   await expect.element(page.getByText('beta-kit')).toBeVisible();
+  await query.fill('');
 
   // Filter by Needs secret & search
   await userEvent.click(page.getByRole('button', { name: /Needs secret/i }));

@@ -200,8 +200,13 @@ it('pages through servers and lists only archived ones when asked', async () => 
     [`GET ${base}?archived=true`]: () => listing(row('legacy', { archived: true })),
   });
   const root = mountServers();
+  const query = page.getByLabelText('Filter MCP servers');
+  await query.fill('sentry');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more servers' }).click();
+  await expect.element(query).toHaveValue('sentry');
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+  await query.fill('');
   expect(rowOf(root, 'docs')).toBeDefined();
   expect(root.textContent).not.toContain('Show more servers');
   await page.getByLabelText('Archived').click();

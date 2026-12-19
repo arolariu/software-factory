@@ -92,6 +92,7 @@
   }
 
   async function load(cursor?: string, traceContext?: Context) {
+    if (!cursor) loaded = false;
     const query = new URLSearchParams({ archived: String(archived) });
     if (cursor) query.set('cursor', cursor);
     const result = await readStore<SkillPage>(`/api/settings/skills?${query}`, lifetime.signal, traceContext);
@@ -265,6 +266,7 @@
           event.currentTarget.checked = archived;
           if (!await canSwitch()) return;
           archived = next;
+          skills = []; nextCursor = null;
           selected = undefined;
           creating = false;
           void perform(() => load());
@@ -287,7 +289,7 @@
             </div>
           </li>
         {:else}
-          {#if loaded}
+          {#if loaded && !nextCursor}
             <li class="empty-tab muted">
               {#if term || (skills.length > 0 && originFilter !== 'all')}
                 No skills match this filter.
@@ -302,6 +304,7 @@
       {#if nextCursor}
         {@const cursor = nextCursor}
         <div class="more-wrap">
+          <span class="muted" data-numeric>{visibleSkills.length} {visibleSkills.length === 1 ? 'match' : 'matches'} in loaded items</span>
           <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more skills</button>
         </div>
       {/if}

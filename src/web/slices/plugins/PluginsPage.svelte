@@ -149,6 +149,7 @@
   }
 
   async function loadList(cursor?: string, preserveSelectionDraft = false, traceContext?: Context) {
+    if (!cursor) loaded = false;
     const parentCtx = traceContext ?? context.active();
     const page = await listPlugins(
       { archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) },
@@ -206,10 +207,12 @@
   });
 
   function switchFilter(next: FilterMode) {
+    if (busy) return;
     const refetch = (filterMode === 'archived') !== (next === 'archived');
     filterMode = next;
     if (refetch) {
       selectedId = null;
+      plugins = []; nextCursor = null;
       void perform(() => loadList());
     } else {
       const match = visiblePlugins[0];
@@ -593,7 +596,7 @@
               </button>
             </li>
           {:else}
-            {#if loaded}
+            {#if loaded && !nextCursor}
               <li class="state-panel">
                 <p class="state-heading">{filterMode === 'archived' ? 'No archived plugins.' : 'No plugins match.'}</p>
                 <p class="muted">Upload a .zip archive or click <strong>+ New plugin</strong> to author your first package.</p>
@@ -604,6 +607,7 @@
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="more-wrap">
+            <span class="muted" data-numeric>{visiblePlugins.length} {visiblePlugins.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => loadList(cursor))}>Show more plugins</button>
           </div>
         {/if}

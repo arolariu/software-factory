@@ -33,8 +33,13 @@ it('pages through skills and lists only archived ones when asked', async () => {
     'GET /api/settings/skills?archived=true': () => listing(notes),
   });
   const root = mountSkills();
+  const query = page.getByLabelText('Search skills');
+  await query.fill('repo-conventions');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more skills' }).click();
+  await expect.element(query).toHaveValue('repo-conventions');
   await vi.waitFor(() => expect(chips(rowOf(root, 'repo-conventions')!)).toEqual(['v2', '2 hidden characters']));
+  await query.fill('');
   expect(rowOf(root, 'factory-planner')).toBeDefined();
   expect(root.textContent).not.toContain('Show more skills');
   await page.getByLabelText('Archived').click();

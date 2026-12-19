@@ -578,8 +578,13 @@ it('covers inspector version switching, duplicate, delete cancel/confirm, export
     await page.getByRole('button', { name: 'Delete permanently' }).click();
 
     // Back in catalog: load next page & test brief fetch error fallback.
+    const query = page.getByLabelText('Filter custom agents by name or skill');
+    await query.fill('extra-agent');
+    await expect.element(page.getByText(/in loaded items/)).toBeVisible();
     await page.getByRole('button', { name: 'Show more agents' }).click();
+    await expect.element(query).toHaveValue('extra-agent');
     await page.getByRole('button', { name: 'extra-agent', exact: true }).click();
+    await query.fill('');
     await expect.element(page.getByText('Open full inspector to read this agent definition.')).toBeVisible();
 
     // New agent editor: pin custom model, raw preview, cancel AI generation, AI error with fields, and cancel editor.
