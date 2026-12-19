@@ -1,15 +1,16 @@
 import Type, { type Static } from 'typebox';
 import { at, availability, id, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
+import { CopilotTokenPricing } from '../identity/schemas.js';
 import { localIssueLink } from '../repo-connectors/local-git.js';
 import {
-  BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
+  BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS,
   ISSUE_DRAFT_BODY_MAX_LENGTH, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
 } from './constants.js';
 import { DraftedIssueResponse, DraftIssueRequest } from './schemas.js';
 
 const count = Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER });
 const positive = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-const peer = Type.Integer({ minimum: 1, maximum: BRAINSTORM_SLOTS });
+const peer = Type.Integer({ minimum: 1, maximum: BRAINSTORM_MAX_AGENTS });
 const nonblank = (maxLength: number) => Type.String({ maxLength, pattern: '\\S' });
 const text = nonblank(ISSUE_DRAFT_PROMPT_MAX_LENGTH);
 const explanation = nonblank(BRAINSTORM_EXPLANATION_LIMIT);
@@ -28,12 +29,14 @@ export const BrainstormOptions = strictObject({
   models: Type.Array(strictObject({
     id: model, name: Type.String(), family: nullable(model),
     reasoning: Type.Array(effort), defaultReasoning: nullable(effort),
+    tokenPricing: Type.Optional(CopilotTokenPricing),
   })),
 });
 export type BrainstormOptionsDto = Static<typeof BrainstormOptions>;
 
 export const StartBrainstorm = strictObject({
-  requestId: id, accountId: id, seed, agents: Type.Union([Type.Literal(2), Type.Literal(3)]),
+  requestId: id, accountId: id, seed,
+  agents: Type.Integer({ minimum: BRAINSTORM_MIN_AGENTS, maximum: BRAINSTORM_MAX_AGENTS }),
   expectedGeneration: Type.Optional(positive),
   primary: choice, secondary: Type.Optional(choice),
 });
@@ -82,10 +85,10 @@ export const BrainstormDetail = strictObject({
   ...BrainstormSummary.properties,
   round: count, remaining: Type.Integer({ minimum: 0, maximum: BRAINSTORM_ROUNDS }),
   guidanceSequence: positive,
-  roster: Type.Array(member, { minItems: 2, maxItems: BRAINSTORM_SLOTS }),
+  roster: Type.Array(member, { minItems: BRAINSTORM_MIN_AGENTS, maxItems: BRAINSTORM_MAX_AGENTS }),
   missingContext: Type.Optional(Type.Array(contextSource, { maxItems: 2, uniqueItems: true })),
   current: nullable(candidate), previous: nullable(candidate),
-  votes: Type.Array(vote, { maxItems: BRAINSTORM_SLOTS }),
+  votes: Type.Array(vote, { maxItems: BRAINSTORM_MAX_AGENTS }),
   posts: Type.Array(post, { maxItems: BRAINSTORM_PAGE_SIZE }), nextCursor: nullable(positive),
   problem: nullable(reasonCodeSchema), publication: nullable(publication),
 });

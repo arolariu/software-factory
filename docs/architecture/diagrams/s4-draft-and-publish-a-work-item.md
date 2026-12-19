@@ -46,12 +46,17 @@ sequenceDiagram
     end
   end
   alt Brainstorm a new text-only issue
+    Portal->>Factory: Request availability and enabled models
+    Factory-->>Portal: Capacity, supported effort and available token prices
+    Portal->>Portal: Suggest a cost-aware starting choice
     Owner->>Portal: Choose peers and start
-    Portal->>Factory: Copy draft and reserve the requested team
+    Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
     Factory->>Repo: Read bounded context
     opt GitHub documentation or labels unavailable
       Factory-->>Portal: Name missing sources in the private board detail
     end
+    Factory->>SDK: Open one session per peer on up to three processes
+    Note over Factory,SDK: One turn per process at a time. Same bounded board context per stage.
     loop Up to three automatic rounds
       Factory->>SDK: Each peer proposes independently
       SDK-->>Factory: Validated contributions
@@ -63,6 +68,7 @@ sequenceDiagram
       Factory->>Factory: Account for calls even if replies are invalid or cancelled
       Factory-->>Portal: After each commit, send ID, sequence and state
       Portal->>Factory: Read new posts and current version
+      Portal->>Portal: Show committed messages in Event horizon and the log
       opt Owner steers during discussion
         Portal->>Factory: Save guidance, cancel stale work and invalidate votes
       end

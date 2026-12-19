@@ -32,7 +32,8 @@ can disclose information even when no credential is present. Factory-managed she
 commands run as the service account, not in an OS sandbox. Do not run untrusted code
 on a sensitive host. [T2](t2-telemetry-flow.md) shows the diagnostic path.
 
-Peer sessions have no checkout or tools. The owner reads the private
+Peer sessions have no checkout or tools. Sessions on a shared process
+belong to the same board and account. The owner reads the private
 [board](m3-draft-states.md) over authenticated HTTP; live notices contain
 no post text. Only the approved work item and connector metadata go to
 GitHub or Classic Git, not a discussion checkpoint.

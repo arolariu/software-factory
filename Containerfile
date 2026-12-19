@@ -26,7 +26,8 @@ COPY --from=gateway-build /app/src-byoc/target/release/factory-gateway /app/src-
 ARG BUILD_REVISION=
 ARG BUILD_TIMESTAMP=
 ARG BUILD_RUN_URL=
-RUN --network=none npm run check && npm test && npm run build
+# Bound parallel database and server startups on shared build VMs without relaxing test deadlines.
+RUN --network=none npm run check && npm test -- --maxWorkers=2 && npm run build
 RUN rm dist/server/slices/identity/copilot-access.js dist/server/slices/settings/desktop-sidecar.js dist/server/slices/tasks/trials/copilot-cloud-trial.js dist/server/slices/tasks/trials/copilot-portal-trial.js dist/server/slices/runs/proofs/prove-team-runs.js dist/server/slices/runs/proofs/proof-steps.js
 
 FROM npm-base AS prod-deps
