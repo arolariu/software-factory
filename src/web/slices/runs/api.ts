@@ -267,8 +267,9 @@ export function mergeRun(
   input: MergeRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunDetailDto> {
-  return post(`${runPath(runId)}/merge`, input, signal, traceContext);
+  return post(`${runPath(runId)}/merge`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Submits a plan decision (`approve`, `request_changes`, or `reject`) (`POST /api/runs/:id/plan-decisions`). */
@@ -287,8 +288,9 @@ export function runAction(
   input: RunActionDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/actions`, input, signal, traceContext);
+  return post(`${runPath(runId)}/actions`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Requests a stop, allowing a reviewed batch to reject stale consent after the CSRF read. */

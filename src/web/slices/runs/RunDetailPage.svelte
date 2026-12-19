@@ -22,7 +22,7 @@
   import TakeoverDialog from './components/TakeoverDialog.svelte';
   import { RUN_DETAIL_POLL_MS, TERMINAL_RUN_STATE_SET } from './constants.js';
   import { isMirroredRun, type RunDetail } from './control-room-client.js';
-  import { createRunDetailActions } from './detail-actions.js';
+  import { createRunDetailActions, RunReviewError } from './detail-actions.js';
   import { createRunInputs } from './run-inputs.svelte.js';
   import { reasonText } from './labels.js';
   import {
@@ -100,7 +100,6 @@
         : 'The pull request base changed. Review the changes before merging.';
     }
   });
-  const livePull = $derived(reviewed.pull);
 
   function clearMerge() {
     if (confirming === 'merge') confirming = null;
@@ -124,16 +123,15 @@
   );
 
   const inputs = createRunInputs(shell, untrack(() => runId), () => loader.data);
+  const currentDetail = $derived(loader.currentAccess && loader.data?.run.runId === runId ? loader.data : null);
+  const livePull = $derived(currentDetail ? reviewed.pull : null);
   const repoId = $derived(loader.data?.meta?.repoId);
-  $effect.pre(() => {
-    if (!loader.currentAccess || loader.data?.run.runId !== runId) viewed.clear();
-  });
   $effect.pre(() => {
     mergeMethod = preferences.getMergeMethod(repoId ?? null);
   });
   $effect.pre(() => {
-    const detail = loader.data;
-    if (!detail) return untrack(reviewed.invalidate);
+    const detail = currentDetail;
+    if (!detail) return untrack(() => { reviewed.invalidate(); clearMerge(); viewed.clear(); });
     const pending = detail.pendingItems ?? [];
     untrack(() => {
       void reviewed.read(detail, loader.signal);
@@ -162,7 +160,7 @@
       shell.refreshSummary?.();
     } catch (error) {
       if (loader.signal.aborted || loader.signedOut) return;
-      if (error instanceof CollisionReviewError) { problem = error.message; return; }
+      if (error instanceof CollisionReviewError || error instanceof RunReviewError) { problem = error.message; return; }
       const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
       if (inputs.dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(inputs.unsentText);
       if (signedOut) {
@@ -184,7 +182,7 @@
   const actions = createRunDetailActions({
     get runId() { return runId; },
     get signal() { return loader.signal; },
-    getCurrentDetail: () => loader.data,
+    getCurrentDetail: () => currentDetail,
     getFeedback: () => inputs.fields.feedback,
     clearFeedback: () => { inputs.requesting = false; inputs.fields.feedback = ''; },
     getRetryPlanningGuidance: () => inputs.fields.planning,
@@ -213,14 +211,31 @@
   }
 
   function openMergeConfirm(headSha: string) {
-    const detail = loader.data;
+    const detail = currentDetail;
+    if (!detail || !headSha || headSha !== mergeHeadSha(detail, livePull)) return;
     localConfirmation = undefined;
-    if (detail?.localGit) {
-      if (!livePull?.baseSha || !detail.ownership || headSha !== mergeHeadSha(detail, livePull)) return;
+    if (detail.localGit) {
+      if (!livePull?.baseSha || !detail.ownership) return;
       localConfirmation = { expectedBaseSha: livePull.baseSha, expectedEpoch: detail.ownership.epoch };
     }
     confirmMergeSha = headSha;
     confirming = 'merge';
+  }
+
+  function confirmMerge() {
+    const access = loader.currentAccess, pull = livePull, method = mergeMethod;
+    actions.confirmMerge(() => {
+      const detail = currentDetail;
+      if (loader.signal.aborted || !detail || !pull || !livePull || loader.currentAccess !== access || confirming !== 'merge' ||
+          !detail.actions.merge?.available || !detail.pendingItems?.some((item) => item.type === 'merge_ready') ||
+          (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored' || mergeMethod !== method ||
+          livePull.number !== pull.number || livePull.baseRef !== pull.baseRef || livePull.baseSha !== pull.baseSha ||
+          livePull.baseSnapshot !== pull.baseSnapshot || confirmMergeSha !== pull.headSha || confirmMergeSha !== mergeHeadSha(detail, livePull) ||
+          (localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch)) {
+        clearMerge();
+        throw new RunReviewError('The merge was not sent. Refresh and review the current pull request and access.');
+      }
+    });
   }
 
   function selectTab(tab: TabId) {
@@ -290,7 +305,7 @@
 
     <RunHeader
       {detail}
-      currentDetail={!!loader.currentAccess && detail.run.runId === runId}
+      currentDetail={!!currentDetail}
       {livePull}
       pullError={reviewed.error}
       comparisonChange={reviewed.change}
@@ -311,7 +326,7 @@
 
     <ConflictRecovery
       {detail}
-      busy={busy || detail === conflictRetrySnapshot}
+      busy={busy || !currentDetail || detail === conflictRetrySnapshot}
       pending={!!inputs.fields.conflict?.pending}
       bind:guidance={inputs.guidance}
       readonly={mirrored}
@@ -350,7 +365,7 @@
         if (piece) void tick().then(() => document.getElementById(`piece-${piece.ordinal}`)?.querySelector('button')?.focus());
       }}
       onOpenMergeConfirm={openMergeConfirm}
-      onConfirmMerge={actions.confirmMerge}
+      onConfirmMerge={confirmMerge}
     />
 
     <div class="proof-tabs" role="tablist" aria-label="Run views" use:tabKeys={(index) => selectTab(runTabs[index]!)}>
@@ -409,7 +424,7 @@
           <RunFiles
             {runId} {viewed}
             local={!!detail.localGit}
-            pull={loader.currentAccess ? livePull : null}
+            pull={livePull}
             {selectedPath}
             {jump}
             onSelect={(path) => { jump = undefined; selectedPath = path; }}

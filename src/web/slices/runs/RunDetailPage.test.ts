@@ -197,6 +197,38 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
 });
 
+it('does not send pending conflict guidance to an attempt that replaced it during CSRF', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let attempt = 1;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { writes.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
+    return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+      attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' }, pendingItems: [],
+      actions: { ...sampleDetail.actions, retryConflicts: ok }, conflictAttempts: [
+        { attempt, trigger: 'owner', mergerModel: 'test', state: 'completed', outcome: 'failed', expectedBaseSha: 'base', expectedHeadSha: 'head' },
+      ] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  const field = page.getByLabelText(/Additional context for Copilot/);
+  await field.fill('For the first attempt');
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await started.promise;
+  attempt++;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByText(/Attempt 2 · Owner re-launch/)).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/conflict.*not sent/i);
+  await expect.element(field).toHaveValue('');
+});
+
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
   const posts: { url: string; body: unknown }[] = [];
   let release: (() => void) | undefined;
@@ -1643,6 +1675,44 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
   await expect.element(confirm).not.toBeInTheDocument();
   await merge.click();
   await expect.element(page.getByText(changed === 'head' ? /Merge PR #84 at bbbbbbb/ : /Merge PR #84 at aaaaaaa/)).toBeVisible();
+});
+
+it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent after CSRF across a poll: %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'ready_for_review' },
+    pendingItems: [{ ...sampleDetail.pendingItems![0]!, id: 'merge', type: 'merge_ready' }],
+    actions: { ...sampleDetail.actions, merge: ok },
+  };
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const writes: string[] = [];
+  let refreshed = false;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (url.endsWith('/pull')) return Response.json({ pull: {
+      ...detail.pull, title: 'Ready', state: 'open', merged: false, headSha: 'a'.repeat(40), baseRef: 'main',
+      baseSnapshot: (refreshed && change === 'base change' ? 'b' : 'c').repeat(64), filesComplete: true, files: [],
+      checks: { items: [], total: 0 }, documents: {},
+    } });
+    if (init?.method === 'POST') { writes.push(url); return Response.json(detail); }
+    if (refreshed && change === 'failed detail') return new Response(null, { status: 503 });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const confirm = page.getByRole('button', { name: 'Confirm merge' });
+  await page.getByRole('button', { name: 'Merge pull request' }).click();
+  await confirm.click();
+  await started.promise;
+  refreshed = true;
+  await vi.advanceTimersByTimeAsync(8_500);
+  const retained = confirm.query() !== null;
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
+  expect(retained).toBe(change === 'unchanged');
+  expect(writes).toEqual(change === 'unchanged' ? ['/api/runs/run-43/merge'] : []);
+  if (change !== 'unchanged') await expect.element(page.getByRole('alert')).toMatchTextContent(/merge.*not sent/i);
+  if (change === 'failed detail') expect(page.getByRole('button', { name: 'Merge pull request' }).query()).toBeNull();
 });
 
 it('distinguishes a pending merge decision from blocked or missing live evidence', async () => {

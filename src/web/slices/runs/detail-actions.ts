@@ -22,6 +22,10 @@ const RUN_COMMAND_NOTICE = {
   retry_visual_evidence: 'Requesting Copilot to add visual evidence.',
 } as const;
 
+export class RunReviewError extends DOMException {
+  constructor(message: string) { super(message, 'AbortError'); }
+}
+
 /** Mutable conflict-retry idempotency tracker across uncertain network failures. */
 export interface ConflictRetryPending {
   requestId: string;
@@ -188,9 +192,22 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
                 },
                 host.signal,
                 ctx,
+                () => {
+                  const current = host.getCurrentDetail();
+                  if (host.signal.aborted || !current || current.run.runId !== runId || host.getConflictPending()?.requestId !== request.requestId ||
+                      (current.ownership ?? current.run.ownership)?.syncMode === 'mirrored' ||
+                      (!request.uncertain && (!current.actions.retryConflicts?.available || current.run.state !== 'needs_attention' ||
+                        !current.attention?.code.startsWith('CONFLICT_') || !current.pull))) {
+                    throw new RunReviewError('The conflict attempt or access changed. Instructions were not sent. Review the current run.');
+                  }
+                },
               );
             } catch (error) {
               if (host.getConflictPending()?.requestId !== request.requestId) throw error;
+              if (error instanceof RunReviewError) {
+                if (!request.uncertain) host.setConflictPending(null);
+                throw error;
+              }
               if (
                 !request.uncertain &&
                 error instanceof PortalReadError &&
@@ -370,7 +387,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
-  function confirmMerge(): void {
+  function confirmMerge(beforeDispatch: () => void): void {
     const input = host.getConfirmMerge();
     void host.send(
       () =>
@@ -383,6 +400,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               { requestId: crypto.randomUUID(), ...input },
               host.signal,
               ctx,
+              beforeDispatch,
             ),
         ),
       (detail) =>
