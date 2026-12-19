@@ -273,6 +273,15 @@ is one decision with separate finding and failed-check counts; `phase_hold`
 is a recovery action tied to the hold ID. Neither summary polls for review
 bodies or starts work.
 
+The [decision panel](../../src/web/slices/runs/components/PieceDecision.svelte)
+stays above the run tabs. **Pieces** links back to that panel for pending
+work and opens accepted evidence read-only. Changing the decision retires
+its guidance and confirmation. Polling does not retry a failed evidence
+read or submit a choice. After a lost response, the portal offers only
+the same request ID and payload for replay. See the
+[owner controls](../operations.md#when-a-run-needs-a-decision) and
+[decision sequence](diagrams/s10-needs-you.md).
+
 `GET /api/runs/:id/piece-decisions/:decisionId` reads the
 [named disclosure](../../src/server/slices/runs/piece-decision-reads.ts) on
 demand. It returns the reviewed code and branch commits, criterion evidence,

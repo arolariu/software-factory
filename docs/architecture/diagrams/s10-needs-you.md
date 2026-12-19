@@ -24,12 +24,21 @@ sequenceDiagram
     Factory->>Store: Recheck owner, connection and decision binding
     Factory-->>Portal: Evidence, freshness and availability per action
     Note over Portal,Factory: No agent, workflow approval, state change or implicit retry
+    alt Pending choice
+      Portal-->>Owner: Show evidence and available actions above the run tabs
+      opt Accept risk
+        Owner->>Portal: Confirm blockers for this piece and revision
+      end
+    else Accepted risk
+      Portal-->>Owner: Show original evidence in Pieces without action controls
+    end
   end
   opt Unsent feedback
     Portal->>Portal: Keep drafts by connection and run, binding plan feedback to its revision
   end
   Owner->>Portal: Decide on a plan or request an action
   Portal->>Factory: Send request ID and decision or action
+  Note over Owner,Portal: After a lost response, retry only the same request ID and payload
   Factory->>Store: Check requester, ownership and receipt
   alt Matching replay
     Factory-->>Portal: Recorded result
@@ -76,6 +85,7 @@ review attempt, current PR head and decision ID. A fix request grants one
 additional cycle. Acceptance keeps the unresolved evidence. A read-only
 recheck can replace a decision but cannot authorize an agent or a workflow.
 
+Changing a piece decision retires its guidance and acceptance confirmation.
 Changing the plan revision retires the old plan feedback, not answers to open
 questions or guidance for pending retries. Resolving an action or confirming
 discard removes the corresponding drafts. A failed write can offer a local copy of unsent text without
