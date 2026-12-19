@@ -388,6 +388,8 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/transport.test.ts
 !src/server/slices/repo-connectors/local-git/tracker.ts
 !src/server/slices/repo-connectors/local-git/tracker.test.ts
+!src/server/slices/repo-connectors/local-git/tracker-blobs.ts
+!src/server/slices/repo-connectors/local-git/tracker-blobs.test.ts
 !src/server/slices/repo-connectors/local-git/repository.test.ts
 !src/server/slices/repo-connectors/local-git/repository.ts
 !src/server/slices/repo-connectors/local-git/selection.ts
