@@ -2,7 +2,7 @@ import { planProblemNote } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../../evidence.js';
 import type { Phase, PhaseContext } from '../../phase.js';
-import { checkPlanFiles, holdHandoff, planBase, verifyPlanDiff } from '../../phase-handoffs.js';
+import { comparePlanRevision, holdHandoff, planBase, verifyPlanDiff } from '../../phase-handoffs.js';
 import { verifiedSessionUrl } from '../../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
@@ -213,7 +213,7 @@ async function checked(ctx: PhaseContext, pull: PullInfo, row: SessionRecord | u
     ? 'planner_revise' : subject.startsWith('mention:replan:') ? 'planner_replan' : 'planner_fix';
   const baseSha = planBase(ctx, pull.baseSha);
   const latest = store.revisions(run.id).at(-1);
-  const revision = latest?.headSha ? checkPlanFiles(run.parentIssueNumber, await github.compare(latest.headSha, pull.headSha)) : null;
+  const revision = valid && latest ? await comparePlanRevision(github, run.parentIssueNumber, latest.headSha, pull.headSha) : null;
   const proposal = await verifyPlanDiff(github, run, pull, baseSha);
   const current = store.run(run.id);
   if (!current || !planningStates.includes(current.state) || current.ownershipEpoch !== run.ownershipEpoch || current.syncMode !== 'owned') return false;

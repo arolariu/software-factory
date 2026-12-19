@@ -126,6 +126,30 @@ it('atomically retires the offending session and refuses stale, interrupted or s
   expect(store.run(id)?.state).toBe('stopping');
 });
 
+it('discards a posted verdict in the same transaction as its scope hold even after the reviewer retired', () => {
+  const { store, id, ctx, hold, start } = fixture();
+  store.updateSession(hold.sessionRowId!, { active: false });
+  store.updatePiece(id, 'a', { state: 'in_review', roundsUsed: 2 });
+  const reviewer = store.addSession({
+    runId: id, role: 'reviewer', pieceId: 'a', workMode: 'github_managed', sessionId: null,
+    model: 'auto', reasoningEffort: null, headSha: start, pendingTurnId: 'mention:review:a:1',
+  });
+  const { attempt } = store.addRound({ runId: id, pieceId: 'a', reviewerSession: reviewer.id, headSha: start });
+  store.updateSession(reviewer.id, { active: false });
+  store.updateRound(id, 'a', attempt, { state: 'posted', verdict: { verdict: 'approve', findings: [] } });
+  const retargeted = { ...hold, attempt, sessionRowId: null };
+  expect(() => store.atomic(() => {
+    holdScope(ctx(), retargeted);
+    expect(store.rounds(id, 'a')[0]?.state).toBe('discarded');
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(store.scopeHold(id)).toBeNull();
+  expect(store.rounds(id, 'a')[0]?.state).toBe('posted');
+  holdScope(ctx(), retargeted);
+  expect(store.rounds(id, 'a')[0]).toMatchObject({ state: 'discarded', verdict: { verdict: 'approve' } });
+  expect(store.pieces(id)[0]?.roundsUsed).toBe(2);
+});
+
 it('rechecks the saved start, not the passed-in replacement or the offending head; never reuses an implementation', async () => {
   const { store, id, ctx, ports, hold, pull } = fixture();
   holdScope(ctx(), hold);
@@ -167,6 +191,20 @@ it('holds an empty implementation even after all offending changes are reverted'
   await recheckScope(ctx(), hold);
   expect(store.run(id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
   expect(store.pieces(id)[0]?.state).toBe('implementing');
+});
+
+it('requires the reviewed tree on final recheck when no remaining piece can review new code', async () => {
+  const { store, id, ctx, ports, hold, pull } = fixture();
+  store.updateSession(hold.sessionRowId!, { active: false });
+  store.updatePiece(id, 'a', { state: 'ready' });
+  const final: ScopeHold = { ...hold, pass: 'resolve_conflicts', pieceId: null, sessionRowId: null };
+  holdScope(ctx(), final);
+  await recheckScope(ctx(), final);
+  expect(store.run(id)?.state).toBe('needs_attention');
+  const restored = ports.copilot.commit(pull.number, { 'tests/extra.ts': null });
+  await recheckScope(ctx(), store.scopeHold(id)!);
+  expect(store.run(id)).toMatchObject({ state: 'working', pull: { headSha: restored } });
+  expect(store.pieces(id)[0]?.state).toBe('ready');
 });
 
 it('filters unsafe path evidence and bounds the number of paths without skipping the actual comparison', async () => {

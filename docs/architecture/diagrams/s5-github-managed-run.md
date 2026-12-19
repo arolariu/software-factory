@@ -19,6 +19,7 @@ sequenceDiagram
   opt Changes requested
     Owner->>Factory: Request changes with feedback
     Factory->>GitHub: Mention Copilot on the same PR
+    Factory->>GitHub: Compare plan text at both commits and check paths from the original base
     Factory-->>Owner: Present next valid revision
   end
   Owner->>Factory: Approve current revision
@@ -35,6 +36,7 @@ sequenceDiagram
       Factory->>GitHub: Send review path and fenced feedback for a fix, then re-review
     end
   end
+  Factory->>GitHub: Verify the final PR target and reviewed head before checking conflicts
   Factory->>GitHub: Check conflicts, checks and required evidence
   opt Checks fail or markers remain after resolution and a retry is available
     Factory->>GitHub: Request repair at the current head and base

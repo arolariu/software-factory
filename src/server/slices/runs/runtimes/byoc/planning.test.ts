@@ -321,7 +321,7 @@ describe('byocPlanning', () => {
   });
 
   describe('publication boundaries', () => {
-    it.each(['incomplete', 'unchanged', 'changed'] as const)('checks each revision against both its predecessor and original base (%s)', async (revision) => {
+    it.each(['incomplete', 'unchanged', 'diverged', 'changed'] as const)('checks each revision against both its predecessor and original base (%s)', async (revision) => {
       const f = makeFixture();
       const id = f.run.id;
       const branch = byocBranchName(42, id);
@@ -342,14 +342,18 @@ describe('byocPlanning', () => {
       f.store.decideRevision(id, 1, 'request_changes', 'Make this concrete');
       f.store.transition(id, ['awaiting_approval'], 'planning', { pendingFeedback: 'Make this concrete' });
       if (revision === 'incomplete') {
+        const read = f.ports.github.fileAt;
+        vi.spyOn(f.ports.github, 'fileAt').mockImplementation((path, ref) =>
+          ref === first ? Promise.resolve(null) : read(path, ref));
+      } else if (revision === 'diverged') {
         const compare = f.ports.github.compare;
-        let reads = 0;
-        vi.spyOn(f.ports.github, 'compare').mockImplementation(async (base, head) =>
-          base === first && ++reads === 2 ? { complete: false, files: [] } : compare(base, head));
+        vi.spyOn(f.ports.github, 'compare').mockImplementation((base, head) =>
+          compare(base === first ? fakeBaseMainSha : base, head));
       }
-      await publish('b'.repeat(40), revision === 'unchanged' ? validPlanMd : validPlanMd.replace('Large imports time out.', 'Large imports exceed the timeout.'));
+      const unchanged = revision === 'unchanged' || revision === 'diverged';
+      await publish('b'.repeat(40), unchanged ? validPlanMd : validPlanMd.replace('Large imports time out.', 'Large imports exceed the timeout.'));
       expect(f.store.revisions(id)).toHaveLength(revision === 'changed' ? 2 : 1);
-      expect(f.store.run(id)?.attentionCode).toBe(revision === 'unchanged' ? 'PLAN_UNCHANGED'
+      expect(f.store.run(id)?.attentionCode).toBe(unchanged ? 'PLAN_UNCHANGED'
         : revision === 'incomplete' ? 'PHASE_DIFF_INCOMPLETE' : null);
     });
 
@@ -586,6 +590,146 @@ describe('byocPlanning', () => {
     await byocPlanning(makeCtx());
     expect(store.run(run.id)!.state).toBe('needs_attention');
     expect(store.run(run.id)!.attentionCode).toBe('PLAN_UNCHANGED');
+  });
+
+  it.each(['failed', 'timed_out', 'aborted', 'interrupted', 'unreported', 'unchanged'] as const)(
+    'checks the observed planner push before allowing a generic retry (%s)', async (outcome) => {
+      const f = makeFixture();
+      const id = f.run.id;
+      const branch = byocBranchName(42, id);
+      await byocPlanning(f.makeCtx());
+      const row = f.store.activeSession(id, 'planner', null)!;
+      const head = 'd'.repeat(40);
+      const extra = 'docs/plans/issue-42/extra.md';
+      f.ports.state.branchHeads.set(branch, head);
+      f.ports.state.files.set(head, new Map([
+        ['README.md', '# repo'], ['docs/plans/issue-42/plan.md', validPlanMd], [extra, 'unassigned'],
+      ]));
+      if (outcome === 'interrupted') f.leases.delete(row.id);
+      else {
+        const completed = outcome === 'unreported' || outcome === 'unchanged';
+        f.leases.get(row.id)!.state = completed ? 'completed' : 'failed';
+        f.store.updateLocalTurn(row.id, {
+          status: completed ? 'completed' : outcome,
+          resultSha: outcome === 'failed' ? head : outcome === 'unchanged' ? fakeBaseMainSha : null,
+        });
+      }
+      await byocPlanning(f.makeCtx());
+      expect(f.store.run(id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+      expect(f.store.scopeHold(id)).toMatchObject({
+        sessionRowId: row.id, branchName: branch, observedHeadSha: head, paths: [extra],
+        startSha: fakeBaseMainSha, baseSha: fakeBaseMainSha, pullNumber: null,
+      });
+      if (outcome === 'interrupted') expect(f.store.localTurn(row.id)?.status).toBe('failed');
+      expect(f.store.activeSession(id, 'planner', null)).toBeUndefined();
+      await byocPlanning(f.makeCtx());
+      expect(f.store.sessions(id)).toHaveLength(1);
+      expect(f.store.revisions(id)).toHaveLength(0);
+      expect(f.ports.state.pulls).toHaveLength(0);
+    },
+  );
+
+  it('does not lease a branch dirtied after a failed planner was retired but before Retry planning', async () => {
+    const f = makeFixture();
+    const id = f.run.id;
+    await byocPlanning(f.makeCtx());
+    const row = f.store.activeSession(id, 'planner', null)!;
+    f.leases.get(row.id)!.state = 'failed';
+    f.store.updateLocalTurn(row.id, { status: 'failed' });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PLANNING_FAILED');
+    const head = 'e'.repeat(40);
+    f.ports.state.branchHeads.set(byocBranchName(42, id), head);
+    f.ports.state.files.set(head, new Map([['README.md', '# repo'], ['src/late.ts', 'late']]));
+    f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.scopeHold(id)).toMatchObject({ baseSha: fakeBaseMainSha, observedHeadSha: head, paths: ['src/late.ts'] });
+    expect(f.store.sessions(id)).toHaveLength(1);
+  });
+
+  it.each(['unreadable', 'missing'] as const)('does not infer a planner result from a %s run branch', async (mode) => {
+    const f = makeFixture();
+    const id = f.run.id;
+    await byocPlanning(f.makeCtx());
+    const row = f.store.activeSession(id, 'planner', null)!;
+    const head = 'f'.repeat(40);
+    if (mode === 'unreadable') f.ports.state.branchHeads.set(byocBranchName(42, id), head);
+    f.leases.get(row.id)!.state = 'failed';
+    f.store.updateLocalTurn(row.id, { status: 'failed', resultSha: head });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.scopeHold(id)).toMatchObject({ startSha: fakeBaseMainSha, observedHeadSha: head });
+    expect(f.store.revisions(id)).toHaveLength(0);
+  });
+
+  it('leaves retirement to Stop if it wins while checking a lost lease', async () => {
+    const f = makeFixture();
+    const id = f.run.id;
+    await byocPlanning(f.makeCtx());
+    const row = f.store.activeSession(id, 'planner', null)!;
+    f.leases.delete(row.id);
+    vi.spyOn(f.ports.github, 'branch').mockImplementationOnce(async () => {
+      f.store.transition(id, ['planning'], 'stopping');
+      return null;
+    });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.state).toBe('stopping');
+    expect(f.store.activeSession(id, 'planner', null)?.id).toBe(row.id);
+    expect(f.store.localTurn(row.id)?.errorCode).toBeNull();
+  });
+
+  it('leaves an unreported in-scope push for explicit recheck, not another planner or automatic publication', async () => {
+    const f = makeFixture();
+    const id = f.run.id;
+    await byocPlanning(f.makeCtx());
+    const row = f.store.activeSession(id, 'planner', null)!;
+    const head = 'f'.repeat(40);
+    f.ports.state.branchHeads.set(byocBranchName(42, id), head);
+    f.ports.state.files.set(head, new Map([
+      ['README.md', '# repo'], ['docs/plans/issue-42/plan.md', validPlanMd], ['docs/plans/issue-42/adr.md', validAdrMd],
+    ]));
+    f.leases.get(row.id)!.state = 'completed';
+    f.store.updateLocalTurn(row.id, { status: 'completed', resultSha: null });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.revisions(id)).toHaveLength(0);
+    await recheckScope(f.makeCtx().phaseCtx, f.store.scopeHold(id)!);
+    expect(f.ports.state.pulls).toHaveLength(0);
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)).toMatchObject({ state: 'awaiting_approval', pull: { headSha: head } });
+    expect(f.store.sessions(id)).toHaveLength(1);
+  });
+
+  it.each(['missing', 'retargeted', 'moving'] as const)('requires a stable run branch at retry dispatch (%s)', async (mode) => {
+    const f = makeFixture();
+    const id = f.run.id;
+    const branch = byocBranchName(42, id);
+    const head = '9'.repeat(40);
+    f.ports.state.branchHeads.set(branch, head);
+    f.ports.state.files.set(head, new Map([['README.md', '# repo']]));
+    const pr = await f.ports.github.createPull({ title: f.run.title, body: '', head: branch, base: 'main', draft: true });
+    f.store.setPull(id, { number: pr.number, url: pr.url, headSha: head });
+    await byocPlanning(f.makeCtx());
+    const row = f.store.activeSession(id, 'planner', null)!;
+    f.leases.get(row.id)!.state = 'failed';
+    f.store.updateLocalTurn(row.id, { status: 'failed' });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PLANNING_FAILED');
+    if (mode === 'missing') f.ports.state.branchHeads.delete(branch);
+    if (mode === 'retargeted') f.ports.state.pulls[0]!.baseRef = 'other';
+    if (mode === 'moving') {
+      const read = f.ports.github.branch;
+      vi.spyOn(f.ports.github, 'branch').mockImplementation(async (ref) => {
+        const value = await read(ref);
+        if (ref === branch) f.ports.state.branchHeads.set(branch, 'e'.repeat(40));
+        return value;
+      });
+    }
+    f.store.transition(id, ['needs_attention'], 'planning', { attentionCode: null });
+    await byocPlanning(f.makeCtx());
+    expect(f.store.run(id)?.attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.store.scopeHold(id)).toMatchObject({ branchName: branch, pullNumber: pr.number, startSha: head });
+    expect(f.store.sessions(id)).toHaveLength(1);
   });
 
   it('enqueues planner_revise when pendingFeedback is set on an existing PR', async () => {

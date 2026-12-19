@@ -4,7 +4,7 @@ import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
 import { bindScope } from '../../instructions/phase-contract.js';
-import { canStartPiece, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
+import { canEnterConflictStage, canStartPiece, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
 import { pieceNotes, pieceOrder } from '../github-managed/pieces.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { nextReviewStep } from '../../review-policy.js';
@@ -815,6 +815,7 @@ export async function byocPieces(
 
   const piece = currentPiece(ctx);
   if (piece === undefined) {
+    if (!await canEnterConflictStage(effectiveByocPhaseCtx(ctx), pull)) return;
     const run = ctx.store.run(ctx.run.id) as RunRecord;
     if (parked(run)) {
       ctx.store.transition(run.id, ['needs_attention'], 'working', cleared);

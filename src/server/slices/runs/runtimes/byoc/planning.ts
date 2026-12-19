@@ -4,8 +4,10 @@ import {
 } from '../../instructions/plan-v2.js';
 import { documentPaths } from '../github-managed/documents.js';
 import { bindScope, type DiffResult } from '../../instructions/phase-contract.js';
-import { checkPlanFiles, holdHandoff, planBase, publishCorrection, publishPlan } from '../../phase-handoffs.js';
-import type { LocalPassKind, RunRecord, RunState, SessionRecord } from '../../types.js';
+import {
+  checkPlanFiles, comparePlanRevision, compareTurn, holdHandoff, planBase, publishCorrection, publishPlan, validPull,
+} from '../../phase-handoffs.js';
+import type { LocalPassKind, LocalTurnRecord, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import {
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
@@ -159,7 +161,26 @@ function launchPlannerLease(
   });
 }
 
-async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
+// A missing or failed lease result says nothing about writes already visible on the branch.
+async function retryBranchProblem(
+  ctx: ByocPhaseContext, branchName: string, baseSha: string | null, headSha: string | undefined,
+  pull: PullInfo | null, turn?: LocalTurnRecord,
+): Promise<DiffResult | null> {
+  if (!headSha) {
+    if (!pull && turn && turn.baseSha === baseSha && (!turn.resultSha || turn.resultSha === turn.baseSha)) return null;
+    return { kind: 'incomplete' };
+  }
+  if (pull && (!validPull(ctx.run, pull) || pull.headRef !== branchName || pull.headSha !== headSha)) {
+    return { kind: 'incomplete' };
+  }
+  const scope = bindScope({ pass: 'planner_initial', issueNumber: ctx.run.parentIssueNumber });
+  const diff = await compareTurn(ctx.github, scope, baseSha, headSha);
+  if (diff.kind === 'outside' || diff.kind === 'incomplete') return diff;
+  if (turn && headSha !== (turn.resultSha ?? turn.baseSha)) return { kind: 'incomplete' };
+  return (await ctx.github.branch(branchName))?.sha === headSha ? null : { kind: 'incomplete' };
+}
+
+async function startPlanningLease(ctx: ByocPhaseContext, pull: PullInfo | null): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const branchName = byocBranchName(run.parentIssueNumber, run.id);
   const paths = documentPaths(run.parentIssueNumber);
@@ -172,6 +193,21 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
   if (defaultBranchInfo === null) {
     hold(ctx, 'PLANNING_FAILED', missingBaseBranchNote);
     return;
+  }
+
+  const prior = ctx.store.sessions(run.id).findLast((row) => row.role === 'planner');
+  const observed = existingBranch?.sha ?? pull?.headSha;
+  if (prior && observed) {
+    const phase = effectiveByocPhaseCtx(ctx);
+    const baseSha = planBase(phase, undefined);
+    const problem = await retryBranchProblem(ctx, branchName, baseSha, existingBranch?.sha, pull);
+    if (problem) {
+      const turn = ctx.store.localTurn(prior.id);
+      return holdHandoff(phase, problem, {
+        pass: turn?.passKind ?? 'planner_initial', row: prior, startSha: turn?.baseSha ?? prior.headSha,
+        branchName, baseSha, headSha: observed,
+      });
+    }
   }
 
   const headMustExist = run.pull !== null || existingBranch !== null;
@@ -251,14 +287,13 @@ async function startPlanningLease(ctx: ByocPhaseContext): Promise<void> {
 export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
   const pending = ctx.store.scopeHold(ctx.run.id);
   if (pending) return publishCorrection(effectiveByocPhaseCtx(ctx), pending, byocBranchName(ctx.run.parentIssueNumber, ctx.run.id));
-  if (ctx.run.pull !== null) {
-    const watched = await watchByocPull(ctx);
-    if (watched.status !== 'open') return;
-  }
+  const watched = await watchByocPull(ctx);
+  if (watched.status === 'settled') return;
+  const pull = watched.status === 'open' ? watched.pull : null;
 
   const planner = ctx.store.activeSession(ctx.run.id, 'planner', null);
   if (planner === undefined) {
-    await startPlanningLease(ctx);
+    await startPlanningLease(ctx, pull);
     return;
   }
 
@@ -268,48 +303,48 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const activeLease = ctx.byoc.getActiveLeaseForSession(planner.id);
-
-  if (turn.status === 'queued' || turn.status === 'running') {
-    if (activeLease !== null) return;
+  const interrupted = turn.status === 'queued' || turn.status === 'running';
+  if (interrupted && ctx.byoc.getActiveLeaseForSession(planner.id) !== null) return;
+  const phaseCtx = effectiveByocPhaseCtx(ctx);
+  const { run } = phaseCtx;
+  const branchName = byocBranchName(run.parentIssueNumber, run.id);
+  const baseSha = planBase(phaseCtx, undefined);
+  const resultSha = turn.resultSha;
+  if (turn.status !== 'completed' || resultSha === null || resultSha === turn.baseSha) {
+    const observed = await ctx.github.branch(branchName);
+    const problem = await retryBranchProblem(ctx, branchName, baseSha, observed?.sha, pull, turn);
     ctx.store.atomic(() => {
-      ctx.store.updateLocalTurn(planner.id, {
-        status: 'failed',
-        errorCode: 'BYOC_SESSION_INTERRUPTED',
-        errorNote: interruptedNote,
-        endedAt: ctx.now(),
+      const current = ctx.store.run(run.id);
+      if (phaseCtx.signal?.aborted || current?.state !== run.state || current.syncMode !== 'owned' ||
+          current.ownershipEpoch !== run.ownershipEpoch || ctx.store.activeSession(run.id, 'planner', null)?.id !== planner.id) return;
+      if (interrupted) {
+        ctx.store.updateLocalTurn(planner.id, {
+          status: 'failed', errorCode: 'BYOC_SESSION_INTERRUPTED', errorNote: interruptedNote, endedAt: ctx.now(),
+        });
+      }
+      if (problem) {
+        return holdHandoff(phaseCtx, problem, {
+          row: planner, pass: turn.passKind, startSha: turn.baseSha, baseSha, branchName,
+          headSha: observed?.sha ?? pull?.headSha ?? resultSha ?? turn.baseSha,
+        });
+      }
+      if (interrupted) return giveUp(ctx, planner, 'PLANNING_FAILED', interruptedNote);
+      if (turn.status !== 'completed') {
+        const code = turn.status === 'timed_out' || turn.errorCode === 'LOCAL_SESSION_TIMEOUT'
+          ? 'LOCAL_SESSION_TIMEOUT'
+          : 'PLANNING_FAILED';
+        return giveUp(ctx, planner, code, turn.errorNote);
+      }
+      recordByocValidationFailure(ctx, planner.id, {
+        code: 'PLAN_UNCHANGED', summary: 'BYOC planner produced no pushed changes.',
       });
-      retireByocSession(ctx, planner);
-      hold(ctx, 'PLANNING_FAILED', interruptedNote);
+      giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
     });
     return;
   }
 
-  if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
-    const code = turn.status === 'timed_out' || turn.errorCode === 'LOCAL_SESSION_TIMEOUT'
-      ? 'LOCAL_SESSION_TIMEOUT'
-      : 'PLANNING_FAILED';
-    giveUp(ctx, planner, code, turn.errorNote);
-    return;
-  }
-
-  const run = ctx.store.run(ctx.run.id) as RunRecord;
-  const branchName = byocBranchName(run.parentIssueNumber, run.id);
   const paths = documentPaths(run.parentIssueNumber);
   const allowedWritePrefixes = [`${paths.directory}/`];
-
-  const resultSha = turn.resultSha;
-  if (resultSha === null || resultSha === turn.baseSha) {
-    recordByocValidationFailure(ctx, planner.id, {
-      code: 'PLAN_UNCHANGED',
-      summary: 'BYOC planner produced no pushed changes.',
-    });
-    giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
-    return;
-  }
-
-  const phaseCtx = effectiveByocPhaseCtx(ctx);
-  const baseSha = planBase(phaseCtx, undefined);
   const reject = (result: DiffResult) => ctx.store.atomic(() => {
     recordByocValidationFailure(ctx, planner.id, {
       code: result.kind === 'incomplete' ? 'COMPARE_INCOMPLETE' : 'FORBIDDEN_PATH_MODIFIED',
@@ -379,9 +414,9 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const previous = ctx.store.revisions(run.id).at(-1)?.headSha;
-  const revision = previous ? checkPlanFiles(run.parentIssueNumber, await ctx.github.compare(previous, resultSha)) : proposal;
-  if (revision.kind === 'outside' || revision.kind === 'incomplete') return reject(revision);
+  const previous = ctx.store.revisions(run.id).at(-1);
+  const revision = previous ? await comparePlanRevision(ctx.github, run.parentIssueNumber, previous.headSha, resultSha) : proposal;
+  if (revision.kind === 'incomplete') return reject(revision);
   if (proposal.kind === 'empty' || revision.kind === 'empty') return giveUp(ctx, planner, 'PLAN_UNCHANGED', null);
   const failed = await publishPlan(phaseCtx, { branchName, headSha: resultSha, plan: parsed.plan, row: planner, turn, baseSha });
   if (failed !== null) giveUp(ctx, planner, 'PLANNING_FAILED', failed);

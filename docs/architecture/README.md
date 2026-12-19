@@ -130,6 +130,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    [phase handoff checks](../../src/server/slices/runs/phase-handoffs.ts) compare
    the entire planning proposal from its original base. Only the two assigned
    documents may change. A different PR head withdraws the pending revision.
+   For a new revision, the factory compares `plan.md` at the two commits.
+   A merge-base file list cannot prove the text changed. The original base,
+   not the previous revision, determines whether an owner correction removed
+   all unrelated edits.
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
    [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
    [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
@@ -173,7 +177,13 @@ An out-of-phase change (`PHASE_SCOPE_INVALID`) or unverifiable comparison
 the original pass, comparison endpoints and bounded path evidence. The factory
 can reset its own unpublished workspace, never somebody else's branch. Published
 corrections are checked from the saved base or turn start, including a run branch
-without a PR. The check does not launch an agent, approve workflows or merge.
+without a PR. BYOC checks that branch even if a planner fails, loses its lease
+or reports no push, and checks again before a replacement lease.
+Retargeting a PR discards a posted verdict. Restoring the target cannot apply
+that verdict to new code. Once all pieces are ready or skipped, the factory
+checks the final head before conflict handling. No resolver edits are authorized
+yet, so a correction at this boundary must restore the reviewed tree.
+The check does not launch an agent, approve workflows or merge.
 Only the normal engine tick may publish a verified pre-PR correction through
 the existing effect ledger. A held piece is neither skippable nor a finding the
 owner can accept.

@@ -357,6 +357,19 @@ it('rejects a changed approved head before the first implementer starts', async 
   expect(f.row('implementer')).toMatchObject({ headSha: restored });
 });
 
+it('does not adopt unapproved code when a retargeted PR returns before the first implementation', async () => {
+  const f = fixture();
+  const pull = f.ports.state.pulls[0]!;
+  pull.baseRef = 'other';
+  await f.tick();
+  pull.baseRef = 'main';
+  f.ports.copilot.commit(43, { 'src/a.ts': 'not part of the approved plan commit' });
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().state).toBe('needs_attention');
+  expect(f.piece().state).toBe('pending');
+  expect(f.subjects()).toHaveLength(0);
+});
+
 it('will not rebase a fresh reviewer on top of a changed plan between passes', async () => {
   const f = fixture();
   await f.implemented();
@@ -419,6 +432,41 @@ it.each(['review_piece', 'fix_piece'] as const)('retires the correct %s turn whe
   expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
   expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass, sessionRowId: active.id, startSha: active.headSha });
   expect(f.row(active.role === 'reviewer' ? 'reviewer' : 'implementer')).toBeUndefined();
+});
+
+it('requests fresh review after restoring a retargeted PR with new code and a previously posted verdict', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const pull = f.ports.state.pulls[0]!;
+  const start = f.head();
+  pull.baseRef = 'other';
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.rounds()[0]?.state).toBe('discarded');
+  pull.baseRef = 'main';
+  const corrected = f.ports.copilot.commit(43, { 'src/a.ts': 'updated' });
+  const hold = f.store.scopeHold(f.run.id)!;
+  expect(hold).toMatchObject({ startSha: start, attempt: 1, sessionRowId: null });
+  await recheckScope(f.ctx(), hold);
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 0 });
+  expect(f.rounds()[1]).toMatchObject({ state: 'reviewing', attempt: 2, headSha: corrected });
+  expect(f.ports.calls).not.toContain('github.requestCopilotReview');
+});
+
+it('keeps a failed reviewer restricted to its assigned file across retargeting', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.step();
+  expect(f.rounds()[0]?.state).toBe('failed');
+  f.ports.state.pulls[0]!.baseRef = 'other';
+  await f.tick();
+  f.ports.state.pulls[0]!.baseRef = 'main';
+  f.ports.copilot.commit(43, { 'src/a.ts': 'late reviewer edit' });
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().state).toBe('needs_attention');
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'review_piece', attempt: 1, paths: ['src/a.ts'] });
 });
 
 it('readies an approved piece once its checks pass', async () => {
@@ -1554,6 +1602,29 @@ it('leaves the draft for the owner once every piece is ready', async () => {
   await other.tick();
   expect(other.effects.find(other.run.id, 'mark_ready', 'ready:43')).toBeUndefined();
   expect(other.current().state).toBe('ready_for_review');
+});
+
+it('holds a late protected edit after the final review instead of handing it to conflict resolution', async () => {
+  const f = fixture();
+  f.store.updatePiece(f.run.id, 'a', { state: 'skipped' });
+  await f.implemented('b');
+  await f.reviewed(approved, 1, 'b');
+  await f.tick();
+  expect(f.piece('b').state).toBe('ready');
+  const start = f.head();
+  const changed = f.ports.copilot.commit(43, { [planPath]: 'late edit' });
+  await f.tick();
+  expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(f.store.scopeHold(f.run.id)).toMatchObject({ startSha: start, observedHeadSha: changed, paths: [planPath] });
+  expect(f.store.conflictStage(f.run.id)).toBeUndefined();
+  const restored = f.ports.copilot.commit(43, { [planPath]: documents[planPath] });
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current()).toMatchObject({ state: 'working', pull: { headSha: restored } });
+  expect(f.piece().state).toBe('skipped');
+  expect(f.store.conflictStage(f.run.id)).toBeUndefined();
+  await f.tick();
+  expect(f.current().state).toBe('ready_for_review');
+  expect(f.store.conflictStage(f.run.id)?.expectedHeadSha).toBe(restored);
 });
 
 it('handles API remediation follow-up edge cases: missing row, closed pull, unchanged head, and empty compare', async () => {

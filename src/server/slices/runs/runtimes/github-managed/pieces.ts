@@ -8,7 +8,7 @@ import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../../effect
 import { decisionComment } from '../../instructions/shared-instructions.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { bindScope } from '../../instructions/phase-contract.js';
-import { canStartPiece, compareTurn, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
+import { canEnterConflictStage, canStartPiece, compareTurn, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { nextReviewStep } from '../../review-policy.js';
 import {
@@ -779,8 +779,8 @@ export const githubPieces: Phase = async (ctx) => {
   const watched = await watchPull(ctx);
   if (watched.status !== 'open') return;
   const piece = currentPiece(ctx);
-  if (piece && !await canStartPiece(ctx, piece, watched.pull)) return;
-  if (!(await noted(ctx, watched.pull))) return;
+  const verified = piece ? await canStartPiece(ctx, piece, watched.pull) : await canEnterConflictStage(ctx, watched.pull);
+  if (!verified || !(await noted(ctx, watched.pull))) return;
   if (piece === undefined) return complete(ctx, watched.pull);
   if (moving.has(piece.blocker)) await advance(ctx, piece, watched.pull);
   settle(ctx);

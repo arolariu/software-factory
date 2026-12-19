@@ -493,6 +493,18 @@ describe('factoryPieces — watch, completion, and blocker gating', () => {
     expect(f.onAllPiecesReady.mock.calls[0]![1].number).toBe(7);
   });
 
+  it('withholds the final handoff after a protected review file changes on the run branch', async () => {
+    const f = fixture();
+    f.store.updatePiece(f.run.id, 'stream-rows', { state: 'ready', openFindings: 0 });
+    const path = reviewPath(42, 'stream-rows', 1);
+    const changed = f.fakePorts.copilot.commit(7, { [path]: 'late edit' });
+    await f.tick();
+    expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ startSha: planHeadSha, observedHeadSha: changed, paths: [path] });
+    expect(f.onAllPiecesReady).not.toHaveBeenCalled();
+    expect(f.mockSup.launched).toHaveLength(0);
+  });
+
   it('parks run when current piece has a non-moving blocker without launching sessions', async () => {
     const f = fixture();
     f.store.updatePiece(f.run.id, 'stream-rows', { blocker: 'implementer_failed' });

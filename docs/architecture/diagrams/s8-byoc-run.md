@@ -32,6 +32,7 @@ sequenceDiagram
   Runner->>Platform: Isolated host push.git to factory/issue-N-runId8 (never forced)
   Runner->>Byoc: git.pushed + usage.report + session.state (ended)
   Engine->>Platform: Verify the run branch from the original base, both exact paths and both documents
+  Note over Engine,Platform: Check the branch before retry even when the planner failed or reported no push
   Note over Engine,Platform: A scope hold retains the branch and base even before a PR exists
   Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
   Engine->>Platform: Verify complete file listing and stable head
@@ -79,6 +80,7 @@ sequenceDiagram
       end
     end
   end
+  Engine->>Platform: Verify the final PR target and reviewed head
   opt PR has merge conflicts
     Engine->>Engine: Check the implementer pin against the prepared-merge procedure
     break Incompatible legacy merger skill

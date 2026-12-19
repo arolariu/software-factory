@@ -427,6 +427,64 @@ it('withdraws approval on head drift and requires a new changed plan, not an ADR
   expect(store.revisions(run.id).at(-1)).toMatchObject({ revision: 2, headSha: head(), plan: revised });
 });
 
+it.each(['planner', 'recheck'] as const)('rejects an identical plan on a sibling history during %s', async (mode) => {
+  const f = fixture();
+  const task = await f.planned();
+  const previous = f.head();
+  if (mode === 'planner') {
+    f.requestChanges('Clarify the approach.');
+    await f.tick();
+  }
+  const sibling = f.ports.copilot.commit(43, { [adrPath]: `${adr}\n\nMore detail.` });
+  f.ports.state.ancestry.get(sibling)!.delete(previous);
+  // GitHub's three-dot comparison reports both documents added since the merge base.
+  const compare = f.ports.github.compare;
+  vi.spyOn(f.ports.github, 'compare').mockImplementation((base, head) =>
+    compare(base === previous ? fakeBaseMainSha : base, head));
+  if (mode === 'planner') await f.work(task);
+  else {
+    await githubWatch(f.ctx());
+    await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  }
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+  expect(f.current()).toMatchObject({
+    state: 'needs_attention', attentionCode: mode === 'planner' ? 'PLAN_UNCHANGED' : 'PHASE_SCOPE_INVALID',
+  });
+});
+
+it('accepts an owner correction removing a legacy unauthorized file and revising the plan prose', async () => {
+  const f = fixture();
+  const extra = 'src/legacy.ts';
+  const task = await f.opened({ ...documents, [extra]: 'outside' });
+  f.ports.copilot.task(task, 'idle');
+  f.store.updateSession(f.planner()!.id, { active: false, pendingTurnId: null });
+  f.store.appendRevision(f.run.id, plan, { headSha: f.head(), outsideFiles: 1 });
+  f.store.transition(f.run.id, ['planning'], 'awaiting_approval');
+  const fixed = f.ports.copilot.commit(43, {
+    [extra]: null, [planPath]: documents[planPath].replace('Stream rows.', 'Stream rows in input order.'),
+  });
+  f.ports.state.pulls[0]!.files = [planPath, adrPath].map((path) => ({ path, previousPath: null }));
+  await githubWatch(f.ctx());
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.store.revisions(f.run.id).at(-1)).toMatchObject({ revision: 2, headSha: fixed, outsideFiles: 0, decision: null });
+  expect(f.current().state).toBe('awaiting_approval');
+  expect(f.ports.state.comments).toHaveLength(0);
+});
+
+it('cannot establish a revision when the earlier plan has no recorded commit', async () => {
+  const f = fixture();
+  const task = await f.opened();
+  f.ports.copilot.task(task, 'idle');
+  f.store.updateSession(f.planner()!.id, { active: false, pendingTurnId: null });
+  f.store.appendRevision(f.run.id, plan);
+  f.store.transition(f.run.id, ['planning'], 'awaiting_approval');
+  f.ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  await githubWatch(f.ctx());
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+});
+
 it('requires the approved head, complete comparisons and two valid documents at the observed commit', async () => {
   const f = fixture();
   await f.planned();

@@ -1,7 +1,7 @@
 import { proceed, refusal } from '../../../effects-runner.js';
 import { validateReviewDocument, verdictProblemNote } from '../../../instructions/verdict-v2.js';
 import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
-import { canStartPiece, stillAtHead } from '../../../phase-handoffs.js';
+import { canEnterConflictStage, canStartPiece, stillAtHead } from '../../../phase-handoffs.js';
 import { gates, readChecks } from '../../../pull-checks.js';
 import { nextReviewStep } from '../../../review-policy.js';
 import {
@@ -348,6 +348,7 @@ export async function factoryPieces(
 
   const piece = currentPiece(ctx);
   if (piece === undefined) {
+    if (!await canEnterConflictStage(effectivePhaseCtx(ctx), pull)) return;
     const run = ctx.store.run(ctx.run.id) as RunRecord;
     if (isParked(run)) {
       ctx.store.transition(run.id, ['needs_attention'], 'working', CLEARED_ATTENTION);

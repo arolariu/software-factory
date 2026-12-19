@@ -67,6 +67,18 @@ export function checkPlanFiles(issueNumber: number, diff: { complete: boolean; f
   return diff.files.some(({ path }) => path === plan) ? result : { kind: 'empty' };
 }
 
+/** A predecessor answers only whether plan.md changed. A three-dot compare would start at the merge base. */
+export async function comparePlanRevision(
+  github: Pick<GitHubPort, 'fileAt'>, issueNumber: number, previousSha: string | null, headSha: string,
+): Promise<DiffResult> {
+  if (!previousSha) return incomplete;
+  if (previousSha === headSha) return { kind: 'empty' };
+  const path = documentPaths(issueNumber).plan;
+  const [before, after] = await Promise.all([github.fileAt(path, previousSha), github.fileAt(path, headSha)]);
+  if (!before || !after) return incomplete;
+  return { kind: before === after ? 'empty' : 'ok' };
+}
+
 export async function stablePullFiles(
   github: Pick<GitHubPort, 'pull' | 'pullFiles'>, run: RunRecord, pull: PullInfo,
 ): Promise<PullFile[] | null> {
@@ -143,6 +155,24 @@ export function watchPlanHead(ctx: PhaseContext, pull: PullInfo): void {
   });
 }
 
+// No conflict has been assigned yet, so no edits are authorized after the last reviewed head.
+const conflictEntryScope = (issueNumber: number) =>
+  bindScope({ pass: 'resolve_conflicts', planDirectory: documentPaths(issueNumber).directory });
+
+export async function canEnterConflictStage(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
+  const { run, ports: { github } } = ctx;
+  const startSha = run.pull?.headSha ?? null;
+  if (startSha && await stillAtHead(github, run, pull, startSha)) {
+    const current = ctx.store.run(run.id);
+    return !ctx.signal?.aborted && current?.state === run.state && current.syncMode === 'owned' &&
+      current.ownershipEpoch === run.ownershipEpoch;
+  }
+  const diff = validPull(run, pull) && startSha !== pull.headSha
+    ? await compareTurn(github, conflictEntryScope(run.parentIssueNumber), startSha, pull.headSha) : incomplete;
+  holdHandoff(ctx, diff, { pass: 'resolve_conflicts', pull, startSha });
+  return false;
+}
+
 /** Validate drift between passes before a new request can adopt it as its baseline. */
 export async function canStartPiece(ctx: PhaseContext, piece: PieceRecord, pull: PullInfo): Promise<boolean> {
   const { run, store } = ctx;
@@ -150,33 +180,31 @@ export async function canStartPiece(ctx: PhaseContext, piece: PieceRecord, pull:
   const { pieceId } = piece;
   if (validPull(run, pull) && pull.headSha === startSha) return true;
   const row = store.activeSession(run.id, 'implementer', pieceId) ?? store.activeSession(run.id, 'reviewer', pieceId);
-  const last = store.rounds(run.id, pieceId).at(-1);
-  if (!validPull(run, pull)) {
-    const pass = row?.role === 'reviewer' && last ? 'review_piece' : piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
-    holdHandoff(ctx, incomplete, {
-      pass, startSha: row?.headSha ?? startSha, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
-    });
-    return false;
-  }
-  if (row) return true;
-  if (piece.state === 'pending' && piece.attempts === 0 &&
+  if (!row && piece.state === 'pending' && piece.attempts === 0 &&
       store.revisions(run.id).find((item) => item.decision === 'approve')?.headSha === startSha) {
     holdHandoff(ctx, { kind: 'outside', paths: [] }, {
       pass: 'implement_piece', startSha, pull, pieceId, cause: 'APPROVED_HEAD_CHANGED',
     });
     return false;
   }
+  const last = store.rounds(run.id, pieceId).at(-1);
+  const review = row?.role === 'reviewer' || (piece.state === 'in_review' && last?.state === 'failed') ? last : undefined;
+  if (!validPull(run, pull)) {
+    const pass = review ? 'review_piece' : piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
+    holdHandoff(ctx, incomplete, {
+      pass, startSha: row?.headSha ?? startSha, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
+    });
+    return false;
+  }
+  if (row) return true;
   const issueNumber = run.parentIssueNumber;
-  const scope = piece.state === 'in_review' && last?.state === 'failed'
-    ? bindScope({ pass: 'review_piece', issueNumber, pieceId, round: last.attempt })
+  const scope = review
+    ? bindScope({ pass: 'review_piece', issueNumber, pieceId, round: review.attempt })
     : bindScope({ pass: 'implement_piece', issueNumber });
   const diff = await compareTurn(ctx.ports.github, scope, startSha, pull.headSha);
   if ((diff.kind === 'ok' || diff.kind === 'empty') && await stillAtHead(ctx.ports.github, run, pull)) return true;
-  store.atomic(() => {
-    holdHandoff(ctx, diff.kind === 'outside' ? diff : incomplete, {
-      pass: scope.pass, startSha, pull, pieceId, ...(last && { attempt: last.attempt }),
-    });
-    if (last?.state === 'posted') store.updateRound(run.id, pieceId, last.attempt, { state: 'discarded' });
+  holdHandoff(ctx, diff.kind === 'outside' ? diff : incomplete, {
+    pass: scope.pass, startSha, pull, pieceId, ...(last && { attempt: last.attempt }),
   });
   return false;
 }
@@ -205,8 +233,12 @@ export function holdScope(ctx: PhaseContext, hold: ScopeHold): void {
         if (store.localTurn(row.id)) store.updateSession(row.id, { active: false, pendingTurnId: null });
         else retire(ctx, row, 'failure');
       }
-      if (hold.pass === 'review_piece' && hold.pieceId && hold.attempt) {
-        store.updateRound(run.id, hold.pieceId, hold.attempt, { state: 'discarded', counted: false });
+    }
+    if (!prior && hold.pieceId && hold.attempt) {
+      // A posted verdict outlives its reviewer. It cannot authorize the head adopted on recheck.
+      const round = store.rounds(run.id, hold.pieceId).find(({ attempt }) => attempt === hold.attempt);
+      if (round?.state === 'posted' || (round?.state === 'reviewing' && hold.pass === 'review_piece')) {
+        store.updateRound(run.id, hold.pieceId, hold.attempt, { state: 'discarded' });
       }
     }
     if (scopeReason(current) === code && current.attentionNote === attentionNote) return;
@@ -389,16 +421,14 @@ async function inspectCorrection(ctx: PhaseContext, hold: ScopeHold): Promise<Ap
     const headSha = pull ? pull.headSha : branch && (await github.branch(branch))?.sha;
     if (!headSha || !hold.baseSha) return reject(incomplete);
     const latest = store.revisions(run.id).at(-1);
-    const revision = latest?.headSha;
-    if (revision && headSha !== revision) {
-      const changed = checkPlanFiles(run.parentIssueNumber, await github.compare(revision, headSha));
-      if (changed.kind !== 'ok') return reject(changed, headSha);
-    }
+    const revision = latest && headSha !== latest.headSha
+      ? await comparePlanRevision(github, run.parentIssueNumber, latest.headSha, headSha) : null;
     const docs = await readPlanDocumentsFromGitHub(github, run.parentIssueNumber, headSha);
     const diff = pull ? await verifyPlanDiff(github, run, pull, hold.baseSha)
       : await github.compareAncestry(hold.baseSha, headSha) !== 'ahead' ? incomplete
         : checkPlanFiles(run.parentIssueNumber, await github.compare(hold.baseSha, headSha));
     if (diff.kind !== 'ok') return reject(diff, headSha);
+    if (revision && revision.kind !== 'ok') return reject(revision, headSha);
     if (!docs.ok) return reject({ kind: 'empty' }, headSha);
     if (pull) return () => acceptPlan(ctx, docs.plan, pull);
     if (!branch || (await github.branch(branch))?.sha !== headSha) return reject(incomplete, headSha);
@@ -409,10 +439,12 @@ async function inspectCorrection(ctx: PhaseContext, hold: ScopeHold): Promise<Ap
       store.schedule(run.id, ctx.now());
     };
   }
-  if (!pull || kind === 'merge') return reject(incomplete);
+  if (!pull || (kind === 'merge' && hold.sessionRowId)) return reject(incomplete);
   const issueNumber = run.parentIssueNumber;
   let scope: PhaseScope;
-  if (kind === 'review') {
+  if (kind === 'merge') {
+    scope = conflictEntryScope(issueNumber);
+  } else if (kind === 'review') {
     if (!hold.pieceId || !hold.attempt) return reject(incomplete);
     scope = bindScope({ pass: 'review_piece', issueNumber, pieceId: hold.pieceId, round: hold.attempt });
   } else {

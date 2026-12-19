@@ -27,6 +27,7 @@ sequenceDiagram
     Note over Engine,Workspace: Reset only unpublished work in the private clone on a scope violation
     Engine->>Repo: Publish review document and check results
   end
+  Engine->>Repo: Verify the final PR target and reviewed head
   Engine->>Workspace: Test merge against base
   opt Resolution required
     Engine->>Workspace: Prepare merge at the bound heads

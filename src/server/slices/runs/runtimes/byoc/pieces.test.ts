@@ -231,6 +231,22 @@ async function makeFixture() {
 }
 
 describe('byocPieces', () => {
+  it.each(['protected', 'incomplete', 'retargeted'] as const)('withholds the final handoff (%s)', async (mode) => {
+    const f = await makeFixture();
+    f.store.updatePiece(f.run.id, 'p1', { state: 'ready', openFindings: 0 });
+    const onAllReady = vi.fn(async () => {});
+    if (mode === 'retargeted') f.ports.state.pulls[0]!.baseRef = 'other';
+    else f.setPullHead('f'.repeat(40), { 'README.md': '# repo', 'docs/plans/issue-42/plan.md': 'late edit' });
+    if (mode === 'incomplete') vi.spyOn(f.ports.github, 'compare').mockResolvedValueOnce({ complete: false, files: [] });
+    await byocPieces(f.makeCtx(), onAllReady);
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: mode === 'protected' ? 'PHASE_SCOPE_INVALID' : 'PHASE_DIFF_INCOMPLETE',
+    });
+    expect(f.store.scopeHold(f.run.id)?.startSha).toBe(f.planSha);
+    expect(onAllReady).not.toHaveBeenCalled();
+    expect(f.leases.size).toBe(0);
+  });
+
   it('drives implement_piece -> review_piece (changes_requested) -> fix_piece -> review_piece (approve) -> onAllPiecesReady', async () => {
     const { store, byoc, leases, run, makeCtx, setPullHead, planSha } = await makeFixture();
     const onAllReady = vi.fn(async (_ctx: ByocPhaseContext, _pull: PullInfo) => {});
