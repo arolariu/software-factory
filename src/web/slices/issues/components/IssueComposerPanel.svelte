@@ -9,6 +9,8 @@
   import { submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import MarkdownField from './MarkdownField.svelte';
+  import DraftReview from './DraftReview.svelte';
+  import { draftParts, type Field } from '../edit-values.js';
   import CharacterCount from './CharacterCount.svelte';
   import AiDraftDiffPanel from './AiDraftDiffPanel.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
@@ -19,7 +21,7 @@
   } from '../api.js';
   import ChoicePicker from '../ChoicePicker.svelte';
   import {
-    COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
+    COMPOSER_TITLE_MAX_LENGTH,
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
@@ -73,6 +75,7 @@
   type DraftValue = DraftSnapshot[keyof DraftSnapshot];
   type FieldEdit = { before: DraftValue; applied: DraftValue };
   let wholeEdit = $state.raw<{ before: DraftSnapshot; applied: DraftSnapshot } | null>(null);
+  let review = $state.raw<{ body: string; whole?: WholeDraftAppliedResult }>();
   let fieldBusy = $state<Record<ComposerDraftField, boolean>>({
     title: false,
     description: false,
@@ -96,7 +99,7 @@
   );
   const fieldContext = $derived({
     title: composer.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
-    body: composer.body.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
+    body: draftParts(composer.body).included,
     labels: [...composer.labels],
   });
   const pending = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0);
@@ -111,6 +114,7 @@
   }
 
   export function clearAiRequest(): void {
+    review = undefined;
     aiRequest++;
     aiController?.abort();
     aiController = undefined;
@@ -162,6 +166,7 @@
     const current = composer.creating ? selectedCreateConn?.id : undefined;
     if (aiBusy && current !== activeConnection) clearAiRequest();
     if (current !== fieldConnection) {
+      review = undefined;
       previousFields = {};
       fieldConnection = current;
       labelOptions = null;
@@ -222,11 +227,16 @@
     }
   }
 
-  function applyWholeResult(result: WholeDraftAppliedResult): void {
+  function applyWholeResult(result: WholeDraftAppliedResult, selected?: ReadonlySet<Field>, body?: string): void {
     const { drafted, before, mode, labelsUnavailable } = result;
+    if (!selected && draftParts(before.body).omitted) {
+      review = { body: drafted.body, whole: result };
+      return;
+    }
     const applied = {
-      title: drafted.title, body: drafted.body,
-      labels: labelsUnavailable || before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels,
+      title: selected && !selected.has('title') ? before.title : drafted.title,
+      body: selected && !selected.has('description') ? before.body : body ?? drafted.body,
+      labels: (selected && !selected.has('labels')) || labelsUnavailable || before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels,
     };
     wholeEdit = { before, applied }; previousFields = {};
     composer.title = applied.title; composer.body = applied.body; composer.labels = [...applied.labels];
@@ -293,11 +303,26 @@
   }
 
   function applyField(field: ComposerDraftField, value: string | string[]): void {
+    review = undefined;
+    if (field === 'description' && typeof value === 'string' && draftParts(composer.body).omitted) {
+      review = { body: value };
+      return;
+    }
     const before = field === 'title' ? composer.title : field === 'description' ? composer.body : [...composer.labels];
     if (field === 'labels') composer.labels = value as string[];
     else if (field === 'title') composer.title = value as string;
     else composer.body = value as string;
     previousFields = { ...previousFields, [field]: { before, applied: value } };
+  }
+
+  function applyReviewed(selected: ReadonlySet<Field>, body: string) {
+    if (!review || pending || !showForm || lifetime.aborted) return;
+    if (review.whole) applyWholeResult({ ...review.whole, before: draftSnapshot() }, selected, body);
+    else {
+      previousFields.description = { before: composer.body, applied: body };
+      composer.body = body;
+    }
+    review = undefined;
   }
 
   async function undoField(field: ComposerDraftField): Promise<void> {
@@ -396,6 +421,14 @@
         canGenerate={hasDraftInput} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
         onGenerate={enhanceWithAi} onResult={(r) => applyWholeResult(r as WholeDraftAppliedResult)}
         onUndo={() => void undoAiEdit()} />
+      {#if review}
+        {@const whole = review.whole}
+        {#key review}
+          <DraftReview current={draftSnapshot()} suggestion={{ body: review.body, ...(whole && { title: whole.drafted.title }),
+            ...(whole && !whole.labelsUnavailable && composer.labels.length <= COMPOSER_WHOLE_DRAFT_MAX_LABELS && { labels: whole.drafted.labels }) }}
+            disabled={pending} onApply={applyReviewed} onCancel={() => { review = undefined; }} />
+        {/key}
+      {/if}
       {#if wholeEdit}
         <AiDraftDiffPanel before={wholeEdit.before} applied={wholeEdit.applied} {restored}
           disabled={aiBusy || anyFieldBusy || composer.createBusy || composer.uploadsPending > 0}

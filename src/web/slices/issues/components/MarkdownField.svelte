@@ -3,6 +3,7 @@
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import { applyMarkdownKeydown, applyMarkdownUrlPaste } from '../markdown-shortcuts.js';
   import { COMPOSER_BODY_MAX_LENGTH, COMPOSER_DRAFT_BODY_MAX_LENGTH } from '../constants.js';
+  import { draftParts } from '../edit-values.js';
   import CharacterCount from './CharacterCount.svelte';
 
   let { id, label, value = $bindable(), input = $bindable(), preview = $bindable(false), disabled,
@@ -21,7 +22,8 @@
     <label for={id}>{label}</label>
     <CharacterCount {value} limit={COMPOSER_BODY_MAX_LENGTH} />
     {#if value.length >= .75 * COMPOSER_DRAFT_BODY_MAX_LENGTH}
-      <span class="muted" data-numeric>AI context: {Math.min(value.length, COMPOSER_DRAFT_BODY_MAX_LENGTH)} / {COMPOSER_DRAFT_BODY_MAX_LENGTH}</span>
+      {@const parts = draftParts(value)}
+      <span class="muted" data-numeric>AI context: {parts.included.length} included · {parts.omitted.length} omitted from the end</span>
     {/if}
     <div role="group" aria-label="Description view">
       <button type="button" {disabled} aria-pressed={!preview && !sideBySide} onclick={() => { preview = split = false; }}>Write</button>

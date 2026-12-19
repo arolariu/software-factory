@@ -33,6 +33,7 @@ import {
   COMPOSER_PROMPT_MAX_LENGTH,
   COMPOSER_WHOLE_DRAFT_MAX_LABELS,
 } from './constants.js';
+import { draftParts } from './edit-values.js';
 import type {
   ComposerDraftField,
   IssueRow,
@@ -272,11 +273,12 @@ export function runTracedWholeDraft(input: {
       const csrfToken = await fetchCsrfToken(signal, ctx);
       if (!isCurrentRequest()) return undefined;
       const boundedLabels = labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS);
+      const { included } = draftParts(body);
       const payload: DraftIssueDto = {
         mode,
         ...(prompt.trim() && { prompt: prompt.trim() }),
         ...(title.trim() && { title: title.trim() }),
-        ...(body.trim() && { body: body.trim() }),
+        ...(included.trim() && { body: included.trim() }),
         ...(boundedLabels.length > 0 && { labels: boundedLabels }),
       };
       return postIssueDraftWithCsrf(connectionId, csrfToken, payload, signal, ctx);

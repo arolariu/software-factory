@@ -809,6 +809,36 @@ async function enhanceDraft(context = shellContext({})) {
   return { title, body };
 }
 
+it('sends only complete characters and reviews the retained suffix for both composer draft paths', async () => {
+  const { title, body } = await enhanceDraft();
+  const prefix = 'a'.repeat(19_999);
+  const suffix = '\u{1F642} preserve this tail\n';
+  await body.fill(prefix + suffix);
+  const sent: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    sent.push(JSON.parse(String(init?.body)).body);
+    return Response.json(url.endsWith('/draft') ? { title: 'Shorter', body: 'Proposal', labels: [] }
+      : { field: 'description', value: 'Field' });
+  });
+  await button('Enhance with AI').click();
+  const apply = button('Apply reviewed draft');
+  await expect.element(apply).toBeVisible();
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await button('Keep editing').click();
+  await button('Generate description with AI').click();
+  await apply.click();
+  expect(sent).toEqual([prefix, prefix]);
+  await expect.element(body).toHaveValue(`Field${suffix}`);
+  await button('Undo description AI edit').click();
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await button('Enhance with AI').click();
+  await apply.click();
+  await expect.element(body).toHaveValue(`Proposal${suffix}`);
+  await expect.element(title).toHaveValue('Shorter');
+});
+
 it('selectively restores description and labels before undoing the rest of an AI edit', async () => {
   const { title, body } = await enhanceDraft();
   await page.getByRole('button', { name: 'Show what AI changed' }).click();

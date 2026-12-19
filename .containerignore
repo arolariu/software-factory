@@ -1086,6 +1086,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
 !src/web/slices/issues/components/CharacterCount.svelte
+!src/web/slices/issues/components/DraftReview.svelte
 !src/web/slices/issues/components/MarkdownField.svelte
 !src/web/slices/issues/components/IssueComposerPanel.svelte
 !src/web/slices/issues/components/IssueDetailPane.svelte

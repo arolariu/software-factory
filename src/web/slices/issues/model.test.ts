@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { logIssuesSnapshotFailures } from './api.js';
+import { draftParts } from './edit-values.js';
 import {
   applyReconciledEdits,
   applySavedIssueOverlay,
@@ -28,6 +29,13 @@ import {
   validateComposerFieldDraftResult,
 } from './model.js';
 import type { CreatedIssue, EditedIssue, IssueRow, IssuesData } from './types.js';
+
+it('keeps both halves of a supplementary character together at the AI context boundary', () => {
+  const prefix = 'x'.repeat(19_999);
+  expect(draftParts(`${prefix}\u{1F642}z`)).toEqual({ included: prefix, omitted: '\u{1F642}z' });
+  expect(draftParts('x'.repeat(21_000)).omitted).toHaveLength(1_000);
+  expect(draftParts(`\u{1F642}${'a'.repeat(19_998)}`).omitted).toBe('');
+});
 
 const connA: Connection = {
   id: 'c1',

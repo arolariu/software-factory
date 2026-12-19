@@ -72,7 +72,7 @@ it('previews Markdown side by side, counts nearing limits and compares only edit
   await expect.element(page.getByRole('region', { name: 'description changes' })).toMatchTextContent('Original body');
   await page.getByLabelText('Description (markdown)').fill('body line\n'.repeat(2100));
   await expect.element(page.getByText(/description changes is too long/)).toBeVisible();
-  await expect.element(page.getByText('AI context: 20000 / 20000')).toBeVisible();
+  await expect.element(page.getByText(/20000 included.*1000 omitted/i)).toBeVisible();
 });
 
 it('links selected Markdown on paste and blocks a shortcut save when the required title is blank', async () => {
@@ -276,6 +276,69 @@ it('retries and cancels field generation without changing sibling fields', async
   await page.getByRole('button', { name: 'Generate title with AI' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Generated');
   await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('Original body');
+});
+
+it('limits both edit requests, applies only selected fields and preserves manual edits outside Undo', async () => {
+  const sent: string[] = [];
+  const { onSaved } = start(async (input, init) => {
+    if (init?.method === 'POST') sent.push(JSON.parse(String(init.body)).body);
+    return suggestions()(input, init);
+  });
+  const description = page.getByLabelText('Description (markdown)');
+  const body = 'x'.repeat(21_000);
+  await description.fill(body);
+  await btn('Enhance with AI').click();
+  await page.getByLabelText('Apply description', { exact: true }).click();
+  await page.getByLabelText('Apply labels', { exact: true }).click();
+  await btn('Apply reviewed draft').click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Suggested');
+  await expect.element(description).toHaveValue(body);
+  await description.fill(body + '!');
+  await btn('Undo AI edit').click();
+  await expect.element(description).toHaveValue(body + '!');
+  await btn('Generate title with AI').click();
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Field title');
+  expect(sent.map((text) => text.length)).toEqual([20_000, 20_000]);
+  expect(onSaved).not.toHaveBeenCalled();
+});
+
+it('retires a reviewed suggestion when its issue changes', async () => {
+  const { props } = start(suggestions());
+  await btn('Enhance with AI').click();
+  await expect.element(btn('Apply reviewed draft')).toBeVisible();
+  props.issueKey = '43';
+  await tick();
+  expect(target.querySelector('[aria-label="Review AI draft"]')).toBeNull();
+});
+
+it('requires explicit replacement for long HTML and never splices an HTML suffix', async () => {
+  const html = `<p>${'x'.repeat(21_000)}</p>`;
+  start(async (input) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (String(input).endsWith('/draft-field')) return json({ field: 'description', value: '**Reviewed**' });
+    return json({ ...detail, edit: { ...detail.edit, fields: [
+      { name: 'description', required: false, generation: 'available', value: { format: 'html', content: html } },
+    ] } });
+  });
+  await btn('Generate description with AI').click();
+  await expect.element(btn('Apply reviewed draft')).toBeDisabled();
+  await expect.element(page.getByLabelText('Description (html)')).toHaveValue(html);
+  await page.getByLabelText(/Replace the entire description/).click();
+  await btn('Apply reviewed draft').click();
+  await expect.element(page.getByLabelText('Description (html)')).toHaveValue('<p><strong>Reviewed</strong></p>\n');
+});
+
+it('rejects an oversized merged description instead of dropping the last character', async () => {
+  const original = 'x'.repeat(19_999) + '\u{1F642}' + 'z'.repeat(45_535);
+  start(async (input) => String(input).endsWith('/draft')
+    ? json({ title: 'Draft', body: 'y'.repeat(20_000), labels: [] }) : suggestions()(input));
+  const field = page.getByLabelText('Description (markdown)');
+  await field.fill(original);
+  await btn('Enhance with AI').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/65536/);
+  await expect.element(btn('Apply reviewed draft')).toBeDisabled();
+  await btn('Keep editing').click();
+  await expect.element(field).toHaveValue(original);
 });
 
 it('stages whole draft until apply, and supports whole and field undo', async () => {

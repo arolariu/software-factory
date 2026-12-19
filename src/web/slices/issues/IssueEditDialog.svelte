@@ -14,9 +14,10 @@
   import { disabledReason } from '../../shell/ui/tooltip.svelte.js';
   import CharacterCount from './components/CharacterCount.svelte';
   import MarkdownField from './components/MarkdownField.svelte';
+  import DraftReview from './components/DraftReview.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
-  import { changedFields, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
+  import { changedFields, draftParts, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
   import {
     COMPOSER_BODY_MAX_LENGTH,
     COMPOSER_DRAFT_BODY_MAX_LENGTH,
@@ -50,7 +51,7 @@
   let generating = $state.raw<AbortSignal>();
   const aiBusy = $derived(!!generating);
   let aiError = $state('');
-  let candidate = $state<DraftedIssueDto | null>(null);
+  let candidate = $state.raw<DraftedIssueDto | Pick<DraftedIssueDto, 'body'> | null>(null);
   let undoEdits = $state.raw<Partial<Record<UndoTarget, EditChange>>>({});
   let busy = $state<Record<Field, boolean>>({ title: false, description: false, labels: false, assignees: false });
   let pending: { key: string; id: string } | undefined;
@@ -59,8 +60,11 @@
   const fields = $derived(detail?.edit.available ? detail.edit.fields : []);
   const labelField = $derived(fields.find((f) => f.name === 'labels'));
   const descriptionField = $derived(fields.find((f) => f.name === 'description'));
+  const subject = $derived({ path, detail, owner: shell.drafts, scope: shell.scope, access: shell.accessVersion });
+  $effect.pre(() => { void subject; candidate = null; });
+  const parts = $derived(draftParts(values.description));
   const fieldContext = $derived({
-    issueKey, title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH), body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
+    issueKey, title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH), body: parts.included,
     labels: [...values.labels], assignees: [...values.assignees],
   });
   function fieldChanged(field: Field) {
@@ -171,6 +175,7 @@
     } finally { saving = false; }
   }
   async function generateWhole(requestSignal?: AbortSignal): Promise<DraftedIssueDto | undefined> {
+    const requested = subject;
     const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
     generating = combined;
     aiError = '';
@@ -183,9 +188,9 @@
         'operation.name': 'enhance',
       }, () => post<DraftedIssueDto>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft`, {
         mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
-        body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH), labels: values.labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS),
+        body: parts.included, labels: values.labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS),
       }, combined));
-      if (combined.aborted) return undefined;
+      if (combined.aborted || requested !== subject) return undefined;
       if (!result.title?.trim() || result.title.length > COMPOSER_TITLE_MAX_LENGTH || !result.body?.trim() || result.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH ||
           !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
         throw new Error('Invalid draft');
@@ -199,29 +204,42 @@
       release();
     }
   }
-  function applyCandidate() {
-    const next = candidate!;
+  const suggestion = $derived({
+    ...(candidate && 'title' in candidate && fields.some((f) => f.name === 'title') && { title: candidate.title }),
+    ...(candidate && descriptionField && { body: generatedDescription(candidate.body) }),
+    ...(candidate && 'labels' in candidate && labelField && {
+      labels: [...new Set([...candidate.labels, ...values.labels.slice(COMPOSER_WHOLE_DRAFT_MAX_LABELS)])],
+    }),
+  });
+  function applyCandidate(selected: ReadonlySet<Field>, body: string) {
+    if (!candidate || signal.aborted || saving || uncertain || aiBusy || anyBusy) return;
     const before = copy(values);
-    if (fields.some((f) => f.name === 'title')) values.title = next.title;
-    if (fields.some((f) => f.name === 'description')) values.description = generatedDescription(next.body);
-    if (labelField?.name === 'labels') values.labels = [...new Set([...next.labels, ...values.labels.slice(COMPOSER_WHOLE_DRAFT_MAX_LABELS)])];
-    recordEdit('whole', before);
+    if (selected.has('title') && suggestion.title !== undefined) values.title = suggestion.title;
+    if (selected.has('description')) values.description = body;
+    if (selected.has('labels') && suggestion.labels) values.labels = suggestion.labels;
+    recordEdit('title' in candidate ? 'whole' : 'description', before);
     candidate = null;
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
+    const requested = subject;
     const result = await trackAction('ui.action.draft.enhance_field', {
       'ui.component': 'IssueEditDialog',
       'connection.id': connectionId,
       'operation.name': field,
     }, () => post<DraftedIssueFieldDto>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
       { field, prompt: prompt.slice(0, COMPOSER_PROMPT_MAX_LENGTH), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
-    if (result.field !== field) throw new Error('Invalid field');
+    if (requested !== subject || result.field !== field) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
       if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? COMPOSER_TITLE_MAX_LENGTH : COMPOSER_DRAFT_BODY_MAX_LENGTH)) throw new Error('Invalid value');
     } else if (!Array.isArray(result.value) || result.value.length > EDIT_DIALOG_LABELS_MAX) throw new Error('Invalid choices');
     return result.value;
   }
   function applyField(field: Field, result: unknown) {
+    candidate = null;
+    if (field === 'description' && typeof result === 'string' && parts.omitted) {
+      candidate = { body: result };
+      return;
+    }
     const before = copy(values);
     if ((field === 'title' || field === 'description') && typeof result === 'string') {
       values[field] = field === 'description' ? generatedDescription(result) : result;
@@ -305,14 +323,11 @@
           onGenerate={generateWhole} onResult={(result) => { candidate = result as DraftedIssueDto; }}
           onUndo={() => void undo('whole')} />
         {#if candidate}
-          <section aria-label="Review AI draft">
-            <h3>Review AI draft</h3>
-            {#if fields.some((f) => f.name === 'title')}<p>{`Current title: ${values.title}`}</p><p>{`Suggested title: ${candidate.title}`}</p>{/if}
-            {#if descriptionField?.name === 'description'}<p>Current description:</p><pre>{values.description}</pre><p>{`Suggested description (${descriptionField.value.format}):`}</p><pre>{generatedDescription(candidate.body)}</pre>{/if}
-            {#if labelField?.name === 'labels'}<p>{`Current labels: ${values.labels.join(', ')}`}</p><p>{`Suggested labels: ${candidate.labels.join(', ')}`}</p>{/if}
-            <button type="button" onclick={applyCandidate} disabled={uncertain}>Apply reviewed draft</button>
-            <button type="button" onclick={() => { candidate = null; }}>Keep editing</button>
-          </section>
+          {#key candidate}
+            <DraftReview current={{ title: values.title, body: values.description, labels: values.labels }} {suggestion}
+              html={descriptionField?.value.format === 'html'} disabled={saving || uncertain || aiBusy || anyBusy}
+              onApply={applyCandidate} onCancel={() => { candidate = null; }} />
+          {/key}
         {/if}
         {#each fields as field (field.name)}
           <div class="field">
@@ -330,6 +345,7 @@
               {:else}
                 <label for={`${uid}-description`}>{label}</label>
                 <CharacterCount value={values.description} limit={COMPOSER_BODY_MAX_LENGTH} />
+                {#if parts.omitted}<span class="muted" data-numeric>AI context: {parts.included.length} included · {parts.omitted.length} omitted from the end</span>{/if}
                 <textarea id={`${uid}-description`} bind:value={values.description} maxlength={COMPOSER_BODY_MAX_LENGTH}
                   rows="8" {disabled} onkeydown={(event) => submitKey(event, () => void save())}></textarea>
               {/if}
@@ -400,5 +416,4 @@
   .changes { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   p { margin: 0; }
   textarea, input { font: inherit; }
-  pre { white-space: pre-wrap; overflow-wrap: anywhere; }
 </style>
