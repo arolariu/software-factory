@@ -30,7 +30,7 @@
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
-  import { runStatus, type Status } from '../../shell/ui/status-families.js';
+  import { runListStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
@@ -428,7 +428,7 @@
                   <td>
                     {#if run}
                       <a use:remember={key} href={`/runs/${encodeURIComponent(run.runId)}`} aria-label={runLabel} {@attach tooltip('Open Software Factory run')}>
-                        <StatusChip status={run.pendingItems?.[0] ? { family: pendingFamily(run.pendingItems[0].kind), label: run.pendingItems[0].label } : runStatus(run.state)} />
+                        <StatusChip status={run.pendingItems?.[0] ? { family: pendingFamily(run.pendingItems[0].kind), label: run.pendingItems[0].label } : runListStatus(run)} />
                       </a>
                       {#if isMirroredRun(run.ownership, run.state)}
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>

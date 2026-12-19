@@ -145,6 +145,7 @@ export interface ApiRouteParamRule {
 /** Lookup table mapping `/api/*` collection segment names to their child route parameter rules. */
 export const API_PARAM_PARENTS: Readonly<Record<string, ApiRouteParamRule>> = {
   runs: { param: ':id' },
+  'piece-decisions': { param: ':decisionId' },
   connections: { param: ':id' },
   tasks: { param: ':id' },
   operations: { param: ':id' },

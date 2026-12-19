@@ -1,6 +1,22 @@
 import { expect, it } from 'vitest';
 import { failureCategoryText, formatDurationMs, passKindText, pullStatus, reasonText, usageText, workModeText } from './labels.js';
 
+it('explains evidence recovery, acceptance boundaries and exactly one owner-requested cycle', () => {
+  expect(reasonText('PIECE_DECISION_REQUIRED')).toMatch(/review/i);
+  expect(reasonText('PHASE_SCOPE_INVALID')).toMatch(/correct.*recheck/i);
+  expect(reasonText('PHASE_DIFF_INCOMPLETE')).toMatch(/verify|verified/i);
+  expect(reasonText('UNPUBLISHED')).toMatch(/retry/i);
+  expect(reasonText('NATIVE_REVIEW_UNAVAILABLE')).toMatch(/feedback.*recheck/i);
+  expect(reasonText('NATIVE_REVIEW_CHANGED')).toMatch(/recheck/i);
+  expect(reasonText('EVIDENCE_CHANGED')).toMatch(/recheck/i);
+  expect(reasonText('PULL_CHANGED')).toMatch(/review/i);
+  expect(reasonText('CHECKS_AWAITING_APPROVAL')).toMatch(/approval/i);
+  expect(reasonText('CHECKS_PENDING')).toMatch(/wait/i);
+  expect(reasonText('owner_cycle')).toMatch(/owner-requested/i);
+  expect(reasonText('unrelated_failures')).toMatch(/start/i);
+  expect(passKindText('planner_assignment')).toMatch(/plan/i);
+});
+
 it('maps every reason code', () => {
   const reasons = {
     RUNS_DISABLED: 'Team runs are turned off for this Factory.',

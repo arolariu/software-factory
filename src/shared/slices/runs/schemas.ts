@@ -141,6 +141,8 @@ const pendingItem = object({
   kind: names('decision', 'action'),
   type: names(
     'plan_approval',
+    'piece_decision',
+    'phase_hold',
     'merge_ready',
     'question',
     'checks_approval',
@@ -158,10 +160,29 @@ const pendingItem = object({
   detail: text,
   pieceId: nullable(id),
   pieceOrdinal: nullable(count),
+  decisionId: Type.Optional(id),
+  holdId: Type.Optional(id),
   since: at,
   actionLabel: nonempty,
   externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
+
+const phaseHold = object({
+  holdId: id, pieceId: nullable(id), pass: names('planner_assignment', ...LOCAL_PASS_KINDS),
+  reasonCode, paths: Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { maxItems: 20 }),
+});
+
+const reviewProgress = {
+  round: count, // Compatibility alias for reviewAttempt, not the automatic budget.
+  reviewAttempt: count,
+  automaticFixesUsed: Type.Integer({ minimum: 0, maximum: RUN_LIMITS.maxReviewRounds }),
+  ownerCycles: count,
+  decisionId: nullable(id),
+  acceptedRisk: Type.Boolean(),
+  holdId: Type.Optional(id),
+  openFindings: nullable(count),
+  failedChecks: nullable(count),
+};
 
 const conflictStage = object({
   outcome: names('skipped', 'running', 'resolved', 'failed'),
@@ -245,6 +266,7 @@ export const ControlRoomRunSchema = object({
   stage: runStage,
   conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
+  phaseHold: Type.Optional(phaseHold),
   pendingItems: Type.Array(pendingItem),
   pull: nullable(object({ number: count, url: reviewLocation, status: pullState })),
   pieces: Type.Array(
@@ -256,8 +278,7 @@ export const ControlRoomRunSchema = object({
       blocker: nullable(pieceBlocker),
       checks: nullable(checkState),
       checkCounts: nullable(object({ passed: count, total: count })),
-      round: count,
-      openFindings: nullable(count),
+      ...reviewProgress,
     }),
   ),
   liveSessions: count,
@@ -477,6 +498,7 @@ export const RunDetailResponse = object({
   reviewer: object({ model: modelName, reasoningEffort: nullable(nonempty), sameFamily: Type.Boolean() }),
   merger: Type.Optional(object({ model: modelName, reasoningEffort: nullable(nonempty) })),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
+  phaseHold: Type.Optional(phaseHold),
   pendingItems: Type.Optional(Type.Array(pendingItem)),
   plan: nullable(planRevision),
   previousPlan: nullable(planRevision),
@@ -495,11 +517,11 @@ export const RunDetailResponse = object({
       pr: nullable(object({ number: count, url: reviewLocation, headSha: nonempty })),
       checks: nullable(checkState),
       checkCounts: nullable(object({ passed: count, total: count })),
-      round: count,
-      openFindings: nullable(count),
+      ...reviewProgress,
       review: nullable(
         object({
           verdict: names('approve', 'changes_requested'),
+          truncated: Type.Optional(Type.Boolean()),
           findings: Type.Array(
             object({
               severity: names('high', 'medium', 'low'),
@@ -562,6 +584,7 @@ export const RunDetailResponse = object({
     retryConflicts: Type.Optional(availability),
     retryVisualEvidence: Type.Optional(availability),
     recheck: availability,
+    recheckScope: Type.Optional(availability),
     merge: Type.Optional(availability),
     stop: availability,
   }),
@@ -588,6 +611,42 @@ const pieceDecision = {
   expectedHeadSha: Type.String({ pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' }),
   reviewAttempt: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
 };
+
+export const ByPieceDecisionParams = object({ id, decisionId: id });
+
+const bounded = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '\\S' });
+const location = { path: bounded(300), line: Type.Optional(Type.Integer({ minimum: 1 })) };
+const criterionIndex = Type.Integer({ minimum: 1, maximum: 8 });
+
+/** A disclosure names the stored revision even when a live check has gone stale or is unavailable. */
+export const PieceDecisionEvidenceResponse = object({
+  runId: id, pieceId: id, decisionId: id, ownershipEpoch: Type.Integer({ minimum: 1 }),
+  reviewAttempt: pieceDecision.reviewAttempt,
+  reviewedSha: pieceDecision.expectedHeadSha, branchHeadSha: pieceDecision.expectedHeadSha,
+  automaticFixesUsed: reviewProgress.automaticFixesUsed, ownerCycles: count, acceptedRisk: Type.Boolean(),
+  reason: bounded(80), status: Type.Enum(['current', 'accepted', 'stale', 'unavailable']), reasonCode: nullable(reasonCode),
+  criteriaChecks: nullable(Type.Array(object({
+    index: criterionIndex, criterion: bounded(300), status: names('pass', 'fail'), evidence: bounded(400),
+  }), { minItems: 1, maxItems: 8 })),
+  findings: nullable(Type.Array(object({
+    ...location, source: Type.Literal('review'), severity: names('high', 'medium', 'low'),
+    criterionIndex: Type.Optional(criterionIndex), criterion: nullable(bounded(300)), evidence: nullable(bounded(400)),
+    summary: bounded(500), suggestion: bounded(1_000),
+  }), { maxItems: RUN_FINDINGS_MAX_ITEMS })),
+  nativeHeadSha: nullable(pieceDecision.expectedHeadSha),
+  nativeFindingCount: nullable(count),
+  nativeFeedback: nullable(Type.Array(object({
+    source: names('review_body', 'inline_comment', 'pull_comment'), body: bounded(4_000),
+    path: Type.Optional(location.path), line: location.line,
+  }), { maxItems: 21 })),
+  failedChecks: Type.Array(object({
+    source: Type.Literal('check'), name: bounded(300), outcome: bounded(80), url: nullable(url),
+    attribution: Type.Enum(['unknown', 'unrelated']),
+    unrelated: Type.Optional(object({ beforeRef: bounded(200), afterRef: bounded(200) })),
+  }), { maxItems: 100 }),
+  actions: object({ requestFixReview: availability, acceptPieceRisk: availability, recheckPiece: availability }),
+});
+export type PieceDecisionEvidenceDto = Static<typeof PieceDecisionEvidenceResponse>;
 
 /** Request body schema for `POST /api/runs/:id/actions`. */
 export const RunActionRequest = Type.Union([
@@ -852,6 +911,8 @@ export type RunDefaultsDto = Static<typeof RunDefaultsBody>;
 /** Grouped TypeBox schema registry for the `runs` vertical slice. */
 export const RunSchemas = {
   byRunQuestion: ByRunQuestionParams,
+  byPieceDecision: ByPieceDecisionParams,
+  pieceDecisionEvidence: PieceDecisionEvidenceResponse,
   runOptionsQuery: RunOptionsQuery,
   runOptions: RunOptionsResponse,
   startRun: StartRunRequest,

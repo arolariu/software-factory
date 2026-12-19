@@ -24,7 +24,7 @@
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import ShareRing from '../../shell/ui/ShareRing.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
-  import { runStatus } from '../../shell/ui/status-families.js';
+  import { runListStatus } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import {
     DEFAULT_OVERVIEW_RANGE,
@@ -106,7 +106,7 @@
         label: conflict === null ? first.label : `${first.label} · ${conflict}`,
       };
     }
-    const base = runStatus(run.state);
+    const base = runListStatus(run);
     const conflict = run.state === 'ready_for_review' || run.state === 'waiting_for_merge' ? settledConflict(run) : null;
     if (conflict !== null) return { family: base.family, label: `${base.label} · ${conflict}` };
     if (run.state === 'working' && run.pieces.length > 0) {
@@ -492,7 +492,7 @@
           </div>
           <ul class="friction-list" data-numeric>
             <li>
-              <a href="/runs?rounds=max">Runs that used every review round</a>
+              <a href="/runs?rounds=max">Runs that used both automatic fixes on a piece</a>
               <strong>{overview.summary.friction.usedAllReviewRounds}</strong>
             </li>
             <li>

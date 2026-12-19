@@ -100,6 +100,16 @@ limits source and patch to 256 KiB each. Both are untrusted text, never HTML.
 The response is `no-store`; source and patch stay out of the PR metadata cache,
 history, telemetry and durable storage. A preview cannot authorize a write.
 
+Piece decision evidence crosses B1 and B6. The browser names only the run
+and decision. The [reader](../../src/server/slices/runs/piece-decision-reads.ts)
+checks the owner, grant, connection and stored binding around the read.
+The server selects the review and PR commits and the native review reference.
+The response is `no-store`. Findings and feedback are bounded untrusted text,
+not HTML or instructions. Check links must be credential-free HTTPS URLs.
+Evidence digests, diagnostic text and owner fix guidance stay out of the
+response. Native feedback bodies are not persisted or sent through activity.
+An evidence read cannot approve a workflow or spend an owner request.
+
 Artifact branch storage and screenshot preview cross B1 and B6:
 - Each connected repository's artifact branch
   (`software-factory-artifacts-<owner-alias>`) is an **orphan branch**

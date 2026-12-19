@@ -65,7 +65,7 @@ const verdictRows = (verdict: VerdictV2) => [
   canonical(verdict.criteriaChecks.map(({ index, status, evidence }) => [index, status, evidence])),
 ];
 
-async function nativeFeedback(
+export async function nativeFeedback(
   github: GitHubPort, pullNumber: number, headSha: string, round: RoundRecord, observed?: CompletedReview,
 ): Promise<CopilotReviewFeedback[] | NotCurrent> {
   const { apiReviewStatus, apiReviewHeadSha, apiReviewProviderRef: providerRef, apiReviewFindingCount } = round;

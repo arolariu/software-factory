@@ -187,6 +187,39 @@ base branch, base commit or head changes, the preview and merge confirmation clo
 status** or **Refresh run**, review the new revision and confirm again.
 Skipped and neutral checks do not count as passes.
 
+### When a run needs a decision
+
+Open the run from **Needs you**. The decision stays above the tabs while you
+inspect **Files**. **Review evidence** in **Pieces** returns to that same
+decision. Check the reviewed commit and the PR head: a review document can
+advance the branch without changing the code.
+
+Each piece gets at most two automatic fixes, shared across findings and
+failed checks. Reviews do not spend that budget. The factory can stop
+earlier, for example after reassessing a fix that changed nothing.
+
+- **Run another fix and review** authorizes one fix and an independent
+  review, which use Copilot credits. Add guidance if needed. This does not
+  reset the automatic budget. If blockers remain, you decide again.
+- **Continue with finding…** (or the displayed findings and failed checks)
+  asks you to confirm the risk for this piece and revision. To see the
+  original evidence later, open **Pieces → Show accepted evidence**.
+  Acceptance neither bypasses required checks nor approves a merge.
+- **Recheck** updates the evidence without requesting an agent or approving
+  a workflow. If the blockers have cleared, the run can resume. Otherwise,
+  review the updated choice. **Retry evidence** only reloads the display.
+
+If a response is lost, use **Retry same request** rather than submitting a
+second choice. If the head or decision has changed, refresh and review it
+again. After a transfer, verify the current evidence before granting a new fix.
+
+A **scope hold** cannot be accepted as risk. Check the listed paths, correct
+published changes on the run branch or restore access to the comparison,
+then choose **Recheck scope** when available. The factory compares from the
+start of the phase, not from the commit that caused the hold.
+
+### Credits and local work
+
 In **Insights**, compare **Selected** credits with the reporting **Range**
 and the **Whole run**. A run can contribute to several model ribbons but
 counts once in each stage it reached. **Exclude Unknown** hides allocations

@@ -29,14 +29,35 @@ const makeRun = (patch: Partial<ControlRoomRun> = {}): ControlRoomRun => ({
   state: 'working', workMode: 'github_managed', stage: 'build', attention: null, pendingItems: [],
   pull: { number: 84, url: 'https://github.com/org/catalog-api/pull/84', status: 'draft' },
   pieces: [
-    { id: 'p1', ordinal: 1, title: 'Codec', state: 'ready', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 },
-    { id: 'p2', ordinal: 2, title: 'UI', state: 'implementing', blocker: null, checks: 'pending', checkCounts: null, round: 0, openFindings: null },
+    { id: 'p1', ordinal: 1, title: 'Codec', state: 'ready', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0,
+      reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 0 },
+    { id: 'p2', ordinal: 2, title: 'UI', state: 'implementing', blocker: null, checks: 'pending', checkCounts: null, round: 0, openFindings: null,
+      reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: null },
   ],
   liveSessions: 1, plannerModel: 'claude-sonnet-5',
   usage: { measured: 4.2, unmeasuredSessions: 1, premiumRequests: 1 },
   hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
   createdAt: '2026-12-02T10:00:00.000Z', updatedAt: '2026-12-03T10:00:00.000Z',
   ...patch,
+});
+
+it('keeps piece decisions and scope holds on the originating run, not a provider URL or a closed or mirrored queue', () => {
+  const decision = {
+    id: 'decision-choice:1', kind: 'decision', type: 'piece_decision', decisionId: 'choice:1', label: '1 finding',
+    detail: 'Review 5', pieceId: 'p1', pieceOrdinal: 1, since: '2026-12-03T10:00:00.000Z',
+    actionLabel: 'Review evidence', externalUrl: 'https://example.com/ignore',
+  } as const;
+  const hold = { ...decision, id: 'phase-h', type: 'phase_hold', kind: 'action', holdId: 'h' } as const;
+  const run = makeRun({ runId: 'run:1', state: 'needs_attention', stage: 'held', pendingItems: [decision] });
+  const other = makeRun({ runId: 'other', state: 'needs_attention', stage: 'held', pendingItems: [hold] });
+  expect(pendingQueue([other, run]).map(({ item, href, external }) => [item.type, href, external])).toEqual([
+    ['piece_decision', '/runs/run%3A1#pending-decision-choice%3A1', false],
+    ['phase_hold', '/runs/other#pending-phase-h', false],
+  ]);
+  expect(pendingQueue([
+    { ...run, state: 'stopped' }, { ...other, state: 'stopping' },
+    { ...run, ownership: { syncMode: 'mirrored', epoch: 2, deviceId: null, deviceName: null } },
+  ])).toEqual([]);
 });
 
 it('does not advance a hold or call a stopped run merged', () => {
@@ -226,7 +247,7 @@ it('renders PiecesBar segments for all piece states and an accessible empty stat
         { id: 'p5', ordinal: 5, title: 'Five', state: 'failed', blocker: 'implementer_failed' },
         { id: 'p6', ordinal: 6, title: 'Six', state: 'needs_recovery', blocker: 'effect_uncertain' },
         { id: 'p7', ordinal: 7, title: 'Seven', state: 'pending', blocker: null },
-      ],
+      ].map((piece) => ({ ...piece, reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0 })),
     },
   });
   await expect.element(page.getByText('2/7')).toBeVisible();

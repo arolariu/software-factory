@@ -54,7 +54,8 @@ const overview: RunsOverview = {
       title: 'Cache category tree', issueUrl: 'https://github.com/contoso/catalog-api/issues/81',
       state: 'completed', workMode: 'github_managed', stage: 'done', attention: null, pendingItems: [],
       pull: { number: 88, url: 'https://github.com/contoso/catalog-api/pull/88', status: 'merged' },
-      pieces: [{ id: 'p1', ordinal: 1, title: 'Cache', state: 'merged', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 }],
+      pieces: [{ id: 'p1', ordinal: 1, title: 'Cache', state: 'merged', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0,
+        reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 0 }],
       liveSessions: 0, plannerModel: 'claude-sonnet-5',
       usage: { measured: 11.7, unmeasuredSessions: 0, premiumRequests: 2 },
       hasFailedChecks: false, usedAllReviewRounds: true, planRevisions: 1,
@@ -109,7 +110,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   undo!();
   await expect.element(search).toHaveValue('private filter');
-  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All review rounds/,
+  for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All automatic fixes used/,
     /Remove Mirrored/, /^Remove search:/, /Remove BYOC/]) {
     await page.getByRole('button', { name }).click();
   }
@@ -187,6 +188,23 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
+});
+
+it('filters by exhausted automatic fixes, not the number of reviews or owner requests', async () => {
+  const run = overview.runs[0]!;
+  const piece = { ...overview.runs[1]!.pieces[0]!, state: 'in_review', reviewAttempt: 5, ownerCycles: 3 };
+  const runs = [
+    { ...run, pieces: [{ ...piece, automaticFixesUsed: 1 }] },
+    { ...run, runId: 'other', workItemKey: '43', title: 'At the limit',
+      pieces: [{ ...piece, automaticFixesUsed: 2 }], usedAllReviewRounds: true },
+  ];
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: /^All automatic fixes used/ }).click();
+  await expect.element(page.getByText('At the limit')).toBeVisible();
+  expect(page.getByText('Validate manifest schema').query()).toBeNull();
+  await expect.element(page.getByRole('img', { name: /Piece #1/ }))
+    .toHaveAccessibleName(/Review 5.*2 of 2 automatic fixes used.*3 owner requests/);
 });
 
 it('holds polling updates as keyboard focus crosses run groups until focus leaves the queue', async () => {
@@ -316,7 +334,7 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
   await page.getByRole('button', { name: 'Clear filters' }).click();
   await page.getByRole('button', { name: /Needs you/ }).click();
   await page.getByRole('button', { name: /Failed checks/ }).click();
-  await page.getByRole('button', { name: /All review rounds/ }).click();
+  await page.getByRole('button', { name: /^All automatic fixes used/ }).click();
   await expect.element(page.getByText('No runs match these filters')).toBeVisible();
   await page.getByRole('button', { name: 'Clear filters' }).first().click();
   await page.getByRole('button', { name: /Approve/ }).click();
@@ -493,7 +511,7 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
   expect(target.textContent).not.toContain('Conflicts resolved');
 });
 
-it('renders Active on <deviceName> badge and disables bulk selection for active mirrored runs', async () => {
+it('shows Waiting for a mirrored piece decision and disables bulk selection for remote runs', async () => {
   const mirroredOverview: RunsOverview = {
     ...overview,
     runs: [
@@ -502,6 +520,9 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
         runId: 'run-mirrored-named',
         workItemKey: '101',
         title: 'Named remote run',
+        state: 'needs_attention', stage: 'held', pendingItems: [],
+        attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+        pieces: [{ ...overview.runs[1]!.pieces[0]!, state: 'in_review', decisionId: null, openFindings: 1 }],
         ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
       },
       {
@@ -517,6 +538,8 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
   instance = mount(RunsPage, { target, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
+  const row = page.getByRole('row', { name: /Named remote run/ });
+  await expect.element(row.getByText('Waiting', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('checkbox', { name: 'Select run #101' })).toBeDisabled();
   await expect.element(page.getByRole('checkbox', { name: 'Select run #102' })).toBeDisabled();

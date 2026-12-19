@@ -5,7 +5,10 @@ export type Family = 'decision' | 'action' | 'working' | 'ready' | 'done' | 'wai
 export type Status = { family: Family; label: string };
 
 /** Minimal piece status shape consumed by {@link pieceStatus} and {@link reasonStatus}. */
-export type PieceLike = { state: string; blocker: string | null; label?: string | null };
+export type PieceLike = {
+  state: string; blocker: string | null; label?: string | null;
+  decisionId?: string | null; acceptedRisk?: boolean; holdId?: string;
+};
 
 /** Held-run attention and piece summary consumed by {@link runStatus}. */
 export type Held = { attention: { code: string } | null; pieces: readonly PieceLike[] };
@@ -68,12 +71,14 @@ const runStates = byFamily({
 });
 
 const heldStates = new Set(['needs_attention', 'needs_auth', 'needs_recovery']);
+const pieceDecisionAttention = 'PIECE_DECISION_REQUIRED';
 // A held run's words when its reason makes it a decision or a wait; any other family keeps the table's words.
 const heldWords = new Map<Family, string>([['decision', 'Needs your decision'], ['waiting', 'Waiting']]);
 
 const reasons = byFamily({
   decision: { PLANNER_WAITING: 'The planner is asking you something' },
   action: {
+    PHASE_SCOPE_INVALID: 'Changes outside the assigned phase', PHASE_DIFF_INCOMPLETE: 'Phase changes could not be verified',
     PLAN_INVALID: 'Planning needs a retry', PLANNING_FAILED: 'Planning needs a retry', RUNS_DISABLED: 'Team runs are turned off',
     EFFECT_FAILED: 'GitHub refused a change', EFFECT_UNCERTAIN: "Software Factory couldn't confirm a change on GitHub",
     PULL_CLOSED: 'The pull request was closed without merging', PLAN_UNCHANGED: "Copilot didn't change the plan",
@@ -127,10 +132,18 @@ function pieceFamily(piece: PieceLike, stateFamily: Family): Family {
   return blockerFamily ?? stateFamily;
 }
 
+const hasPieceDecision = (piece: PieceLike) => piece.state === 'in_review' && piece.blocker === null &&
+  !!piece.decisionId && !piece.acceptedRisk && !piece.holdId;
+
 /** Resolves a run piece's {@link Status} from its state, active blocker, and optional server label. */
 export function pieceStatus(piece: PieceLike): Status {
   const byState = find(pieceStates, piece.state);
   const family = pieceFamily(piece, byState.family);
+  if (family !== 'unknown') {
+    if (piece.holdId) return { family: 'action', label: 'Phase scope needs attention' };
+    if (piece.acceptedRisk && piece.state === 'ready') return { family, label: 'Risk accepted' };
+    if (hasPieceDecision(piece)) return { family: 'decision', label: 'Needs your decision' };
+  }
   return { family, label: piece.label ?? (family === 'unknown' ? unknownState.label : byState.label) };
 }
 
@@ -142,8 +155,17 @@ export function runStatus(state: string, held?: Held): Status {
   return { family, label: heldWords.get(family) ?? status.label };
 }
 
+/** Refine piece decisions only; other holds without a pending item keep their list labels. */
+export function runListStatus(run: Held & { state: string }): Status {
+  const decision = run.state === 'needs_attention' && run.attention?.code === pieceDecisionAttention;
+  return runStatus(run.state, decision ? run : undefined);
+}
+
 /** Maps a held run's attention reason `code` and piece list to its actionable {@link Status}. */
 export function reasonStatus(code: string, pieces: readonly PieceLike[]): Status {
+  if (code === pieceDecisionAttention) return pieces.some(hasPieceDecision)
+    ? { family: 'decision', label: 'Review the remaining blockers' }
+    : { family: 'waiting', label: 'No current decision on this device' };
   if (code !== 'PIECES_BLOCKED') return find(reasons, code, unrecognizedReason);
   const families = pieces.map((piece) => pieceStatus(piece).family);
   const family = families.includes('decision') ? 'decision'

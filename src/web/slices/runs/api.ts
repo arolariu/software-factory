@@ -2,11 +2,15 @@ import { context, type Context } from '@opentelemetry/api';
 import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
-import type { ByocQuestionDto, MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
+import type {
+  ByocQuestionDto, MergeRunDto, PieceDecisionEvidenceDto, PlanDecisionDto, RunAcceptedDto, RunActionDto,
+  RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto,
+  TakeoverPreviewDto, TakeoverRunDto,
+} from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
 
-export type { RunLaunch };
+export type { PieceDecisionEvidenceDto, RunLaunch };
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
@@ -197,6 +201,20 @@ export function readRun(
 ): Promise<RunDetailDto> {
   const parentCtx = traceContext ?? context.active();
   return readPortal(runPath(runId), signal, undefined, parentCtx);
+}
+
+/** Explicit read only. A stale observation never schedules a retry or submits a recheck. */
+export async function readPieceDecision(
+  runId: string,
+  decisionId: string,
+  signal: AbortSignal,
+): Promise<PieceDecisionEvidenceDto> {
+  if (!safeRunId(runId) || !safeRunId(decisionId)) throw new PortalReadError('INVALID_REQUEST', 400);
+  const disclosure = await readPortal<PieceDecisionEvidenceDto>(
+    `${runPath(runId)}/piece-decisions/${encodeURIComponent(decisionId)}`, signal,
+  );
+  if (disclosure.runId !== runId || disclosure.decisionId !== decisionId) throw new PortalReadError('SNAPSHOT_CHANGED', 409);
+  return disclosure;
 }
 
 /** Triggers a live status refresh for `runId` (`POST /api/runs/:id/refresh`). */

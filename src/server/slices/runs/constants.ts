@@ -115,6 +115,9 @@ export const RUNS_OVERVIEW_ROUTE_PATH = '/api/runs';
 /** HTTP route path for run detail (`GET /api/runs/:id`). */
 export const RUN_DETAIL_ROUTE_PATH = '/api/runs/:id';
 
+/** Read-only disclosure of a piece decision, not a command or an advancing tick. */
+export const RUN_PIECE_DECISION_ROUTE_PATH = '/api/runs/:id/piece-decisions/:decisionId';
+
 /** HTTP route path for paginated run activity (`GET /api/runs/:id/activity`). */
 export const RUN_ACTIVITY_ROUTE_PATH = '/api/runs/:id/activity';
 

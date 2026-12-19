@@ -504,6 +504,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/phase.ts
 !src/server/slices/runs/phase-handoffs.ts
 !src/server/slices/runs/phase-handoffs.test.ts
+!src/server/slices/runs/piece-decision-reads.ts
 !src/server/slices/runs/plan.test.ts
 !src/server/slices/runs/plan.ts
 !src/server/slices/runs/pull-checks.test.ts
@@ -1221,6 +1222,8 @@ src/web/slices/runs/components/**
 !src/web/slices/runs/components/ConflictRecovery.test.ts
 !src/web/slices/runs/components/CustomRunDialog.svelte
 !src/web/slices/runs/components/CustomRunDialog.test.ts
+!src/web/slices/runs/components/PieceDecision.svelte
+!src/web/slices/runs/components/PieceDecision.test.ts
 !src/web/slices/runs/components/PiecesBar.svelte
 !src/web/slices/runs/components/PlanRevisionDiff.svelte
 !src/web/slices/runs/components/RunActivityTab.svelte

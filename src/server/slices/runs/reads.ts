@@ -25,29 +25,36 @@ import {
 } from './constants.js';
 import {
   buildControlRoomRun,
+  reviewProgress,
   resolveTimeRange,
+  runAttention,
   runPendingItems,
   summarizeControlRoom,
+  type RunHandoffs,
   type RunMaterial,
 } from './control-room.js';
+import { phaseProblem, readPieceDecision } from './piece-decision-reads.js';
+import { matchesScopeStart } from './phase-handoffs.js';
 import { gateNotes } from './pull-checks.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, isVisualEvidenceSession, pieceActions, pieceHandoff, pieceLabel, runActions } from './states.js';
+import {
+  isTerminal, isVisualEvidenceSession, pieceActions, pieceHandoff, pieceLabel, runActions, scopeReason, scopeRecheckAction,
+} from './states.js';
 import type { RunEffects } from './store/run-effects.js';
 import type { RequestKind, RunStore } from './store/store.js';
 import {
   runLimits,
   type ActivityRecord,
   type AgentTaskState,
+  type GitHubPort,
   type LocalTurnRecord,
   type PieceBlocker,
   type PieceRecord,
   type RevisionRecord,
   type RoundRecord,
   type RunRecord,
-  type RunState,
   type SessionRecord,
   type SessionRole,
 } from './types.js';
@@ -67,8 +74,6 @@ export interface IssueRun {
 const MAX_FINDINGS = 20;
 const EVERY_RUN = Number.MAX_SAFE_INTEGER;
 const ISSUE_NUMBER_PATTERN = /^[1-9][0-9]*$/;
-const NEEDS_REQUESTER_STATES = new Set<RunState>(['needs_attention', 'needs_auth', 'needs_recovery']);
-const OPEN_ROUNDS = new Set(['reviewing', 'posted']);
 const LIVE_AGENT_STATES = new Set<AgentTaskState>(['queued', 'in_progress']);
 const SESSION_STATES = new Map<AgentTaskState, Session['state']>([
   ['queued', 'queued'],
@@ -117,7 +122,7 @@ function planView(
 
 function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['review'] {
   const verdict = rounds.findLast((round) => round.verdict !== null)?.verdict;
-  if (!verdict) return null;
+  if (!verdict || !Array.isArray(verdict.findings)) return null;
   const findings = verdict.findings
     .slice(0, MAX_FINDINGS)
     .map(({ severity, path, line, summary }) => ({
@@ -126,7 +131,7 @@ function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['r
       ...(line !== undefined && { line }),
       summary,
     }));
-  return { verdict: verdict.verdict, findings };
+  return { verdict: verdict.verdict, findings, ...(verdict.findings.length > MAX_FINDINGS && { truncated: true }) };
 }
 
 function blockerNote(
@@ -316,6 +321,9 @@ export interface RunReadsDeps {
   store: RunStore;
   effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
+  currentBinding?(run: RunRecord): boolean;
+  offered?(run: RunRecord): boolean;
+  openRepository?(run: RunRecord): Promise<GitHubPort>;
   connections?(requester: Requester): ConnectionsDto;
   listByocQuestions?: (runId: string) => ByocQuestionRecord[];
   activityBus?: ActivityEventBus;
@@ -404,6 +412,19 @@ export function createRunReads(deps: RunReadsDeps) {
     }));
   }
 
+  function handoffs(run: RunRecord, pieces: readonly PieceRecord[], detail: boolean): RunHandoffs {
+    const reason = scopeReason(run);
+    const hold = reason && store.scopeHold(run.id);
+    return {
+      controls: new Map(pieces.map(({ pieceId }) => [pieceId, store.reviewControl(run.id, pieceId)])),
+      rounds: pieces.flatMap(({ pieceId }) => detail ? store.rounds(run.id, pieceId) : store.latestRound(run.id, pieceId) ?? []),
+      ...(hold && { phaseHold: {
+        holdId: hold.id, pieceId: hold.pieceId, pass: hold.pass, paths: [...hold.paths],
+        reasonCode: hold.cause === 'UNPUBLISHED' || hold.cause === 'APPROVED_HEAD_CHANGED' ? hold.cause : reason,
+      } }),
+    };
+  }
+
   function pieceView(
     run: RunRecord,
     piece: PieceRecord,
@@ -412,9 +433,10 @@ export function createRunReads(deps: RunReadsDeps) {
     notes: ReadonlyMap<string, ActivityRecord>,
     closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>,
     localTurns: ReadonlyMap<string, LocalTurnRecord>,
+    phases: RunHandoffs,
   ): Detail['pieces'][number] {
-    const rounds = store.rounds(run.id, piece.pieceId);
-    const reviewing = rounds.some(({ state }) => OPEN_ROUNDS.has(state));
+    const rounds = phases.rounds.filter((round) => round.pieceId === piece.pieceId);
+    const progress = reviewProgress(run, piece, phases);
     const { checksPassed: passed, checksTotal: total } = piece;
     const latestNote = notes.get(piece.pieceId);
     return {
@@ -435,9 +457,8 @@ export function createRunReads(deps: RunReadsDeps) {
           : { number: piece.prNumber, url: piece.prUrl, headSha: piece.headSha },
       checks: piece.checks,
       checkCounts: passed === null || total === null ? null : { passed, total },
-      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
-      openFindings: piece.openFindings,
-      review: reviewView(rounds),
+      ...progress,
+      review: progress.openFindings === null && phases.controls?.get(piece.pieceId)?.decision ? null : reviewView(rounds),
       blockerNote: blockerNote(piece, sessions, rounds, latestNote, localTurns),
       note: latestNote !== undefined && INFORMATIONAL_NOTES.has(latestNote.label) ? latestNote.label : null,
       previousPrs: closedPrs.get(piece.pieceId) ?? [],
@@ -479,6 +500,9 @@ export function createRunReads(deps: RunReadsDeps) {
           : store.collidingActiveRun(run.repoId, run.workItemKey, run.id);
       const visibleCollision = collision && visible(requester, collision) ? collision : undefined;
       const targetRef = deps.localTarget?.(run.connectionId, requester);
+      const phases = handoffs(run, pieces, true);
+      const hold = phases.phaseHold && store.scopeHold(runId);
+      const pendingItems = runPendingItems(run, revisions, pieces, sessions, unavailableRetries(run, pieces, sessions), phases);
       return {
         run: row(run, pieces, sessions, checkpoints),
         ...(targetRef && { localGit: { targetRef, checkpointPending: run.syncedSnapshotVersion < run.snapshotVersion } }),
@@ -529,11 +553,9 @@ export function createRunReads(deps: RunReadsDeps) {
         implementer: run.implementer,
         reviewer: run.reviewer,
         merger: run.merger,
-        attention:
-          NEEDS_REQUESTER_STATES.has(run.state) && run.attentionCode !== null
-            ? { code: run.attentionCode, note: run.attentionNote }
-            : null,
-        pendingItems: runPendingItems(run, revisions, pieces, sessions, unavailableRetries(run, pieces, sessions)),
+        attention: runAttention(run, pendingItems),
+        ...(phases.phaseHold && { phaseHold: phases.phaseHold }),
+        pendingItems,
         plan: latest ? planView(run, latest) : null,
         previousPlan: previous ? planView(run, previous) : null,
         revisions: revisions.map((rev) => ({
@@ -542,7 +564,7 @@ export function createRunReads(deps: RunReadsDeps) {
           createdAt: iso(rev.createdAt),
         })),
         revisionsLeft: runLimits.maxPlanRevisions - revisions.length,
-        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns)),
+        pieces: pieces.map((piece) => pieceView(run, piece, pieces, sessions, notes, closedPrs, localTurns, phases)),
         sessions: sessions.map((session) => sessionView(run, session, localTurns.get(session.id))),
         costs: costs.map(({ session, usage, source }) => ({
           sessionId: session.id,
@@ -553,18 +575,23 @@ export function createRunReads(deps: RunReadsDeps) {
           source,
         })),
         costTotals: totalUsage(costs),
-        actions: runActions({
-          run,
-          revisions,
-          pieces,
-          resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
-          visualFixActive: sessions.some(isVisualEvidenceSession),
-        }),
+        actions: {
+          ...runActions({
+            run, revisions, pieces,
+            resolverActive: sessions.some(({ role, active }) => role === 'resolver' && active),
+            visualFixActive: sessions.some(isVisualEvidenceSession),
+          }),
+          recheckScope: scopeRecheckAction(run, !!hold && matchesScopeStart({ run, store }, hold),
+            hold ? phaseProblem(deps, run, pieces, sessions) : null),
+        },
         activity: store
           .activity(runId, DETAIL_ACTIVITY_LIMIT)
           .map(({ occurredAt, kind, label, pieceId }) => ({ at: iso(occurredAt), kind, label, pieceId })),
         observedAt: observed.length === 0 ? null : iso(Math.max(...observed)),
       };
+    },
+    pieceDecision(requester: Requester, runId: string, decisionId: string) {
+      return readPieceDecision(deps, requester, runId, decisionId);
     },
     activity(requester: Requester, runId: string, query: RunActivityQueryDto = {}): RunActivityDto {
       const run = store.run(runId);
@@ -777,7 +804,7 @@ export function createRunReads(deps: RunReadsDeps) {
           sessions,
           unavailableRetries: unavailableRetries(run, pieces, sessions),
           costs: store.costCheckpoints(run.id),
-          rounds: needsDetail ? pieces.flatMap((piece) => store.rounds(run.id, piece.pieceId)) : [],
+          ...handoffs(run, pieces, false),
           activity: needsDetail ? store.activity(run.id, 100) : [],
           ...(store.conflictStage(run.id) && {
             conflictStage: store.conflictStage(run.id) as NonNullable<RunMaterial['conflictStage']>,

@@ -7,6 +7,7 @@ import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { createRunReads } from './reads.js';
+import { pendingPiece } from './commands/checked-run.test-helper.js';
 import { captureCost } from './costs.js';
 import {
   buildControlRoomRun, resolveTimeRange, runPendingItems, runPullStatus, runStage, summarizeControlRoom,
@@ -78,8 +79,95 @@ function fixture() {
     cursorKey,
     now: () => clock.now,
   });
-  return { clock, store, grants, reads };
+  return { db, clock, store, grants, reads };
 }
+
+it('keeps one current owner decision per blocker and the automatic budget separate from review attempts', async () => {
+  const { db, reads } = fixture();
+  const { runId, store, pieceId, commands, recheck, ports, head } = await pendingPiece(db);
+  store.updatePiece(runId, pieceId, { roundsUsed: 1 });
+  const before = reads.overview(alice);
+  expect(before.runs[0]?.pendingItems.map((p) => p.type)).toEqual(['piece_decision']);
+  expect(before.summary).toMatchObject({ needsYouRuns: 1, needsYouHasDecision: true, friction: { usedAllReviewRounds: 0 } });
+  ports.state.statuses.delete(head);
+  await commands.act(alice, runId, recheck);
+  const updated = reads.overview(alice).runs[0]!;
+  expect(updated.pieces[0]).toMatchObject({ openFindings: 1, failedChecks: 0, ownerCycles: 0 });
+  expect(updated.pendingItems).toMatchObject([{ type: 'piece_decision', kind: 'decision', label: '1 finding' }]);
+  expect(updated.pendingItems[0]?.id).not.toBe(before.runs[0]?.pendingItems[0]?.id);
+  expect(updated.pendingItems).toEqual(reads.detail(alice, runId).pendingItems);
+  store.transition(runId, ['needs_attention'], 'stopped');
+  expect(reads.overview(alice).runs[0]?.pendingItems).toEqual([]);
+  expect(reads.detail(alice, runId).pieces[0]?.decisionId).toBeNull();
+});
+
+it.each(['mirrored', 'superseded', 'new head', 'retired review'] as const)(
+  'keeps review counts but not a local decision for a %s binding', async (change) => {
+    const { db, reads } = fixture();
+    const { runId, pieceId, store, ports, pull } = await pendingPiece(db);
+    if (change === 'mirrored') db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(runId);
+    if (change === 'superseded') db.prepare('UPDATE runs SET ownership_epoch=2 WHERE id=?').run(runId);
+    if (change === 'new head') store.setPull(runId, { ...pull, headSha: 'b'.repeat(40) });
+    if (change === 'retired review') store.updateRound(runId, pieceId, 1, { state: 'discarded' });
+    const overview = reads.overview(alice);
+    expect(overview.summary).toMatchObject({ needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null });
+    for (const view of [overview.runs[0]!, reads.detail(alice, runId)]) {
+      expect(view.pendingItems).toEqual([]);
+      expect(view.pieces[0]).toMatchObject({
+        decisionId: null, acceptedRisk: false, reviewAttempt: 1, automaticFixesUsed: 2, ownerCycles: 0,
+        openFindings: 1, failedChecks: 1,
+      });
+      expect(view.attention).toEqual({ code: 'PIECE_DECISION_REQUIRED', note: null });
+    }
+    expect(ports.calls).toEqual([]);
+  },
+);
+
+it('keeps scope recovery distinct from a pending review, ordinary retries and merge', () => {
+  const { store, reads } = fixture();
+  const runId = store.createRun(newRun(42));
+  store.createPieces(runId, plan);
+  store.updatePiece(runId, 'p1', { state: 'failed', blocker: 'implementer_failed' });
+  store.setScopeHold(runId, {
+    id: 'hold-1', pass: 'implement_piece', sessionRowId: null, pieceId: 'p1', attempt: null,
+    baseSha: null, startSha: 'b'.repeat(40), observedHeadSha: 'a'.repeat(40), branchName: null,
+    pullNumber: 7, cause: 'PHASE_DIFF_INCOMPLETE', paths: [],
+  });
+  store.block(runId, 'needs_attention', 'PHASE_DIFF_INCOMPLETE');
+  const overview = reads.overview(alice);
+  const detail = reads.detail(alice, runId);
+  expect(overview.summary).toMatchObject({ needsYouRuns: 1, needsYouHasDecision: false });
+  expect(overview.runs[0]?.pendingItems).toMatchObject([{
+    type: 'phase_hold', kind: 'action', holdId: 'hold-1', pieceId: 'p1', pieceOrdinal: 1, externalUrl: null,
+  }]);
+  expect(overview.runs[0]?.pendingItems).toEqual(detail.pendingItems);
+  expect(detail.actions).toMatchObject({ recheckScope: { available: true }, merge: { available: false }, stop: { available: true } });
+  expect(detail.pieces[0]).toMatchObject({ holdId: 'hold-1', actions: { retryPiece: { available: false } } });
+  expect(Value.Check(RunDetailResponse, detail) && Value.Check(RunsOverviewResponse, overview)).toBe(true);
+});
+
+it('does not offer scope recovery on a replaced review or disconnected, unverified or mirrored hold', async () => {
+  const { db, reads, grants } = fixture();
+  const { store, runId, pieceId, head, code, reviewer } = await pendingPiece(db);
+  store.transition(runId, ['needs_attention'], 'needs_attention', { attentionCode: 'PHASE_SCOPE_INVALID' });
+  const hold = {
+    id: 'hold', pass: 'review_piece', sessionRowId: reviewer.id, pieceId, attempt: 1,
+    baseSha: null, startSha: code, observedHeadSha: head, branchName: null, pullNumber: 42, cause: 'UNPUBLISHED', paths: [],
+  } as const;
+  store.setScopeHold(runId, hold);
+  const action = () => reads.detail(alice, runId).actions.recheckScope;
+  expect(action()?.available).toBe(true);
+  expect(reads.detail(alice, runId).phaseHold?.reasonCode).toBe('UNPUBLISHED');
+  store.setScopeHold(runId, { ...hold, startSha: head });
+  expect(action()).toEqual({ available: false, reasonCode: 'PHASE_HOLD_CHANGED' });
+  store.setScopeHold(runId, hold);
+  grants.set('conn', 'unverified');
+  expect(action()).toEqual({ available: false, reasonCode: 'ACCESS_UNVERIFIED' });
+  grants.set('conn', 'valid');
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(runId);
+  expect(action()).toEqual({ available: false, reasonCode: 'RUN_MIRRORED' });
+  expect(reads.overview(alice).runs[0]?.pendingItems).toEqual([]);
+});
 
 it('computes run stages and pull statuses across lifecycle states', () => {
   expect(runStage({ state: 'planning' }, [])).toBe('plan');

@@ -8,9 +8,11 @@ import {
 } from '../../../shared/slices/repositories/schemas.js';
 import {
   AnswerRunQuestionRequest,
+  ByPieceDecisionParams,
   ByocQuestionSchema,
   ByRunQuestionParams,
   MergeRunRequest,
+  PieceDecisionEvidenceResponse,
   PlanDecisionRequest,
   RunAcceptedResponse,
   RunActionRequest,
@@ -33,6 +35,7 @@ import {
   type AnswerRunQuestionDto,
   type ByocQuestionDto,
   type MergeRunDto,
+  type PieceDecisionEvidenceDto,
   type PlanDecisionDto,
   type RunAcceptedDto,
   type RunActionDto,
@@ -69,6 +72,7 @@ import {
   RUN_DEFAULTS_ROUTE_PATH,
   RUN_DETAIL_ROUTE_PATH,
   RUN_MERGE_ROUTE_PATH,
+  RUN_PIECE_DECISION_ROUTE_PATH,
   RUN_PLAN_DECISIONS_ROUTE_PATH,
   RUN_PULL_FILE_ROUTE_PATH,
   RUN_PULL_ROUTE_PATH,
@@ -89,6 +93,7 @@ export interface RunRoutesPort {
   list(requester: Requester, connectionId: string, query: RunQueryDto): MaybePromise<RunsDto>;
   overview?: ((requester: Requester, query: RunsOverviewQueryDto) => MaybePromise<RunsOverviewDto>) | undefined;
   detail(requester: Requester, runId: string): MaybePromise<RunDetailDto>;
+  pieceDecision?(requester: Requester, runId: string, decisionId: string): MaybePromise<PieceDecisionEvidenceDto>;
   activity?:
     | ((requester: Requester, runId: string, query: RunActivityQueryDto) => MaybePromise<RunActivityDto>)
     | undefined;
@@ -240,6 +245,18 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
       RunDetailResponse,
       await requireRuns().detail(requester, request.params.id),
     );
+  });
+
+  registrar.route('GET', RUN_PIECE_DECISION_ROUTE_PATH, { params: ByPieceDecisionParams }, async (request, reply) => {
+    const owner = await guards.requireRead(request);
+    const read = requireRuns().pieceDecision;
+    if (!read) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    const evidence = await read(owner.requester, request.params.id, request.params.decisionId);
+    const current = await guards.requireRead(request);
+    if (current.sessionId !== owner.sessionId || current.requester.id !== owner.requester.id) {
+      throw new ApiFailure('AUTH_REQUIRED');
+    }
+    return registrar.sendJson(reply, 200, PieceDecisionEvidenceResponse, evidence);
   });
 
   registrar.route(

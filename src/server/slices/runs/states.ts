@@ -1,5 +1,5 @@
 import {
-  runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
+  runLimits, terminalRunStates, type PieceBlocker, type PieceDecision, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
   type RunState, type SessionRecord,
 } from './types.js';
 import type { RunStore } from './store/store.js';
@@ -48,6 +48,30 @@ export function scopeReason(run: RunRecord): string | null {
 export const pieceDecisionAttention = 'PIECE_DECISION_REQUIRED';
 export function isPieceDecision(run: RunRecord): boolean {
   return run.state === 'needs_attention' && run.attentionCode === pieceDecisionAttention;
+}
+
+/** A request must also fit once the implementer claims it with a UUID session row. */
+export function decisionFits(decision: PieceDecision): boolean {
+  const largest = decision.disposition === 'requested'
+    ? { ...decision, disposition: 'claimed', claimedSessionId: '0'.repeat(36) } : decision;
+  return Buffer.byteLength(JSON.stringify(largest)) <= 65_536;
+}
+
+/** An owner can refresh a changed disclosure without authorizing a fix or accepting it. */
+export function decisionActions(
+  run: RunRecord, bindingProblem: string | null, evidenceProblem: string | null, decision?: PieceDecision,
+) {
+  const recheckPiece = availability(haltReason(run.state), mirroredReason(run), bindingProblem,
+    check(isPieceDecision(run), 'DECISION_CLOSED'));
+  const choice = (disposition: 'requested' | 'accepted') => recheckPiece.available
+    ? availability(evidenceProblem, decision ? check(decisionFits({ ...decision, disposition }), 'CHECK_EVIDENCE_TOO_LARGE') : null)
+    : recheckPiece;
+  return { requestFixReview: choice('requested'), acceptPieceRisk: choice('accepted'), recheckPiece };
+}
+
+export function scopeRecheckAction(run: RunRecord, bound: boolean, problem: string | null): Availability {
+  return availability(haltReason(run.state), mirroredReason(run), check(scopeReason(run) !== null, 'NOTHING_TO_RECHECK'),
+    check(bound, 'PHASE_HOLD_CHANGED'), problem);
 }
 
 const handoffReason = (run: RunRecord) => isPieceDecision(run) ? pieceDecisionAttention : scopeReason(run);

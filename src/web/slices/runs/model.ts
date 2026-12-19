@@ -1,4 +1,4 @@
-import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
+import { MAX_AUTOMATIC_FIXES, RUN_DETAIL_TABS } from './constants.js';
 import {
   conflictStageLabel,
   formatCreditsCompact,
@@ -69,6 +69,7 @@ export function runHashDestination(hash: string, legacyTab?: string | null): Tab
 }
 
 const PENDING_COPIES: Partial<Record<PendingItem['type'], string>> = {
+  piece_decision: 'Another fix and independent review use credits. Accepting risk lets work continue without approving a merge.',
   merge_ready: 'Check the current revision on GitHub or refresh the run before merging.',
   question:
     'Copilot is waiting for your reply on GitHub. Answer it there and Software Factory will continue automatically.',
@@ -158,6 +159,27 @@ export function pendingCopy(item: PendingItem, attentionNote: string | null): st
   return PENDING_COPIES[item.type] ?? attentionNote ?? item.detail;
 }
 
+/** A pending anchor is navigation, not authorization. Match it to the owned, current handoff. */
+export function currentHandoff(detail: RunDetail) {
+  const owner = detail.ownership ?? detail.run.ownership;
+  if (detail.run.state !== 'needs_attention' || owner?.syncMode === 'mirrored') return null;
+  const key = [detail.run.runId, detail.meta?.connectionId, owner?.epoch].join('/');
+  const hold = detail.phaseHold;
+  if (hold) {
+    const item = detail.pendingItems?.find((i) => i.type === 'phase_hold' && i.holdId === hold.holdId);
+    return item ? { kind: 'scope' as const, key: `${key}/scope/${hold.holdId}`, item, hold } : null;
+  }
+  const item = detail.pendingItems?.find((i) => i.type === 'piece_decision');
+  if (!item?.decisionId) return null;
+  const piece = detail.pieces.find((p) => p.id === item.pieceId && p.decisionId === item.decisionId);
+  if (!piece || piece.state !== 'in_review' || piece.blocker || piece.acceptedRisk || piece.holdId) return null;
+  return {
+    kind: 'decision' as const, key: `${key}/${piece.id}/${item.decisionId}/${piece.reviewAttempt}`,
+    item, piece, decisionId: item.decisionId, epoch: owner?.epoch,
+  };
+}
+export type Handoff = ReturnType<typeof currentHandoff>;
+
 /** Normalizes `detail.revisions` (falling back to `[detail.plan]` when `revisions` is omitted). */
 export function revisionsOf(detail: RunDetail): readonly Revision[] {
   if (detail.revisions) return detail.revisions;
@@ -229,6 +251,23 @@ function pieceInProgress(piece: Piece) {
   );
 }
 
+export function reviewProgressText(piece: Pick<Piece, 'reviewAttempt' | 'automaticFixesUsed' | 'ownerCycles'>): string {
+  const attempt = piece.reviewAttempt ? `Review ${piece.reviewAttempt}` : 'Not reviewed yet';
+  const fixes = `${piece.automaticFixesUsed} of ${MAX_AUTOMATIC_FIXES} automatic fixes used`;
+  return `${attempt} · ${fixes} · ${piece.ownerCycles} owner request${piece.ownerCycles === 1 ? '' : 's'}`;
+}
+
+function finishedReviewText(pieces: readonly Piece[], approvals: number, acceptances: number): string {
+  if (!approvals && !acceptances) {
+    return pieces.some((piece) => piece.review) ? 'Review evidence incomplete' : 'No review recorded';
+  }
+  return [
+    approvals && `${approvals} of ${pieces.length} approved`,
+    acceptances && `Risk accepted on ${acceptances} piece${acceptances === 1 ? '' : 's'}`,
+    pieces.some((piece) => piece.checks === 'pending') && 'checks pending',
+  ].filter(Boolean).join(' · ');
+}
+
 /** Builds the 6-stage `Station[]` progress strip for `RunDetailPage`. */
 export function buildStations(
   detail: RunDetail,
@@ -254,7 +293,11 @@ export function buildStations(
   const approveDone = Boolean(approved);
   const finished = pieces.length > 0 && pieces.every((p) => settled(p.state));
   const skipped = pieces.filter((piece) => piece.state === 'skipped').length;
-  const approvals = pieces.filter((piece) => piece.review?.verdict === 'approve').length;
+  const approvals = pieces.filter((piece) => !piece.acceptedRisk && piece.review?.verdict === 'approve' &&
+    !piece.review.truncated && piece.openFindings === 0 &&
+    (piece.failedChecks === 0 || (piece.checks === 'pending' && piece.failedChecks === null))).length;
+  const acceptances = pieces.filter((piece) => piece.acceptedRisk).length;
+  const decision = run.state === 'needs_attention' && pending.some((item) => item.type === 'piece_decision');
   const building = approveDone && !finished && (run.state === 'working' || run.state === 'filing');
   const mergeDone = run.state === 'completed';
   const conflict = detail.conflictStage;
@@ -280,13 +323,15 @@ export function buildStations(
           : 'active'
         : 'future';
   const reviewState: StationState =
-    finished && approvals === pieces.length
-      ? 'done'
-      : building && activePiece?.state === 'in_review'
-        ? anyDecision
-          ? 'decision'
-          : 'active'
-        : 'future';
+    decision
+      ? 'decision'
+      : finished && approvals + acceptances === pieces.length
+        ? 'done'
+        : building && activePiece?.state === 'in_review'
+          ? anyDecision
+            ? 'decision'
+            : 'active'
+          : 'future';
   const conflictState: StationState =
     conflict?.outcome === 'resolved'
       ? 'done'
@@ -341,12 +386,10 @@ export function buildStations(
       label: 'Review',
       state: reviewState,
       fact: activePiece
-        ? `piece ${activePiece.ordinal} · ${activePiece.round} of ${MAX_PIECE_REVIEW_ROUNDS} rounds`
-        : !finished
-          ? 'after build'
-          : approvals
-            ? `${approvals} of ${pieces.length} approved`
-            : 'No review recorded',
+        ? `piece ${activePiece.ordinal} · ${reviewProgressText(activePiece)}`
+        : finished
+          ? finishedReviewText(pieces, approvals, acceptances)
+          : 'after build',
     },
     {
       id: 'resolve_conflicts',
@@ -534,7 +577,7 @@ export function activePieceProgress(pieces: readonly Piece[], state: RunDetail['
     return {
       active: true,
       label: `${current.ordinal} of ${pieces.length}`,
-      round: `${current.round} of ${MAX_PIECE_REVIEW_ROUNDS} used`,
+      round: reviewProgressText(current),
     };
   }
   const ready = pieces.filter((piece) => piece.state === 'ready' || piece.state === 'merged').length;

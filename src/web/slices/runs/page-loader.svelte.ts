@@ -13,6 +13,7 @@ export interface LoadResult<T> {
 export interface PageLoaderOptions<T> {
   watchScope?: boolean;
   onBeforeLoad?: () => void;
+  clearOnError?: (error: unknown) => boolean;
   pollMs?: number;
   pollWhile?: (current: T) => boolean;
 }
@@ -59,6 +60,7 @@ export function createPageLoader<T>(
         data = null;
         shell.reportFreshness(null);
       } else {
+        if (options.clearOnError?.(error)) data = null;
         errorText = unavailableText;
         shell.reportFreshness(
           data ? { kind: 'stale', since: new Date().toISOString() } : { kind: 'unavailable' },

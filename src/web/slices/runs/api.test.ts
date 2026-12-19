@@ -26,6 +26,41 @@ const start: StartRunDto = {
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot-1', workMode: 'factory_managed',
 };
 
+it('reads a named piece disclosure once, without a CSRF write, retry or provider request', async () => {
+  const { readPieceDecision } = await import('./api.js');
+  const unavailable = { available: false, reasonCode: 'EVIDENCE_CHANGED' };
+  const evidence = {
+    runId: 'run:1', decisionId: 'decision:2', pieceId: 'p1', status: 'stale', reasonCode: 'EVIDENCE_CHANGED',
+    reviewAttempt: 5, branchHeadSha: 'b'.repeat(40), reviewedSha: 'a'.repeat(40),
+    actions: { requestFixReview: unavailable, acceptPieceRisk: unavailable, recheckPiece: { available: true } },
+  };
+  const calls = serve(() => Response.json(evidence));
+  expect(await readPieceDecision('run:1', 'decision:2', signal)).toEqual(evidence);
+  expect(calls.map(({ url }) => url)).toEqual(['/api/runs/run%3A1/piece-decisions/decision%3A2']);
+  expect(calls[0]?.init?.signal).toBe(signal);
+  expect(calls[0]?.init?.body).toBeUndefined();
+  await expect(readPieceDecision('run:1', 'another', signal)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  await expect(readPieceDecision('run:3', 'decision:2', signal)).rejects.toMatchObject({ code: 'SNAPSHOT_CHANGED' });
+  await expect(readPieceDecision('run:1', '..', signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  await expect(readPieceDecision('../runs', 'decision:2', signal)).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+  expect(calls).toHaveLength(3);
+});
+
+it('sends the branch publication, not the reviewed code, on a piece recheck and keeps scope rechecks distinct', async () => {
+  const calls = serve((url) => Response.json(url === '/api/auth/csrf' ? { csrfToken: 'test' } : { operationId: 'op' }));
+  const action: RunActionDto = {
+    requestId: 'request-1', action: 'recheck_piece', pieceId: 'p1', decisionId: 'choice',
+    reviewAttempt: 5, expectedHeadSha: 'b'.repeat(40),
+  };
+  await runAction('run:1', action, signal);
+  await runAction('run:1', { requestId: 'request-2', action: 'recheck_scope', holdId: 'scope' }, signal);
+  expect(calls.filter(({ init }) => init?.method === 'POST').map(({ url, init }) => [url, JSON.parse(String(init?.body))]))
+    .toEqual([
+      ['/api/runs/run%3A1/actions', action],
+      ['/api/runs/run%3A1/actions', { requestId: 'request-2', action: 'recheck_scope', holdId: 'scope' }],
+    ]);
+});
+
 it('sends only the head and opaque base and row identifiers to the file read', async () => {
   const query = {
     headSha: 'a'.repeat(40), baseSnapshot: 'c'.repeat(64), fileId: 'b'.repeat(64), fileProof: 'd'.repeat(64),

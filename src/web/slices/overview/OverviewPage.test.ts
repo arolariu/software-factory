@@ -50,8 +50,10 @@ const sampleOverview: RunsOverview = {
       state: 'working', workMode: 'github_managed', stage: 'build', attention: null, pendingItems: [],
       pull: { number: 82, url: 'https://github.com/contoso/web-portal/pull/82', status: 'draft' },
       pieces: [
-        { id: 'p1', ordinal: 1, title: 'Shortcut map', state: 'ready', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0 },
-        { id: 'p2', ordinal: 2, title: 'Focus ring', state: 'implementing', blocker: null, checks: 'pending', checkCounts: null, round: 0, openFindings: null },
+        { id: 'p1', ordinal: 1, title: 'Shortcut map', state: 'ready', blocker: null, checks: 'passed', checkCounts: { passed: 4, total: 4 }, round: 1, openFindings: 0,
+          reviewAttempt: 1, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: 0 },
+        { id: 'p2', ordinal: 2, title: 'Focus ring', state: 'implementing', blocker: null, checks: 'pending', checkCounts: null, round: 0, openFindings: null,
+          reviewAttempt: 0, automaticFixesUsed: 0, ownerCycles: 0, acceptedRisk: false, decisionId: null, failedChecks: null },
       ],
       liveSessions: 1, plannerModel: 'claude-sonnet-5',
       usage: { measured: 6.2, unmeasuredSessions: 1, premiumRequests: 2 },
@@ -219,6 +221,7 @@ it('renders the full control room Overview, stage filtering, CreditsChart table 
   await expect.element(page.getByRole('heading', { name: 'Overview', exact: true })).toBeVisible();
   await expect.element(page.getByText('Fix pagination on large imports').first()).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Review plan' })).toHaveAttribute('href', '/runs/run-1#pending-plan');
+  await expect.element(page.getByRole('link', { name: /used both automatic fixes/ })).toHaveAttribute('href', '/runs?rounds=max');
   await expect.element(page.getByText('≥ 9.6')).toBeVisible();
   await expect.element(page.getByText('claude-sonnet-5')).toBeVisible();
 
@@ -344,6 +347,25 @@ it('distinguishes configured and unknown resolver models from provider reports',
   await expect.element(page.getByText('· resolver · configured')).toBeVisible();
   await expect.element(page.getByText('· resolver · source unknown')).toBeVisible();
   await expect.element(page.getByText('· resolver · picked by GitHub')).toBeVisible();
+});
+
+it('shows Waiting in the run row when a piece decision has been superseded', async () => {
+  const working = sampleOverview.runs[1]!;
+  const data: RunsOverview = {
+    ...sampleOverview,
+    runs: [{
+      ...working, state: 'needs_attention', stage: 'held', liveSessions: 0,
+      attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+      pieces: [{ ...working.pieces[0]!, state: 'in_review', decisionId: null, openFindings: 1 }],
+    }],
+    summary: { ...sampleOverview.summary, runsInFlight: 1, activeSessions: 0, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null },
+  };
+  vi.stubGlobal('fetch', async () => Response.json(data));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+
+  const row = page.getByRole('row', { name: /Keyboard navigation for queue/ });
+  await expect.element(row.getByText('Waiting', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Nothing needs you right now/)).toBeVisible();
 });
 
 it('keeps run decisions primary and appends settled conflict outcomes only to merge readiness', async () => {

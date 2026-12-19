@@ -5,12 +5,13 @@ import type {
   RunsOverviewDto,
   RunsOverviewQueryDto,
 } from '../../../shared/slices/runs/schemas.js';
+import { storedReview } from './piece-decision-reads.js';
 import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { verifiedSessionUrl } from './session-url.js';
-import { isTerminal, runActions } from './states.js';
+import { isPieceDecision, isTerminal, runActions, scopeReason } from './states.js';
 import {
   runLimits, type ActivityRecord, type AgentTaskState, type PieceRecord, type RevisionRecord, type RoundRecord,
-  type ConflictStageRecord, type RunRecord, type SessionRecord, type RunCostCheckpoint,
+  type ConflictStageRecord, type ReviewControl, type RunRecord, type SessionRecord, type RunCostCheckpoint,
 } from './types.js';
 import { durableUsage } from './usage.js';
 
@@ -19,14 +20,19 @@ export type PendingItem = ControlRoomRun['pendingItems'][number];
 export type RunStage = ControlRoomRun['stage'];
 export type ControlRoomSummary = RunsOverviewDto['summary'];
 
-export interface RunMaterial {
+export interface RunHandoffs {
+  rounds: readonly RoundRecord[];
+  controls?: ReadonlyMap<string, ReviewControl | null>;
+  phaseHold?: ControlRoomRun['phaseHold'];
+}
+
+export interface RunMaterial extends RunHandoffs {
   run: RunRecord;
   repoName: string;
   revisions: readonly RevisionRecord[];
   pieces: readonly PieceRecord[];
   sessions: readonly SessionRecord[];
   costs: readonly RunCostCheckpoint[];
-  rounds: readonly RoundRecord[];
   activity: readonly ActivityRecord[];
   unavailableRetries?: ReadonlySet<string>;
   conflictStage?: ConflictStageRecord;
@@ -37,7 +43,6 @@ const dayKey = (at: number) => iso(at).slice(0, 10);
 const hourMs = 3_600_000;
 const dayMs = 86_400_000;
 const liveStates = new Set<AgentTaskState>(['queued', 'in_progress']);
-const openRounds = new Set(['reviewing', 'posted']);
 const strayLabels = new Set<string>([pieceNotes.planChanged, pieceNotes.reviewChangedCode]);
 
 export type TimeRange = AnalyticsTimeRange;
@@ -128,6 +133,45 @@ function sessionUrlFor(run: RunRecord, sessions: readonly SessionRecord[], role:
   return session ? verifiedSessionUrl(run, session) : null;
 }
 
+/** The durable open count includes checks. A missing disclosure is not evidence of zero findings. */
+export function reviewProgress(run: RunRecord, piece: PieceRecord, { rounds, controls, phaseHold }: RunHandoffs) {
+  const latest = rounds.findLast((round) => round.pieceId === piece.pieceId);
+  const reviewAttempt = latest?.attempt ?? 0;
+  const control = controls?.get(piece.pieceId);
+  const decision = control?.decision;
+  const acceptedRisk = decision?.disposition === 'accepted';
+  const pending = decision?.disposition === 'pending' && run.syncMode === 'owned' && decision.ownershipEpoch === run.ownershipEpoch &&
+    isPieceDecision(run) && run.resumeState === 'working' && run.pull?.headSha === decision.branchHeadSha &&
+    piece.state === 'in_review' && piece.blocker === null && latest?.state === 'posted' &&
+    latest.attempt === decision.reviewAttempt && latest.headSha === decision.reviewedSha;
+  const failedChecks = decision?.failingChecks.length ?? (piece.checks === 'passed' || piece.checks === 'none' ? 0 : null);
+  const verdict = decision && storedReview(piece, latest, decision);
+  // Once a fix clears its disclosure, the old aggregate no longer describes the new code.
+  const knownFindings = control?.automaticClosed && piece.openFindings ? null : piece.openFindings;
+  const openFindings = !decision ? knownFindings :
+    verdict ? verdict.findings.length + (decision.nativeReview?.findingCount ?? 0) : null;
+  return {
+    round: reviewAttempt, reviewAttempt, automaticFixesUsed: piece.roundsUsed, ownerCycles: control?.ownerCycles ?? 0,
+    decisionId: pending || acceptedRisk ? decision.id : null, acceptedRisk,
+    ...(phaseHold?.pieceId === piece.pieceId && { holdId: phaseHold.holdId }),
+    openFindings, failedChecks,
+  };
+}
+
+/** Keep the hold reason, but not a prompt to act on a decision unavailable here. */
+export function runAttention(run: RunRecord, pending: readonly PendingItem[]): ControlRoomRun['attention'] {
+  if (run.attentionCode === null || !['needs_attention', 'needs_auth', 'needs_recovery'].includes(run.state)) return null;
+  return { code: run.attentionCode, note: isPieceDecision(run) && !pending.length ? null : run.attentionNote };
+}
+
+function decisionLabel(findings: number | null, failed: number | null): string {
+  if (findings === null || failed === null) return 'Review evidence unavailable';
+  return [
+    findings && `${findings} finding${findings === 1 ? '' : 's'}`,
+    failed && `${failed} failed check${failed === 1 ? '' : 's'}`,
+  ].filter(Boolean).join(' and ');
+}
+
 /** Computes ordered owner-facing decision and action items currently blocking or awaiting `run`. */
 export function runPendingItems(
   run: RunRecord,
@@ -135,8 +179,32 @@ export function runPendingItems(
   pieces: readonly PieceRecord[],
   sessions: readonly SessionRecord[],
   unavailableRetries?: ReadonlySet<string>,
+  handoffs?: RunHandoffs,
 ): PendingItem[] {
   if (isTerminal(run.state) || run.state === 'stopping') return [];
+  if (scopeReason(run)) {
+    const hold = handoffs?.phaseHold;
+    if (!hold || run.syncMode === 'mirrored') return [];
+    return [{
+      id: `phase-${hold.holdId}`, holdId: hold.holdId, kind: 'action', type: 'phase_hold',
+      label: 'Phase scope needs attention', detail: run.attentionNote ?? 'Check the phase changes, then recheck.',
+      pieceId: hold.pieceId, pieceOrdinal: pieces.find((piece) => piece.pieceId === hold.pieceId)?.ordinal ?? null,
+      since: iso(run.updatedAt), actionLabel: 'Recheck scope', externalUrl: null,
+    }];
+  }
+  if (isPieceDecision(run)) {
+    if (!handoffs) return [];
+    return pieces.flatMap((piece): PendingItem[] => {
+      const { decisionId, acceptedRisk, openFindings, failedChecks, reviewAttempt } = reviewProgress(run, piece, handoffs);
+      if (!decisionId || acceptedRisk) return [];
+      return [{
+        id: `decision-${decisionId}`, decisionId, kind: 'decision', type: 'piece_decision',
+        label: decisionLabel(openFindings, failedChecks), detail: `Piece ${piece.ordinal} · Review ${reviewAttempt}`,
+        pieceId: piece.pieceId, pieceOrdinal: piece.ordinal, since: iso(piece.updatedAt),
+        actionLabel: 'Review evidence', externalUrl: null,
+      }];
+    });
+  }
   const items: PendingItem[] = [];
   const latest = revisions.at(-1);
   const pullUrl = run.pull?.url ?? run.issueUrl;
@@ -460,11 +528,9 @@ function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly R
 
 /** Projects a {@link RunMaterial} bundle into a wire {@link ControlRoomRun} card. */
 export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
-  const { run, repoName, revisions, pieces, sessions, rounds, conflictStage } = material;
-  const pendingItems = runPendingItems(run, revisions, pieces, sessions, material.unavailableRetries);
+  const { run, repoName, revisions, pieces, sessions, conflictStage } = material;
+  const pendingItems = runPendingItems(run, revisions, pieces, sessions, material.unavailableRetries, material);
   const pieceViews = pieces.map((piece) => {
-    const pieceRounds = rounds.filter((round) => round.pieceId === piece.pieceId);
-    const reviewing = pieceRounds.some(({ state }) => openRounds.has(state));
     const { checksPassed: passed, checksTotal: total } = piece;
     return {
       id: piece.pieceId,
@@ -474,8 +540,7 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
       blocker: piece.blocker,
       checks: piece.checks,
       checkCounts: passed === null || total === null ? null : { passed, total },
-      round: Math.min(runLimits.maxReviewRounds, piece.roundsUsed + Number(reviewing)),
-      openFindings: piece.openFindings,
+      ...reviewProgress(run, piece, material),
     };
   });
   const hasFailedChecks = pieceViews.some((piece) => piece.checks === 'failed');
@@ -499,8 +564,8 @@ export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
       startedAt: iso(conflictStage.startedAt), deadlineAt: iso(conflictStage.deadlineAt),
       problemCode: conflictStage.problemCode,
     } : null,
-    attention: run.attentionCode !== null && (run.state === 'needs_attention' || run.state === 'needs_auth' || run.state === 'needs_recovery')
-      ? { code: run.attentionCode, note: run.attentionNote } : null,
+    attention: runAttention(run, pendingItems),
+    ...(material.phaseHold && { phaseHold: material.phaseHold }),
     pendingItems,
     pull: run.pull === null ? null : { number: run.pull.number, url: run.pull.url, status: runPullStatus(run) },
     pieces: pieceViews,

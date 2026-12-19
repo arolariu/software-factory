@@ -207,11 +207,14 @@ export interface PendingQueueEntry {
   external: boolean;
 }
 
+const isPhaseItem = (item: PendingItem) => item.type === 'piece_decision' || item.type === 'phase_hold';
+
 /** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
 export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry[] {
   const entries: PendingQueueEntry[] = [];
   for (const run of runs) {
     for (const item of run.pendingItems) {
+      if (isPhaseItem(item) && (run.state !== 'needs_attention' || isMirroredRun(run.ownership))) continue;
       entries.push({ run, item, ...runPendingHref(run, item) });
     }
   }
@@ -223,10 +226,10 @@ export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry
 
 /** Resolves the navigation `href` and `external` flag for a pending item on `run`. */
 export function runPendingHref(
-  run: ControlRoomRun,
+  run: Pick<ControlRoomRun, 'runId'>,
   item: PendingItem,
 ): { href: string; external: boolean } {
-  if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
+  if (!isPhaseItem(item) && item.externalUrl !== null) return { href: item.externalUrl, external: true };
   if (item.type === 'runs_disabled') return { href: '/settings/factory', external: false };
   if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
   return {

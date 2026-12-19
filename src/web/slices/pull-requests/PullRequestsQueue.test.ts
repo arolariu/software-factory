@@ -214,7 +214,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   expect(runsReads).toBe(2);
 });
 
-it('updates the run action when the overview arrives and disables it after a failed refresh', async () => {
+it('shows Waiting for a mirrored piece decision when the overview arrives and disables the link on refresh failure', async () => {
   const delayedRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -234,12 +234,16 @@ it('updates the run action when the overview arrives and disables it after a fai
   await expect.element(page.getByRole('button', { name })).toBeDisabled();
   delayedRuns.resolve(Response.json({ runs: [
     {
-      runId: 'run-84', connectionId: 'c1', state: 'working',
+      runId: 'run-84', connectionId: 'c1', state: 'needs_attention', pendingItems: [],
+      attention: { code: 'PIECE_DECISION_REQUIRED', note: null },
+      pieces: [{ state: 'in_review', blocker: null, decisionId: null, openFindings: 1 }],
       pull: { number: 84, url: samplePull.url }, createdAt: '2026-12-02', updatedAt: '2026-12-02',
       ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
     },
   ] }));
-  await expect.element(page.getByRole('link', { name })).toHaveAttribute('href', '/runs/run-84');
+  const link = page.getByRole('link', { name });
+  await expect.element(link).toHaveAttribute('href', '/runs/run-84');
+  expect(link.element().textContent).toBe('Waiting');
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Closed', exact: true }).click();

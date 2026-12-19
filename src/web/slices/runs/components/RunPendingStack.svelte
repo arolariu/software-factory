@@ -12,8 +12,11 @@
     type PendingItem,
     type RunDetail,
   } from '../control-room-client.js';
-  import { pendingCopy, type LivePull, type Piece } from '../model.js';
+  import type { HandoffResult, PieceDecisionAction } from '../detail-actions.js';
+  import { passKindText, reasonText } from '../labels.js';
+  import { pendingCopy, type Handoff, type LivePull, type Piece } from '../model.js';
   import type { MergeMethod } from '../types.js';
+  import PieceDecision from './PieceDecision.svelte';
   import RunMergeDialog from './RunMergeDialog.svelte';
 
   let {
@@ -22,6 +25,9 @@
     livePull,
     mirrored,
     busy,
+    handoff,
+    handoffResult,
+    revisionChanged,
     requestingChanges = $bindable(false),
     feedback = $bindable(''),
     retryGuidanceByPiece = $bindable<Record<string, string>>({}),
@@ -38,6 +44,9 @@
     onSubmitChanges,
     onRunCommand,
     onPieceCommand,
+    onPieceDecision,
+    onRecheckScope,
+    onSignedOut,
     onSubmitQuestionAnswer,
     onOpenMergeConfirm,
     onConfirmMerge,
@@ -47,6 +56,9 @@
     livePull: LivePull | null;
     mirrored: boolean;
     busy: boolean;
+    handoff: Handoff;
+    handoffResult: HandoffResult | null;
+    revisionChanged: boolean;
     requestingChanges?: boolean;
     feedback?: string;
     retryGuidanceByPiece?: Record<string, string>;
@@ -70,13 +82,17 @@
       piece: Piece,
       rawGuidance?: string,
     ) => void;
+    onPieceDecision: (input: PieceDecisionAction) => void;
+    onRecheckScope: (holdId: string) => void;
+    onSignedOut: () => void;
     onSubmitQuestionAnswer: (questionId: string, rawAnswer: string) => void;
     onOpenMergeConfirm: (headSha: string) => void;
     onConfirmMerge: () => void;
   } = $props();
 
   const run = $derived(detail.run);
-  const pendingItems: readonly PendingItem[] = $derived(detail.pendingItems ?? []);
+  const pendingItems: readonly PendingItem[] = $derived(handoff ? [handoff.item] : detail.phaseHold ? [] :
+    (detail.pendingItems ?? []).filter((item) => item.type !== 'piece_decision' && item.type !== 'phase_hold'));
   const openQuestions = $derived((detail.byocQuestions ?? []).filter((q) => q.state === 'open'));
   function insert(id: string, reference: string) {
     const field = document.getElementById(id);
@@ -153,7 +169,45 @@
 {#if pendingItems.length > 0}
   <section class="pending-stack" aria-label="What needs you">
     {#each pendingItems as item (item.id)}
-      {#if item.type === 'plan_approval' && detail.plan}
+      {#if handoff?.kind === 'decision'}
+        {#key handoff.key}
+          <PieceDecision runId={run.runId} piece={handoff.piece} decisionId={handoff.decisionId} {onSignedOut}
+            controls={{
+              id: `pending-${item.id}`, epoch: handoff.epoch, head: revisionChanged ? '' : livePull?.headSha,
+              waiting: detail.pieces.find((p) => p.state === 'pending')?.ordinal,
+              busy, result: handoffResult, choose: onPieceDecision,
+            }} />
+        {/key}
+      {:else if handoff?.kind === 'scope'}
+        {@const hold = handoff.hold}
+        {@const recheck = detail.actions.recheckScope}
+        <article id={`pending-${item.id}`} class="sheet pending-card roomy" data-kind="action" tabindex="-1">
+          <div class="pending-meta">
+            <StatusChip status={{ family: 'action', label: item.label }} />
+            <strong>{passKindText(hold.pass)}{item.pieceOrdinal ? ` ${item.pieceOrdinal}` : ''}</strong>
+          </div>
+          <p class="pending-copy">{reasonText(hold.reasonCode)}</p>
+          {#if hold.paths.length}
+            <ul class="scope-paths">
+              {#each hold.paths as path}<li><code>{path}</code></li>{/each}
+            </ul>
+          {/if}
+          {#if hold.reasonCode === 'PHASE_SCOPE_INVALID'}
+            <p class="pending-copy muted">You need to correct the published changes. The factory checks the full change from the start of this phase.</p>
+          {/if}
+          <div class="inline-actions">
+            {#if handoffResult?.state === 'uncertain'}
+              <button type="button" disabled={busy} onclick={handoffResult.retry}>Retry same request</button>
+            {:else if handoffResult?.state === 'submitted'}
+              <p class="pending-copy muted">Refresh the run to see the result.</p>
+            {:else if recheck?.available}
+              <button type="button" disabled={busy} onclick={() => onRecheckScope(hold.holdId)}>Recheck scope</button>
+            {:else}
+              <span class="muted">{reasonText(recheck?.reasonCode ?? 'PHASE_HOLD_CHANGED')}</span>
+            {/if}
+          </div>
+        </article>
+      {:else if item.type === 'plan_approval' && detail.plan}
         {@const currentPlan = detail.plan}
         <article id={`pending-${item.id}`} class="sheet pending-card roomy plan-decision" data-kind="decision">
           <div class="pending-top">
@@ -406,7 +460,9 @@
   .ext-icon { inline-size: 13px; block-size: 13px; }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .danger-solid { border-color: var(--red-ink); background: var(--red-ink); color: var(--surface); }
-  .pending-stack { display: grid; gap: var(--space-3); }
+  .pending-stack { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
+  .scope-paths { margin: 0; padding-inline-start: var(--space-5); }
+  .scope-paths code { font: var(--text-label)/1.4 var(--mono); }
   .pending-card {
     display: flex;
     flex-wrap: wrap;

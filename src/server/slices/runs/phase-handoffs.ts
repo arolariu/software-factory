@@ -10,13 +10,13 @@ import { carriesNativeReview, nativeContinuation, validNativeContinuations } fro
 import type { PhaseContext } from './phase.js';
 import { checkSummary, gates, holdVisualEvidence, visualEvidenceProblem } from './pull-checks.js';
 import type { CurrentReviewEvidence } from './review-evidence.js';
-import { nextReviewStep, reviewFacts } from './review-policy.js';
+import { currentPiece, nextReviewStep, reviewFacts } from './review-policy.js';
 import { readPlanDocumentsFromGitHub, validatePushedPaths } from './runtimes/byoc/github-validator.js';
 import { redactAndTruncate } from './activity/redact.js';
 import { canRebuildWorkspace } from './runtimes/factory-managed/host-port.js';
 import { retire } from './runtimes/github-managed/mentions.js';
 import { matchesReviewStart } from './snapshot-handoffs.js';
-import { isPieceDecision, pieceDecisionAttention, scopeReason } from './states.js';
+import { decisionFits, isPieceDecision, pieceDecisionAttention, scopeReason } from './states.js';
 import {
   runLimits, type GitHubPort, type LocalTurnRecord, type PieceDecision, type PieceRecord, type Plan, type PullFile,
   type PullInfo, type ReviewControl, type RoundRecord, type RunRecord, type ScopeHold, type SessionRecord,
@@ -354,11 +354,18 @@ export function decisionReviewer(
 
 /** Historical evidence may be reconciled after takeover; it never authorizes a command or dispatch. */
 export function evidenceReviewer(
+  ctx: Pick<PhaseContext, 'run' | 'store'>, piece: PieceRecord, round: RoundRecord, decision: PieceDecision,
+): SessionRecord | undefined {
+  if (ctx.run.pull?.headSha !== decision.branchHeadSha) return;
+  return recordedReviewer(ctx, piece, round, decision);
+}
+
+/** An accepted disclosure can outlive the PR head. It still requires the original retired reviewer. */
+export function recordedReviewer(
   { run, store }: Pick<PhaseContext, 'run' | 'store'>, piece: PieceRecord, round: RoundRecord, decision: PieceDecision,
 ): SessionRecord | undefined {
   const { pull } = run;
-  if (!pull || decision.branchHeadSha !== pull.headSha ||
-      round.headSha !== decision.reviewedSha || round.attempt !== decision.reviewAttempt ||
+  if (!pull || round.headSha !== decision.reviewedSha || round.attempt !== decision.reviewAttempt ||
       !round.verdict || !Array.isArray(round.verdict.findings)) return;
   const reviewer = store.sessions(run.id).find(({ id }) => id === round.reviewerSession);
   if (reviewer?.role !== 'reviewer' || reviewer.pieceId !== piece.pieceId || reviewer.headSha !== round.headSha ||
@@ -369,6 +376,20 @@ export function evidenceReviewer(
       native.findingCount !== round.apiReviewFindingCount : round.apiReviewStatus === 'completed') return;
   const disclosed = round.verdict.findings.length + (native?.findingCount ?? 0) + decision.failingChecks.length;
   return disclosed && piece.openFindings === disclosed ? reviewer : undefined;
+}
+
+/** Shared local binding gate for on-demand evidence and checked owner commands. */
+export function pendingPieceReview(ctx: Pick<PhaseContext, 'run' | 'store'>, pieceId: string) {
+  const { store, run } = ctx;
+  if (!isPieceDecision(run) || run.resumeState !== 'working' || store.scopeHold(run.id)) return;
+  const piece = currentPiece(ctx);
+  const control = store.reviewControl(run.id, pieceId);
+  const decision = control?.decision;
+  const round = store.latestRound(run.id, pieceId);
+  if (piece?.pieceId !== pieceId || piece.state !== 'in_review' || piece.blocker !== null ||
+      !control?.automaticClosed || decision?.disposition !== 'pending' || round?.state !== 'posted') return;
+  const reviewer = decisionReviewer(ctx, piece, round, decision);
+  return reviewer && { piece, round, reviewer, control, decision };
 }
 
 export function postedReviewCurrent(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, grant?: PieceDecision): boolean {
@@ -430,7 +451,7 @@ export function holdPieceDecision(ctx: PhaseContext, piece: PieceRecord, round: 
         : facts.ownerControlled ? 'owner_cycle' : 'fix_limit',
       guidance: null, claimedSessionId: null, failingChecks: evidence.checks.failing, nativeReview,
     };
-    if (Buffer.byteLength(JSON.stringify(decision)) > 65_536) {
+    if (!decisionFits(decision)) {
       store.updatePiece(run.id, pieceId, { blocker: 'reviewer_failed' });
       store.addActivity(run.id, 'note', 'The complete check evidence is too large. Retry review after checks change.', pieceId);
       return;
@@ -495,15 +516,19 @@ export function holdScope(ctx: PhaseContext, hold: ScopeHold): void {
   });
 }
 
+export function matchesScopeStart({ store, run }: Pick<PhaseContext, 'run' | 'store'>, hold: ScopeHold): boolean {
+  if (phaseRules[hold.pass].kind === 'piece' && hold.pieceId && store.reviewControl(run.id, hold.pieceId)?.lastUnchangedFixAttempt &&
+      hold.startSha !== run.pull?.headSha) return false;
+  return hold.pass !== 'review_piece' || (hold.pieceId !== null &&
+    matchesReviewStart(hold, run.workMode, store.rounds(run.id, hold.pieceId), store.sessions(run.id)));
+}
+
 function currentHold(ctx: PhaseContext, hold: ScopeHold): boolean {
   const { store, run } = ctx;
   const current = store.run(run.id);
-  if (phaseRules[hold.pass].kind === 'piece' && hold.pieceId && store.reviewControl(run.id, hold.pieceId)?.lastUnchangedFixAttempt &&
-      hold.startSha !== current?.pull?.headSha) return false;
   return !ctx.signal?.aborted && current?.syncMode === 'owned' && current.ownershipEpoch === run.ownershipEpoch &&
     scopeReason(current) !== null && isDeepStrictEqual(store.scopeHold(run.id), hold) &&
-    (hold.pass !== 'review_piece' || (hold.pieceId !== null &&
-      matchesReviewStart(hold, run.workMode, store.rounds(run.id, hold.pieceId), store.sessions(run.id)))) &&
+    matchesScopeStart({ store, run: current }, hold) &&
     !ctx.effects.hasUncertainWrite(run.id) &&
     !store.pieces(run.id).some((piece) => piece.blocker === 'effect_uncertain');
 }
