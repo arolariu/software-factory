@@ -244,7 +244,12 @@ the completed task or lease against the live branch. A BYOC fix needs a
 result SHA in the terminal report itself and no unanswered owner question.
 A verified review-only commit reuses completed native feedback on its
 original head without a new native request, even if a malformed verdict
-requires **Retry review**.
+requires **Retry review**. After an out-of-scope review, a successful
+recheck links the corrected head to the same feedback, not to the discarded
+verdict. An empty commit between reviews keeps that link. Only a complete,
+nonempty implementation diff ends it, even if the next reviewer publishes
+nothing. A retry with no output must still trace back to the native head.
+Missing proof blocks recovery. None of these paths reopens automatic spending.
 Remaining blockers require the owner even after just one automatic fix.
 A clean result advances without another click.
 
@@ -340,10 +345,27 @@ uses a separate Git branch, not a shared data directory. [Metadata sync](../../s
 coalesces writes, checks remote changes and hydrates run snapshots. A mirrored run is
 read-only. **Take over** verifies ownership and advances the ownership epoch with a
 conditional write; the prior instance checks ownership before further writes.
-See [artifact data and recovery](data-model.md#artifact-branch).
+The [snapshot](data-model.md#artifact-branch) retains scope holds, the
+original planner and piece baselines, current reviews and decision history.
+Sync rejects lost attempts, lower fix counts and reopened finished pieces.
+A verified higher epoch still stops the previous writer. If the new record
+cannot restore known progress, the previous installation keeps its evidence
+read-only until it receives a corrected snapshot.
+
+Taking over rotates a hold's ID, not the commits to compare. A review
+hold must match its round and reviewer. For an unpublished local turn,
+Recheck verifies the original checkout commit before the next normal tick
+rebuilds a missing private clone. A prior installation's fix request is
+**not** a new authorization. The engine checks the original decision's
+effect subject and follows a confirmed mention even if the session lost its marker.
+For an unspent request it checks the live head and evidence before offering
+a fresh decision. Hosted resume checks an accepted verdict against its
+published document, not the latest PR head or just the number of findings.
+See [run takeover](diagrams/s14-run-takeover.md).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
-reference immutable plan, decision and verdict records. When a stale command
+reference immutable plan, plan decision, piece decision and verdict records.
+When a stale command
 withdraws or refreshes a decision, the factory flushes the committed change
 before returning the error. It records no success receipt for that command.
 [Recovery](../../src/server/slices/runs/local-recovery.ts)

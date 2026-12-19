@@ -8,6 +8,12 @@ import { createRunStore, type NewRun } from './store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import type { RunConnection } from './capabilities.js';
+import { branchSync, pendingPiece } from './commands/checked-run.test-helper.js';
+import { fakeBaseMainSha } from './fake-ports.js';
+import { reviewPath } from './instructions/document-contracts.js';
+import { verdictV2Example } from './instructions/verdict-v2.js';
+import { reassessedNativeReview } from './native-review.js';
+import { readReviewEvidence } from './review-evidence.js';
 import { hydrateRunSnapshot, type HydratorConnection } from './snapshot-hydrator.js';
 
 const databases: SQLite.Database[] = [];
@@ -16,7 +22,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const connection: RunConnection = {
+const connection = {
   id: 'conn-local',
   repoId: 'repo-local',
   generation: 3,
@@ -26,7 +32,7 @@ const connection: RunConnection = {
   scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' },
   identityId: 'identity-local',
-};
+} satisfies RunConnection;
 
 const shaOf = (text: string) => createHash('sha1').update(text).digest('hex');
 const snapshotSha = (snapshot: RunBranchSnapshot) => shaOf(JSON.stringify(snapshot));
@@ -349,6 +355,429 @@ function makeSnapshot(overrides: Partial<RunBranchSnapshot> = {}): RunBranchSnap
   };
   return { ...base, ...overrides };
 }
+
+async function disclosed() {
+  const db = openMigratedTestDb();
+  databases.push(db);
+  const source = await pendingPiece(db);
+  const writer = branchSync(db);
+  const target = fixture();
+  const snapshot = () => writer.serializeRunForBranch(source.runId)!.snapshot;
+  const load = (value: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot: value, connection: { ...connection, repositoryId: '7' }, requesterId: 'alice',
+    localInstanceId: 'destination', store: target.store, blobSha: snapshotSha(value),
+  });
+  return { source, snapshot, target, load };
+}
+
+it('keeps an accepted risk and its audit distinct from approval, including after a later piece advances the PR', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId, pieceId, accept, control, commands, verdict } = source;
+  expect(load(snapshot())).toBe('inserted');
+  expect(store.reviewControl(runId, pieceId)).toEqual(control);
+  await commands.act({ id: 'alice' }, runId, accept);
+  const later = snapshot();
+  later.status.pull!.headSha = 'b'.repeat(40);
+  expect(load(later)).toBe('updated');
+  expect(store.reviewControl(runId, pieceId)?.decision).toEqual({ ...control.decision, disposition: 'accepted' });
+  expect(store.pieceDecisions(runId)).toEqual(source.store.pieceDecisions(runId));
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'ready', openFindings: 2, roundsUsed: 2 });
+  expect(store.rounds(runId, pieceId)[0]).toMatchObject({ state: 'concluded', verdict });
+  expect(load(snapshot())).toBe('ignored');
+  const reopened = structuredClone(later);
+  reopened.snapshotVersion++;
+  const piece = reopened.pieces[0]!;
+  piece.state = 'in_review';
+  piece.reviewControl!.version++;
+  piece.reviewControl!.decision = null;
+  expect(load(reopened)).toBe('invalid');
+  piece.reviewControl!.automaticClosed = false;
+  expect(load(reopened)).toBe('invalid');
+  const legacy = makeSnapshot({ runId: 'legacy', effects: [], costCheckpoints: [] });
+  legacy.sessions.forEach((row) => { row.id = `old-${row.id}`; });
+  legacy.reviewRounds[0]!.reviewerSession = 'old-sess-reviewer';
+  expect(load({ ...legacy, repository: later.repository })).toBe('inserted');
+  expect(store.reviewControl('legacy', 'p1')).toBeNull();
+  expect(store.pieceDecisions('legacy')).toEqual([]);
+});
+
+it('keeps the exact disclosed verdict when the same number of findings is substituted on acceptance', async () => {
+  const { source, snapshot, load, target: { store } } = await disclosed();
+  const { runId, pieceId, commands, accept, verdict } = source;
+  expect(load(snapshot())).toBe('inserted');
+  await commands.act({ id: 'alice' }, runId, accept);
+  const original = snapshot();
+  const replaced = structuredClone(original);
+  replaced.reviewRounds[0]!.verdict!.findings[0]!.suggestion = 'A different proposal.';
+  expect(load(replaced)).toBe('invalid');
+  expect(store.pieceDecisions(runId)).toHaveLength(0);
+  expect(load(original)).toBe('updated');
+  const edited = structuredClone(original);
+  edited.snapshotVersion++;
+  edited.reviewRounds[0]!.verdict!.criteriaChecks![0]!.evidence = 'Substituted evidence.';
+  expect(load(edited)).toBe('invalid');
+  expect(store.rounds(runId, pieceId)[0]?.verdict).toEqual(verdict);
+});
+
+it.each(['choice', 'proof', 'counter', 'duplicate'] as const)(
+  'fences a superseded owner while retaining last known progress on a broken higher epoch (%s)', async (corrupt) => {
+    const { source, snapshot } = await disclosed();
+    const { runId, pieceId, store, commands, fix } = source;
+    const earlier = snapshot();
+    await commands.act({ id: 'alice' }, runId, { ...fix, guidance: 'Private direction.' });
+    const previous = store.reviewControl(runId, pieceId)!;
+    const choices = store.pieceDecisions(runId);
+    const original = snapshot();
+    const incoming = structuredClone(corrupt === 'choice' ? earlier : original);
+    incoming.ownership = { ...incoming.ownership, deviceId: 'new-owner', epoch: 2 };
+    if (corrupt === 'proof') incoming.reviewRounds[0]!.verdict = null;
+    if (corrupt === 'counter') incoming.pieces[0]!.roundsUsed = 3;
+    if (corrupt === 'duplicate') incoming.reviewRounds.push(incoming.reviewRounds[0]!);
+    const onSteppedDown = vi.fn();
+    const load = (value: RunBranchSnapshot, requesterId = 'alice') => hydrateRunSnapshot({
+      snapshot: value, blobSha: snapshotSha(value), store, requesterId, localInstanceId: 'origin', onSteppedDown,
+      connection: { ...connection, id: 'conn', identityId: 'identity', generation: 1, repoId: 'repo', repositoryId: '7' },
+    });
+    expect(load(incoming, 'other')).toBe('invalid');
+    expect(store.run(runId)?.syncMode).toBe('owned');
+    if (corrupt === 'proof') {
+      expect(() => store.atomic(() => {
+        expect(load(incoming)).toBe('stepped_down');
+        throw new Error('rollback');
+      })).toThrow('rollback');
+      expect(onSteppedDown).not.toHaveBeenCalled();
+      expect(store.run(runId)?.syncMode).toBe('owned');
+    }
+    expect(load(incoming)).toBe('stepped_down');
+    expect(onSteppedDown).toHaveBeenCalledExactlyOnceWith(runId);
+    expect(store.run(runId)).toMatchObject({
+      syncMode: 'mirrored', ownershipEpoch: 2, state: 'needs_recovery', remoteBlobSha: null,
+    });
+    expect(store.reviewControl(runId, pieceId)).toEqual(previous);
+    expect(store.pieceDecisions(runId)).toEqual(choices);
+    expect(store.nextDue(Number.MAX_SAFE_INTEGER)).toBeUndefined();
+    await expect(commands.act({ id: 'alice' }, runId, fix)).rejects.toThrow('RUN_MIRRORED');
+    expect(() => store.claimTakeover(runId, {
+      ownerDeviceId: 'origin', ownerDeviceName: 'Origin', expectedEpoch: 2, ownershipEpoch: 3,
+      remoteBlobSha: snapshotSha(incoming), snapshotVersion: original.snapshotVersion + 1,
+      connectionGeneration: 1, copilotAccountId: 'copilot', intent: 'resume',
+    })).toThrow('RUN_STATE_CHANGED');
+    const repaired = { ...original, ownership: incoming.ownership, snapshotVersion: original.snapshotVersion + 1 };
+    expect(load(repaired)).toBe('updated');
+    expect(store.run(runId)).toMatchObject({ syncMode: 'mirrored', remoteBlobSha: snapshotSha(repaired) });
+    expect(store.reviewControl(runId, pieceId)?.decision?.guidance).toBeNull();
+  },
+);
+
+it.each(['roundsUsed', 'implementation attempts', 'highest review', 'ready', 'skipped', 'merged', 'closed'] as const)(
+  'rejects regression of %s on a newer legacy mirror without a review control', (change) => {
+    const { store } = fixture();
+    const old = makeSnapshot();
+    const piece = old.pieces[0]!;
+    if (change === 'ready' || change === 'skipped' || change === 'merged' || change === 'closed') piece.state = change;
+    const load = (snapshot: RunBranchSnapshot) => hydrateRunSnapshot({
+      snapshot, blobSha: snapshotSha(snapshot), store, connection, requesterId: 'alice', localInstanceId: 'destination',
+    });
+    expect(load(old)).toBe('inserted');
+    const newer = structuredClone(old);
+    newer.snapshotVersion++;
+    if (change === 'highest review') newer.reviewRounds = [];
+    else if (change === 'roundsUsed') newer.pieces[0]!.roundsUsed = 0;
+    else if (change === 'implementation attempts') newer.pieces[0]!.attempts = 0;
+    else newer.pieces[0]!.state = 'in_review';
+    expect(load(newer)).toBe('invalid');
+    expect(store.pieces(old.runId)[0]).toMatchObject({ roundsUsed: 1, attempts: 1, state: piece.state });
+    expect(store.rounds(old.runId, piece.pieceId).at(-1)?.attempt).toBe(1);
+  },
+);
+
+it.each(['failed', 'discarded'] as const)('resumes a verified native continuation through a %s review without a verdict', async (state) => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId, pieceId, session, head, pull, ports, control } = source;
+  const native = { apiReviewStatus: 'completed' as const, apiReviewHeadSha: head, apiReviewProviderRef: 'original',
+    apiReviewReason: `FEEDBACK_${'2'.repeat(64)}`, apiReviewRequestedAt: 10, apiReviewCompletedAt: 20, apiReviewFindingCount: 2 };
+  source.store.updateRound(runId, pieceId, 1, { state: 'followed_up', ...native });
+  source.store.saveReviewControl(runId, pieceId, control.version, {
+    ...control, version: control.version + 1, decision: null, lastUnchangedFixAttempt: 1,
+  });
+
+  source.store.resume(runId);
+  const retry = (headSha: string) => {
+    const reviewer = source.store.addSession({ ...session, pieceId, role: 'reviewer', headSha });
+    return source.store.addRound({ runId, pieceId, headSha, reviewerSession: reviewer.id });
+  };
+  const previous = retry(head);
+  const documentSha = ports.copilot.commit(pull.number, { [reviewPath(42, pieceId, 2)]: 'review only' });
+  source.store.setPull(runId, pull);
+  source.store.updateSession(previous.reviewerSession, { active: false });
+  source.store.updateRound(runId, pieceId, previous.attempt, { state, followUpRef: `unchanged:${head}:${documentSha}` });
+  const waiting = snapshot();
+  retry(documentSha);
+  const valid = snapshot();
+  const noOutput = structuredClone(valid);
+  const failed = noOutput.reviewRounds[2]!;
+  failed.state = 'failed';
+  noOutput.sessions.find((s) => s.id === failed.reviewerSession)!.active = false;
+  noOutput.snapshotVersion++;
+  for (const value of [waiting, valid, noOutput]) {
+    const omitted = structuredClone(value);
+    omitted.reviewRounds.splice(1, 1);
+    expect(load(omitted)).toBe('invalid');
+    const detached = structuredClone(value);
+    detached.reviewRounds[1]!.headSha = fakeBaseMainSha;
+    expect(load(detached)).toBe('invalid');
+    const differentStart = structuredClone(value);
+    differentStart.sessions.find((row) => row.id === previous.reviewerSession)!.headSha = fakeBaseMainSha;
+    expect(load(differentStart)).toBe('invalid');
+    for (const wrong of [null, `unchanged:${fakeBaseMainSha}:${documentSha}`, `unchanged:${head}:${fakeBaseMainSha}`]) {
+      const tampered = structuredClone(value);
+      tampered.reviewRounds[1]!.followUpRef = wrong;
+      expect(load(tampered)).toBe('invalid');
+    }
+  }
+  const retargeted = structuredClone(valid);
+  retargeted.status.pull!.headSha = fakeBaseMainSha;
+  expect(load(retargeted)).toBe('invalid');
+  const unbound = structuredClone(valid);
+  unbound.sessions.find((s) => s.id === failed.reviewerSession)!.headSha = head;
+  expect(load(unbound)).toBe('invalid');
+  const unproven = structuredClone(noOutput);
+  unproven.reviewRounds[2]!.state = 'concluded';
+  unproven.pieces[0]!.state = 'ready';
+  expect(load(unproven)).toBe('invalid');
+  const shifted = structuredClone(waiting);
+  shifted.status = { ...shifted.status, state: 'needs_attention', resumeState: 'working', attentionCode: 'PHASE_DIFF_INCOMPLETE' };
+  shifted.phaseHold = {
+    id: 'shifted', pass: 'implement_piece', pieceId, attempt: 2, sessionRowId: null, startSha: head,
+    baseSha: fakeBaseMainSha, observedHeadSha: documentSha, branchName: pull.headRef, pullNumber: pull.number,
+    cause: 'PHASE_DIFF_INCOMPLETE', paths: [],
+  };
+  expect(load(shifted)).toBe('invalid');
+  const posted = structuredClone(valid);
+  const successor = posted.reviewRounds[2]!;
+  successor.state = 'posted';
+  successor.verdict = verdictV2Example({ pieceId, round: 3, headSha: documentSha, acceptanceCheckCount: 1 });
+  posted.sessions.find((s) => s.id === successor.reviewerSession)!.active = false;
+  posted.status.pull!.headSha = 'b'.repeat(40);
+  expect(load(posted)).toBe('invalid');
+  expect(load(waiting)).toBe('inserted');
+  expect(load(valid)).toBe('updated');
+  expect(load(noOutput)).toBe('updated');
+  const rounds = store.rounds(runId, pieceId);
+  expect(rounds[1]).toMatchObject({ state, verdict: null, apiReviewStatus: null, followUpRef: `unchanged:${head}:${documentSha}` });
+  const next = 'b'.repeat(40);
+  expect(reassessedNativeReview({ store, run: store.run(runId)! }, rounds[2]!, next))
+    .toEqual({ ...native, followUpRef: `unchanged:${head}:${next}` });
+});
+
+it('can still verify a posted review with package names before a decision is created', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId, pieceId, ports, pull, control, verdict } = source;
+  const posted = { ...verdict, findings: [{ ...verdict.findings[0]!, path: 'src/@scope/page.ts' }] };
+  ports.copilot.commit(pull.number, {
+    [reviewPath(42, pieceId, 1)]: `# Review\n\nChecked offset.\n\`\`\`json\n${JSON.stringify(posted)}\n\`\`\``,
+  });
+  source.store.setPull(runId, pull);
+  source.store.updateRound(runId, pieceId, 1, { verdict: posted });
+  source.store.saveReviewControl(runId, pieceId, control.version, { ...control, version: control.version + 1, decision: null });
+  source.store.resume(runId);
+  expect(load(snapshot())).toBe('inserted');
+  const result = await readReviewEvidence(ports.github, store.run(runId)!, store.pieces(runId)[0]!,
+    store.rounds(runId, pieceId)[0]!, control.pieceStartSha);
+  expect(result.kind).toBe('current');
+});
+
+it('rejects unbound or incomplete decision proof before replacing a valid mirror', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId, pieceId, commands, fix } = source;
+  await commands.act({ id: 'alice' }, runId, fix);
+  const original = snapshot();
+  expect(load(original)).toBe('inserted');
+  for (const corrupt of [
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.headSha = fakeBaseMainSha; },
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.verdict = null; },
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.verdict!.pieceId = 'p2'; },
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.verdict!.criteriaChecks = []; },
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.reviewerSession = s.sessions.find((x) => x.role === 'implementer')!.id; },
+    (s: RunBranchSnapshot) => { s.reviewRounds[0]!.apiReviewStatus = 'completed'; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.openFindings = 0; },
+    (s: RunBranchSnapshot) => { s.status.pull!.headSha = fakeBaseMainSha; },
+    (s: RunBranchSnapshot) => { s.status.state = 'ready_for_review'; },
+    (s: RunBranchSnapshot) => {
+      s.pieces[0]!.state = 'pending';
+      s.pieces[0]!.reviewControl!.decision = null;
+      s.pieces[0]!.reviewControl!.version++;
+    },
+    (s: RunBranchSnapshot) => { s.pieceDecisions = []; },
+    (s: RunBranchSnapshot) => { s.pieceDecisions!.push(s.pieceDecisions![0]!); },
+    (s: RunBranchSnapshot) => { s.pieceDecisions![0]!.requestId = 'substitution'; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.decision!.disposition = 'pending'; },
+    (s: RunBranchSnapshot) => { s.pieceDecisions![0]!.version++; },
+    (s: RunBranchSnapshot) => { s.pieceDecisions![0]!.evidenceDigest = '2'.repeat(64); },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.decision!.ownershipEpoch++; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.ownerCycles = 0; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.automaticClosed = false; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.lastUnchangedFixAttempt = 3; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.pieceStartSha = fakeBaseMainSha; },
+    (s: RunBranchSnapshot) => { s.pieces[0]!.reviewControl!.decision!.claimedSessionId = 'unknown'; },
+  ]) {
+    const tampered = structuredClone(original);
+    ++tampered.snapshotVersion;
+    corrupt(tampered);
+    expect(load(tampered)).toBe('invalid');
+    expect(store.run(runId)?.snapshotVersion).toBe(original.snapshotVersion);
+  }
+  expect(store.reviewControl(runId, pieceId)).toEqual(source.store.reviewControl(runId, pieceId));
+});
+
+it('rejects a consumed grant attached to the wrong session or to a different mention', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId, pieceId, fix, commands, head } = source;
+  await commands.act({ id: 'alice' }, runId, fix);
+  const row = source.store.addSession({ ...source.session, pieceId, role: 'implementer', headSha: head,
+    pendingTurnId: `mention:fix:${pieceId}:1:owner:${fix.decisionId}` });
+  const old = source.store.reviewControl(runId, pieceId)!;
+  source.store.saveReviewControl(runId, pieceId, old.version, {
+    ...old, version: old.version + 1, decision: { ...old.decision!, disposition: 'claimed', claimedSessionId: row.id },
+  });
+  source.store.updatePiece(runId, pieceId, { state: 'revising' });
+  source.store.updateRound(runId, pieceId, 1, { state: 'followed_up' });
+  const effect = source.effects.reserve({ runId, pieceId, kind: 'post_comment', subject: row.pendingTurnId!, generation: 1 });
+  source.effects.begin(effect.id);
+  source.effects.confirm(effect.id, 'comment-id');
+  const original = snapshot();
+  for (const patch of [{ role: 'reviewer' }, { headSha: fakeBaseMainSha }, { workMode: 'factory_managed' },
+    { pieceId: 'p2' }, { pendingTurnId: 'planner_initial' }, { pendingTurnId: 'mention:fix:p1:1:owner:another' },
+    { pendingTurnId: 'fix_piece' }, { active: false, pendingTurnId: null }]) {
+    const bad = structuredClone(original);
+    Object.assign(bad.sessions.find((s) => s.id === row.id)!, patch);
+    expect(load(bad)).toBe('invalid');
+  }
+  const wrongPiece = structuredClone(original);
+  wrongPiece.effects[0]!.pieceId = 'p2';
+  expect(load(wrongPiece)).toBe('invalid');
+  const lostEffect = structuredClone(original);
+  lostEffect.sessions.find((s) => s.id === row.id)!.pendingTurnId = null;
+  lostEffect.effects = [];
+  expect(load(lostEffect)).toBe('invalid');
+  expect(load(original)).toBe('inserted');
+  expect(store.reviewControl(runId, pieceId)?.decision?.claimedSessionId).toBe(row.id);
+  const stopped = structuredClone(original);
+  stopped.snapshotVersion++;
+  stopped.status.state = 'stopped';
+  stopped.sessions.find((s) => s.id === row.id)!.active = false;
+  stopped.reviewRounds[0]!.state = 'discarded';
+  expect(load(stopped)).toBe('updated');
+  expect(store.run(runId)?.state).toBe('stopped');
+});
+
+it('requires the original native binding for a decision on a review-only successor', () => {
+  const { store } = fixture();
+  const snapshot = makeSnapshot({ effects: [] });
+  const nativeHead = 'e'.repeat(40);
+  const published = snapshot.status.pull!.headSha;
+  const source = snapshot.reviewRounds[0]!;
+  const reviewer = snapshot.sessions[1]!;
+  source.state = 'followed_up';
+  source.headSha = reviewer.headSha = 'd'.repeat(40);
+  source.apiReviewHeadSha = nativeHead;
+  source.apiReviewReason = `FEEDBACK_${'d'.repeat(64)}`;
+  const verdict = (headSha: string, round: number) => verdictV2Example({ headSha, round, acceptanceCheckCount: 1, pieceId: 'p1' });
+  source.verdict = verdict(source.headSha, 1);
+  snapshot.sessions.push({ ...reviewer, id: 'recheck', headSha: nativeHead, sessionId: null });
+  snapshot.reviewRounds.push({ ...source, attempt: 2, headSha: nativeHead, state: 'posted', counted: false,
+    followUpRef: `unchanged:${nativeHead}:${published}`, reviewerSession: 'recheck', verdict: verdict(nativeHead, 2) });
+  const piece = snapshot.pieces[0]!;
+  piece.openFindings = 2;
+  piece.reviewControl = {
+    version: 3, pieceStartSha: fakeBaseMainSha, automaticClosed: true, ownerCycles: 0, lastUnchangedFixAttempt: 1,
+    decision: {
+      id: 'native', ownershipEpoch: 2, reviewAttempt: 2, reviewedSha: nativeHead, branchHeadSha: published,
+      evidenceDigest: 'd'.repeat(64), reason: 'unchanged_fix', disposition: 'pending', claimedSessionId: null,
+      nativeReview: { pullNumber: 84, headSha: nativeHead, providerRef: 'rev-1', findingCount: 1 }, failingChecks: [],
+    },
+  };
+  const load = () => hydrateRunSnapshot({ store, snapshot, connection, localInstanceId: 'destination', requesterId: 'alice',
+    blobSha: snapshotSha(snapshot) });
+  expect(load()).toBe('inserted');
+  expect(store.reviewControl(snapshot.runId, 'p1')?.decision?.nativeReview).toEqual(piece.reviewControl.decision!.nativeReview);
+  snapshot.snapshotVersion++;
+  const successor = snapshot.reviewRounds[1]!;
+  successor.followUpRef = `unchanged:${nativeHead}:${nativeHead}`;
+  expect(load()).toBe('invalid');
+  successor.followUpRef = `unchanged:${nativeHead}:${published}`;
+  successor.apiReviewProviderRef = 'new';
+  expect(load()).toBe('invalid');
+  successor.apiReviewProviderRef = 'rev-1';
+  source.apiReviewReason = null;
+  expect(load()).toBe('invalid');
+});
+
+it('refuses to transform a completed native review into an unbound approval or a missing check count', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const s = snapshot();
+  const decision = s.pieces[0]!.reviewControl!.decision!;
+  decision.nativeReview = { pullNumber: source.pull.number, headSha: source.head, providerRef: 'review-12', findingCount: 1 };
+  s.pieces[0]!.openFindings = 3;
+  const round = s.reviewRounds[0]!;
+  Object.assign(round, { apiReviewHeadSha: source.head, apiReviewProviderRef: 'review-12',
+    apiReviewStatus: 'completed', apiReviewFindingCount: 1 });
+  expect(load(s)).toBe('invalid');
+  round.apiReviewReason = `FEEDBACK_${'e'.repeat(64)}`;
+  expect(load(s)).toBe('inserted');
+  expect(store.rounds(s.runId, 'p1')[0]?.apiReviewProviderRef).toBe('review-12');
+  s.snapshotVersion++;
+  round.apiReviewFindingCount = null;
+  expect(load(s)).toBe('invalid');
+  round.apiReviewFindingCount = 1;
+  round.apiReviewStatus = null;
+  decision.nativeReview = null;
+  s.pieces[0]!.openFindings = 2;
+  s.pieces[0]!.reviewControl!.version++;
+  expect(load(s)).toBe('invalid');
+});
+
+it('keeps a planner hold with an unknown launch baseline and replaces it atomically', async () => {
+  const { source, target: { store }, snapshot, load } = await disclosed();
+  const { runId } = source;
+  const hold = { id: 'scope', pass: 'planner_revise' as const, sessionRowId: null, pieceId: null, attempt: null,
+    branchName: 'topic', pullNumber: source.pull.number, startSha: source.initial, baseSha: null,
+    observedHeadSha: source.head, cause: 'PHASE_DIFF_INCOMPLETE', paths: ['src/a.ts', 'src/b.ts'] };
+  source.store.setScopeHold(runId, hold);
+  const held = snapshot();
+  expect(load(held)).toBe('inserted');
+  expect(store.scopeHold(runId)).toEqual(hold);
+  for (const patch of [{ paths: ['../out'] }, { sessionRowId: source.reviewer.id }, { branchName: null, pullNumber: null }]) {
+    expect(load({ ...held, snapshotVersion: held.snapshotVersion + 1, phaseHold: { ...hold, ...patch } })).toBe('invalid');
+  }
+  expect(load({ ...held, phaseHold: { ...hold, pieceId: source.pieceId, sessionRowId: source.reviewer.id },
+    snapshotVersion: held.snapshotVersion + 1 })).toBe('invalid');
+  source.store.setScopeHold(runId, null);
+  expect(load(snapshot())).toBe('updated');
+  expect(store.scopeHold(runId)).toBeNull();
+});
+
+it('rejects a review hold re-anchored to the offending head, including after the reviewer retired', async () => {
+  const { source, snapshot, load } = await disclosed();
+  const { runId, pieceId, reviewer, code, pull, head } = source;
+  source.store.saveReviewControl(runId, pieceId, source.control.version, {
+    ...source.control, version: source.control.version + 1, decision: null,
+  });
+  source.store.updateRound(runId, pieceId, 1, { state: 'discarded' });
+  source.store.transition(runId, ['needs_attention'], 'needs_attention', { attentionCode: 'PHASE_SCOPE_INVALID' });
+  source.store.setScopeHold(runId, {
+    id: 'held', pass: 'review_piece', sessionRowId: reviewer.id, pieceId, attempt: 1, branchName: pull.headRef,
+    pullNumber: pull.number, startSha: code, baseSha: null, observedHeadSha: head, cause: 'PHASE_SCOPE_INVALID', paths: [],
+  });
+  const valid = snapshot();
+  for (const sessionRowId of [reviewer.id, null]) {
+    expect(load({ ...valid, phaseHold: { ...valid.phaseHold!, sessionRowId, startSha: head } })).toBe('invalid');
+  }
+  const changed = structuredClone(valid);
+  changed.sessions.find((s) => s.id === reviewer.id)!.headSha = head;
+  expect(load(changed)).toBe('invalid');
+  expect(load({ ...valid, phaseHold: { ...valid.phaseHold!, sessionRowId: null } })).toBe('inserted');
+});
 
 it('hydrates all 10 tables with local FK re-binding, neutralized free text, and in_flight effects mapped to uncertain', () => {
   const { store, effects } = fixture();

@@ -10,7 +10,7 @@ import type { Phase, PhaseContext } from '../../phase.js';
 import { bindScope } from '../../instructions/phase-contract.js';
 import {
   canEnterConflictStage, canStartPiece, classifyFixCompletion, compareTurn, holdHandoff, postedReviewCurrent,
-  restorePieceDecision, stillAtHead, validPull,
+  prepareReviewStart, restorePieceDecision, stillAtHead, validPull,
 } from '../../phase-handoffs.js';
 import { gates } from '../../pull-checks.js';
 import {
@@ -28,7 +28,7 @@ import {
 import { progressOf, taskTakenUp, type Progress } from './copilot-sessions.js';
 import { readVerdict, reviewPath } from './documents.js';
 import { renderGitHubInstruction } from './instructions.js';
-import { mention, postComment, retire } from './mentions.js';
+import { fixMentionSubject, mention, postComment, retire } from './mentions.js';
 import { recordHead, watchPull } from './pull.js';
 import { ApiFailure } from '../../../../core/http/problems.js';
 import { enterConflictStage } from './conflicts.js';
@@ -55,7 +55,7 @@ const incompatiblePlanNote =
 const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
 const maxFeedbackPathChars = 300;
 const fixSubject = (piece: PieceRecord, round: RoundRecord, decisionId?: string) =>
-  `mention:fix:${piece.pieceId}:${round.attempt}${decisionId ? `:owner:${decisionId}` : ''}`;
+  fixMentionSubject(piece.pieceId, round.attempt, decisionId);
 /** Builds the `@copilot` comment subject for remediating native Copilot PR review findings. */
 export const apiFixSubject = (piece: PieceRecord, round: RoundRecord, pullNumber: number) => {
   const key = JSON.stringify([pullNumber, round.apiReviewProviderRef, round.apiReviewHeadSha]);
@@ -372,8 +372,6 @@ async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: Roun
   const row = store.sessions(run.id).find(({ id }) => id === round.reviewerSession);
   // A round under way always has its request's active row. Without it, nothing is left to follow, so Retry review asks again.
   if (!row?.active) return block(ctx, piece, { blocker: 'reviewer_failed' }, { round: round.attempt });
-  const fail = (note: string, observedFailure = false) =>
-    block(ctx, piece, { blocker: 'reviewer_failed' }, { row, round: round.attempt, note, observedFailure });
   const progress = await observe(ctx, piece, row, pull);
   if (progress.kind !== 'ended' && progress.kind !== 'failed') return;
   const path = reviewPath(run.parentIssueNumber, piece.pieceId, round.attempt);
@@ -382,12 +380,11 @@ async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: Roun
   if (round.headSha !== row.headSha) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
   const diff = await compareTurn(ctx.ports.github, scope, round.headSha, pull.headSha);
   if (diff.kind === 'outside' || diff.kind === 'incomplete') return holdHandoff(ctx, diff, binding);
-  if (diff.kind === 'empty') {
-    return progress.kind === 'failed' ? fail(progress.note, true) : fail(verdictProblemNote('REVIEW_FILE_MISSING', path));
-  }
-  // A failed reviewer may have published its document. Verify that head without accepting the verdict.
-  const read = progress.kind === 'failed'
-    ? { ok: false as const, note: progress.note }
+  const applyStart = await prepareReviewStart(ctx, round);
+  if (!applyStart) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
+  // Even a missing document must settle the verified review baseline before the next attempt.
+  const read = progress.kind === 'failed' || diff.kind === 'empty'
+    ? { ok: false as const, note: progress.kind === 'failed' ? progress.note : verdictProblemNote('REVIEW_FILE_MISSING', path) }
     : await readVerdict(ctx, path, pull.headSha, {
       pieceId: piece.pieceId,
       round: round.attempt,
@@ -397,10 +394,14 @@ async function followReviewer(ctx: PhaseContext, piece: PieceRecord, round: Roun
   if (!await stillAtHead(ctx.ports.github, run, pull)) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
   store.atomic(() => {
     if (!canSettlePieceTurn(ctx, piece)) return;
-    const native = reassessedNativeReview(ctx, round, pull.headSha);
+    const verified = applyStart();
+    const native = verified && reassessedNativeReview(verified, round, pull.headSha);
+    if (native === null) return holdHandoff(ctx, { kind: 'incomplete' }, binding);
     recordHead(ctx, pull);
     if (!read.ok) {
-      store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'failed', followUpRef: native.followUpRef ?? null });
+      store.updateRound(run.id, piece.pieceId, round.attempt, {
+        state: 'failed', followUpRef: round.headSha === pull.headSha ? null : native.followUpRef ?? null,
+      });
       return block(ctx, piece, { blocker: 'reviewer_failed' }, {
         row, observedFailure: progress.kind === 'failed',
         note: 'note' in read ? read.note : verdictProblemNote(read.problem, path, read.diagnostics),

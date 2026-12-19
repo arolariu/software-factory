@@ -54,8 +54,14 @@ sequenceDiagram
     end
     opt Completed fix on verified unchanged head with empty diff
       Factory->>GitHub: Request a new review document and checks
-      Note over Factory,Owner: Retry review preserves native feedback after a malformed verdict if only the assigned file changed
-      Factory->>GitHub: Reuse completed native feedback at its original head
+      alt Verified empty diff or only the assigned review file changed
+        Factory->>Factory: Keep the native link through corrections and no-output retries, not the discarded verdict
+        Factory->>GitHub: Reuse completed native feedback at its original head
+      else Verified nonempty implementation diff
+        Factory->>Factory: Clear the link even if no document appeared and keep automatic spending closed
+      else Incomplete comparison or missing link
+        Factory-->>Owner: Hold for recovery without spending another fix
+      end
       Note over Factory,Owner: Any remaining blockers need a fresh decision
     end
   end

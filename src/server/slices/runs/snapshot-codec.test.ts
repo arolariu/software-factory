@@ -5,7 +5,7 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
 } from '../../../shared/slices/artifacts/branch-metadata.js';
 import type { FactoryInstanceIdentity } from '../settings/types.js';
-import { serializeRunSnapshot, type SerializablePiece } from './snapshot-codec.js';
+import { serializeRunSnapshot, type SerializablePiece, type SerializeRunSnapshotInput } from './snapshot-codec.js';
 import type {
   ActivityRecord,
   ConflictAttemptRecord,
@@ -280,6 +280,102 @@ function makeEffect(overrides: Partial<EffectRecord> = {}): EffectRecord {
 }
 
 describe('serializeRunSnapshot', () => {
+  it.each(['failed', 'discarded'] as const)('pins the first planner, the hold and native evidence through %s review retries', (state) => {
+    const run = makeRun();
+    const publication = run.pull!.headSha;
+    const nativeHead = 'b'.repeat(40);
+    const earlierDocument = 'c'.repeat(40);
+    const base = 'a'.repeat(40);
+    const makeRow = (id: string, overrides: Partial<SessionRecord>) => makeSession({
+      id, active: false, role: 'reviewer', usage: null, usageSource: null, ...overrides,
+    });
+    const source = makeRound({ attempt: 1, reviewerSession: 'first', state: 'followed_up', apiReviewHeadSha: nativeHead,
+      apiReviewReason: `FEEDBACK_${'d'.repeat(64)}`, apiReviewFindingCount: 1 });
+    const failed = makeRound({ attempt: 2, headSha: nativeHead, reviewerSession: 'failed', state: 'failed',
+      verdict: null, apiReviewStatus: null, apiReviewHeadSha: null, apiReviewProviderRef: null,
+      apiReviewRequestedAt: null, apiReviewCompletedAt: null, apiReviewFindingCount: null,
+      followUpRef: `unchanged:${nativeHead}:${earlierDocument}` });
+    const retry = { ...failed, attempt: 3, headSha: earlierDocument, reviewerSession: 'retry', state,
+      followUpRef: `unchanged:${nativeHead}:${publication}` };
+    const missing = Array.from({ length: 201 }, (_, index) => ({
+      ...failed, attempt: index + 4, headSha: publication, reviewerSession: `missing-${index}`, followUpRef: null,
+    }));
+    const latest = { ...failed, attempt: missing.length + 4, headSha: publication, reviewerSession: 'current', state: 'reviewing' as const,
+      followUpRef: null };
+    const input: SerializeRunSnapshotInput = {
+      run, instance, now: run.updatedAt, revisions: [makeRevision()], effects: [], conflictStage: null,
+      conflictAttempts: [], costCheckpoints: [], activity: [],
+      pieces: [makePiece({ state: 'in_review', reviewControl: { version: 2, pieceStartSha: base,
+        ownerCycles: 0, automaticClosed: true, lastUnchangedFixAttempt: 1, decision: null } }), makePiece({ pieceId: 'z', ordinal: 2 })],
+      phaseHold: { id: 'scope', pass: 'review_piece', pieceId: 'p1', sessionRowId: 'current', attempt: latest.attempt,
+        startSha: publication, observedHeadSha: 'e'.repeat(40), baseSha: null,
+        cause: 'PHASE_SCOPE_INVALID', pullNumber: 118, branchName: 'topic', paths: ['src/other.ts'] },
+      sessions: [
+        makeRow('z-planner', { pieceId: null, role: 'planner', headSha: null }),
+        makeRow('a-replan', { pieceId: null, role: 'planner', headSha: 'f'.repeat(40) }),
+        makeRow('first', {}), makeRow('failed', { headSha: nativeHead }), makeRow('retry', { headSha: earlierDocument }),
+        ...missing.map((r) => makeRow(r.reviewerSession, { headSha: publication })),
+        makeRow('current', {}), ...Array.from({ length: 510 }, (_, i) =>
+          makeRow(`old-${i}`, { pieceId: 'z', createdAt: run.updatedAt + i })),
+      ],
+      rounds: [source, failed, retry, ...missing, latest, ...Array.from({ length: 220 }, (_, i) =>
+        makeRound({ pieceId: 'z', attempt: i + 1, reviewerSession: `old-${i}`, verdict: null }))],
+    };
+    const { snapshot, bytes } = serializeRunSnapshot(input);
+    expect(bytes.length).toBeLessThanOrEqual(512 * 1024);
+    expect(snapshot.phaseHold).toEqual(input.phaseHold);
+    expect(snapshot.sessions.find((s) => s.role === 'planner')).toMatchObject({ id: 'z-planner', headSha: null });
+    const retained = snapshot.reviewRounds.filter((r) => r.pieceId === 'p1');
+    expect(retained.find((r) => r.attempt === 1)).toMatchObject({
+      apiReviewStatus: 'completed', apiReviewReason: source.apiReviewReason, apiReviewProviderRef: 'rev-1',
+      apiReviewHeadSha: nativeHead, apiReviewFindingCount: 1, verdict: source.verdict,
+    });
+    expect(retained.find((r) => r.attempt === 2)).toMatchObject({
+      headSha: nativeHead, followUpRef: `unchanged:${nativeHead}:${earlierDocument}`,
+    });
+    expect(retained.find((r) => r.attempt === 3)).toMatchObject({
+      state, verdict: null, apiReviewStatus: null, followUpRef: `unchanged:${nativeHead}:${publication}`,
+    });
+    expect(retained.at(-1)?.attempt).toBe(205);
+    const ids = new Set(snapshot.sessions.map((s) => s.id));
+    expect(snapshot.reviewRounds.every((r) => ids.has(r.reviewerSession))).toBe(true);
+    expect(() => serializeRunSnapshot({
+      ...input, phaseHold: { ...input.phaseHold!, startSha: input.phaseHold!.observedHeadSha },
+    })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    expect(() => serializeRunSnapshot({
+      ...input, rounds: input.rounds.filter((round) => round !== failed),
+    })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+  });
+
+  it('fails explicitly rather than dropping required cost sessions, an effect or active evidence', () => {
+    const run = makeRun();
+    const input: SerializeRunSnapshotInput = {
+      run, instance, now: run.updatedAt, revisions: [makeRevision()], effects: [], conflictStage: null,
+      conflictAttempts: [], costCheckpoints: [], activity: [], rounds: [],
+      pieces: [makePiece({ reviewControl: { version: 1, pieceStartSha: null, ownerCycles: 0, automaticClosed: false,
+        lastUnchangedFixAttempt: null, decision: null } })], sessions: [],
+    };
+    const sessions = Array.from({ length: 501 }, (_, i) => makeSession({ id: `s-${i}`, active: false }));
+    expect(() => serializeRunSnapshot({ ...input, sessions,
+      costCheckpoints: sessions.map((s) => makeCostCheckpoint({ runSessionId: s.id })) })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    expect(() => serializeRunSnapshot({ ...input,
+      effects: Array.from({ length: 1001 }, (_, i) => makeEffect({ id: `e-${i}` })) })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    expect(() => serializeRunSnapshot({ ...input, sessions: sessions.slice(0, 400).map((s) =>
+      ({ ...s, sessionUrl: `https://example.test/${'x'.repeat(2_000)}` })) })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    const current = makeSession({ id: 'latest', role: 'reviewer', active: true, usage: null, usageSource: null });
+    const historical = makeSession({ id: 'old', role: 'reviewer', active: false, usage: null, usageSource: null });
+    const rounds = [makeRound({ reviewerSession: historical.id, state: 'discarded' }),
+      makeRound({ reviewerSession: current.id, state: 'reviewing', attempt: 2, verdict: null })];
+    const { snapshot } = serializeRunSnapshot({ ...input, rounds, sessions: [...sessions.slice(0, 499), current, historical] });
+    expect(snapshot.reviewRounds.map((r) => r.attempt)).toEqual([2]);
+    expect(snapshot.sessions).toHaveLength(500);
+    expect(() => serializeRunSnapshot({ ...input, phaseHold: {
+      id: 'hold', pass: 'implement_piece', sessionRowId: 'lost', pieceId: 'p1', attempt: null, startSha: null,
+      observedHeadSha: 'd'.repeat(40), branchName: 'topic', baseSha: null, pullNumber: 118,
+      cause: 'PHASE_DIFF_INCOMPLETE', paths: [],
+    } })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+  });
+
   it('emits allow-listed RunBranchSnapshot passing parseRunBranchSnapshot with zero local keys or secrets', () => {
     const run = makeRun();
     const activity: ActivityRecord[] = [

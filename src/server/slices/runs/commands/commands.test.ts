@@ -2,7 +2,7 @@ import { createHash, createHmac } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { StartRunDto } from '../../../../shared/slices/runs/schemas.js';
-import { RUN_SNAPSHOT_MAX_BYTES } from '../../../../shared/slices/artifacts/branch-metadata.js';
+import { RUN_SNAPSHOT_MAX_BYTES, type RunBranchSnapshot } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../store/run-effects.js';
@@ -11,10 +11,11 @@ import { createActivityEventBus, type ActivityStreamMessage } from '../activity/
 import { createActivityIngest } from '../activity/ingest.js';
 import { createRunEngine } from '../engine/engine.js';
 import type { RunCapabilities } from '../capabilities.js';
-import { createRunCommands } from './commands.js';
-import { checkedRun, pendingPiece } from './checked-run.test-helper.js';
+import { createRunCommands, type RemoteRunSnapshot } from './commands.js';
+import { branchSync, checkedRun, pendingPiece } from './checked-run.test-helper.js';
+import { hydrateRunSnapshot } from '../snapshot-hydrator.js';
 import { pieceActions, runActions } from '../states.js';
-import { runLimits, type Plan, type WorkMode } from '../types.js';
+import { RunAccessLost, runLimits, type Plan, type WorkMode } from '../types.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
@@ -1469,6 +1470,241 @@ it('previews takeover with lazy provenance, live-device warning, and neutralized
   expect(db).toBeDefined();
 });
 
+async function transferFixture(
+  phase: 'pending' | 'requested' | 'uncertain' | 'confirmed' | 'deferred' | 'hold' | 'accepted',
+  edit?: (snapshot: RunBranchSnapshot) => void,
+) {
+  const db = database();
+  const f = await pendingPiece(db);
+  const { runId, ports, pieceId, fix } = f;
+  if (phase === 'accepted') await f.commands.act(alice, runId, f.accept);
+  else if (phase !== 'pending' && phase !== 'hold') await f.commands.act(alice, runId, { ...fix, guidance: 'Private direction.' });
+  if (phase === 'uncertain' || phase === 'deferred' || phase === 'confirmed') {
+    if (phase !== 'confirmed') ports.fault('github.createComment', phase === 'uncertain' ? 'lose' : 'rate_limit');
+    await createRunEngine({ store: f.store, effects: f.effects, access: { open: async () => ports }, now: f.deps.now })
+      .refreshRun(runId);
+  }
+  if (phase === 'hold') {
+    f.store.setScopeHold(runId, { id: 'old-hold', pass: 'review_piece', pieceId, sessionRowId: f.reviewer.id,
+      attempt: 1, startSha: f.code, baseSha: null, observedHeadSha: f.head, pullNumber: f.pull.number,
+      branchName: f.pull.headRef, cause: 'PHASE_SCOPE_INVALID', paths: ['extra.ts'] });
+    f.store.transition(runId, ['needs_attention'], 'needs_attention', { attentionCode: 'PHASE_SCOPE_INVALID' });
+  }
+  const { snapshot } = branchSync(db).serializeRunForBranch(runId)!;
+  edit?.(snapshot);
+  const { store, effects, clock } = fixture();
+  const now = () => clock.now;
+  const engine = createRunEngine({ store, effects, access: { open: async () => ports, openRepository: async () => ports.github }, now });
+  const hydrate = ({ snapshot, blobSha }: RemoteRunSnapshot) => {
+    if (snapshot.provider !== 'github') throw new Error('Expected a hosted snapshot');
+    return hydrateRunSnapshot({
+      snapshot, store, blobSha, localInstanceId: 'destination', requesterId: alice.id,
+      connection: { id: 'conn', repoId: 'repo', generation: 1, identityId: 'identity', grantId: 'grant',
+        provider: 'github', repositoryId: '7', scope: '5', target: { host: 'github.com', scope: 'org', name: 'repo', project: null } },
+    });
+  };
+  const origin = { snapshot, blobSha: 'a'.repeat(40), headSha: 'b'.repeat(40) };
+  let remote: RemoteRunSnapshot = origin;
+  expect(hydrate(origin)).toBe('inserted');
+  const commands = createRunCommands({
+    ...f.deps, store, effects, now, withCurrentRun: engine.withCurrentRun,
+    instance: { get: () => ({ instanceId: 'destination', deviceLabel: 'Other', createdAt: 1, updatedAt: 1 }) },
+    takeover: {
+      async readRemoteSnapshot() { return remote; },
+      openRepository: async () => ports.github,
+      validateAccount() {
+        if (f.access.grant !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
+        return { connectionGeneration: 1 };
+      },
+      async inspectProvenance() { return { verified: true, reason: 'verified_owner' }; },
+      async commitSnapshot(_, _run, { snapshot, bytes }) {
+        if (snapshot.provider !== 'github') throw new Error('Expected hosted metadata');
+        const blobSha = createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+        remote = { snapshot, blobSha, headSha: 'c'.repeat(40) };
+        return { blobSha, commitSha: remote.headSha };
+      },
+      hydrateRemote: (_, _run, value) => { hydrate(value); }, recordCommitted: () => {},
+    },
+  });
+  const claim = () => commands.takeover(alice, runId, {
+    intent: 'resume', requestId: 'takeover', expectedEpoch: 1, expectedBlobSha: origin.blobSha, copilotAccountId: 'copilot',
+  });
+  const tick = async () => { clock.now += 120_000; await engine.refreshRun(runId); };
+  ports.calls.length = 0;
+  return { f, store, effects, commands, claim, tick, hydrate, origin, remote: () => remote.snapshot };
+}
+
+it('transfers while an owner fix is claimed and settles the exact mention without a duplicate offer', async () => {
+  const { f, store, effects, commands, claim, tick, remote } = await transferFixture('uncertain');
+  const { runId, pieceId, fix, ports } = f;
+  const claimed = f.store.reviewControl(runId, pieceId)!.decision!;
+  expect(claimed.disposition).toBe('claimed');
+  await claim();
+  expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 2 });
+  expect(remote().pieces[0]?.reviewControl?.decision?.claimedSessionId).toBe(claimed.claimedSessionId);
+  expect(store.reviewControl(runId, pieceId)?.decision).toEqual({ ...claimed, guidance: null });
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  expect(effects.unsettled(runId)[0]?.state).toBe('uncertain');
+  expect(store.reviewControl(runId, pieceId)?.decision?.disposition).toBe('claimed');
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  await tick();
+  expect(effects.find(runId, 'post_comment', `mention:fix:${pieceId}:1:owner:${fix.decisionId}`)?.state).toBe('confirmed');
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'revising', roundsUsed: 2 });
+  expect(store.activeSession(runId, 'implementer', pieceId)?.id).toBe(claimed.claimedSessionId);
+  const duplicateOffers = ports.calls.filter((c) => c === 'github.createComment').length;
+  expect(duplicateOffers).toBe(0);
+  expect(store.reviewControl(runId, pieceId)?.ownerCycles).toBe(1);
+});
+
+it.each(['confirmed', 'uncertain'] as const)('follows the %s owner mention even when its transferred session lacks a turn marker', async (phase) => {
+  const { f, store, effects, claim, tick, commands } = await transferFixture(phase, (s) => {
+    s.sessions.find((row) => row.active && row.role === 'implementer')!.pendingTurnId = null;
+  });
+  const { runId, pieceId, fix, ports } = f;
+  const subject = `mention:fix:p1:1:owner:${fix.decisionId}`;
+  const task = ports.copilot.newTask(f.pull.number, 'in_progress');
+  await claim();
+  await tick();
+  await tick();
+  expect(effects.find(runId, 'post_comment', subject)?.state).toBe('confirmed');
+  expect(store.reviewControl(runId, pieceId)?.decision).toMatchObject({ disposition: 'claimed', id: fix.decisionId });
+  expect(store.activeSession(runId, 'implementer', pieceId)).toMatchObject({
+    sessionId: task, pendingTurnId: subject, providerState: 'in_progress',
+  });
+  expect(store.pieces(runId)[0]?.state).toBe('revising');
+  await expect(commands.act(alice, runId, { ...fix, requestId: 'another' })).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(ports.calls).not.toContain('github.createComment');
+});
+
+it.each(['pending', 'requested', 'deferred'] as const)('revalidates a transferred %s decision instead of replaying consent', async (phase) => {
+  const { f, store, commands, claim, tick } = await transferFixture(phase);
+  const { runId, pieceId, ports, fix } = f;
+  await claim();
+  await expect(commands.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.reviewControl(runId, pieceId)?.decision?.ownershipEpoch).toBe(1);
+  await tick();
+  const next = store.reviewControl(runId, pieceId)!;
+  expect(next).toMatchObject({ automaticClosed: true, ownerCycles: phase === 'pending' ? 0 : 1,
+    decision: { disposition: 'pending', guidance: null, ownershipEpoch: 2 } });
+  expect(next.decision?.id).not.toBe(fix.decisionId);
+  expect(ports.calls).toContain('github.pull');
+  expect(ports.calls).not.toContain('github.createComment');
+  expect(store.activeSession(runId, 'implementer', pieceId)).toBeUndefined();
+  expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  await expect(commands.act(alice, runId, { ...fix, requestId: 'another' })).rejects.toThrow('ACTION_UNAVAILABLE');
+  if (phase !== 'pending') {
+    await expect(commands.act(alice, runId, { ...fix, decisionId: next.decision!.id })).rejects.toThrow('REQUEST_ID_REUSED');
+  }
+  await commands.act(alice, runId, { ...fix, requestId: 'fresh', decisionId: next.decision!.id });
+  await tick();
+  expect(ports.calls.filter((c) => c === 'github.createComment')).toHaveLength(1);
+});
+
+it('rotates the hold identity, not the original scope endpoints or cause, on takeover', async () => {
+  const { f, store, commands, claim, tick, remote } = await transferFixture('hold');
+  const { runId, ports } = f;
+  await claim();
+  const hold = store.scopeHold(runId);
+  expect(hold).not.toBeNull();
+  expect(hold?.id).not.toBe('old-hold');
+  expect(hold).toEqual({ ...f.store.scopeHold(runId), id: hold!.id });
+  expect(remote().phaseHold).toEqual(hold);
+  await expect(commands.act(alice, runId, { action: 'recheck_scope', requestId: 'old', holdId: 'old-hold' }))
+    .rejects.toThrow('ACTION_UNAVAILABLE');
+  await tick();
+  expect(store.run(runId)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(ports.calls).not.toContain('github.createComment');
+});
+
+it.each(['older', 'replaced'] as const)('never claims a superseded snapshot over a more recent mirror of the same epoch (%s)', async (why) => {
+  const { f, store, origin, hydrate, claim, remote } = await transferFixture('requested');
+  const newer = structuredClone(origin);
+  if (why === 'older') newer.snapshot.snapshotVersion++;
+  newer.blobSha = 'f'.repeat(40);
+  if (why === 'older') expect(hydrate(newer)).toBe('updated');
+  else {
+    origin.snapshot.status.attentionNote = 'Edited without advancing the version';
+    origin.blobSha = newer.blobSha;
+  }
+  const expected = store.run(f.runId)?.remoteBlobSha;
+  await expect(claim()).rejects.toThrow('RUN_STATE_CHANGED');
+  expect(store.run(f.runId)).toMatchObject({ syncMode: 'mirrored', remoteBlobSha: expected });
+  expect(store.getTakeoverIntent(f.runId)).toBeUndefined();
+  expect(remote().ownership.epoch).toBe(1);
+});
+
+it('refuses a replacement legacy snapshot with lost progress before writing the takeover', async () => {
+  const { f, store, origin, claim, remote } = await transferFixture('pending', (s) => {
+    delete s.pieces[0]!.reviewControl;
+    s.status.attentionCode = null;
+    s.status.state = 'working';
+    s.status.resumeState = null;
+  });
+  origin.blobSha = 'c'.repeat(40);
+  origin.snapshot.snapshotVersion++;
+  origin.snapshot.pieces[0]!.roundsUsed = 0;
+  await expect(claim()).rejects.toThrow('RUN_STATE_CHANGED');
+  expect(remote().ownership.epoch).toBe(1);
+  expect(store.getTakeoverIntent(f.runId)).toBeUndefined();
+  expect(store.pieces(f.runId)[0]?.roundsUsed).toBe(2);
+});
+
+it.each(['matching', 'substitution', 'access lost', 'reauthorization', 'new mirror'] as const)(
+  'checks a first-seen acceptance against the original published verdict before takeover (%s)', async (change) => {
+    const { f, store, claim, remote, hydrate, origin } = await transferFixture('accepted', (s) => {
+      if (change === 'substitution') s.reviewRounds[0]!.verdict!.findings[0]!.summary = 'Different finding.';
+      s.status.pull!.headSha = 'd'.repeat(40);
+    });
+    const read = f.ports.github.fileAt;
+    const reads = vi.spyOn(f.ports.github, 'fileAt').mockImplementation(async (path, sha) => {
+      if (change === 'access lost') f.access.grant = 'unverified';
+      if (change === 'reauthorization') throw new RunAccessLost('REAUTH_REQUIRED');
+      if (change === 'new mirror') {
+        const newer = structuredClone(origin);
+        newer.snapshot.snapshotVersion++;
+        newer.blobSha = 'e'.repeat(40);
+        expect(hydrate(newer)).toBe('updated');
+      }
+      return read(path, sha);
+    });
+    if (change === 'matching') {
+      await claim();
+      expect(store.run(f.runId)?.syncMode).toBe('owned');
+      expect(store.reviewControl(f.runId, f.pieceId)?.decision?.disposition).toBe('accepted');
+    } else {
+      const reason = { substitution: 'TAKEOVER_UNAVAILABLE', 'access lost': 'ACCESS_UNVERIFIED',
+        reauthorization: 'GRANT_REAUTH_REQUIRED', 'new mirror': 'RUN_STATE_CHANGED' };
+      await expect(claim()).rejects.toThrow(reason[change]);
+      expect(remote().ownership.epoch).toBe(1);
+      expect(store.run(f.runId)?.syncMode).toBe('mirrored');
+    }
+    expect(reads).toHaveBeenCalledWith('docs/plans/issue-42/reviews/piece-p1-round-1.md', f.head);
+    expect(f.ports.calls).not.toContain('github.createComment');
+  },
+);
+
+it('withdraws an unspent transferred choice on a new head without claiming the owner fixed it', async () => {
+  const { f, store, claim, tick } = await transferFixture('pending');
+  await claim();
+  const next = f.ports.copilot.commit(f.pull.number, { 'src/p1.ts': 'corrected' });
+  await tick();
+  expect(store.reviewControl(f.runId, f.pieceId)).toMatchObject({ ownerCycles: 0, decision: null, automaticClosed: true });
+  expect(store.rounds(f.runId, f.pieceId)[0]?.state).toBe('discarded');
+  expect(store.run(f.runId)?.pull?.headSha).toBe(next);
+  expect(f.ports.calls).not.toContain('github.createComment');
+});
+
+it('restores a scope hold instead of retaining a stale pending action after an out-of-scope push', async () => {
+  const { f, store, claim, tick } = await transferFixture('pending');
+  await claim();
+  const offending = f.ports.copilot.commit(f.pull.number, { [f.paths.plan]: 'out of scope' });
+  await tick();
+  expect(store.scopeHold(f.runId)).toMatchObject({ startSha: f.head, observedHeadSha: offending, pass: 'fix_piece' });
+  expect(store.reviewControl(f.runId, f.pieceId)).toMatchObject({ automaticClosed: true, decision: null });
+  expect(f.ports.calls).not.toContain('github.createComment');
+});
+
 it('executes takeover with CAS commit, idempotent replay, stale epoch check, clearGuidance, factory_managed transfer, and collision stop', async () => {
   const { clock, store, effects } = fixture();
   clock.now = Date.parse('2026-12-10T12:00:00.000Z');
@@ -1588,7 +1824,7 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
         ownerDeviceName: 'Work-Laptop',
         ownershipEpoch: epoch,
         snapshotVersion: 2,
-        remoteBlobSha: 'b'.repeat(40),
+        remoteBlobSha: 'c'.repeat(40),
       },
       revisions: [],
       pieces: [{
@@ -1991,7 +2227,7 @@ it('reconciles durable takeover intents after lost responses without a second Gi
     conflictStage: null, conflictAttempts: [], effects: [], activity: [],
   };
   const initialBlobSha = gitBlobSha(Buffer.from(JSON.stringify(initialSnap), 'utf8'));
-  const seedMirrored = (runId: string, issueNum: number) => {
+  const seedMirrored = (runId: string, issueNum: number, remoteBlobSha: string) => {
     store.hydrateMirroredRun({
       run: {
         id: runId, requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity',
@@ -2006,7 +2242,7 @@ it('reconciles durable takeover intents after lost responses without a second Gi
         pendingFeedback: null, planCorrectionUsed: false, pull: null,
         nextPollAt: clock.now, createdAt: clock.now - 60_000, updatedAt: clock.now,
         ownerDeviceId: 'device-remote', ownerDeviceName: 'Work-Laptop', ownershipEpoch: 1,
-        snapshotVersion: 2, remoteBlobSha: initialBlobSha,
+        snapshotVersion: 2, remoteBlobSha,
       },
       revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
       conflictStage: null, conflictAttempts: [], effects: [], activity: [],
@@ -2014,7 +2250,7 @@ it('reconciles durable takeover intents after lost responses without a second Gi
   };
 
   // 1. Retry after lost commitSnapshot response completes local claim with ZERO second GitHub commit / epoch bump
-  seedMirrored('run-lost-response', 71);
+  seedMirrored('run-lost-response', 71, initialBlobSha);
   let remoteState: { snapshot: typeof initialSnap; blobSha: string; headSha: string } = {
     snapshot: initialSnap, blobSha: initialBlobSha, headSha: '1'.repeat(40),
   };
@@ -2074,9 +2310,9 @@ it('reconciles durable takeover intents after lost responses without a second Gi
   expect(recordedCommits).toEqual([{ commitSha: '2'.repeat(40), blobSha: remoteState.blobSha }]);
 
   // 2. takeoverPreview also reconciles a stranded pending takeover intent before throwing TAKEOVER_UNAVAILABLE
-  seedMirrored('run-preview-reconcile', 72);
   const previewSnap = { ...initialSnap, runId: 'run-preview-reconcile', workItem: { ...initialSnap.workItem, key: '72', parentIssueNumber: 72 } };
   const previewInitSha = gitBlobSha(Buffer.from(JSON.stringify(previewSnap), 'utf8'));
+  seedMirrored('run-preview-reconcile', 72, previewInitSha);
   remoteState = { snapshot: previewSnap, blobSha: previewInitSha, headSha: '3'.repeat(40) };
   loseNextResponse = true;
   commitAttempts = 0;

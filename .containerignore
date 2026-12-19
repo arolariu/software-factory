@@ -524,6 +524,7 @@ src/server/slices/runs/**
 !src/server/slices/runs/session-url.ts
 !src/server/slices/runs/snapshot-codec.test.ts
 !src/server/slices/runs/snapshot-codec.ts
+!src/server/slices/runs/snapshot-handoffs.ts
 !src/server/slices/runs/snapshot-hydrator.test.ts
 !src/server/slices/runs/snapshot-hydrator.ts
 !src/server/slices/runs/states.test.ts

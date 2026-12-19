@@ -81,10 +81,13 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
         (pull && branch.head !== pull.headSha)) throw new ApiFailure('LOCAL_GIT_DRIFT');
     } else if (pull) throw new ApiFailure('LOCAL_GIT_DRIFT');
     const history: LocalEntry[] = [];
+    const seen = new Set<string>();
     for (const ref of snapshot.history) {
       const blob = paths.get(ref.path);
-      if (!blob || !ref.path.startsWith(prefix)) throw new ApiFailure('LOCAL_GIT_DRIFT');
+      if (!blob || !ref.path.startsWith(prefix) || seen.has(ref.path)) throw new ApiFailure('LOCAL_GIT_DRIFT');
+      seen.add(ref.path);
       const bytes = await gitBytes(binding.root, ['cat-file', 'blob', blob], { limit: RUN_SNAPSHOT_MAX_BYTES });
+      if (createHash('sha256').update(bytes).digest('hex') !== ref.digest) throw new ApiFailure('LOCAL_GIT_DRIFT');
       history.push({ path: ref.path, bytes });
     }
     return { snapshot, blobSha, headSha: head, history, pull };

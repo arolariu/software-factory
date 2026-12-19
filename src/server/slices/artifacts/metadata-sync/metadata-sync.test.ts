@@ -1883,6 +1883,11 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
     pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [], conflictStage: null, conflictAttempts: [], effects: [], activity: [],
   });
 
+  const compact = makeLargeRun('run-compact');
+  compact.effects = Array.from({ length: 550 }, (_, i) => ({
+    id: `e${i}`, pieceId: null, kind: 'post_comment', subject: `mention:${i}`, state: 'confirmed', providerRef: `c${i}`,
+    problemCode: null, attempts: 1, reservedAt: compact.createdAt, updatedAt: compact.updatedAt,
+  }));
   const wrapWorkCalls: number[] = [];
   const sync = createMetadataSyncService({
     db,
@@ -1907,7 +1912,10 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
       }
       return [];
     },
-    runSerializer: (_conn, _uid, runId) => makeLargeRun(runId),
+    runSerializer: (_conn, _uid, runId) => {
+      if (runId === 'run-too-large') throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+      return runId === compact.runId ? compact : makeLargeRun(runId);
+    },
     onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
       runSyncedCalls.push([runId, blobSha, syncedVersion]);
     },
@@ -2010,6 +2018,18 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
   expect(runSyncedCalls[0]?.[2]).toBe(3);
   await sync.flushDueOutbox();
   expect(runSyncedCalls.length).toBe(13);
+
+  // The run codec can fit a long ledger by omitting indentation. Do not expand it beyond the cap again.
+  expect(Buffer.byteLength(JSON.stringify(compact, null, 2))).toBeGreaterThan(512 * 1024);
+  expect(Buffer.byteLength(JSON.stringify(compact))).toBeLessThan(512 * 1024);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', compact.runId, 3);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-too-large', 3);
+  await sync.flushDueOutbox();
+  const published = committedPayloads.find((p) => p.path === 'runs/run-compact.json');
+  expect(published).toBeDefined();
+  expect(Buffer.byteLength(published!.text)).toBeLessThanOrEqual(512 * 1024);
+  expect(JSON.parse(published!.text).effects).toHaveLength(550);
+  expect(errOf('conn-1', 'run-too-large')).toBe('ARTIFACT_BRANCH_NEEDS_RECOVERY');
 
   // 4. onFastForward returning null when all active files were touched remotely defers items with FAST_FORWARD_CONFLICT.
   sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-ff-all', 1);

@@ -2,7 +2,7 @@ import { proceed, refusal, type EffectResult } from '../../effects-runner.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
 import { visualEvidencePrefix } from '../../states.js';
-import type { AgentTask, PullInfo, SessionRecord, SessionRole } from '../../types.js';
+import type { AgentTask, PieceDecision, PullInfo, SessionRecord, SessionRole } from '../../types.js';
 import { runningSession } from './copilot-sessions.js';
 import { recordSessionFinished, recordSessionStarted } from '../../../../core/telemetry/domain.js';
 
@@ -12,6 +12,12 @@ export type Posted = { status: 'sent'; row: SessionRecord } | { status: 'pending
 
 /** A mention takes no model: Copilot's sessions on the pull request run on the model GitHub picks. */
 export const autoModel = 'auto';
+
+export const fixMentionSubject = (pieceId: string, attempt: number, decisionId?: string) =>
+  `mention:fix:${pieceId}:${attempt}${decisionId ? `:owner:${decisionId}` : ''}`;
+
+export const ownerFixMention = (workMode: string, pieceId: string, decision: Pick<PieceDecision, 'reviewAttempt' | 'id'>) =>
+  workMode === 'github_managed' ? fixMentionSubject(pieceId, decision.reviewAttempt, decision.id) : null;
 
 // What the run's activity says while a request waits for a Copilot session on the pull request.
 const waitNotes = {

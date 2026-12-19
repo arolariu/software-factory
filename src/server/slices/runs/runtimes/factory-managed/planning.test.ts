@@ -532,6 +532,44 @@ describe('factoryPlanning', () => {
     expect(f.mockWs.pushedCount).toBe(0);
   });
 
+  it('requires explicit recovery when the transferred unpublished planner can no longer clone its baseline', async () => {
+    const f = fixture();
+    const runId = f.run.id;
+    const planner = f.store.addSession({
+      runId, pieceId: null, role: 'planner', workMode: 'factory_managed', model: 'auto',
+      reasoningEffort: null, sessionId: null, headSha: fakeBaseMainSha, pendingTurnId: null,
+    });
+    f.store.updateSession(planner.id, { active: false });
+    f.store.setScopeHold(runId, {
+      id: 'restored', pass: 'planner_initial', pieceId: null, attempt: null, sessionRowId: planner.id,
+      branchName: runBranchName(42, runId), pullNumber: null, startSha: fakeBaseMainSha,
+      baseSha: fakeBaseMainSha, observedHeadSha: fakeBaseMainSha, cause: 'UNPUBLISHED', paths: [],
+    });
+    f.store.block(runId, 'needs_attention', 'PHASE_SCOPE_INVALID');
+    const hold = f.store.scopeHold(runId)!;
+    for (const patch of [{ sessionRowId: null }, { baseSha: null }]) {
+      const incomplete = { ...hold, ...patch };
+      f.store.setScopeHold(runId, incomplete);
+      await expect(recheckScope(f.ctx().phaseCtx, incomplete)).rejects.toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+      expect(f.store.scopeHold(runId)).toEqual(incomplete);
+    }
+    f.store.setScopeHold(runId, hold);
+    f.fakePorts.state.branchHeads.set('main', 'f'.repeat(40));
+    await expect(recheckScope(f.ctx().phaseCtx, hold)).rejects.toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    expect(f.store.scopeHold(runId)).toEqual(hold);
+    f.fakePorts.state.branchHeads.set('main', fakeBaseMainSha);
+    await recheckScope(f.ctx().phaseCtx, hold);
+    expect(f.store.scopeHold(runId)).toBeNull();
+    expect(f.mockSup.launched).toHaveLength(0);
+    vi.mocked(f.mockWs.workspace.ensureWorkspace).mockResolvedValueOnce({
+      workspacePath: join(f.workspacesRoot, runId), relativePath: runId,
+      headSha: 'f'.repeat(40), baseSha: 'f'.repeat(40), diverged: false,
+    });
+    await f.tick();
+    expect(f.mockSup.launched).toHaveLength(0);
+    expect(f.current().attentionCode).toBe('WORKSPACE_DIVERGED');
+  });
+
   it('treats inherited edits on an existing run branch as published before opening a PR', async () => {
     const f = fixture();
     const headSha = 'd'.repeat(40);

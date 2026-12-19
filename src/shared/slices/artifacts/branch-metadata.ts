@@ -1,6 +1,7 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import CompileType from 'typebox/compile';
 import { Check as CheckSchema, Compile, Meta, type Validator } from 'typebox/schema';
+import { HTTPS_URL_PATTERN, OPAQUE_ID_PATTERN } from '../../core/constants.js';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -191,6 +192,67 @@ const branchRevisionSchema = strictObject({
   createdAt: isoUtcTimestamp,
 });
 
+const counter = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
+const handoffId = Type.String({ pattern: OPAQUE_ID_PATTERN });
+const commit = Type.String({ pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' });
+const code = Type.String({ pattern: '^[a-zA-Z][a-zA-Z0-9_]{0,79}$' });
+const providerRef = Type.String({ minLength: 1, maxLength: 200, pattern: '^\\S+$' });
+const phaseHold = strictObject({
+  id: handoffId,
+  pass: Type.Enum(['planner_assignment', 'planner_initial', 'planner_revise', 'planner_fix', 'planner_replan',
+    'implement_piece', 'review_piece', 'fix_piece', 'resolve_conflicts', 'fix_visual_evidence']),
+  sessionRowId: nullable(handoffId),
+  pieceId: nullable(pieceIdSchema),
+  attempt: nullable(counter),
+  baseSha: nullable(commit),
+  startSha: nullable(commit),
+  observedHeadSha: commit,
+  branchName: nullable(Type.String({ minLength: 1, maxLength: 1024, pattern: '^[^\\u0000]+$' })),
+  pullNumber: nullable(counter),
+  cause: code,
+  paths: Type.Array(Type.String({ minLength: 1, maxLength: 300 }), { maxItems: 20 }),
+});
+const decisionBinding = {
+  id: handoffId,
+  ownershipEpoch: counter,
+  reviewAttempt: counter,
+  reviewedSha: commit,
+  branchHeadSha: commit,
+  evidenceDigest: Type.String({ pattern: '^[0-9a-f]{64}$' }),
+  reason: code,
+};
+
+/** Only the current installation retains the private instructions for an authorized fix. */
+export const branchPieceDecision = strictObject({
+  ...decisionBinding,
+  disposition: Type.Enum(['pending', 'requested', 'claimed', 'accepted']),
+  claimedSessionId: nullable(handoffId),
+  failingChecks: Type.Array(strictObject({
+    name: Type.String({ minLength: 1, maxLength: 300, pattern: '\\S' }),
+    outcome: code,
+    url: nullable(Type.String({ pattern: HTTPS_URL_PATTERN, maxLength: 2_000 })),
+    unrelated: Type.Optional(strictObject({ beforeRef: providerRef, afterRef: providerRef })),
+  }), { maxItems: 100 }),
+  nativeReview: nullable(strictObject({ pullNumber: counter, headSha: commit, providerRef, findingCount: nonNegativeInt })),
+});
+const reviewControl = strictObject({
+  version: counter,
+  pieceStartSha: nullable(commit),
+  automaticClosed: Type.Boolean(),
+  ownerCycles: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+  lastUnchangedFixAttempt: nullable(counter),
+  decision: nullable(branchPieceDecision),
+});
+export const branchPieceDecisionRecord = strictObject({
+  ...decisionBinding,
+  runId: runIdSchema,
+  pieceId: pieceIdSchema,
+  version: counter,
+  requestId: handoffId,
+  action: Type.Enum(['request_fix', 'accept', 'recheck']),
+  decidedAt: Type.Integer({ minimum: 0, maximum: Number.MAX_SAFE_INTEGER }),
+});
+
 const branchPieceSchema = strictObject({
   pieceId: pieceIdSchema,
   ordinal: Type.Integer({ minimum: 1, maximum: 20 }),
@@ -327,8 +389,8 @@ const branchActivitySchema = strictObject({
   occurredAt: isoUtcTimestamp,
 });
 
-/** Versioned `runs/<runId>.json` cross-device run snapshot persisted on the artifact branch. */
-export const RunBranchSnapshot = strictObject({
+// Existing branches may still publish this exact schema alongside their v1 records.
+const originalRunSnapshot = strictObject({
   schemaVersion: Type.Literal(1),
   kind: Type.Literal('software-factory-run'),
   runId: runIdSchema,
@@ -398,6 +460,16 @@ export const RunBranchSnapshot = strictObject({
   conflictAttempts: Type.Array(branchConflictAttemptSchema, { maxItems: 100 }),
   effects: Type.Array(branchEffectSchema, { maxItems: 1000 }),
   activity: Type.Array(branchActivitySchema, { maxItems: RUN_SNAPSHOT_MAX_ACTIVITY }),
+});
+
+/** Versioned `runs/<runId>.json` cross-device run snapshot persisted on the artifact branch. */
+export const RunBranchSnapshot = strictObject({
+  ...originalRunSnapshot.properties,
+  pieces: Type.Array(strictObject({
+    ...branchPieceSchema.properties, reviewControl: Type.Optional(reviewControl),
+  }), { maxItems: 20 }),
+  phaseHold: Type.Optional(phaseHold),
+  pieceDecisions: Type.Optional(Type.Array(branchPieceDecisionRecord)),
 });
 export type RunBranchSnapshot = Static<typeof RunBranchSnapshot>;
 
@@ -551,7 +623,8 @@ function verifyBranchMetadataSchema(
   }
   if (json === definition.json) {
     definition.validator = validator;
-  } else if (!jsonSchemaValuesEqual(parsed, JSON.parse(definition.json))) {
+  } else if (!jsonSchemaValuesEqual(parsed, JSON.parse(definition.json)) &&
+      !(definition.source === 'RunBranchSnapshot' && jsonSchemaValuesEqual(parsed, originalRunSnapshot))) {
     throw new TypeError(`Branch metadata schema "${repositoryPath}" does not match ${definition.source}.`);
   }
   return { json, validator };

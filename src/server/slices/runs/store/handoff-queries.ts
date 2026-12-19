@@ -1,8 +1,8 @@
 import { isDeepStrictEqual } from 'node:util';
 import Type from 'typebox';
 import Value from 'typebox/value';
-import { HTTPS_URL_PATTERN } from '../../../../shared/core/constants.js';
 import { id, nullable, strictObject } from '../../../../shared/core/schemas.js';
+import { branchPieceDecision } from '../../../../shared/slices/artifacts/branch-metadata.js';
 import { RUN_GUIDANCE_MAX_LENGTH } from '../../../../shared/slices/runs/constants.js';
 import { repoRelativePathSchema } from '../instructions/primitives.js';
 import type { PieceDecision, PieceDecisionRecord, ReviewControl, ScopeHold } from '../types.js';
@@ -11,25 +11,9 @@ import {
 } from './row-mappers.js';
 
 const paths = Type.Array(repoRelativePathSchema, { maxItems: 20 });
-const positive = Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
-const sha = Type.String({ pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' });
-const code = Type.String({ pattern: '^[a-zA-Z][a-zA-Z0-9_]{0,79}$' });
-const ref = Type.String({ minLength: 1, maxLength: 200, pattern: '^\\S+$' });
 const decisionSchema = strictObject({
-  id, ownershipEpoch: positive, reviewAttempt: positive, reviewedSha: sha, branchHeadSha: sha,
-  evidenceDigest: Type.String({ pattern: '^[0-9a-f]{64}$' }), reason: code,
-  disposition: Type.Enum(['pending', 'requested', 'claimed', 'accepted']),
-  claimedSessionId: nullable(id),
+  ...branchPieceDecision.properties,
   guidance: nullable(Type.String({ minLength: 1, maxLength: RUN_GUIDANCE_MAX_LENGTH, pattern: '^[^\\u0000]+$' })),
-  failingChecks: Type.Array(strictObject({
-    name: Type.String({ minLength: 1, maxLength: 300, pattern: '\\S' }),
-    outcome: code,
-    url: nullable(Type.String({ pattern: HTTPS_URL_PATTERN, maxLength: 2_000 })),
-    unrelated: Type.Optional(strictObject({ beforeRef: ref, afterRef: ref })),
-  }), { maxItems: 100 }),
-  nativeReview: nullable(strictObject({
-    pullNumber: positive, headSha: sha, providerRef: ref, findingCount: Type.Integer({ minimum: 0 }),
-  })),
 });
 
 function checkedDecision(value: unknown): PieceDecision {
@@ -41,7 +25,7 @@ function checkedDecision(value: unknown): PieceDecision {
   return value;
 }
 
-export function createHandoffQueries(ctx: RunStoreContext) {
+export function createHandoffQueries(ctx: RunStoreContext, queueLocalChoice: (choice: PieceDecisionRecord) => void) {
   const { db, runInTx, touchOwnedSnapshotVersion } = ctx;
   const session = db.prepare<[string, string | null, string], Pick<SessionRow, 'role' | 'head_sha'>>(
     'SELECT role,head_sha FROM run_sessions WHERE run_id=? AND piece_id IS ? AND id=?',
@@ -66,11 +50,11 @@ export function createHandoffQueries(ctx: RunStoreContext) {
       last_unchanged_fix_attempt=@lastUnchangedFixAttempt,decision_json=@decisionJson
     WHERE run_id=@runId AND piece_id=@pieceId AND version=@expectedVersion AND @version=version+1
       AND piece_start_sha IS @pieceStartSha AND automatic_closed<=@automaticClosed AND owner_cycles<=@ownerCycles`);
-  const insertDecision = db.prepare(`INSERT INTO run_piece_decisions
+  const insertDecision = db.prepare<PieceDecisionRecord, PieceDecisionRow>(`INSERT INTO run_piece_decisions
     (run_id,piece_id,decision_id,request_id,version,ownership_epoch,review_attempt,reviewed_sha,branch_head_sha,
       evidence_digest,reason,action,decided_at)
     VALUES (@runId,@pieceId,@id,@requestId,@version,@ownershipEpoch,@reviewAttempt,@reviewedSha,@branchHeadSha,
-      @evidenceDigest,@reason,@action,@decidedAt)`);
+      @evidenceDigest,@reason,@action,@decidedAt) RETURNING *`);
   const decisionRows = db.prepare<[string], PieceDecisionRow>(
     'SELECT * FROM run_piece_decisions WHERE run_id=? ORDER BY decided_at,rowid',
   );
@@ -123,7 +107,7 @@ export function createHandoffQueries(ctx: RunStoreContext) {
 
   const recordPieceDecision = runInTx((row: PieceDecisionRecord): void => {
     if (!Value.Check(id, row.id) || !Value.Check(id, row.requestId)) throw new TypeError('INVALID_PIECE_DECISION');
-    insertDecision.run(row);
+    queueLocalChoice(toPieceDecisionRecord(insertDecision.get(row)!));
     touchOwnedSnapshotVersion(row.runId);
   });
 

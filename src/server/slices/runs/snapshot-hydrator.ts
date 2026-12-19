@@ -13,6 +13,7 @@ import type { RepositoryAccess } from '../repositories/types.js';
 import type { FactoryInstanceStore } from '../settings/module.js';
 import type { RunConnection } from './capabilities.js';
 import { serializeRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { validSnapshotHandoffs } from './snapshot-handoffs.js';
 import { restoreLocalHistory } from './local-checkpoint.js';
 import type { RunEffects } from './store/run-effects.js';
 import type {
@@ -75,7 +76,7 @@ type Projection = Omit<HydrateRunSnapshotInput, 'snapshot' | 'connection'> & {
 
 function localProjection(archive: LocalRunArchive, connection: LocalConnection) {
   const { snapshot, history } = archive;
-  const { revisions, reviews } = restoreLocalHistory(snapshot, history);
+  const { revisions, reviewRounds, pieceDecisions } = restoreLocalHistory(snapshot, history);
   const pull = snapshot.status.pull;
   return {
     ...snapshot, repository: { repositoryId: snapshot.repositoryId, defaultBranch: snapshot.targetRef },
@@ -84,9 +85,7 @@ function localProjection(archive: LocalRunArchive, connection: LocalConnection) 
     status: { ...snapshot.status, pull: pull && { ...pull, url: `/runs/${snapshot.runId}` } },
     revisions: revisions.map((rev) => ({ ...rev, createdAt: new Date(rev.createdAt).toISOString(),
       decidedAt: rev.decidedAt === null ? null : new Date(rev.decidedAt).toISOString() })),
-    reviewRounds: snapshot.reviewRounds.map((r) => ({
-      ...r, verdict: reviews.find((v) => v.attempt === r.attempt && v.pieceId === r.pieceId)?.verdict ?? null,
-    })),
+    reviewRounds, pieceDecisions,
   };
 }
 
@@ -313,6 +312,10 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     pieces.push({
       runId,
       pieceId: piece.pieceId,
+      ...(piece.reviewControl && { reviewControl: {
+        ...piece.reviewControl,
+        decision: piece.reviewControl.decision && { ...piece.reviewControl.decision, guidance: null },
+      } }),
       ordinal: piece.ordinal,
       title: localHistory ? piece.title : title,
       scope: localHistory ? piece.scope : scope,
@@ -424,7 +427,11 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     ) {
       return null;
     }
-    const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory);
+    // Revalidation compares the exact structured evidence to its published document, not display text.
+    const bound = pieces.some((p) => p.pieceId === round.pieceId && p.reviewControl &&
+      (round.state === 'posted' || p.reviewControl.decision?.reviewAttempt === round.attempt ||
+        p.reviewControl.lastUnchangedFixAttempt === round.attempt));
+    const verdict = round.verdict === null ? null : hydrateVerdict(round.verdict, localHistory || bound);
     if (verdict !== null && JSON.stringify(verdict).length > MAX_VERDICT_JSON_LENGTH) return null;
     reviewRounds.push({
       runId,
@@ -641,6 +648,8 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
     },
     revisions,
     pieces,
+    ...(snapshot.phaseHold && { phaseHold: snapshot.phaseHold }),
+    ...(snapshot.pieceDecisions && { pieceDecisions: snapshot.pieceDecisions }),
     sessions,
     reviewRounds,
     costCheckpoints,
@@ -653,8 +662,22 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
 
 /** Validates, neutralizes, and hydrates a remote `RunBranchSnapshot` into SQLite mirror/takeover state. */
 export function hydrateRunSnapshot(input: HydrateRunSnapshotInput): HydrateRunBlobResult {
-  if (!Value.Check(RunBranchSnapshot, input.snapshot)) return 'invalid';
-  return hydrateProjection(input);
+  const { snapshot, connection, requesterId } = input;
+  if (!Value.Check(RunBranchSnapshot, snapshot)) return 'invalid';
+  let result = validSnapshotHandoffs(snapshot) ? hydrateProjection(input) : 'invalid';
+  // The branch sync caller verifies the file's owner provenance before any higher-epoch step-down.
+  if (result === 'invalid' && snapshot.provider === connection.provider &&
+      snapshot.repository.repositoryId === connection.repositoryId && snapshot.ownership.deviceId !== input.localInstanceId &&
+      SHA_PATTERN.test(input.blobSha)) {
+    result = input.store.fenceSupersededRun({
+      id: snapshot.runId, requesterId, repoId: connection.repoId, providerRepoId: connection.repositoryId,
+      ownerDeviceId: sanitizeNullableNonEmpty(snapshot.ownership.deviceId, 128),
+      ownerDeviceName: sanitizeNullableNonEmpty(snapshot.ownership.deviceName, 64),
+      ownershipEpoch: snapshot.ownership.epoch, snapshotVersion: snapshot.snapshotVersion,
+    });
+  }
+  if (result === 'stepped_down') input.store.afterCommit(() => input.onSteppedDown?.(snapshot.runId));
+  return result;
 }
 
 export function hydrateLocalRun(
@@ -773,9 +796,6 @@ function hydrateProjection(input: Projection): HydrateRunBlobResult {
     throw error;
   }
 
-  if (outcome === 'stepped_down') {
-    input.onSteppedDown?.(bundle.run.id);
-  }
   return outcome;
 }
 
@@ -821,12 +841,14 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
   function snapshotInput(runId: string): SerializeRunSnapshotInput | null {
     const run = store.run(runId);
     if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
-    const pieces = store.pieces(runId);
+    const pieces = store.pieces(runId).map((piece) => ({ ...piece, reviewControl: store.reviewControl(runId, piece.pieceId) }));
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
     return {
       run,
       revisions: store.revisions(runId),
       pieces,
+      phaseHold: store.scopeHold(runId),
+      pieceDecisions: store.pieceDecisions(runId),
       closedPrs: store.closedPrs(runId),
       sessions: store.sessions(runId),
       rounds,

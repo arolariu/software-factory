@@ -580,6 +580,37 @@ describe('branch metadata schemas and parsers', () => {
     expect(parseRunBranchSnapshot(oversized, expected)).toBeNull();
   });
 
+  it('reads the original v1 run schema and permits bounded handoff data, never fix guidance, on new snapshots', () => {
+    const old = structuredClone(RunBranchSnapshot);
+    Reflect.deleteProperty(old.properties, 'phaseHold');
+    Reflect.deleteProperty(old.properties, 'pieceDecisions');
+    Reflect.deleteProperty(old.properties.pieces.items.properties, 'reviewControl');
+    const legacy = compileBranchMetadataSchemaArtifact(RUN_METADATA_SCHEMA_PATH, new TextEncoder().encode(JSON.stringify(old)));
+    const sample = sampleRunSnapshot();
+    expect(legacy(JSON.stringify(sample))).toBe(true);
+    const decision = {
+      id: 'choice', ownershipEpoch: 1, reviewAttempt: 1, reviewedSha: sha, branchHeadSha: sha,
+      evidenceDigest: 'd'.repeat(64), reason: 'fix_limit', disposition: 'pending', claimedSessionId: null,
+      failingChecks: [{ name: 'build', outcome: 'failure', url: 'https://example.test/check' }], nativeReview: null,
+    };
+    const control = {
+      version: 2, pieceStartSha: null, automaticClosed: true, ownerCycles: 0, lastUnchangedFixAttempt: null, decision,
+    };
+    const hold = {
+      id: 'hold', pass: 'review_piece', sessionRowId: null, pieceId: 'p1', attempt: 1, startSha: sha, baseSha: null,
+      observedHeadSha: sha, branchName: 'topic', pullNumber: 1, cause: 'PHASE_SCOPE_INVALID', paths: ['src/extra.ts'],
+    };
+    const snapshot = { ...sample, phaseHold: hold, pieces: [{ ...sample.pieces[0], reviewControl: control }] };
+    expect(legacy(JSON.stringify(snapshot))).toBe(false);
+    expect(Value.Check(RunBranchSnapshot, snapshot)).toBe(true);
+    for (const patch of [{ guidance: 'private' }, { evidenceDigest: 'bad' }, { reviewedSha: 'main' },
+      { failingChecks: [{ name: 'build', outcome: 'failure', url: 'file:///home' }] }]) {
+      const reviewControl = { ...control, decision: { ...decision, ...patch } };
+      expect(Value.Check(RunBranchSnapshot, { ...snapshot, pieces: [{ ...sample.pieces[0], reviewControl }] })).toBe(false);
+    }
+    expect(Value.Check(RunBranchSnapshot, { ...snapshot, phaseHold: { ...hold, paths: Array(21).fill('src/a') } })).toBe(false);
+  });
+
   it('keeps verified schema bytes and validators independent of caller mutations', () => {
     const { repositoryPath, bytes } = getBranchMetadataSchemaArtifacts()[0]!;
     const schema = parseBranchMetadataSchemaArtifact(repositoryPath, bytes);

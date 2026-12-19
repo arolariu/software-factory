@@ -311,6 +311,7 @@ export function createRuns(deps: CreateRunsDeps) {
 
   const takeoverPort: RunTakeoverPort | undefined = artifacts && createArtifactTakeoverPort({
     store, artifacts, identity, metadata, metadataSync, hydrateRemoteRunSnapshot: branchSync.hydrateRemoteRunSnapshot,
+    openRepository: access.openRepository,
   });
   const recovery = deps.localGit && createLocalRecovery(deps.localGit, store, factoryInstance, identity, engine, flushCheckpoint);
 

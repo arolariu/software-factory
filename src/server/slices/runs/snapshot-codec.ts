@@ -4,29 +4,37 @@ import {
   RUN_SNAPSHOT_MAX_BYTES,
   type RunBranchSnapshot,
 } from '../../../shared/slices/artifacts/branch-metadata.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import type { FactoryInstanceIdentity } from '../settings/types.js';
+import { nativeReviewProof } from './native-review.js';
+import { validSnapshotHandoffs } from './snapshot-handoffs.js';
 import type { ClosedPr } from './store/store.js';
 import type {
   ActivityRecord,
   ConflictAttemptRecord,
   ConflictStageRecord,
   EffectRecord,
+  PieceDecisionRecord,
   PieceRecord,
   Plan,
+  ReviewControl,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
   RunRecord,
+  ScopeHold,
   SessionRecord,
   Verdict,
 } from './types.js';
 
-export type SerializablePiece = PieceRecord & { closedPrs?: readonly ClosedPr[] };
+export type SerializablePiece = PieceRecord & { closedPrs?: readonly ClosedPr[]; reviewControl?: ReviewControl | null };
 
 export interface SerializeRunSnapshotInput {
   run: RunRecord;
   revisions: readonly RevisionRecord[];
   pieces: readonly SerializablePiece[];
+  phaseHold?: ScopeHold | null;
+  pieceDecisions?: readonly PieceDecisionRecord[];
   closedPrs?: ReadonlyMap<string, readonly ClosedPr[]>;
   sessions: readonly SessionRecord[];
   rounds: readonly RoundRecord[];
@@ -54,10 +62,10 @@ function clipUtf16(text: string, maxLength: number): string {
   return clipped;
 }
 
-function normalizeNonEmpty(value: string | null | undefined, maxLength?: number): string | null {
+function normalizeNonEmpty(value: string | null | undefined, maxLength: number): string | null {
   if (value === null || value === undefined) return null;
   if (value.trim().length === 0) return null;
-  return maxLength === undefined ? value : clipUtf16(value, maxLength);
+  return clipUtf16(value, maxLength);
 }
 
 function toIso(ms: number): string {
@@ -72,6 +80,58 @@ function compareStrings(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
+type ReviewWindow = Pick<RunBranchSnapshot, 'sessions' | 'reviewRounds' | 'pieces' | 'phaseHold' | 'costCheckpoints'> & {
+  status: { pull: { headSha: string } | null };
+};
+
+/** Select rounds and their sessions together. A round's attempt also determines the next document name. */
+export function reviewWindow(snapshot: ReviewWindow, proofOnly = false) {
+  const { sessions, reviewRounds, pieces, phaseHold, costCheckpoints } = snapshot;
+  if (!proofOnly && sessions.length <= 500 && reviewRounds.length <= 200) return { sessions, reviewRounds };
+  const keepSessions = new Set(costCheckpoints.map((cp) => cp.runSessionId));
+  const first = sessions.find((s) => s.role === 'planner');
+  if (first) keepSessions.add(first.id);
+  if (phaseHold?.sessionRowId) keepSessions.add(phaseHold.sessionRowId);
+  for (const row of sessions) {
+    if (row.active || row.usageSource !== null) keepSessions.add(row.id);
+  }
+  const keepRounds = new Set<ReviewWindow['reviewRounds'][number]>();
+  for (const { pieceId, reviewControl } of pieces) {
+    const rounds = reviewRounds.filter((r) => r.pieceId === pieceId).sort((a, b) => a.attempt - b.attempt);
+    const claimed = reviewControl?.decision?.claimedSessionId;
+    if (claimed) keepSessions.add(claimed);
+    const source = rounds.find((r) => r.attempt === reviewControl?.lastUnchangedFixAttempt);
+    const proof = source ? nativeReviewProof(rounds, source, snapshot.status.pull?.headSha, phaseHold) : [];
+    if (!proof) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    const required = [
+      ...proof,
+      rounds.at(-1),
+      rounds.findLast((r) => ['posted', 'followed_up', 'concluded'].includes(r.state)),
+      rounds.find((r) => r.attempt === reviewControl?.decision?.reviewAttempt),
+      rounds.find((r) => phaseHold?.pieceId === pieceId && r.attempt === phaseHold.attempt),
+    ];
+    for (const round of required) {
+      if (!round) continue;
+      keepRounds.add(round);
+      keepSessions.add(round.reviewerSession);
+    }
+  }
+  if (keepSessions.size > 500 || keepRounds.size > 200) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+  if (!proofOnly) {
+    for (let i = reviewRounds.length - 1; i >= 0 && keepRounds.size < 200; --i) {
+      const round = reviewRounds[i]!;
+      if (keepSessions.size === 500 && !keepSessions.has(round.reviewerSession)) continue;
+      keepRounds.add(round);
+      keepSessions.add(round.reviewerSession);
+    }
+    for (let i = sessions.length - 1; i >= 0 && keepSessions.size < 500; --i) keepSessions.add(sessions[i]!.id);
+  }
+  return {
+    sessions: sessions.filter((s) => keepSessions.has(s.id)),
+    reviewRounds: reviewRounds.filter((r) => keepRounds.has(r)),
+  };
+}
+
 function clipNonEmpty(text: string, maxLength: number): string {
   const clipped = clipUtf16(text, maxLength);
   if (clipped.trim().length > 0) return clipped;
@@ -81,31 +141,17 @@ function clipNonEmpty(text: string, maxLength: number): string {
 
 function compactPlan(
   plan: RunBranchSnapshot['revisions'][number]['plan'],
-  limits: {
-    summary: number;
-    scope: number;
-    dropOptional: boolean;
-    keepChecks: boolean;
-    checkLength?: number;
-  },
+  { summary, scope, checkLength }: { summary: number; scope: number; checkLength?: number },
 ): RunBranchSnapshot['revisions'][number]['plan'] {
   return {
     ...(plan.schemaVersion !== undefined && { schemaVersion: plan.schemaVersion }),
     ...(plan.issueNumber !== undefined && { issueNumber: plan.issueNumber }),
-    summary: clipUtf16(plan.summary, limits.summary),
-    ...(!limits.dropOptional && plan.goal !== undefined && { goal: plan.goal }),
-    ...(!limits.dropOptional && plan.nonGoals !== undefined && { nonGoals: plan.nonGoals }),
-    ...(!limits.dropOptional && plan.constraints !== undefined && { constraints: plan.constraints }),
-    ...(!limits.dropOptional && plan.risks !== undefined && { risks: plan.risks }),
+    summary: clipUtf16(plan.summary, summary),
     pieces: plan.pieces.map((piece) => ({
       id: piece.id,
       title: piece.title,
-      scope: clipUtf16(piece.scope, limits.scope),
-      ...(!limits.dropOptional && piece.targetPaths !== undefined && { targetPaths: piece.targetPaths }),
-      acceptanceChecks: limits.keepChecks
-        ? piece.acceptanceChecks.map((c) => (limits.checkLength === undefined ? c : clipUtf16(c, limits.checkLength)))
-        : [],
-      ...(!limits.dropOptional && piece.verification !== undefined && { verification: piece.verification }),
+      scope: clipUtf16(piece.scope, scope),
+      acceptanceChecks: checkLength ? piece.acceptanceChecks.map((c) => clipUtf16(c, checkLength)) : [],
       dependsOn: piece.dependsOn,
       ...(piece.visualEvidenceRequired !== undefined && { visualEvidenceRequired: piece.visualEvidenceRequired }),
     })),
@@ -183,6 +229,18 @@ function compactOversizedSnapshot(
     bytes = emptyBytes;
   }
 
+  // A partial verdict or altered acceptance check would change the evidence presented for a decision.
+  if (snapshot.phaseHold || snapshot.pieces.some((p) => p.reviewControl || p.state === 'in_review') ||
+      snapshot.reviewRounds.some((r) => r.state === 'posted' || r.state === 'followed_up' || r.state === 'reviewing')) {
+    bytes = Buffer.from(`${JSON.stringify(snapshot)}\n`);
+    if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) {
+      snapshot = { ...snapshot, ...reviewWindow(snapshot, true) };
+      bytes = Buffer.from(`${JSON.stringify(snapshot)}\n`);
+    }
+    if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    return { snapshot, bytes };
+  }
+
   // Stage 2: Compact reviewRounds (older non-latest rounds first, keeping latest round per piece intact).
   const latestRoundByPiece = new Map<string, number>();
   for (const round of snapshot.reviewRounds) {
@@ -227,7 +285,7 @@ function compactOversizedSnapshot(
           ? rev
           : {
             ...rev,
-            plan: compactPlan(rev.plan, { summary: 256, scope: 128, dropOptional: true, keepChecks: false }),
+            plan: compactPlan(rev.plan, { summary: 256, scope: 128 }),
             feedback: normalizeNonEmpty(rev.feedback, 256),
           }
       )),
@@ -265,7 +323,7 @@ function compactOversizedSnapshot(
     ...snapshot,
     revisions: snapshot.revisions.map((rev) => ({
       ...rev,
-      plan: compactPlan(rev.plan, { summary: 2_000, scope: 512, dropOptional: true, keepChecks: true, checkLength: 256 }),
+      plan: compactPlan(rev.plan, { summary: 2_000, scope: 512, checkLength: 256 }),
       feedback: normalizeNonEmpty(rev.feedback, 256),
     })),
   })) {
@@ -276,7 +334,7 @@ function compactOversizedSnapshot(
     ...snapshot,
     revisions: snapshot.revisions.map((rev) => ({
       ...rev,
-      plan: compactPlan(rev.plan, { summary: 512, scope: 128, dropOptional: true, keepChecks: false }),
+      plan: compactPlan(rev.plan, { summary: 512, scope: 128 }),
       feedback: null,
     })),
     pieces: snapshot.pieces.map((piece) => ({
@@ -307,7 +365,7 @@ function compactOversizedSnapshot(
     ...snapshot,
     revisions: snapshot.revisions.map((rev) => ({
       ...rev,
-      plan: compactPlan(rev.plan, { summary: 128, scope: 64, dropOptional: true, keepChecks: false }),
+      plan: compactPlan(rev.plan, { summary: 128, scope: 64 }),
     })),
     pieces: snapshot.pieces.map((piece) => ({
       ...piece,
@@ -347,6 +405,7 @@ export function compactRunBranchSnapshot(
   if (!verified) {
     throw new Error(`Serialized run snapshot for ${expected.runId} failed RunBranchSnapshot schema validation.`);
   }
+  if (!validSnapshotHandoffs(verified)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
 
   return { snapshot: verified, bytes };
 }
@@ -413,9 +472,18 @@ function serializeVerdict(verdict: Verdict): NonNullable<RunBranchSnapshot['revi
   };
 }
 
+function projectControl({ decision, ...control }: ReviewControl) {
+  if (!decision) return { ...control, decision: null };
+  const { guidance: _private, failingChecks, ...binding } = decision;
+  return { ...control, decision: { ...binding, failingChecks: [...failingChecks] } };
+}
+
 /** Project the typed run material before applying a provider's byte limits and wire schema. */
 export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchSnapshot {
   const { run, instance, now } = input;
+  if (input.costCheckpoints.length > 1000 || input.effects.length > 1000) {
+    throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+  }
   const redactLegacyFreeText = run.legacyFreeTextRedacted === true;
   const deviceId = normalizeNonEmpty(run.ownerDeviceId, 128) ?? clipUtf16(instance.instanceId, 128);
   const deviceName = normalizeNonEmpty(run.ownerDeviceName, 64) ?? clipUtf16(instance.deviceLabel, 64);
@@ -463,15 +531,16 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
         checksWaitStartedAt: toIsoOrNull(piece.checksWaitStartedAt),
         assignedAt: toIsoOrNull(piece.assignedAt),
         attempts: piece.attempts,
+        ...(piece.reviewControl && { reviewControl: projectControl(piece.reviewControl) }),
         retryGuidance: redactLegacyFreeText ? null : normalizeNonEmpty(piece.retryGuidance, 4_000),
         closedPrs: closed.slice(0, 50).map(({ number, url }) => ({ number, url })),
         updatedAt: toIso(piece.updatedAt),
       };
     });
 
+  const firstPlanner = input.sessions.find((row) => row.role === 'planner');
   const sessions: RunBranchSnapshot['sessions'] = [...input.sessions]
-    .sort((a, b) => a.createdAt - b.createdAt || compareStrings(a.id, b.id))
-    .slice(-500)
+    .sort((a, b) => a.createdAt - b.createdAt || Number(b === firstPlanner) - Number(a === firstPlanner) || compareStrings(a.id, b.id))
     .map((session) => ({
       id: session.id,
       pieceId: session.pieceId,
@@ -499,7 +568,6 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
 
   const reviewRounds: RunBranchSnapshot['reviewRounds'] = [...input.rounds]
     .sort((a, b) => compareStrings(a.pieceId, b.pieceId) || a.attempt - b.attempt)
-    .slice(-200)
     .map((round) => ({
       pieceId: round.pieceId,
       attempt: round.attempt,
@@ -529,7 +597,6 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
       || compareStrings(a.stage, b.stage)
       || compareStrings(a.source, b.source)
       || compareStrings(a.sourceId, b.sourceId))
-    .slice(-1000)
     .map((checkpoint) => ({
       stage: checkpoint.stage,
       runSessionId: checkpoint.runSessionId,
@@ -588,7 +655,6 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
 
   const effects: RunBranchSnapshot['effects'] = [...input.effects]
     .sort((a, b) => a.reservedAt - b.reservedAt || compareStrings(a.id, b.id))
-    .slice(-1000)
     .map((effect) => ({
       id: effect.id,
       pieceId: effect.pieceId,
@@ -613,7 +679,7 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
       occurredAt: toIso(entry.occurredAt),
     }));
 
-  return {
+  const snapshot: RunBranchSnapshot = {
     schemaVersion: 1,
     kind: 'software-factory-run',
     runId: run.id,
@@ -687,6 +753,8 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
     },
     revisions,
     pieces,
+    ...(input.phaseHold && { phaseHold: { ...input.phaseHold, paths: [...input.phaseHold.paths] } }),
+    ...(input.pieceDecisions?.length && { pieceDecisions: [...input.pieceDecisions] }),
     sessions,
     reviewRounds,
     costCheckpoints,
@@ -695,7 +763,7 @@ export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchS
     effects,
     activity: activityEntries,
   };
-
+  return { ...snapshot, ...reviewWindow(snapshot) };
 }
 
 export function serializeRunSnapshot(input: SerializeRunSnapshotInput): SerializedRunSnapshot {

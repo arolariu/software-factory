@@ -6,6 +6,7 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import type { RunCapabilities } from '../../capabilities.js';
+import { branchSync } from '../../commands/checked-run.test-helper.js';
 import { createRunCommands } from '../../commands/commands.js';
 import { createRunEngine } from '../../engine/engine.js';
 import { copilotReviewWaitMs, createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
@@ -18,6 +19,7 @@ import { recheckScope } from '../../phase-handoffs.js';
 import { gateNotes } from '../../pull-checks.js';
 import { readReviewEvidence } from '../../review-evidence.js';
 import { checksWaitMs } from '../../review-policy.js';
+import { actOnVerdict } from '../../review-tick.js';
 import { totalUsage } from '../../usage.js';
 import {
   runLimits, type CheckRun, type Finding, type PieceRecord, type Plan, type Verdict, type WorkflowRunInfo,
@@ -183,6 +185,7 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
   });
   const tick = () => githubPieces(ctx());
   const current = () => store.run(run.id)!;
+  const snapshot = () => branchSync(db).serializeRunForBranch(run.id)!.snapshot;
   const piece = (id = 'a') => store.pieces(run.id).find(({ pieceId }) => pieceId === id)!;
   const rounds = (id = 'a') => store.rounds(run.id, id);
   const row = (role: 'implementer' | 'reviewer', id = 'a') => store.activeSession(run.id, role, id);
@@ -226,7 +229,7 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
   };
   return {
     clock, commands, effects, ports, run, runner, store, ctx, tick, current, piece, rounds, row, head, posted, subjects, notes, retry,
-    work, step, implemented, reviewed, downgradePlan,
+    work, step, implemented, reviewed, downgradePlan, snapshot,
   };
 }
 
@@ -378,6 +381,22 @@ it('keeps native feedback when a reviewer fails after publishing only the assign
   expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
 });
 
+it.each(['absent', 'different publication'] as const)(
+  'holds a restored reassessment with a broken native continuation (%s)', async (link) => {
+    const { f, head } = await unchangedNativeFix();
+    await f.step({ [reviewPath(42, 'a', 2)]: '# Review without a verdict' });
+    f.store.updateRound(f.run.id, 'a', 2, {
+      followUpRef: link === 'absent' ? null : `unchanged:${head}:${'f'.repeat(40)}`,
+    });
+    f.retry('retry_review');
+    await f.reviewed(approved, 3);
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+    expect(f.piece().state).toBe('in_review');
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+  },
+);
+
 it.each(['code', 'incomplete', 'moved'] as const)(
   'does not carry native feedback through an unverified review publication (%s)', async (reason) => {
     const { f, head } = await unchangedNativeFix();
@@ -401,17 +420,200 @@ it.each(['code', 'incomplete', 'moved'] as const)(
   },
 );
 
-it('does not carry native feedback across a code change before a review-only retry', async () => {
-  const { f } = await unchangedNativeFix();
-  f.ports.copilot.commit(43, { 'src/a.ts': 'updated implementation' });
-  await f.step({ [reviewPath(42, 'a', 2)]: '# Review without a verdict' });
-  f.retry('retry_review');
+async function correctedNativeReview() {
+  const { f, head, prior } = await unchangedNativeFix();
+  const code = f.ports.state.files.get(head)!.get('src/a.ts')!;
+  await f.step({ [reviewPath(42, 'a', 2)]: '# Invalid review', 'src/a.ts': 'outside review' });
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  f.ports.copilot.commit(43, { 'src/a.ts': code });
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  return { f, head, prior, corrected: f.head() };
+}
+
+it('keeps native feedback on a fresh reassessment after a verified scope correction', async () => {
+  const { f, head, prior, corrected } = await correctedNativeReview();
+  expect(f.current()).toMatchObject({ state: 'working', pull: { headSha: corrected } });
+  expect(f.snapshot().reviewRounds[1]).toMatchObject({
+    state: 'discarded', followUpRef: `unchanged:${head}:${corrected}`, verdict: null, apiReviewStatus: null,
+  });
   await f.reviewed(approved, 3);
   await f.tick();
-  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledTimes(2);
-  expect(f.rounds().at(-1)).toMatchObject({ apiReviewHeadSha: f.head(), followUpRef: null });
-  expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0 });
+  expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+    automaticClosed: true, lastUnchangedFixAttempt: 1,
+    decision: { nativeReview: prior, reviewAttempt: 3, reviewedSha: corrected, reason: 'unchanged_fix' },
+  });
+  expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, openFindings: 2 });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
 });
+
+it.each(['initial', 'posted', 'unverified', 'corrected', 'failed', 'deferred'] as const)(
+  'keeps native blockers across an empty commit before a new review (%s)', async (state) => {
+    const { f, prior } = state === 'corrected' ? await correctedNativeReview() : await unchangedNativeFix();
+    if (state === 'posted' || state === 'unverified') await f.reviewed(approved, 2);
+    if (state === 'failed') {
+      await f.step({ [reviewPath(42, 'a', 2)]: '# Review without a verdict' });
+      f.retry('retry_review');
+    }
+    if (state === 'deferred') {
+      f.ports.fault('github.createComment', 'rate_limit');
+      await f.tick();
+      f.clock.now += 5_000;
+    }
+    const previous = f.head();
+    const empty = f.ports.copilot.commit(43, {});
+    expect(empty).not.toBe(previous);
+    if (state === 'posted') {
+      await f.tick();
+      const saved = f.snapshot();
+      expect(saved.status.pull?.headSha).toBe(empty);
+      expect(saved.reviewRounds[1]).toMatchObject({ state: 'discarded', followUpRef: `unchanged:${prior.headSha}:${empty}` });
+    } else if (state === 'unverified') {
+      const pull = f.ports.state.pulls[0]!;
+      expect(await actOnVerdict(f.ctx(), f.piece(), f.rounds()[1]!, pull)).toBeNull();
+      expect(f.snapshot().status.pull?.headSha).toBe(previous);
+    }
+    await f.reviewed(approved, state === 'initial' || state === 'deferred' ? 2 : 3);
+    await f.tick();
+    expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+      automaticClosed: true, lastUnchangedFixAttempt: 1, decision: { nativeReview: prior, reviewedSha: empty },
+    });
+    expect(f.snapshot().status.pull?.headSha).toBe(f.head());
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, openFindings: 2 });
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+  },
+);
+
+it('does not erase a missing native correction link when new code arrives before retry', async () => {
+  const { f, corrected } = await correctedNativeReview();
+  f.store.updateRound(f.run.id, 'a', 2, { followUpRef: null });
+  f.ports.copilot.commit(43, { 'src/a.ts': 'new implementation' });
+  await f.tick();
+  expect(f.current()).toMatchObject({ attentionCode: 'PHASE_DIFF_INCOMPLETE', pull: { headSha: corrected } });
+  expect(f.store.reviewControl(f.run.id, 'a')?.lastUnchangedFixAttempt).toBe(1);
+  expect(f.rounds()).toHaveLength(2);
+});
+
+it.each(['malformed document', 'no document', 'refused mention'] as const)(
+  'does not carry native feedback across a code change before a review-only retry (%s)', async (failure) => {
+    const { f } = await unchangedNativeFix();
+    const source = f.rounds()[0]!;
+    const code = f.ports.copilot.commit(43, { 'src/a.ts': 'updated implementation' });
+    if (failure === 'refused mention') {
+      f.ports.fault('github.createComment', 'refuse');
+      await f.tick();
+    } else await f.step(failure === 'no document' ? undefined : { [reviewPath(42, 'a', 2)]: '# Review without a verdict' });
+    expect(f.rounds().at(-1)).toMatchObject({ state: 'failed', headSha: code, followUpRef: null });
+    expect(f.piece().blocker).toBe('reviewer_failed');
+    const saved = f.snapshot();
+    expect(saved.status.pull?.headSha).toBe(f.head());
+    expect(saved.pieces.find((p) => p.pieceId === 'a')?.reviewControl).toMatchObject({
+      automaticClosed: true, lastUnchangedFixAttempt: null,
+    });
+    f.retry('retry_review');
+    await f.reviewed(approved, 3);
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'ready', openFindings: 0, roundsUsed: 1 });
+    expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({ automaticClosed: true, lastUnchangedFixAttempt: null });
+    expect(f.rounds()[0]).toEqual(source);
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledTimes(2);
+    expect(f.rounds().at(-1)).toMatchObject({ apiReviewHeadSha: f.head(), followUpRef: null });
+  },
+);
+
+it.each(['proven', 'unverifiable', 'empty'] as const)(
+  'rechecks a restored reviewer baseline before clearing native feedback on missing output (%s)', async (proof) => {
+    const { f, head, prior } = await unchangedNativeFix();
+    const original = f.store.reviewControl(f.run.id, 'a')!;
+    const code = f.ports.copilot.commit(43, proof === 'empty' ? {} : { 'src/a.ts': 'new code' });
+    await f.tick();
+    // Older snapshots retained the pre-review head until publication.
+    f.store.setPull(f.run.id, { ...f.current().pull!, headSha: head });
+    f.store.updateRound(f.run.id, 'a', 1, { followUpRef: null });
+    const version = f.store.reviewControl(f.run.id, 'a')!.version;
+    f.store.saveReviewControl(f.run.id, 'a', version, { ...original, version: version + 1 });
+    const ancestry = f.ports.state.ancestry.get(code)!;
+    if (proof === 'unverifiable') f.ports.state.ancestry.delete(code);
+    await f.work();
+    expect(f.current().attentionCode).toBe(proof === 'unverifiable' ? 'PHASE_DIFF_INCOMPLETE' : 'PIECES_BLOCKED');
+    expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+      automaticClosed: true, lastUnchangedFixAttempt: proof === 'proven' ? null : 1,
+    });
+    expect(f.snapshot().status.pull?.headSha).toBe(proof === 'unverifiable' ? head : code);
+    if (proof === 'unverifiable') {
+      f.ports.state.ancestry.set(code, ancestry);
+      await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+      expect(f.current()).toMatchObject({ state: 'working', pull: { headSha: code } });
+      expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({ automaticClosed: true, lastUnchangedFixAttempt: null });
+    } else f.retry('retry_review');
+    await f.reviewed(approved, 3);
+    await f.tick();
+    if (proof === 'empty') expect(f.store.reviewControl(f.run.id, 'a')?.decision?.nativeReview).toMatchObject(prior);
+    else expect(f.piece()).toMatchObject({ state: 'ready', roundsUsed: 1 });
+  },
+);
+
+it('keeps native evidence after correcting a protected edit by an owner-requested fix', async () => {
+  const { f, prior } = await unchangedNativeFix();
+  await f.reviewed(approved, 2);
+  await f.tick();
+  const decision = f.store.reviewControl(f.run.id, 'a')!.decision!;
+  await f.commands.act({ id: 'alice' }, f.run.id, {
+    action: 'request_fix_review', requestId: 'extra', pieceId: 'a', decisionId: decision.id,
+    reviewAttempt: 2, expectedHeadSha: decision.branchHeadSha,
+  });
+  await f.step({ [planPath]: 'unauthorized' });
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  f.ports.copilot.commit(43, { [planPath]: documents[planPath] });
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  await f.reviewed(approved, 3);
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+    automaticClosed: true, ownerCycles: 1, decision: { reviewAttempt: 3, nativeReview: prior },
+  });
+  expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, openFindings: 2 });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+  const current = f.store.reviewControl(f.run.id, 'a')!.decision!;
+  await f.commands.act({ id: 'alice' }, f.run.id, {
+    action: 'accept_piece_risk', requestId: 'accept', pieceId: 'a', decisionId: current.id,
+    reviewAttempt: 3, expectedHeadSha: current.branchHeadSha,
+  });
+  await f.implemented('b');
+  expect(f.head()).not.toBe(current.branchHeadSha);
+  expect(f.snapshot().pieces.find((piece) => piece.pieceId === 'a')?.reviewControl?.decision).toMatchObject({
+    disposition: 'accepted', branchHeadSha: current.branchHeadSha, nativeReview: prior,
+  });
+});
+
+it.each(['posted', 'corrected'] as const)(
+  'ends the native association when verified code supersedes a %s reassessment without refunding a fix', async (state) => {
+    const { f, head } = await unchangedNativeFix();
+    if (state === 'posted') await f.reviewed(approved, 2);
+    else {
+      await f.step({ 'src/other.ts': 'outside review' });
+      f.ports.copilot.commit(43, { 'src/other.ts': null });
+      await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+    }
+    const publication = f.head();
+    const code = f.ports.copilot.commit(43, { 'src/a.ts': 'new implementation' });
+    if (state === 'posted') {
+      await f.tick();
+      expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({ automaticClosed: true, lastUnchangedFixAttempt: null });
+      expect(f.snapshot().status.pull?.headSha).toBe(code);
+    }
+    await f.reviewed(changes, 3);
+    await f.tick();
+    expect(f.rounds()[1]).toMatchObject({ state: 'discarded', followUpRef: `unchanged:${head}:${publication}` });
+    expect(f.current().attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(f.store.reviewControl(f.run.id, 'a')).toMatchObject({
+      automaticClosed: true, lastUnchangedFixAttempt: null,
+      decision: { reviewedSha: code, reviewAttempt: 3, nativeReview: null },
+    });
+    expect(f.piece()).toMatchObject({ state: 'in_review', roundsUsed: 1, openFindings: 2 });
+  },
+);
 
 it.each(['incomplete', 'idle', 'failed'] as const)('requires a completed task and full no-change proof (%s)', async (mode) => {
   const f = fixture();

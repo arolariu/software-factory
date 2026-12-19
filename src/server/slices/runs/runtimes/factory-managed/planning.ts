@@ -281,7 +281,8 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     headSha: ensured.headSha,
   };
 
-  if (ensured.diverged) {
+  const restoredHead = !existingWs ? run.pull?.headSha ?? originalBase : null;
+  if (ensured.diverged || (restoredHead && workspace.headSha !== restoredHead)) {
     holdStartFailure(ctx, workspace, 'WORKSPACE_DIVERGED', workspaceDivergedNote);
     return;
   }

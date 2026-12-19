@@ -5,6 +5,7 @@ import type { Phase, PhaseContext } from '../phase.js';
 import { compareTurn, holdHandoff, restorePieceDecision, stablePullFiles } from '../phase-handoffs.js';
 import { bindScope } from '../instructions/phase-contract.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
+import { reconcileTransferredDecision } from '../review-tick.js';
 import { retireByocSession, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import { retireLocalSession, type LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import {
@@ -470,7 +471,7 @@ export function createDispatchHelpers(
   ): Promise<void> {
     const { run, ports } = ctx;
     // A generation change may have reconciled effects before reauthorization restored the run.
-    if (restorePieceDecision(ctx)) return;
+    if (restorePieceDecision(ctx) || await reconcileTransferredDecision(ctx)) return;
     if (run.workMode === 'byoc' && byocCtx) {
       if (run.state === 'stopping') return stopByoc(byocCtx);
       const phase = isRunParked(run)

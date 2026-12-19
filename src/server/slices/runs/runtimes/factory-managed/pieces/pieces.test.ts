@@ -13,7 +13,7 @@ import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.j
 import { reviewPath } from '../../github-managed/documents.js';
 import { pieceNotes } from '../../github-managed/pieces.js';
 import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
-import { recheckScope } from '../../../phase-handoffs.js';
+import { holdScope, recheckScope } from '../../../phase-handoffs.js';
 import { readReviewEvidence } from '../../../review-evidence.js';
 import { runLimits, type Plan, type PullFile, type PullInfo, type RunPorts } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
@@ -1099,6 +1099,37 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(fDiv.piece().blocker).toBe('reviewer_failed');
     expect(fDiv.store.workspace(fDiv.run.id)?.state).toBe('retained');
     expect(fDiv.mockSup.launched).toHaveLength(0);
+  });
+
+  it('rebuilds a missing private clone only for the held review and only at the verified PR head', async () => {
+    const f = fixture({ withWorkspace: false });
+    const { store, run: { id: runId }, branchName } = f;
+    const { pieceId } = f.piece();
+    store.updatePiece(runId, pieceId, { state: 'in_review', roundsUsed: 2 });
+    const reviewer = store.addSession({
+      runId, pieceId, role: 'reviewer', workMode: 'factory_managed', model: 'auto', reasoningEffort: null,
+      sessionId: null, headSha: planHeadSha, pendingTurnId: null,
+    });
+    store.updateSession(reviewer.id, { active: false });
+    store.addRound({ runId, pieceId, headSha: planHeadSha, reviewerSession: reviewer.id });
+    holdScope(f.ctx().phaseCtx, {
+      id: 'held', pass: 'review_piece', sessionRowId: reviewer.id, pieceId, attempt: 1,
+      startSha: planHeadSha, observedHeadSha: 'b'.repeat(40), baseSha: fakeBaseMainSha,
+      pullNumber: 7, branchName, cause: 'UNPUBLISHED', paths: ['src/changed.ts'],
+    });
+    const hold = store.scopeHold(runId)!;
+    const pull = f.fakePorts.state.pulls[0]!;
+    pull.headSha = 'c'.repeat(40);
+    await recheckScope(f.ctx().phaseCtx, hold);
+    expect(store.scopeHold(runId)).toEqual(hold);
+    pull.headSha = planHeadSha;
+    await recheckScope(f.ctx().phaseCtx, hold);
+    expect(store.scopeHold(runId)).toBeNull();
+    expect(f.mockSup.launched).toHaveLength(0);
+    await f.tick();
+    expect(f.mockSup.launched.map((s) => s.passKind)).toEqual(['review_piece']);
+    expect(store.rounds(runId, pieceId).at(-1)).toMatchObject({ attempt: 2, headSha: planHeadSha });
+    expect(f.piece().roundsUsed).toBe(2);
   });
 
   it('resets and holds a reviewer edit without advancing or charging a fix, even at the fix limit', async () => {

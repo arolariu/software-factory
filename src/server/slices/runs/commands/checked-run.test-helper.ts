@@ -1,4 +1,7 @@
 import type SQLite from 'better-sqlite3';
+import { createFactoryInstanceStore } from '../../settings/module.js';
+import { createActivityEventBus } from '../activity/bus.js';
+import { createActivityIngest } from '../activity/ingest.js';
 import { createEffectsRunner } from '../effects-runner.js';
 import { createRunEngine } from '../engine/engine.js';
 import { defaultWorkMode } from '../engine/reconcile.js';
@@ -6,10 +9,21 @@ import { createFakePorts, fakeBaseMainSha, seedRun } from '../fake-ports.js';
 import { documentPaths, reviewPath } from '../instructions/document-contracts.js';
 import type { VerdictV2 } from '../instructions/verdict-v2.js';
 import { actOnVerdict } from '../review-tick.js';
+import { createRunBranchSync } from '../snapshot-hydrator.js';
 import { createRunEffects } from '../store/run-effects.js';
 import { createRunStore } from '../store/store.js';
 import type { WorkMode } from '../types.js';
 import { createRunCommands, type RunCommandsDeps } from './commands.js';
+
+export function branchSync(db: SQLite.Database) {
+  const store = createRunStore(db);
+  return createRunBranchSync({
+    db, store, effects: createRunEffects(db),
+    factoryInstance: createFactoryInstanceStore(db, { defaultHostname: () => 'Origin', newId: () => 'origin' }),
+    activityIngest: createActivityIngest({ store, bus: createActivityEventBus() }),
+    cancelInFlightRun: () => {}, now: () => 10_000,
+  });
+}
 
 export function checkedRun(db: SQLite.Database, requesterId = 'alice', workMode: WorkMode = 'github_managed', base: string | null = fakeBaseMainSha) {
   const clock = { now: 1_000 };

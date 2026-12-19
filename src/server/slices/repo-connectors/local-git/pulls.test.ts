@@ -178,6 +178,41 @@ it('retries the initial planner from the base when the private checkout has neve
   expect(await items.pullRequests()).toEqual([]);
 }, 90_000);
 
+it('rebuilds a transferred unpublished planner at the original commit only after a scope recheck', async () => {
+  const fixture = await connectedFixture();
+  const { owner, connectionId, connector, initial } = fixture;
+  const { runs, store, launches } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Rejected draft' });
+  const { runId } = await runs.port.start(owner, connectionId, {
+    workMode: 'factory_managed', workItemKey: '1', startRequestId: 'start', copilotAccountId: 'model',
+  });
+  await runs.port.refresh!(owner, runId);
+  const planner = launches[0]!;
+  writePlan(planner);
+  writeFileSync(join(planner.workspacePath, 'unapproved.ts'), 'unapproved');
+  store.updateLocalTurn(planner.sessionRowId, { status: 'completed', endedAt: Date.now() });
+  await runs.port.refresh!(owner, runId);
+  expect(store.scopeHold(runId)).toMatchObject({ cause: 'UNPUBLISHED', startSha: initial });
+
+  const copy = await adopt(fixture);
+  const { port } = copy.runs;
+  const preview = await port.takeoverPreview!(owner, runId);
+  const { artifactHead, targetSha, runSha } = preview.local!;
+  await port.takeover!(owner, runId, {
+    requestId: 'take', expectedEpoch: preview.epoch, expectedBlobSha: preview.snapshotBlobSha,
+    copilotAccountId: 'model', intent: 'resume', local: { artifactHead, targetSha, runSha, confirmed: true },
+  });
+  expect(copy.store.workspace(runId)).toBeUndefined();
+  const hold = copy.store.scopeHold(runId)!;
+  await port.act(owner, runId, { action: 'recheck_scope', requestId: 'scope', holdId: hold.id });
+  expect(copy.launches).toHaveLength(0);
+  expect(copy.store.scopeHold(runId)).toBeNull();
+  await port.refresh!(owner, runId);
+  expect(copy.launches.map((turn) => turn.passKind)).toEqual(['planner_initial']);
+  expect(copy.store.localTurn(copy.launches[0]!.sessionRowId)?.baseSha).toBe(initial);
+  expect(existsSync(join(copy.launches[0]!.workspacePath, 'unapproved.ts'))).toBe(false);
+}, 180_000);
+
 it('plans from the issue revision in the first checkpoint rather than a later edit or closure', async () => {
   const fixture = await connectedFixture();
   const { connector, connectionId, owner, binding } = fixture;
@@ -314,6 +349,62 @@ it('rejects imported snapshots that point outside their issue, pull, branch or h
   await expectDrift();
   expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
 }, 120_000);
+
+it('transfers an unspent owner request through real Git without dispatching it on the new epoch', async () => {
+  const fixture = await connectedFixture();
+  const { owner, connector, connectionId, git, binding } = fixture;
+  const { runs, launches, store } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ title: 'Document output', requestId: 'create' });
+  const { runId } = await runs.port.start(owner, connectionId,
+    { workItemKey: '1', startRequestId: 'run', copilotAccountId: 'model', workMode: 'factory_managed' });
+  const tick = () => runs.port.refresh!(owner, runId);
+  const finish = (index: number) => store.updateLocalTurn(launches[index]!.sessionRowId, { status: 'completed', endedAt: Date.now() });
+  await tick();
+  const { dir } = writePlan(launches[0]!);
+  finish(0);
+  await tick();
+  await runs.port.decide(owner, runId, { requestId: 'approve', revision: 1, decision: 'approve' });
+  await tick();
+  writeFileSync(join(launches[1]!.workspacePath, 'README.md'), 'Missing example\n');
+  finish(1);
+  await tick();
+  await tick();
+  const pieceId = 'p1';
+  const round = store.rounds(runId, pieceId)[0]!;
+  const verdict = { schemaVersion: 2, pieceId, round: 1, headSha: round.headSha, verdict: 'changes_requested',
+    criteriaChecks: [{ index: 1, status: 'fail', evidence: 'No example.' }],
+    findings: [{ criterionIndex: 1, severity: 'medium', path: 'README.md', summary: 'No output.', suggestion: 'Add it.' }] };
+  mkdirSync(join(dir, 'reviews'), { recursive: true });
+  writeFileSync(join(dir, 'reviews', 'piece-p1-round-1.md'), `# Review\n\nChecked output.\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\`\n`);
+  store.updatePiece(runId, pieceId, { roundsUsed: 2 });
+  finish(2);
+  await tick();
+  await tick();
+  const choice = store.reviewControl(runId, pieceId)!.decision!;
+  await runs.port.act(owner, runId, { requestId: 'request', pieceId, action: 'request_fix_review',
+    decisionId: choice.id, expectedHeadSha: choice.branchHeadSha, reviewAttempt: 1, guidance: 'Private direction.' });
+  const archive = await connector.checkpoints(binding).read(runId);
+  const path = `history/${runId}/piece-decisions/${pieceId}/${choice.id}.json`;
+  expect(archive.snapshot.history.some((h) => h.path === path)).toBe(true);
+  expect(git('show', `${binding.artifactBranch}:${path}`)).not.toContain('Private direction.');
+  expect(JSON.stringify(archive.snapshot)).not.toContain('Private direction.');
+  const copy = await adopt(fixture);
+  const { port } = copy.runs;
+  const preview = await port.takeoverPreview!(owner, runId);
+  const local = { confirmed: true as const, artifactHead: preview.local!.artifactHead, targetSha: preview.local!.targetSha,
+    runSha: preview.local!.runSha };
+  await port.takeover!(owner, runId, { requestId: 'take', expectedBlobSha: preview.snapshotBlobSha,
+    copilotAccountId: 'model', expectedEpoch: preview.epoch, local, intent: 'resume' });
+  expect(copy.store.pieceDecisions(runId)).toEqual(store.pieceDecisions(runId));
+  expect(copy.store.reviewControl(runId, pieceId)?.ownerCycles).toBe(1);
+  await port.act(owner, runId, { requestId: 'recheck', action: 'recheck' });
+  await port.refresh!(owner, runId);
+  const refreshed = copy.store.reviewControl(runId, pieceId)!;
+  expect(refreshed.decision).toMatchObject({ ownershipEpoch: 2, disposition: 'pending', guidance: null });
+  expect(refreshed.decision?.id).not.toBe(choice.id);
+  expect(copy.launches).toHaveLength(0);
+  expect(copy.store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+}, 300_000);
 
 it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
   const fixture = await connectedFixture();

@@ -110,8 +110,16 @@ still checks for pending controls on existing tasks.
   completed native reference. Its `follow_up_ref` binds the original API head
   and the new review publication as `unchanged:<api-head>:<publication>`.
   If only the assigned document changed but the reviewer failed or returned
-  a malformed verdict, the failed round keeps just this link. A retry can use
-  the original native record without treating the failed verdict as valid.
+  a malformed verdict, the failed round keeps just this link. A discarded
+  review can also link a correction verified from its original start. A
+  verified empty commit between turns extends the link on the last round.
+  Starting at the native review, each link must end at the next review's
+  start or the saved PR head. A retry without output cannot establish a
+  different start. An older in-flight review with an unsaved start must
+  prove the intervening diff before its result or correction can advance.
+  A retry can use the original native record without accepting the discarded
+  verdict. A verified change to the implementation clears the unchanged-fix
+  pointer, not the prior review or the automatic spending limit.
   The factory verifies the new document and rereads feedback on the original
   API head. Skipped reviews keep their skip reason. Older rows have no such
   digest. A count alone cannot recover a missing review.
@@ -154,10 +162,28 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `jobs/` | Job YAML, immutable instruction versions and execution records. SQLite holds a local projection and outstanding operations. |
 | `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
 
+Run snapshots remain v1. Optional `phaseHold` and per-piece `reviewControl`
+preserve the original comparison endpoints, automatic closure, owner count,
+control version, decision identity and claimed session. Hosted `pieceDecisions`
+contains the recorded choices, never fix guidance or native feedback bodies.
+Older records without these fields grant no new consent. The 512 KiB limit
+applies to the encoded file. The [codec](../../src/server/slices/runs/snapshot-codec.ts)
+selects up to 200 reviews together with up to 500 sessions, retaining the
+first planner, each piece's highest attempt, current evidence and sessions
+needed for recovery or measured costs. Before trimming history it verifies
+the active native review chain and keeps every head-changing link with
+its reviewer. Repeated no-output attempts need not all stay on display.
+If required evidence cannot fit, publication fails rather than emptying a
+verdict. [Hydration](../../src/server/slices/runs/snapshot-hydrator.ts)
+validates the bindings and restores sessions before holds and claims.
+
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
-`history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
+`history/<run-id>/{plans,decisions,reviews,piece-decisions}/` records and their digests.
+`piece-decisions/<piece-id>/<decision-id>.json` records one choice against
+the original review and its publication commit. Recovery verifies the
+archived documents even when the display window omits their rounds. The
 writer publishes a new checkpoint and its new records in one commit. Coalescing
 outbox rows does not coalesce decisions or review attempts. The code, plan
 documents and reviews live on the run branch, not in the tracker tree.

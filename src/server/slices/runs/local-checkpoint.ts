@@ -12,7 +12,8 @@ import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import type { LocalGitConnector } from '../repo-connectors/module.js';
 import { CommittedCommandRefusal } from './commands/decisions-and-actions.js';
 import { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
-import { projectRunSnapshot, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { projectRunSnapshot, reviewWindow, type SerializeRunSnapshotInput } from './snapshot-codec.js';
+import { validSnapshotHandoffs } from './snapshot-handoffs.js';
 import type { RunStore } from './store/store.js';
 import type { RevisionRecord, RunRecord } from './types.js';
 
@@ -22,6 +23,7 @@ function invalid(): never {
 
 function historyPath(record: LocalHistory) {
   const prefix = `history/${record.runId}`;
+  if (record.kind === 'piece_decision') return assertLocalPath(`${prefix}/piece-decisions/${record.pieceId}/${record.id}.json`);
   return assertLocalPath(record.kind === 'review'
     ? `${prefix}/reviews/${record.pieceId}/${record.attempt}.json`
     : `${prefix}/${record.kind}s/${record.revision}.json`);
@@ -69,19 +71,31 @@ export function restoreLocalHistory(summary: LocalCheckpoint, entries: readonly 
   });
   const reviews = records.filter((r) => r.kind === 'review')
     .sort((a, b) => a.pieceId.localeCompare(b.pieceId) || a.attempt - b.attempt);
-  for (const round of summary.reviewRounds) {
-    if (round.verdict !== null || (['posted', 'followed_up', 'concluded'].includes(round.state) &&
-      !reviews.some((review) => review.pieceId === round.pieceId && review.attempt === round.attempt))) invalid();
-  }
+  const reviewIndex = new Map(reviews.map((r) => [`${r.pieceId}:${r.attempt}`, r]));
+  const highWater = new Map<string, number>();
+  const reviewRounds = summary.reviewRounds.map((round) => {
+    const review = reviewIndex.get(`${round.pieceId}:${round.attempt}`);
+    highWater.set(round.pieceId, Math.max(round.attempt, highWater.get(round.pieceId) ?? 0));
+    if (round.verdict !== null || (['posted', 'followed_up', 'concluded'].includes(round.state) && !review) ||
+        (review && review.headSha !== round.headSha)) invalid();
+    return { ...round, verdict: review?.verdict ?? null };
+  });
   for (const review of reviews) {
     const { pieceId, attempt, headSha, verdict } = review;
-    const round = summary.reviewRounds.find((item) => item.pieceId === pieceId && item.attempt === attempt);
-    if (!round || round.headSha !== headSha ||
+    // Older archived documents outlive their display rows. The latest attempt can never be trimmed.
+    if (attempt > (highWater.get(pieceId) ?? 0) ||
       (verdict.round !== undefined && verdict.round !== attempt) ||
       (verdict.headSha !== undefined && verdict.headSha !== headSha) ||
       (verdict.pieceId !== undefined && verdict.pieceId !== pieceId)) invalid();
   }
-  return { revisions, reviews };
+  const pieceDecisions = records.filter((r) => r.kind === 'piece_decision').map(({ kind: _kind, schemaVersion: _v, ...row }) => {
+    const review = reviewIndex.get(`${row.pieceId}:${row.reviewAttempt}`);
+    if (review?.headSha !== row.reviewedSha || review.documentSha !== row.branchHeadSha) invalid();
+    return row;
+  }).sort((a, b) => a.decidedAt - b.decidedAt || a.version - b.version);
+  if (!validSnapshotHandoffs({ ...summary, reviewRounds }, pieceDecisions) ||
+      summary.costCheckpoints.some((cp) => cp.sourceId !== cp.runSessionId || !summary.sessions.some((s) => s.id === cp.runSessionId))) invalid();
+  return { revisions, reviews, reviewRounds, pieceDecisions };
 }
 
 interface LocalCheckpointInput extends SerializeRunSnapshotInput {
@@ -106,8 +120,7 @@ export function buildLocalCheckpoint(input: LocalCheckpointInput) {
     costCheckpoints: input.costCheckpoints.map((cost) => ({ ...cost, sourceId: cost.runSessionId })),
     activity: input.activity.filter(({ kind }) => kind === 'state' || kind === 'effect'),
   });
-  if (material.sessions.length !== input.sessions.length || material.reviewRounds.length !== input.rounds.length ||
-    material.effects.length !== input.effects.length || material.costCheckpoints.length !== input.costCheckpoints.length ||
+  if (material.effects.length !== input.effects.length || material.costCheckpoints.length !== input.costCheckpoints.length ||
     material.pieces.length !== input.pieces.length || material.conflictAttempts.length !== input.conflictAttempts.length) {
     throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
   }
@@ -124,16 +137,19 @@ export function buildLocalCheckpoint(input: LocalCheckpointInput) {
     status: { ...material.status, attentionNote: null, pull: run.pull && {
       number: run.pull.number, headSha: run.pull.headSha, draft: run.pull.draft ?? true,
     } },
+    ...(material.phaseHold && { phaseHold: material.phaseHold }),
     pieces: material.pieces, sessions: material.sessions, reviewRounds: material.reviewRounds,
     costCheckpoints: material.costCheckpoints, conflictStage: material.conflictStage,
     conflictAttempts: material.conflictAttempts.map((attempt) => ({ ...attempt, problemNote: null })),
     effects: material.effects, activity: material.activity, history: refs, historyDigest: sha256Hex(JSON.stringify(refs)),
   };
+  if (Buffer.byteLength(JSON.stringify(summary)) >= RUN_SNAPSHOT_MAX_BYTES) summary.activity = [];
+  if (Buffer.byteLength(JSON.stringify(summary)) >= RUN_SNAPSHOT_MAX_BYTES) Object.assign(summary, reviewWindow(summary, true));
   const restored = restoreLocalHistory(summary, history);
   if (!isDeepStrictEqual(restored.revisions, input.revisions) ||
+    !isDeepStrictEqual(new Map(restored.pieceDecisions.map((r) => [r.id, r])), new Map(input.pieceDecisions?.map((r) => [r.id, r]))) ||
     input.rounds.some((round) => !isDeepStrictEqual(round.verdict, restored.reviews.find((r) =>
       r.pieceId === round.pieceId && r.attempt === round.attempt)?.verdict ?? null))) invalid();
-  if (Buffer.byteLength(JSON.stringify(summary)) >= RUN_SNAPSHOT_MAX_BYTES) summary.activity = [];
   encodeCheckpoint(summary);
   return { summary, history };
 }

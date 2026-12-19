@@ -39,6 +39,8 @@ export async function preparePieceDecision(ctx: PhaseContext, input: PieceAction
   const { id: runId } = run;
   const { action, pieceId, requestId } = input;
   const before = pending(store, run, input);
+  // A transferred history carries choice identities, never the prior installation's keyed request receipts.
+  if (store.pieceDecisions(runId).some((row) => row.requestId === requestId)) throw new ApiFailure('REQUEST_ID_REUSED');
   const { piece, round, control, decision } = before;
   const evidence = await readReviewEvidence(github, run, piece, round, control.pieceStartSha);
 

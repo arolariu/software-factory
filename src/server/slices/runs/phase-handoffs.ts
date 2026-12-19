@@ -6,14 +6,16 @@ import { documentPaths } from './instructions/document-contracts.js';
 import { bindScope, checkPhaseDiff, phaseRules, type DiffResult, type PassKind, type PhaseScope } from './instructions/phase-contract.js';
 import { repoRelativePathSchema } from './instructions/primitives.js';
 import { marker, neutralizeGitHubText } from './instructions/shared-instructions.js';
-import { carriesNativeReview } from './native-review.js';
+import { carriesNativeReview, nativeContinuation, validNativeContinuations } from './native-review.js';
 import type { PhaseContext } from './phase.js';
 import { checkSummary, gates, holdVisualEvidence, visualEvidenceProblem } from './pull-checks.js';
 import type { CurrentReviewEvidence } from './review-evidence.js';
 import { nextReviewStep, reviewFacts } from './review-policy.js';
 import { readPlanDocumentsFromGitHub, validatePushedPaths } from './runtimes/byoc/github-validator.js';
 import { redactAndTruncate } from './activity/redact.js';
+import { canRebuildWorkspace } from './runtimes/factory-managed/host-port.js';
 import { retire } from './runtimes/github-managed/mentions.js';
+import { matchesReviewStart } from './snapshot-handoffs.js';
 import { isPieceDecision, pieceDecisionAttention, scopeReason } from './states.js';
 import {
   runLimits, type GitHubPort, type LocalTurnRecord, type PieceDecision, type PieceRecord, type Plan, type PullFile,
@@ -203,8 +205,9 @@ export async function canStartPiece(ctx: PhaseContext, piece: PieceRecord, pull:
   const { pieceId } = piece;
   if (validPull(run, pull) && pull.headSha === startSha) return true;
   // A changed PR may be the result of the very write the ledger is reconciling.
-  if (store.reviewControl(run.id, pieceId)?.decision?.disposition === 'claimed' && ctx.effects.hasUncertainWrite(run.id)) return false;
-  const row = store.activeSession(run.id, 'implementer', pieceId) ?? store.activeSession(run.id, 'reviewer', pieceId);
+  const control = store.reviewControl(run.id, pieceId);
+  if (control?.decision?.disposition === 'claimed' && ctx.effects.hasUncertainWrite(run.id)) return false;
+  let row = store.activeSession(run.id, 'implementer', pieceId) ?? store.activeSession(run.id, 'reviewer', pieceId);
   if (!row && piece.state === 'pending' && piece.attempts === 0 &&
       store.revisions(run.id).find((item) => item.decision === 'approve')?.headSha === startSha) {
     holdHandoff(ctx, { kind: 'outside', paths: [] }, {
@@ -212,12 +215,20 @@ export async function canStartPiece(ctx: PhaseContext, piece: PieceRecord, pull:
     });
     return false;
   }
-  const last = store.rounds(run.id, pieceId).at(-1);
+  const rounds = store.rounds(run.id, pieceId);
+  const last = rounds.at(-1);
+  // A deferred review has no round yet. It cannot vouch for a push before its first mention.
+  if (row?.role === 'reviewer' && last?.state !== 'reviewing' && row.pendingTurnId &&
+      !ctx.effects.attempted(ctx, 'post_comment', row.pendingTurnId)) {
+    if (!canSettlePieceTurn(ctx, piece)) return false;
+    retire(ctx, row);
+    row = undefined;
+  }
   const review = row?.role === 'reviewer' || (piece.state === 'in_review' && last?.state === 'failed') ? last : undefined;
   if (!validPull(run, pull)) {
     const pass = review ? 'review_piece' : piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
     holdHandoff(ctx, incomplete, {
-      pass, startSha: row?.headSha ?? startSha, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
+      pass, startSha: review?.headSha ?? row?.headSha ?? startSha, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
     });
     return false;
   }
@@ -229,16 +240,87 @@ export async function canStartPiece(ctx: PhaseContext, piece: PieceRecord, pull:
   const scope = review
     ? bindScope({ pass: 'review_piece', issueNumber, pieceId, round: review.attempt })
     : bindScope({ pass: unpostedFix ? 'fix_piece' : 'implement_piece', issueNumber });
-  const diff = await compareTurn(ctx.ports.github, scope, startSha, pull.headSha);
-  if ((diff.kind === 'ok' || diff.kind === 'empty') && await stillAtHead(ctx.ports.github, run, pull)) return true;
-  holdHandoff(ctx, diff.kind === 'outside' ? diff : incomplete, {
-    pass: scope.pass, startSha, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
-  });
-  return false;
+  const baseline = review?.headSha ?? startSha;
+  const diff = await compareTurn(ctx.ports.github, scope, baseline, pull.headSha);
+  if (diff.kind === 'outside' || diff.kind === 'incomplete' || !await stillAtHead(ctx.ports.github, run, pull)) {
+    holdHandoff(ctx, diff.kind === 'outside' ? diff : incomplete, {
+      pass: scope.pass, startSha: baseline, pull, pieceId, ...(row && { row }), ...(last && { attempt: last.attempt }),
+    });
+    return false;
+  }
+  // Persist verified drift before a fresh review can fail to start or publish anything.
+  if (!row && piece.state === 'in_review' && control?.lastUnchangedFixAttempt && !control.decision && last?.state !== 'reviewing') {
+    if (!canSettlePieceTurn(ctx, piece) || store.reviewControl(run.id, pieceId)?.version !== control.version ||
+        (last?.state === 'posted' && !postedReviewCurrent(ctx, piece, last))) return false;
+    return store.atomic(() => {
+      if (!last || !recordReviewDrift(ctx, pieceId, pull.headSha, scope.kind === 'piece' && diff.kind === 'ok')) {
+        holdHandoff(ctx, incomplete, { pass: scope.pass, startSha: baseline, pull, pieceId, ...(last && { attempt: last.attempt }) });
+        return false;
+      }
+      if (last.state === 'posted') supersedeReview(ctx, last);
+      recordPull(ctx, pull);
+      return last.state !== 'posted';
+    });
+  }
+  return true;
+}
+
+export function supersedeReview({ store, run }: PhaseContext, round: RoundRecord): void {
+  store.updateRound(run.id, round.pieceId, round.attempt, { state: 'discarded' });
+  store.updatePiece(run.id, round.pieceId, { blocker: null, checksWaitStartedAt: null });
+}
+
+/** Apply only a complete, stable comparison. An empty or review-only change extends the last verified link. */
+function recordReviewDrift(
+  ctx: PhaseContext, pieceId: string, headSha: string, implementationChanged: boolean, beforeReview?: RoundRecord,
+): boolean {
+  const { store, run } = ctx;
+  const control = store.reviewControl(run.id, pieceId);
+  if (!control?.lastUnchangedFixAttempt) return true;
+  const rounds = store.rounds(run.id, pieceId);
+  const source = rounds.find((r) => r.attempt === control.lastUnchangedFixAttempt);
+  if (!source || !validNativeContinuations(rounds, source, run.pull?.headSha, beforeReview && store.scopeHold(run.id))) return false;
+  if (beforeReview && !isDeepStrictEqual(rounds.at(-1), beforeReview)) return false;
+  if (implementationChanged) recordFixResult(ctx, pieceId, control);
+  else if (source.apiReviewStatus === 'completed' && source.apiReviewHeadSha && run.pull?.headSha !== headSha) {
+    const previous = beforeReview ? source : rounds.at(-1)!;
+    store.updateRound(run.id, pieceId, previous.attempt, {
+      followUpRef: nativeContinuation(source.apiReviewHeadSha, headSha),
+    });
+  }
+  return true;
+}
+
+/** Older reviewers could start before their baseline was saved. Settle that comparison before their own publication. */
+export async function prepareReviewStart(ctx: PhaseContext, round: RoundRecord) {
+  const { run, store, ports: { github } } = ctx;
+  const { pull } = run;
+  const { pieceId, headSha } = round;
+  const control = store.reviewControl(run.id, pieceId);
+  if (!pull || pull.headSha === headSha || !control?.lastUnchangedFixAttempt || round.followUpRef) return () => ctx;
+  if (round.state !== 'reviewing' && store.rounds(run.id, pieceId)
+    .find((r) => r.attempt === control.lastUnchangedFixAttempt)?.apiReviewStatus !== 'completed') return () => ctx;
+  const scope = bindScope({ pass: 'implement_piece', issueNumber: run.parentIssueNumber });
+  const change = await compareTurn(github, scope, pull.headSha, headSha);
+  if (change.kind !== 'ok' && change.kind !== 'empty') return null;
+  return () => {
+    if (store.reviewControl(run.id, pieceId)?.version !== control.version ||
+        !recordReviewDrift(ctx, pieceId, headSha, change.kind === 'ok', round)) return null;
+    return { ...ctx, run: { ...run, pull: { ...pull, headSha } } };
+  };
 }
 
 const workingOnPieces = (run: RunRecord) => run.state === 'working' ||
   (run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED');
+
+export function canSettlePieceTurn(ctx: PhaseContext, piece: PieceRecord): boolean {
+  const { store, run } = ctx;
+  const live = store.run(run.id);
+  return !ctx.signal?.aborted && live?.syncMode === 'owned' && live.ownershipEpoch === run.ownershipEpoch &&
+    workingOnPieces(live) && live.pull?.headSha === run.pull?.headSha &&
+    !ctx.effects.hasUncertainWrite(run.id) && !store.scopeHold(run.id) &&
+    store.pieces(run.id).find((item) => item.pieceId === piece.pieceId)?.state === piece.state;
+}
 
 /** Restoring access must not expose a working run or give an existing decision a new identity. */
 export function restorePieceDecision(
@@ -252,8 +334,10 @@ export function restorePieceDecision(
     (live.state === 'needs_auth' || (live.state === 'needs_attention' && live.attentionCode === 'RUNS_DISABLED'));
   if ((!resuming && !workingOnPieces(live)) || ctx.signal?.aborted || live.syncMode !== 'owned' ||
       live.ownershipEpoch !== run.ownershipEpoch || store.scopeHold(run.id)) return false;
-  const pending = store.pieces(run.id).some(({ pieceId, state }) => state === 'in_review' &&
-    store.reviewControl(run.id, pieceId)?.decision?.disposition === 'pending');
+  const pending = store.pieces(run.id).some(({ pieceId, state }) => {
+    const decision = store.reviewControl(run.id, pieceId)?.decision;
+    return state === 'in_review' && decision?.disposition === 'pending' && decision.ownershipEpoch === run.ownershipEpoch;
+  });
   if (pending && !ctx.effects.hasUncertainWrite(run.id)) {
     store.transition(run.id, [live.state], 'needs_attention', { attentionCode: pieceDecisionAttention, attentionNote: decisionNote });
   }
@@ -262,10 +346,18 @@ export function restorePieceDecision(
 
 /** Owner commands and dispatch must refer to the same retired reviewer and complete disclosure. */
 export function decisionReviewer(
+  ctx: Pick<PhaseContext, 'run' | 'store'>, piece: PieceRecord, round: RoundRecord, decision: PieceDecision,
+): SessionRecord | undefined {
+  if (decision.ownershipEpoch !== ctx.run.ownershipEpoch) return;
+  return evidenceReviewer(ctx, piece, round, decision);
+}
+
+/** Historical evidence may be reconciled after takeover; it never authorizes a command or dispatch. */
+export function evidenceReviewer(
   { run, store }: Pick<PhaseContext, 'run' | 'store'>, piece: PieceRecord, round: RoundRecord, decision: PieceDecision,
 ): SessionRecord | undefined {
   const { pull } = run;
-  if (!pull || decision.ownershipEpoch !== run.ownershipEpoch || decision.branchHeadSha !== pull.headSha ||
+  if (!pull || decision.branchHeadSha !== pull.headSha ||
       round.headSha !== decision.reviewedSha || round.attempt !== decision.reviewAttempt ||
       !round.verdict || !Array.isArray(round.verdict.findings)) return;
   const reviewer = store.sessions(run.id).find(({ id }) => id === round.reviewerSession);
@@ -377,8 +469,11 @@ export function holdScope(ctx: PhaseContext, hold: ScopeHold): void {
     store.setScopeHold(run.id, { ...hold, paths });
     if (!prior && hold.pieceId) {
       const control = store.reviewControl(run.id, hold.pieceId);
-      const choice = control?.decision?.disposition;
-      if (control && (choice === 'requested' || choice === 'claimed')) clearFixGrant(ctx, hold.pieceId, control);
+      const choice = control?.decision;
+      if (choice && (choice.disposition === 'requested' || choice.disposition === 'claimed' ||
+          (choice.disposition === 'pending' && choice.ownershipEpoch !== run.ownershipEpoch))) {
+        clearFixGrant(ctx, hold.pieceId, control);
+      }
     }
     if (!prior && hold.sessionRowId) {
       const row = store.sessions(run.id).find((item) => item.id === hold.sessionRowId);
@@ -403,8 +498,12 @@ export function holdScope(ctx: PhaseContext, hold: ScopeHold): void {
 function currentHold(ctx: PhaseContext, hold: ScopeHold): boolean {
   const { store, run } = ctx;
   const current = store.run(run.id);
+  if (phaseRules[hold.pass].kind === 'piece' && hold.pieceId && store.reviewControl(run.id, hold.pieceId)?.lastUnchangedFixAttempt &&
+      hold.startSha !== current?.pull?.headSha) return false;
   return !ctx.signal?.aborted && current?.syncMode === 'owned' && current.ownershipEpoch === run.ownershipEpoch &&
     scopeReason(current) !== null && isDeepStrictEqual(store.scopeHold(run.id), hold) &&
+    (hold.pass !== 'review_piece' || (hold.pieceId !== null &&
+      matchesReviewStart(hold, run.workMode, store.rounds(run.id, hold.pieceId), store.sessions(run.id)))) &&
     !ctx.effects.hasUncertainWrite(run.id) &&
     !store.pieces(run.id).some((piece) => piece.blocker === 'effect_uncertain');
 }
@@ -504,7 +603,10 @@ export async function publishCorrection(ctx: PhaseContext, pending: ScopeHold, e
 /** Completing a single handoff never skips an independent hold or the normal conflict stage. */
 export function resumeAfterPieceHold({ store, run }: PhaseContext): void {
   const pieces = store.pieces(run.id);
-  if (pieces.some(({ pieceId }) => store.reviewControl(run.id, pieceId)?.decision?.disposition === 'pending')) {
+  if (pieces.some(({ pieceId }) => {
+    const decision = store.reviewControl(run.id, pieceId)?.decision;
+    return decision?.disposition === 'pending' && decision.ownershipEpoch === run.ownershipEpoch;
+  })) {
     store.transition(run.id, ['needs_attention'], 'needs_attention', {
       attentionCode: pieceDecisionAttention, attentionNote: decisionNote,
     });
@@ -516,8 +618,14 @@ export function resumeAfterPieceHold({ store, run }: PhaseContext): void {
   });
 }
 
-function release(ctx: PhaseContext, hold: ScopeHold, pull: PullInfo | null): void {
+function release(ctx: PhaseContext, hold: ScopeHold, pull: PullInfo | null, implementationChanged = false): void {
   const { store, run } = ctx;
+  if (pull && hold.pieceId && (hold.pass === 'review_piece' || phaseRules[hold.pass].kind === 'piece')) {
+    if ((hold.pass === 'review_piece' && store.rounds(run.id, hold.pieceId).at(-1)?.attempt !== hold.attempt) ||
+        !recordReviewDrift(ctx, hold.pieceId, pull.headSha, implementationChanged)) {
+      return holdScope(ctx, { ...hold, ...failure(incomplete), observedHeadSha: pull.headSha });
+    }
+  }
   store.setScopeHold(run.id, null);
   if (pull) recordPull(ctx, pull);
   if (hold.pieceId) {
@@ -568,10 +676,14 @@ async function inspectCorrection(ctx: PhaseContext, hold: ScopeHold): Promise<Ap
   }
   if (hold.cause === unpublished) {
     const ws = store.workspace(run.id);
-    if (!ws || !hold.startSha || ws.headSha !== hold.startSha) return () => {};
+    if (!ws) {
+      const session = store.sessions(run.id).find((s) => s.id === hold.sessionRowId);
+      if (!await canRebuildWorkspace(github, run, hold, session)) throw new ApiFailure('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    }
+    if (!hold.startSha || (ws && ws.headSha !== hold.startSha)) return () => {};
     if (pull) {
       if (!await stillAtHead(github, run, pull, hold.startSha)) return () => {};
-    } else {
+    } else if (ws) {
       const branch = await github.branch(ws.branchName);
       if (branch && branch.sha !== hold.startSha) return () => {};
     }
@@ -646,12 +758,17 @@ async function inspectCorrection(ctx: PhaseContext, hold: ScopeHold): Promise<Ap
       (kind === 'piece' && diff.kind === 'empty' && piece?.state === 'implementing')) {
     return reject(diff);
   }
+  const review = kind === 'review' && hold.pieceId ? store.rounds(run.id, hold.pieceId).at(-1) : null;
+  const applyStart = review ? await prepareReviewStart(ctx, review) : () => ctx;
+  if (!applyStart) return reject(incomplete);
   const problem = kind === 'evidence' ? await visualEvidenceProblem(ctx, pull) : null;
   if (kind === 'evidence' ? !await stablePullFiles(github, run, pull) : !await stillAtHead(github, run, pull)) {
     return reject(incomplete);
   }
   return () => {
-    release(ctx, hold, pull);
+    const verified = applyStart();
+    if (!verified) return reject(incomplete)();
+    release(verified, hold, pull, kind === 'piece' && diff.kind === 'ok');
     if (kind === 'evidence') {
       store.resetConflictStage(run.id, pull.headSha, true);
       if (problem !== null) holdVisualEvidence(ctx, problem);

@@ -4,7 +4,7 @@ import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.j
 import { createEffectsRunner } from './effects-runner.js';
 import { defaultWorkMode } from './engine/reconcile.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
-import { classifyFixCompletion, holdPieceDecision, holdScope, prepareScopeRecheck, recheckScope, verifyPlanHead } from './phase-handoffs.js';
+import { canStartPiece, classifyFixCompletion, holdPieceDecision, holdScope, prepareScopeRecheck, recheckScope, verifyPlanHead } from './phase-handoffs.js';
 import { readReviewEvidence } from './review-evidence.js';
 import { actOnVerdict } from './review-tick.js';
 import { reviewPath } from './instructions/document-contracts.js';
@@ -352,6 +352,109 @@ it('rechecks the saved start, not the passed-in replacement or the offending hea
   expect(store.pieces(id)[0]).toMatchObject({ state: 'in_review', roundsUsed: 0 });
   expect(ports.state.comments).toHaveLength(0);
 });
+
+it('does not release an already restored review hold whose start would hide the offending edit', async () => {
+  const { store, id, ctx, ports, hold, pull, round, code } = await decisionFixture();
+  const offending = ports.copilot.commit(pull.number, { 'src/other.ts': 'outside review' });
+  const restored: ScopeHold = {
+    ...hold, pass: 'review_piece', sessionRowId: round.reviewerSession, attempt: round.attempt,
+    startSha: offending, observedHeadSha: offending, cause: 'PHASE_SCOPE_INVALID',
+  };
+  holdScope(ctx(), restored);
+  await recheckScope(ctx(), restored);
+  expect(store.scopeHold(id)).not.toBeNull();
+  expect(store.run(id)?.state).toBe('needs_attention');
+  const corrected = { ...restored, startSha: code };
+  store.setScopeHold(id, corrected);
+  await recheckScope(ctx(), corrected);
+  expect(store.scopeHold(id)?.paths).toEqual(['src/other.ts']);
+  ports.copilot.commit(pull.number, { 'src/other.ts': null });
+  await recheckScope(ctx(), store.scopeHold(id)!);
+  expect(store.scopeHold(id)).toBeNull();
+});
+
+it('binds a failed review retry hold to the original code, not the failed document', async () => {
+  const { store, id, ctx, ports, piece, pull, round, code } = await decisionFixture();
+  store.updateRound(id, 'a', round.attempt, { state: 'failed', verdict: null });
+  ports.copilot.commit(pull.number, { 'src/other.ts': 'outside review' });
+  expect(await canStartPiece(ctx(), piece, pull)).toBe(false);
+  expect(store.scopeHold(id)).toMatchObject({ pass: 'review_piece', startSha: code });
+});
+
+it('records a discarded review link only with a verified correction and an intact native origin', async () => {
+  const { store, id, ctx, ports, hold, pull, head, round } = await decisionFixture();
+  store.updateRound(id, 'a', 1, {
+    state: 'concluded', apiReviewStatus: 'completed', apiReviewHeadSha: head, apiReviewProviderRef: 'original',
+    apiReviewReason: `FEEDBACK_${'c'.repeat(64)}`, apiReviewFindingCount: 1,
+  });
+  store.saveReviewControl(id, 'a', null, {
+    version: 1, pieceStartSha: null, automaticClosed: true, ownerCycles: 0, lastUnchangedFixAttempt: 1, decision: null,
+  });
+  const reviewer = store.addSession({
+    runId: id, role: 'reviewer', pieceId: 'a', workMode: 'github_managed', sessionId: null,
+    model: 'auto', reasoningEffort: null, headSha: head, pendingTurnId: 'mention:review:a:2',
+  });
+  const { attempt } = store.addRound({ runId: id, pieceId: 'a', reviewerSession: reviewer.id, headSha: head });
+  const offending = ports.copilot.commit(pull.number, { 'src/other.ts': 'outside review' });
+  holdScope(ctx(), { ...hold, pass: 'review_piece', attempt, startSha: head, sessionRowId: reviewer.id,
+    observedHeadSha: offending, cause: 'PHASE_SCOPE_INVALID' });
+  const recheck = () => recheckScope(ctx(), store.scopeHold(id)!);
+  await recheck();
+  expect(store.rounds(id, 'a')[1]).toMatchObject({ state: 'discarded', followUpRef: null });
+  const corrected = ports.copilot.commit(pull.number, { 'src/other.ts': null });
+  store.updateRound(id, 'a', 1, { apiReviewHeadSha: fakeBaseMainSha });
+  await recheck();
+  expect(store.run(id)?.state).toBe('needs_attention');
+  expect(store.rounds(id, 'a')[1]?.followUpRef).toBeNull();
+  store.updateRound(id, 'a', 1, { apiReviewHeadSha: head });
+  const apply = await prepareScopeRecheck(ctx(), store.scopeHold(id)!);
+  expect(() => store.atomic(() => {
+    apply();
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(store.run(id)?.pull?.headSha).toBe(head);
+  expect(store.rounds(id, 'a')[1]?.followUpRef).toBeNull();
+  await recheck();
+  expect(store.run(id)).toMatchObject({ state: 'working', pull: { headSha: corrected } });
+  expect(store.rounds(id, 'a')[0]).toMatchObject({ verdict: round.verdict, apiReviewProviderRef: 'original' });
+  expect(store.rounds(id, 'a')[1]).toMatchObject({
+    state: 'discarded', verdict: null, apiReviewStatus: null, followUpRef: `unchanged:${head}:${corrected}`,
+  });
+});
+
+it.each(['empty', 'implementation'] as const)(
+  'settles native evidence on a verified between-turn correction (%s)', async (change) => {
+    const { store, id, ctx, ports, piece, pull, head } = await decisionFixture();
+    store.updateRound(id, 'a', 1, {
+      state: 'concluded', apiReviewStatus: 'completed', apiReviewHeadSha: head, apiReviewProviderRef: 'original',
+      apiReviewReason: `FEEDBACK_${'c'.repeat(64)}`, apiReviewFindingCount: 1,
+    });
+    store.saveReviewControl(id, 'a', null, {
+      version: 1, pieceStartSha: null, automaticClosed: true, ownerCycles: 0, lastUnchangedFixAttempt: 1, decision: null,
+    });
+    const protectedPath = 'docs/plans/issue-42/adr.md';
+    const intermediate = ports.copilot.commit(pull.number, { 'src/a.ts': 'transient edit' });
+    ports.copilot.commit(pull.number, { [protectedPath]: 'outside implementation' });
+    expect(await canStartPiece(ctx(), piece, pull)).toBe(false);
+    const corrected = ports.copilot.commit(pull.number, {
+      [protectedPath]: null, 'src/a.ts': change === 'implementation' ? 'new implementation' : null,
+    });
+    const hold = store.scopeHold(id)!;
+    store.setScopeHold(id, { ...hold, startSha: intermediate });
+    await recheckScope(ctx(), store.scopeHold(id)!);
+    expect(store.run(id)).toMatchObject({ state: 'needs_attention', pull: { headSha: head } });
+    expect(store.reviewControl(id, 'a')?.lastUnchangedFixAttempt).toBe(1);
+    store.setScopeHold(id, hold);
+    await recheckScope(ctx(), hold);
+    expect(store.run(id)).toMatchObject({ state: 'working', pull: { headSha: corrected } });
+    expect(store.reviewControl(id, 'a')).toMatchObject({
+      automaticClosed: true, lastUnchangedFixAttempt: change === 'empty' ? 1 : null,
+    });
+    expect(store.rounds(id, 'a')[0]).toMatchObject({
+      apiReviewHeadSha: head, followUpRef: change === 'empty' ? `unchanged:${head}:${corrected}` : null,
+    });
+  },
+);
 
 it('does not spend a scope recheck on unsettled effects or let a delayed receipt supersede a hold', async () => {
   const { store, id, ctx, effects, hold, ports } = fixture();

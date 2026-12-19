@@ -27,6 +27,7 @@ import type {
   PieceRecord,
   PieceState,
   Plan,
+  ReviewControl,
   RevisionRecord,
   RoundRecord,
   RunCostCheckpoint,
@@ -64,7 +65,7 @@ export type NewRun = Omit<
   ownerDeviceId?: string | null;
   ownerDeviceName?: string | null;
 };
-export type HydratedPiece = PieceRecord & { closedPrs?: ClosedPr[] };
+export type HydratedPiece = PieceRecord & { closedPrs?: ClosedPr[]; reviewControl?: ReviewControl };
 export type HydratedEffect = Omit<EffectRecord, 'runId' | 'connectionGeneration'> & {
   runId?: string;
   connectionGeneration?: number;
@@ -79,6 +80,8 @@ export interface HydratedRunBundle {
   };
   revisions: RevisionRecord[];
   pieces: HydratedPiece[];
+  phaseHold?: ScopeHold;
+  pieceDecisions?: PieceDecisionRecord[];
   sessions: SessionRecord[];
   reviewRounds: RoundRecord[];
   costCheckpoints: RunCostCheckpoint[];

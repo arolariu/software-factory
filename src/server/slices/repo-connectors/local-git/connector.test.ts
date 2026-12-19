@@ -2,6 +2,9 @@ import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
+import { seedRun } from '../../runs/fake-ports.js';
+import { buildLocalCheckpoint } from '../../runs/local-checkpoint.js';
+import { createRunStore } from '../../runs/store/store.js';
 import { connectedFixture, localFixture } from './fixtures.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
@@ -124,6 +127,30 @@ it('will not adopt a tracker with missing issue records, counter rollback, or an
   await tracker.publish(await tracker.currentHead(), 'orphan', [jsonEntry('history/absent/plans/1.json', {})]);
   await importCopy();
 }, 90_000);
+
+it('refuses a missing or substituted choice blob before returning the Classic Git archive', async () => {
+  const { connector, binding, initial, owner, db, connectionId } = await connectedFixture();
+  const connection = connector.resolve(connectionId, owner)!;
+  await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Guide' });
+  const run = seedRun(db, createRunStore(db), {
+    requesterId: owner.id, identityId: connection.identityId, connectionId, repoId: connection.repoId,
+    providerRepoId: binding.repositoryId, workItemKey: '1', parentIssueNumber: 1,
+  });
+  const { summary } = buildLocalCheckpoint({
+    run, revisions: [], pieces: [], sessions: [], rounds: [], effects: [], activity: [], costCheckpoints: [],
+    conflictStage: null, conflictAttempts: [], history: [], source: { baseSha: initial, issueRevision: 1 },
+    instance: { instanceId: 'origin', deviceLabel: 'Device', createdAt: 1, updatedAt: 1 }, now: 1,
+  });
+  const tracker = connector.tracker(binding);
+  const path = `history/${run.id}/piece-decisions/p1/choice.json`;
+  const summaryPath = `runs/${run.id}.json`;
+  summary.history.push({ path, digest: 'b'.repeat(64) });
+  const read = () => connector.checkpoints(binding).read(run.id);
+  await tracker.publish(await tracker.currentHead(), 'missing', [jsonEntry(summaryPath, summary)]);
+  await expect(read()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  await tracker.publish(await tracker.currentHead(), 'substitution', [jsonEntry(path, {})]);
+  await expect(read()).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+}, 60_000);
 
 it('binds the approved tips once, without an OAuth grant, and reconnects only to the same tracker', async () => {
   const { db, git, data, root, initial } = await localFixture();

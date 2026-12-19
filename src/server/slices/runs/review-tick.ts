@@ -3,13 +3,13 @@ import { bindScope, type DiffResult } from './instructions/phase-contract.js';
 import type { CompletedReview } from './native-review.js';
 import type { PhaseContext } from './phase.js';
 import {
-  canStartPiece, clearFixGrant, compareTurn, decisionReviewer, holdHandoff, holdPieceDecision, postedReviewCurrent,
-  recordFixResult, stillAtHead, validPull,
+  canSettlePieceTurn, canStartPiece, clearFixGrant, compareTurn, decisionReviewer, evidenceReviewer, holdHandoff,
+  holdPieceDecision, postedReviewCurrent, recordFixResult, stillAtHead, supersedeReview, validPull,
 } from './phase-handoffs.js';
 import { applyChecks, checkSummary } from './pull-checks.js';
 import { matchesDecisionEvidence, readReviewEvidence, type ReviewEvidence } from './review-evidence.js';
 import { currentPiece, nextReviewStep, reviewFacts } from './review-policy.js';
-import { retire } from './runtimes/github-managed/mentions.js';
+import { ownerFixMention, retire } from './runtimes/github-managed/mentions.js';
 import type {
   CopilotReviewFeedback, PieceDecision, PieceRecord, PullInfo, ReviewControl, RoundRecord, SessionRecord, Verdict,
 } from './types.js';
@@ -36,14 +36,15 @@ function retireReservation(ctx: PhaseContext, piece: PieceRecord): void {
   else retire(ctx, row);
 }
 
-/** The adapter has verified the drift between turns. New code gets its own review and check wait. */
+/** Discard the stale verdict, not the baseline needed to verify the next review. */
 export function discardPostedReview(ctx: PhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): void {
   const { run, store } = ctx;
   store.atomic(() => {
     if (!postedReviewCurrent(ctx, piece, round)) return;
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
-    store.updatePiece(run.id, piece.pieceId, { blocker: null, checksWaitStartedAt: null });
+    supersedeReview(ctx, round);
     retireReservation(ctx, piece);
+    // A new SHA alone says nothing about the tree. The next start settles the link from the last trusted head.
+    if (store.reviewControl(run.id, piece.pieceId)?.lastUnchangedFixAttempt) return;
     const { number, url, headSha, draft } = pull;
     store.setPull(run.id, { number, url, headSha, draft });
   });
@@ -150,14 +151,7 @@ async function ownerFix(
   };
 }
 
-export function canSettlePieceTurn(ctx: PhaseContext, piece: PieceRecord): boolean {
-  const { store, run } = ctx;
-  const live = store.run(run.id);
-  return !ctx.signal?.aborted && live?.syncMode === 'owned' && live.ownershipEpoch === run.ownershipEpoch &&
-    (live.state === 'working' || (live.state === 'needs_attention' && live.attentionCode === 'PIECES_BLOCKED')) &&
-    live.pull?.headSha === run.pull?.headSha && !ctx.effects.hasUncertainWrite(run.id) && !store.scopeHold(run.id) &&
-    store.pieces(run.id).find((item) => item.pieceId === piece.pieceId)?.state === piece.state;
-}
+export { canSettlePieceTurn };
 
 /** Called inside the session retirement transaction. A stopped or superseded turn cannot advance a piece. */
 export function finishFix(ctx: PhaseContext, piece: PieceRecord, row: SessionRecord, unchangedAttempt?: number): boolean {
@@ -169,6 +163,30 @@ export function finishFix(ctx: PhaseContext, piece: PieceRecord, row: SessionRec
   return true;
 }
 
+/** Follow a confirmed remote turn, but never send a reserved or deferred request from an earlier epoch. */
+export async function reconcileTransferredDecision(ctx: PhaseContext): Promise<boolean> {
+  const { run, store, effects } = ctx;
+  if (!run.pull || !(run.state === 'working' || (run.state === 'needs_attention' && run.attentionCode === 'PIECES_BLOCKED'))) return false;
+  const piece = currentPiece(ctx);
+  if (!piece) return false;
+  const decision = store.reviewControl(run.id, piece.pieceId)?.decision;
+  if (!decision || decision.disposition === 'accepted' || decision.ownershipEpoch === run.ownershipEpoch) return false;
+  if (effects.hasUncertainWrite(run.id)) return true;
+  const subject = ownerFixMention(run.workMode, piece.pieceId, decision);
+  if (subject && effects.confirmedAt(ctx, 'post_comment', subject) !== null) {
+    const row = store.activeSession(run.id, 'implementer', piece.pieceId);
+    if (!row || row.id !== decision.claimedSessionId || row.headSha !== decision.branchHeadSha ||
+        (row.pendingTurnId !== null && row.pendingTurnId !== subject) || !canSettlePieceTurn(ctx, piece)) return true;
+    // Reattach only a confirmed mention. A missing display marker cannot cancel the turn or authorize another.
+    if (!row.pendingTurnId) store.updateSession(row.id, { pendingTurnId: subject });
+    return false;
+  }
+  const pull = await ctx.ports.github.pull(run.pull.number);
+  if (!pull) throw new ApiFailure('PROVIDER_ERROR');
+  await recoverOwnerFix(ctx, piece, pull, 'Rechecked the prior decision after takeover.');
+  return true;
+}
+
 /** A failed owner pass cannot use Retry piece. Reconcile its actual branch before restoring any choice. */
 export async function recoverOwnerFix(
   ctx: PhaseContext, piece: PieceRecord, pull: PullInfo, note = 'The owner-requested fix did not finish.',
@@ -177,12 +195,13 @@ export async function recoverOwnerFix(
   const { pieceId } = piece;
   const control = store.reviewControl(run.id, pieceId);
   const grant = control?.decision;
-  if (!control || !grant || (grant.disposition !== 'claimed' && grant.disposition !== 'requested')) return false;
+  if (!control || !grant || grant.ownershipEpoch > run.ownershipEpoch || grant.disposition === 'accepted' ||
+      (grant.disposition === 'pending' && grant.ownershipEpoch === run.ownershipEpoch)) return false;
   const round = store.rounds(run.id, pieceId).at(-1);
   const row = store.sessions(run.id).find(({ id }) => id === grant.claimedSessionId);
   const current = () => canSettlePieceTurn(ctx, piece) && store.reviewControl(run.id, pieceId)?.version === control.version &&
     !store.sessions(run.id).some((session) => session.active && session.id !== grant.claimedSessionId);
-  if (!round || !current() || !decisionReviewer(ctx, piece, round, grant)) return true;
+  if (!round || !current() || !evidenceReviewer(ctx, piece, round, grant)) return true;
 
   const live = await github.pull(pull.number);
   if (!live || !current()) return true;
@@ -219,7 +238,9 @@ export async function recoverOwnerFix(
       refreshGrant(ctx, latest, store.rounds(run.id, pieceId).at(-1)!, control, live, evidence);
     } else {
       recordFixResult(ctx, pieceId, control);
-      store.updateRound(run.id, pieceId, round.attempt, { state: 'followed_up' });
+      const unspent = grant.ownershipEpoch < run.ownershipEpoch && round.state === 'posted';
+      store.updateRound(run.id, pieceId, round.attempt, { state: unspent ? 'discarded' : 'followed_up' });
+      if (unspent) store.updatePiece(run.id, pieceId, { openFindings: null });
       const { number, url, headSha, draft } = live;
       store.setPull(run.id, { number, url, headSha, draft });
     }
