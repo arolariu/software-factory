@@ -1,6 +1,6 @@
 <script lang="ts">
   import { tick } from 'svelte';
-  import { pageFor, type FileJump } from '../file-position.js';
+  import { hunks, matchesInFile, pageFor, type FileJump } from '../file-position.js';
   import type { RunPullFileDto } from '../../../../shared/slices/runs/schemas.js';
   import { problemCode } from '../../../shell/http/client.js';
   import FileTree from '../../../shell/ui/FileTree.svelte';
@@ -51,16 +51,33 @@
       : content.text.split('\n').map((text, i) => ({ text, oldLine: null, newLine: i + 1, kind: 'ctx' }));
   });
   const perPage = RUN_FILES_LINES_PER_PAGE;
+  let term = $state(''), match = $state(0), change = $state(-1);
+  const changes = $derived(diff ? hunks(lines) : []);
+  const hits = $derived(matchesInFile(lines, term));
+  const hit = $derived(hits[match]);
 
-  async function revealLine(index: number) {
+  function resetPosition() {
+    page = match = 0;
+    term = '';
+    change = -1;
+  }
+
+  function find(text: string) {
+    term = text;
+    match = 0;
+    if (hit) void revealLine(hit.index, false);
+  }
+
+  async function revealLine(index: number, focus = true) {
     const snapshot = evidence;
     page = pageFor(index);
+    change = changes.findLastIndex((start) => start <= index);
     await tick();
-    if (snapshot !== evidence) return;
+    if (snapshot !== evidence || page !== pageFor(index)) return;
     const row = viewer?.children[index % perPage];
     if (row instanceof HTMLElement) {
-      row.focus({ preventScroll: true });
-      row.scrollIntoView({ block: 'center', inline: 'nearest' });
+      if (focus) row.focus({ preventScroll: true });
+      (row.querySelector('mark') ?? row).scrollIntoView({ block: 'nearest', inline: 'nearest' });
     }
   }
 
@@ -83,7 +100,7 @@
     locationNote = '';
     preferences.setRunFiles({ diff: showDiff });
     explicitDiff = showDiff;
-    page = 0;
+    resetPosition();
   }
   function fileKey(event: KeyboardEvent) {
     if (shortcuts.mode === 'off' || event.altKey !== (shortcuts.mode === 'modifier') || event.ctrlKey || event.metaKey ||
@@ -105,7 +122,7 @@
     temporaryView = undefined;
     locationNote = '';
     explicitDiff = false;
-    page = 0;
+    resetPosition();
     const input = preview;
     if (!input) return;
     const controller = new AbortController();
@@ -162,6 +179,11 @@
           <button type="button" aria-pressed={wrap} onclick={() => preferences.setRunFiles({ wrap: !wrap })}>Wrap lines</button>
           <button type="button" disabled={position <= 0} onclick={() => onSelect(filtered[position - 1]!)}>Previous file</button>
           <button type="button" disabled={position >= filtered.length - 1} onclick={() => onSelect(filtered[position + 1]!)}>Next file</button>
+          {#if position >= 0}<span data-numeric>File {position + 1} of {filtered.length}</span>
+          {:else if selected}
+            <span>Current file outside filter</span>
+            <button type="button" onclick={() => { query = ''; }}>Reveal</button>
+          {/if}
         </div>
         {#if selected}
           <div class="bar path">
@@ -183,9 +205,28 @@
         {:else if !content}
           <p role="status">Loading preview…</p>
         {:else if lines.length}
+          <div class="bar find">
+            <input type="search" aria-label="Find in file" placeholder="Find in file" value={term}
+              oninput={(event) => find(event.currentTarget.value)} />
+            {#if term}
+              {#if hit}
+                <span data-numeric role="status">Match {match + 1} of {hits.length} in loaded {diff ? 'patch' : 'source'}</span>
+                <button type="button" disabled={!match} onclick={() => void revealLine(hits[--match]!.index)}>Previous match</button>
+                <button type="button" disabled={match + 1 >= hits.length} onclick={() => void revealLine(hits[++match]!.index)}>Next match</button>
+              {:else}<span role="status">No matches in the loaded {diff ? 'patch' : 'source'}.</span>{/if}
+            {/if}
+            {#if changes.length}
+              <button type="button" disabled={change <= 0} onclick={() => void revealLine(changes[change - 1]!)}>Previous change</button>
+              <button type="button" disabled={change + 1 >= changes.length} onclick={() => void revealLine(changes[change + 1]!)}>Next change</button>
+              {#if change >= 0}
+                {@const caption = lines[changes[change]!]!.hunkContext}
+                <span data-numeric>Change {change + 1} of {changes.length}{caption ? ` · ${caption}` : ''}</span>
+              {/if}
+            {/if}
+          </div>
           {#key `${headSha}:${fileId}:${diff}:${page}`}
             <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable source needs keyboard access.) -->
-            <pre bind:this={viewer} class:numbers class:wrap class:diff tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line}<span tabindex="-1" data-number={diff ? `${line.oldLine ?? ''}`.padStart(6) + `${line.newLine ?? ''}`.padStart(7) : line.newLine} data-kind={line.kind}>{line.text}</span>{/each}</pre>
+            <pre bind:this={viewer} class:numbers class:wrap class:diff tabindex="0" role="region" aria-label="Read-only file preview">{#each lines.slice(page * perPage, (page + 1) * perPage) as line, i}<span tabindex="-1" data-number={diff ? `${line.oldLine ?? ''}`.padStart(6) + `${line.newLine ?? ''}`.padStart(7) : line.newLine} data-kind={line.kind}>{#if hit?.index === page * perPage + i}{line.text.slice(0, hit.offset)}<mark>{term}</mark>{line.text.slice(hit.offset + term.length)}{:else}{line.text}{/if}</span>{/each}</pre>
           {/key}
           {#if lines.length > perPage}
             <div class="bar">
@@ -230,6 +271,9 @@
   [data-kind=hunk] { background: var(--slate-fill); color: var(--blue-ink); font-weight: 600; }
   [data-kind=meta] { color: var(--muted); }
   input { inline-size: 100%; }
+  .find { font-size: var(--text-label); }
+  .find input { flex: 1 1 12rem; min-inline-size: 0; }
+  mark { background: var(--selection); color: var(--action-hover); text-decoration: underline; }
   p { margin: var(--space-4); }
   @container (max-width: 684px) {
     .split { grid-template-columns: minmax(0, 1fr); }

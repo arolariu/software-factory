@@ -1350,6 +1350,53 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
   await expect.element(explorer.getByText('No changed files.')).toBeVisible();
 });
 
+it('navigates patch sections and literal matches across 500-line pages without fetching again', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64);
+  const patch = `@@ -1 +1 @@ first\n+[x]\n${' context\n'.repeat(798)}@@ -90 +92 @@ check\n+[x]`;
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...sampleDetail.pull, headSha, baseSnapshot: 'c'.repeat(64),
+      files: [{ path: 'source.ts', fileId, fileProof: 'd'.repeat(64) }], filesComplete: true,
+      headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      reads++;
+      return Response.json({ headSha, fileId, source: { state: 'text', text: 'Source text' }, diff: { state: 'text', text: patch } });
+    }
+    return Response.json(sampleDetail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Files' }).click();
+  const panel = page.getByRole('region', { name: 'Changed files' });
+  const action = (name: string) => panel.getByRole('button', { name, exact: true });
+  const preview = panel.getByRole('region', { name: 'Read-only file preview' });
+  await expect.element(preview).toBeVisible();
+  expect(preview.element().children.length).toBe(500);
+  expect(panel.element().textContent).toContain('File 1 of 1');
+  await action('Next change').click();
+  await expect.element(action('Previous change')).toBeDisabled();
+  await action('Next change').click();
+  await expect.element(preview.getByText('@@ -90 +92 @@ check')).toHaveFocus();
+  await expect.element(action('Next change')).toBeDisabled();
+  expect(panel.element().textContent).toContain('Change 2 of 2 · check');
+  await action('Previous change').click();
+  const find = panel.getByRole('searchbox', { name: 'Find in file' });
+  await find.fill('[x]');
+  await action('Next match').click();
+  await expect.element(preview.getByText('[x]', { exact: true })).toBeVisible();
+  expect(panel.element().textContent).toContain('Match 2 of 2');
+  await action('Previous match').click();
+  expect(panel.element().textContent).toContain('Match 1 of 2');
+  await find.fill('not found');
+  await expect.element(panel.getByText(/No matches in the loaded patch/)).toBeVisible();
+  await panel.getByLabelText('Filter changed files').fill('other');
+  await expect.element(panel.getByText('Current file outside filter')).toBeVisible();
+  await action('Reveal').click();
+  await action('Source').click();
+  await expect.element(action('Next change')).not.toBeInTheDocument();
+  await expect.element(preview).toMatchTextContent('Source text');
+  expect(reads).toBe(1);
+});
+
 it('locates a verified finding in source when the patch is partial without sending a path or saving a preference', async () => {
   const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64), fileProof = 'c'.repeat(64), baseSnapshot = 'd'.repeat(64);
   const detail = structuredClone(sampleDetail);

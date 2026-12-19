@@ -1,9 +1,17 @@
 import { expect, it } from 'vitest';
 import { parseDiffLines } from './diff-lines.js';
-import { pageFor } from './file-position.js';
+import { hunks, matchesInFile, pageFor } from './file-position.js';
 
 it('maps zero-based evidence lines at and across the 500-line boundary', () => {
   expect([499, 500, 800, 1000].map(pageFor)).toEqual([0, 1, 1, 2]);
+});
+
+it('matches literal non-overlapping occurrences across loaded lines and ignores unparsed hunk headers', () => {
+  const lines = parseDiffLines(`@@ -1 +1 @@ first\n${' x\n'.repeat(799)}@@ -5 +5 @@ [x][x]\n@@ malformed`);
+  expect(hunks(lines)).toEqual([0, 800]);
+  expect(matchesInFile(lines, '[x]')).toEqual([{ index: 800, offset: 12 }, { index: 800, offset: 15 }]);
+  expect(matchesInFile(lines, '')).toEqual([]);
+  expect(matchesInFile(parseDiffLines('aaa'), 'aa')).toEqual([{ index: 0, offset: 0 }]);
 });
 
 it('interprets change markers only in context and keeps both source line numbers', () => {

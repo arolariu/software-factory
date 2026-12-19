@@ -1,4 +1,5 @@
 import { RUN_FILES_LINES_PER_PAGE } from './constants.js';
+import type { ParsedDiffLine } from './diff-lines.js';
 import type { LivePull, Piece } from './model.js';
 
 type Finding = NonNullable<Piece['review']>['findings'][number];
@@ -6,6 +7,20 @@ export type FileJump = { path: string; head: string; base: string; fileId: strin
 
 export function pageFor(index: number) {
   return Math.floor(index / RUN_FILES_LINES_PER_PAGE);
+}
+
+export function hunks(lines: readonly ParsedDiffLine[]) {
+  return lines.flatMap((line, index) => line.kind === 'hunk' ? [index] : []);
+}
+
+export function matchesInFile(lines: readonly ParsedDiffLine[], query: string) {
+  const matches: { index: number; offset: number }[] = [];
+  if (query) lines.forEach(({ text }, index) => {
+    for (let offset = text.indexOf(query); offset !== -1; offset = text.indexOf(query, offset + query.length)) {
+      matches.push({ index, offset });
+    }
+  });
+  return matches;
 }
 
 export function findingJump(piece: Piece, finding: Finding, pull: LivePull): FileJump | null {
