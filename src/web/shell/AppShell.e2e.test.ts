@@ -179,6 +179,25 @@ async function reviewedQueue(page: Page) {
   return { connections, overview, detail, path, advance: () => { headSha = 'b'.repeat(40); } };
 }
 
+test('contrast themes distinguish focus and the active tab', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.goto('/runs/run-42#files');
+  const files = page.getByRole('tab', { name: /^Files/ });
+  await expect(files).toHaveAttribute('aria-selected', 'true');
+  await expect(files).toHaveCSS('border-bottom-style', 'solid');
+  await files.press('ArrowLeft');
+  const plan = page.getByRole('tab', { name: /^Plan/ });
+  await expect(plan).toBeFocused();
+  await expect(plan).toHaveCSS('outline-style', 'solid');
+  await page.setViewportSize({ width: 320, height: 600 });
+  await plan.press('ArrowRight');
+  await expect(files).toBeFocused();
+  await expect(files).toBeInViewport();
+  await expect(files).toHaveCSS('outline-style', 'solid');
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
+});
+
 test('opening work elsewhere preserves my queue', async ({ page }) => {
   const { connections, overview, detail } = await reviewedQueue(page);
   const shop = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/shop', repositoryUrl: 'https://github.com/contoso/shop' };

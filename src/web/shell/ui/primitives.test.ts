@@ -1,6 +1,6 @@
 import { createRawSnippet, mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
-import { page, userEvent } from 'vitest/browser';
+import { cdp, page, userEvent } from 'vitest/browser';
 import CrossScopeNotice from './CrossScopeNotice.svelte';
 import ErrorBoundary from './ErrorBoundary.svelte';
 import MiddleTruncate from './MiddleTruncate.svelte';
@@ -78,6 +78,29 @@ it('discloses the available run links without widening scope or claiming a compl
   expect(onShowAll).not.toHaveBeenCalled();
   await page.getByRole('button', { name: 'Show all repositories' }).click();
   expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+it('keeps a dirty file distinguishable without backgrounds in forced colors', async () => {
+  const previous = matchMedia('(forced-colors: active)').matches;
+  document.body.append(target);
+  apps.push(mount(OpenFileTabs, { target, props: {
+    files: [{ id: 'a', path: 'draft', label: 'draft', dirty: true }],
+    selected: 'a', onSelect: vi.fn(), onClose: vi.fn(),
+  } }));
+  try {
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+    const tab = target.querySelector('[role=tab]')!;
+    expect(getComputedStyle(tab, '::before').borderStyle).toBe('solid');
+    const tabs = target.querySelector('[role=tablist]')!;
+    const height = tab.clientHeight;
+    tabs.setAttribute('aria-orientation', 'vertical');
+    expect(getComputedStyle(tab).borderInlineStartStyle).toBe('solid');
+    expect(tab.clientHeight).toBeGreaterThanOrEqual(height);
+    tab.setAttribute('aria-disabled', 'true');
+    expect(getComputedStyle(tab).textDecorationStyle).toBe('dashed');
+  } finally {
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: previous ? 'active' : 'none' }] });
+  }
 });
 
 it('keeps overflowing file tabs scrollable and closes the selected tab without losing its neighbors', async () => {
