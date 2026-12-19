@@ -8,9 +8,11 @@ it('accepts configured peers but no authority or empty work', () => {
     agents: 2, primary: { model: 'gpt-5', reasoningEffort: 'low' },
   };
   expect(Value.Check(StartBrainstorm, input)).toBe(true);
-  expect(Value.Check(StartBrainstorm, { ...input, agents: 3, secondary: { model: 'claude' } })).toBe(true);
+  for (const agents of [3, 4, 5, 10, 19, 20]) {
+    expect(Value.Check(StartBrainstorm, { ...input, agents, secondary: { model: 'claude' } })).toBe(true);
+  }
   for (const invalid of [
-    { agents: 1 }, { agents: 4 }, { seed: { prompt: '  ' } }, { seed: { labels: ['label'] } },
+    { agents: 1 }, { agents: 2.5 }, { agents: 21 }, { seed: { prompt: '  ' } }, { seed: { labels: ['label'] } },
     { seed: { body: 'text', labels: Array(11).fill('one') } }, { seed: { title: 'T', mode: 'generate' } },
     { primary: { model: 'model', tools: [] } }, { repository: 'elsewhere' },
   ]) expect(Value.Check(StartBrainstorm, { ...input, ...invalid })).toBe(false);
@@ -37,6 +39,10 @@ it('separates private board reads with unknown usage from content-free notices',
     problem: null, publication: null,
   };
   expect(Value.Check(BrainstormDetail, detail)).toBe(true);
+  const roster = Array.from({ length: 20 }, (_, i) => ({ ...detail.roster[0], peer: i + 1 }));
+  const votes = roster.map(({ peer }) => ({ peer, verdict: 'agree', explanation: 'Checked.' }));
+  expect(Value.Check(BrainstormDetail, { ...detail, roster, votes })).toBe(true);
+  expect(Value.Check(BrainstormDetail, { ...detail, roster, votes: [{ ...votes[0], peer: 21 }] })).toBe(false);
   expect(Value.Check(BrainstormNotice, notice)).toBe(true);
   expect(Value.Check(BrainstormNotice, detail)).toBe(false);
 });

@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v51`**) and registered SQL are the source of truth for columns, constraints and
+**`v52`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -70,7 +70,11 @@ still checks for pending controls on existing tasks.
 ## Work-item brainstorming
 
 [Migration 51](../../src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql)
-adds Issues-owned, installation-local boards. Each pins the owner, original
+adds Issues-owned, installation-local boards.
+[Migration 52](../../src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql)
+widens the roster to 2–20 peers and the peer numbers on posts and votes to
+1–20. It preserves existing board IDs, versions, votes and receipts.
+Each board pins the owner, original
 connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
 application records, not SDK history. The roster records each peer's measured

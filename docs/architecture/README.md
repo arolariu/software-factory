@@ -115,11 +115,21 @@ Creating an issue and starting a run are separate operations: a start failure do
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
 
 **Brainstorm with AI** is a separate, text-only path for new work items.
+The portal compares complete catalog prices for its initial model suggestion;
+the owner can override it. The server validates the requested choices again.
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
-leases two or three isolated Copilot peers. The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
-runs on the server, independently of the owner's dialog. The browser reads
+leases up to three isolated SDK processes for 2 to 20 distinct Copilot
+sessions. Each process serves one board and dispatches one turn at a time.
+The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
+runs on the server, independently of the owner's dialog. Peers in one stage
+receive the same ordered posts without timestamps. Only required posts
+can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
+The browser reads
 the private board after post-commit notices. If a notice arrives but the read
-fails, it polls from the last applied sequence, not the last event ID. Each peer
+fails, it polls from the last applied sequence, not the last event ID.
+[Event horizon](../../src/web/slices/issues/components/BrainstormHorizon.svelte)
+visualizes those posts locally. Neither inspecting a message nor pausing
+the animation sends a command. Each peer
 reviews the same version; guidance invalidates its votes. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an
 active round even if a peer posted since the last read. Only owner approval invokes the
@@ -280,7 +290,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
 | [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
 | [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v51`), instance lock and SQLite database lifecycle |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v52`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

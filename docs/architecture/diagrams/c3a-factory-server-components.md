@@ -48,7 +48,7 @@ flowchart TB
   identity --> vault[("Credential vault")]
   stores --> vault
   mcpGw --> vault
-  repos --> db[("Application SQLite (v51)<br/>issue_brainstorms, run_loadout_blobs,<br/>byoc_leases, byoc_questions, byoc_tool_audit")]
+  repos --> db[("Application SQLite (v52)<br/>issue_brainstorms, run_loadout_blobs,<br/>byoc_leases, byoc_questions, byoc_tool_audit")]
   boards --> db
   classic --> db
   classic --> localRepo["Host-approved Git repository"]

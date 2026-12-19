@@ -90,8 +90,8 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
         return { async ask({ stage, round, posts }, signal) {
           calls++;
           if (stage === 'contribute') {
-            if (round === 1 && peer === 2) await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
-            return { stage, text: 'Check the page limit.', credits: 0.1 };
+            if (round === 1 && peer !== 1) await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
+            return { stage, text: peer === 1 ? 'Check the page limit.' : `Verify export example ${peer}.`, credits: 0.1 };
           }
           if (stage === 'revise') {
             if (!posts.some(p => p.text === privateNote)) throw new Error('Owner guidance missing');
@@ -149,10 +149,14 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       await button('New work item').click();
       await button('Brainstorm with AI').click();
       await page.getByLabel('What are you exploring?').fill('Download filtered orders');
+      if (!local) await page.getByLabel('Agents', { exact: true }).selectOption('20');
       await page.getByLabel('Include a second model family').check();
       await dialog.screenshot({ path: info.outputPath('setup.png') });
       await button('Start brainstorming').click();
       await expect(dialog.getByText('Check the page limit.', { exact: true })).toBeVisible({ timeout: 20_000 });
+      const horizon = dialog.getByRole('region', { name: 'Event horizon' });
+      await expect(horizon.getByRole('button', { name: /^Agent \d+ ·/ })).toHaveCount(local ? 2 : 20);
+      await dialog.screenshot({ path: info.outputPath('discussing.png') });
       await page.getByLabel('Message the agents').fill(privateNote);
       await button('Post message').click();
       const approve = button(`Approve and create ${local ? 'local' : 'GitHub'} issue`);
@@ -169,11 +173,17 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       if (tracker) expect(git('rev-parse', tracker.branch)).toBe(tracker.head);
       expect(created).toHaveLength(0);
       expect(db.prepare('SELECT id FROM runs').all()).toHaveLength(0);
-      expect(calls).toBe(12);
+      expect(calls).toBe(local ? 12 : 86);
       await button('Continue one round').click();
       await expect(button('Review work item')).toBeVisible({ timeout: 20_000 });
-      expect(calls).toBe(17);
+      expect(calls).toBe(local ? 17 : 127);
+      if (!local) await expect(dialog.getByRole('log').locator('tbody tr')).toHaveCount(126);
       await dialog.screenshot({ path: info.outputPath('board.png') });
+      for (const width of [390, 1080]) {
+        await page.setViewportSize({ width, height: 720 });
+        expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await dialog.screenshot({ path: info.outputPath(`horizon-${width}.png`) });
+      }
       await button('Review work item').click();
       for (const width of [390, 1080]) {
         await page.setViewportSize({ width, height: 720 });
@@ -209,7 +219,7 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
         expect(created[0]?.['title']).toBe('Export filtered orders');
         expect(JSON.stringify(created).includes(privateNote)).toBe(false);
       }
-      expect(calls).toBe(17);
+      expect(calls).toBe(local ? 17 : 127);
       expect(git('rev-parse', 'HEAD')).toBe(initial);
       expect(db.prepare('SELECT id FROM runs').all()).toHaveLength(0);
       expect(await page.evaluate(note => JSON.stringify([location.href, history.state, localStorage, sessionStorage]).includes(note), privateNote)).toBe(false);

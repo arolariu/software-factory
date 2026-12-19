@@ -3,6 +3,7 @@ import type {
   BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormListDto,
   BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
+import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
 import { fetchCsrfToken } from './api.js';
@@ -11,6 +12,29 @@ const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/
 const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
 
 export type BoardCommandOutcome = 'accepted' | 'rejected' | 'uncertain';
+
+const lowEfforts = ['none', 'minimal', 'low'];
+
+export function suggestBrainstormModel(models: BrainstormOptionsDto['models']) {
+  let selected = models[0];
+  let best = Infinity;
+  let effortIndex = lowEfforts.length;
+  for (const model of models) {
+    const price = model.tokenPricing;
+    if (price?.inputPrice == null || price.outputPrice == null) continue;
+    // Peers read the shared brief and draft, then produce comparatively short responses.
+    const units = price.unit === 'nano_aiu' ? NANO_AIU_PER_CREDIT : 1;
+    const cost = (4 * price.inputPrice + price.outputPrice) / (price.batchSize * units);
+    const supported = lowEfforts.findIndex(e => model.reasoning.includes(e));
+    const rank = supported < 0 ? lowEfforts.length : supported;
+    if (cost < best || (cost === best && rank < effortIndex)) {
+      selected = model;
+      best = cost;
+      effortIndex = rank;
+    }
+  }
+  return { id: selected?.id ?? '', effort: lowEfforts[effortIndex] ?? '', priced: Number.isFinite(best) };
+}
 
 async function post<T>(url: string, input: object, signal: AbortSignal) {
   const ctx = context.active();
@@ -97,7 +121,7 @@ export function boardProblem(code?: string): string {
       return 'Check the selected Copilot models and reasoning effort, then try again.';
     case 'DRAFT_QUOTA': case 'DRAFT_RATE_LIMIT': case 'RATE_LIMITED':
       return 'Check your Copilot quota and try again later.';
-    case 'BRAINSTORM_BUSY': return 'Not enough agents are available. Wait for a discussion to pause and refresh availability.';
+    case 'BRAINSTORM_BUSY': return 'Not enough agents are available. Wait for other discussions to pause, or refresh availability to retry starting Copilot.';
     case 'BRAINSTORM_CHANGED': case 'BRAINSTORM_NO_CONSENSUS':
       return 'The discussion changed. Review the latest version before continuing.';
     case 'BRAINSTORM_CONTEXT_FULL':

@@ -3,12 +3,15 @@
   import type {
     BrainstormCommandDto, BrainstormDetailDto, BrainstormPost,
   } from '../../../../shared/slices/issues/brainstorm.js';
-  import { tabKeys } from '../../../shell/ui/keys.js';
+  import { icons } from '../../../shell/ui/icons.js';
+  import { submitKey, tabKeys } from '../../../shell/ui/keys.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { boardProblem, boardStatuses, type BoardCommandOutcome } from '../brainstorm-api.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
+  import BrainstormHorizon from './BrainstormHorizon.svelte';
 
   const { board, local, busy, onCommand }: {
     board: BrainstormDetailDto; local: boolean; busy: boolean;
@@ -26,16 +29,24 @@
   let editor = $state<HTMLTextAreaElement>();
   let log = $state<HTMLDivElement>();
   let follow = $state(true);
+  let selected = $state<number>();
+  let selectionTop = 0;
+  let details = $state(false);
+  let still = $state(false);
   const active = $derived(board.state === 'discussing');
   const paused = $derived(board.state === 'paused');
   const ready = $derived(board.state === 'ready');
+  const writing = $derived(!tab && (active || paused || (ready && (refining || !!text.trim()))));
   const approved = $derived(board.votes.filter(vote => vote.verdict === 'agree').length);
+  const verdicts = $derived(new Map(board.votes.map(vote => [vote.peer, vote.verdict])));
   const unanimous = $derived(ready && approved === board.roster.length && !!board.current);
   const unread = $derived(board.posts.filter(p => p.sequence > seen).length);
+  const current = $derived(follow ? board.posts.at(-1) : board.posts.findLast(p => p.sequence <= (selected ?? seen)));
   const spent = $derived(board.roster.reduce((n, p) => n + (p.credits ?? 0), 0));
   const unknown = $derived(board.roster.filter(p => p.credits === null).length);
   const partial = $derived(unknown > 0 || board.roster.some(p => p.usageIncomplete));
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+  const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   const agentNames = $derived(board.roster.map(agent => `Agent ${agent.peer} · ${agent.model}`));
 
   function postLabel(post: BrainstormPost) {
@@ -44,20 +55,48 @@
   }
 
   function jump() {
-    if (log) log.scrollTop = log.scrollHeight;
+    if (!log || tab) return;
+    log.scrollTop = log.scrollHeight;
     seen = board.sequence;
     follow = true;
+    selected = undefined;
+  }
+  function showPost(post: BrainstormPost) {
+    const row = log?.querySelector<HTMLTableRowElement>(`[data-sequence="${post.sequence}"]`);
+    if (!log || !row) return;
+    follow = false;
+    selected = post.sequence;
+    const offset = row.getBoundingClientRect().top - log.getBoundingClientRect().top;
+    const header = log.querySelector('thead')!.offsetHeight;
+    log.scrollTop += offset - Math.max(header, (log.clientHeight - row.offsetHeight) / 2);
+    selectionTop = log.scrollTop;
+  }
+  function trackSize(node: HTMLElement) {
+    const observer = new ResizeObserver(() => {
+      if (follow) jump();
+      else if (selected && node.scrollTop === selectionTop && current) showPost(current);
+    });
+    observer.observe(node);
+    return () => observer.disconnect();
+  }
+  function move(event: KeyboardEvent, index: number) {
+    if (event.key !== 'ArrowUp' && event.key !== 'ArrowDown') return;
+    event.preventDefault();
+    const post = board.posts[index + (event.key === 'ArrowUp' ? -1 : 1)];
+    if (!post) return;
+    showPost(post);
+    log?.querySelector<HTMLButtonElement>(`[data-sequence="${post.sequence}"] button`)?.focus({ preventScroll: true });
   }
   $effect(() => {
     if (!tab && log && follow) {
       void board.sequence;
-      void tick().then(jump);
+      void tick().then(() => { if (follow) jump(); });
     }
     if (!ready) refining = false;
   });
   function select(index: number) {
     tab = index;
-    if (!index) follow = true;
+    if (!index) { selected = undefined; follow = true; }
   }
   async function refine() {
     refining = true;
@@ -86,25 +125,44 @@
 </script>
 
 <div class="board">
-  <div class="row">
+  <div class="summary">
     <StatusChip status={boardStatuses[board.state]} />
-    <span data-numeric>{`Round ${board.round} · ${approved} of ${board.roster.length} agree`}</span>
-    <span class="muted usage" data-numeric>
-      {unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${partial ? ' (partial)' : ''}`}
-    </span>
+    <span class="round" data-numeric>{board.round ? `Round ${board.round}` : 'Preparing agents'}</span>
+    {#if active}<span class="muted remaining">{`${board.remaining} automatic round${board.remaining === 1 ? '' : 's'} left`}</span>{/if}
+    <button type="button" class="usage" aria-label="Agent details" aria-expanded={details}
+      {@attach tooltip('Agent models, effort and measured usage')} onclick={() => details = !details}>
+      <span data-numeric>{unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${partial ? ' (partial)' : ''}`}</span>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons.chevron}/></svg>
+    </button>
+    <div class="agreement">
+      <div class="seats" class:many={board.roster.length > 6} aria-hidden="true">
+        {#each board.roster as agent (agent.peer)}
+          {@const verdict = verdicts.get(agent.peer)}
+          <span data-verdict={verdict} {@attach tooltip(`${agentNames[agent.peer - 1]} · ${verdict ? headings[verdict] : 'Waiting'}`)}>
+            <svg viewBox="0 0 24 24"><path d={verdict === 'agree' ? icons.check : verdict === 'object' ? 'M5 21V4c5-4 9 4 15 0v10c-6 4-10-4-15 0' : 'M6 12h12'}/></svg>
+          </span>
+        {/each}
+      </div>
+      <strong data-numeric aria-live="polite">{`${approved} of ${board.roster.length} agree`}</strong>
+    </div>
   </div>
-  <div class="roster" aria-label="Agents">
-    {#each board.roster as agent (agent.peer)}
-      {@const usage = agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits${agent.usageIncomplete ? ' (partial)' : ''}`}
-      <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
-    {/each}
-  </div>
+  {#if details}
+    <!-- svelte-ignore a11y_no_noninteractive_tabindex (Scrollable with a large roster.) -->
+    <div class="roster" role="region" aria-label="Agents" tabindex="0">
+      {#each board.roster as agent (agent.peer)}
+        {@const usage = agent.credits === null ? 'Not measured' : `${format.format(agent.credits)} credits${agent.usageIncomplete ? ' (partial)' : ''}`}
+        {@const verdict = verdicts.get(agent.peer)}
+        <div>
+          <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
+          <strong>{verdict ? headings[verdict] : 'Waiting'}</strong>
+        </div>
+      {/each}
+    </div>
+  {/if}
   {#if board.problem}
     <p class="notice" role="alert">{boardProblem(board.problem)}</p>
   {:else if paused}
     <p role="status">No agents are running. Review the remaining objections or add guidance before continuing.</p>
-  {:else if active}
-    <p class="muted" role="status">{`Discussing this version · ${board.remaining} automatic rounds left.`}</p>
   {:else if ready}
     <p role="status">All agents agree. Review the work item to approve it, or refine it together.</p>
   {:else if board.state === 'archived'}
@@ -121,44 +179,53 @@
     {#each ['Message board', 'Work item'] as name, i}
       <button type="button" role="tab" aria-selected={tab === i} id={`${uid}-tab-${i}`}
         aria-controls={`${uid}-panel`} tabindex={tab === i ? 0 : -1} onclick={() => select(i)}>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d={i ? 'M5 3h10l4 4v14H5Z M14 3v5h5M9 12h6m-6 4h5' : 'M4 4h16v13H9l-5 4Z M8 9h8m-8 4h5'}/></svg>
         {name}{#if i === 0 && unread}{` · ${unread} new`}{:else if i === 1 && board.current}{` · v${board.current.version}`}{/if}
       </button>
     {/each}
   </div>
-  <div class="pane" role="tabpanel" id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${tab}`}>
+  <div class="pane" class:draft={tab === 1} role="tabpanel" tabindex={tab ? 0 : undefined}
+    id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${tab}`}>
     {#if tab === 0}
+      <!-- The log is the first tab stop after the tabs, including on a 20-agent board. -->
       <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
       <div class="posts" role="log" aria-label="Shared messages" aria-live="polite" tabindex="0" bind:this={log}
+        {@attach trackSize}
         onscroll={event => {
           const node = event.currentTarget;
+          if (selected !== undefined && node.scrollTop === selectionTop) return;
+          selected = undefined;
           follow = node.scrollHeight - node.scrollTop - node.clientHeight < 16;
         }}>
-        {#each board.posts as post (post.sequence)}
-          <article>
-            <div class="row">
-              <strong>{post.peer ? agentNames[post.peer - 1] : 'You'}</strong>
-              <span class="muted">{postLabel(post)}</span>
-              <time datetime={post.at}>{new Date(post.at).toLocaleTimeString()}</time>
-            </div>
-            <p>{post.text}</p>
-          </article>
+        {#if board.posts.length}
+          <table aria-label="Brainstorm messages">
+            <thead><tr><th>Time</th><th>From</th><th>Type</th><th>Message</th></tr></thead>
+            <tbody>
+              {#each board.posts as post, index (post.sequence)}
+                {@const author = post.peer ? agentNames[post.peer - 1] ?? `Agent ${post.peer} · Model unavailable` : 'You'}
+                {@const chosen = current?.sequence === post.sequence}
+                <tr data-sequence={post.sequence} aria-current={chosen}>
+                  <td><time datetime={post.at}>{clock.format(new Date(post.at))}</time></td>
+                  <td><button class="sender" type="button" tabindex={chosen ? 0 : -1}
+                    {@attach tooltip({ text: author, detail: 'Show this message in Event horizon. Use the up and down arrows to browse.' })}
+                    onclick={() => showPost(post)} onkeydown={event => move(event, index)}>{author}</button></td>
+                  <td><span class="kind" data-kind={post.kind}>{postLabel(post)}</span></td>
+                  <td>{post.text}</td>
+                </tr>
+              {/each}
+            </tbody>
+          </table>
         {:else}
           <p class="muted">No shared messages.</p>
-        {/each}
+        {/if}
       </div>
-      {#if !follow && unread}
-        <button type="button" class="quiet-action" onclick={jump}>{`Jump to ${unread} new messages`}</button>
+      {#if board.posts.length}
+        <BrainstormHorizon {board} post={current} {follow} bind:still label={current ? headings[current.kind] : ''} onShow={showPost} />
       {/if}
-      {#if active || paused || (ready && (refining || text.trim()))}
-        <label for={`${uid}-message`}>Message the agents</label>
-        <textarea id={`${uid}-message`} bind:this={editor} bind:value={text} rows="3"
-          disabled={busy} maxlength={COMPOSER_PROMPT_MAX_LENGTH} placeholder="Add a constraint, answer a question or suggest a change…"></textarea>
-        <div class="row">
-          <span class="muted">{paused ? 'Post guidance, then continue one round.' : 'New guidance clears the earlier votes.'}</span>
-          <button type="button" class="primary" disabled={busy || !text.trim()} onclick={() => void act(ready ? 'refine' : 'post')}>
-            {ready ? 'Refine for one round' : 'Post message'}
-          </button>
-        </div>
+      {#if !follow}
+        <button type="button" class="quiet-action jump" onclick={jump}>
+          {unread ? `Jump to ${unread} new message${unread === 1 ? '' : 's'}` : 'Back to latest'}
+        </button>
       {/if}
     {:else if board.current}
       {@const candidate = board.current}
@@ -179,11 +246,24 @@
           <p><strong>{`${agentNames[vote.peer - 1]} ${headings[vote.verdict].toLowerCase()}:`}</strong> {vote.explanation}</p>
         {:else}<p class="muted">No votes on the current direction yet.</p>{/each}
       </div>
+      <p class="muted">Only approval creates a work item. This never starts a coding run.</p>
     {:else}
       <p class="muted">{board.publication ? 'The published discussion is no longer retained.' : 'No draft yet.'}</p>
     {/if}
   </div>
+  {#if active || paused || ready || board.state === 'archived' || board.state === 'uncertain'}
   <div class="actions">
+    {#if writing}
+      <div class="compose">
+        <textarea aria-label="Message the agents" bind:this={editor} bind:value={text} rows="1"
+          onkeydown={event => submitKey(event, () => void act(ready ? 'refine' : 'post'))}
+          disabled={busy} maxlength={COMPOSER_PROMPT_MAX_LENGTH} placeholder="Message the agents…"></textarea>
+        <button type="button" class="primary" disabled={busy || !text.trim()} onclick={() => void act(ready ? 'refine' : 'post')}>
+          {ready ? 'Refine for one round' : 'Post message'}
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m3 4 18 8-18 8 3-8Z M6 12h15"/></svg>
+        </button>
+      </div>
+    {/if}
     {#if active || paused || ready}
       <button type="button" disabled={busy} onclick={() => void act('archive')}>Archive</button>
     {/if}
@@ -206,24 +286,93 @@
     {:else if board.state === 'uncertain'}
       <button type="button" disabled={busy} onclick={() => void act('recheck')}>Recheck</button>
     {/if}
+    {#if writing}
+      <span class="muted hint">{paused ? 'Post guidance, then continue one round.' : 'New guidance clears the earlier votes.'}</span>
+    {/if}
   </div>
+  {/if}
 </div>
 
 <style>
-  .board, .pane, .votes { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); }
-  .row, .roster, .actions { display: flex; align-items: center; gap: var(--space-2); flex-wrap: wrap; }
-  .row > button, .usage, time { margin-inline-start: auto; }
-  .roster, time { color: var(--muted); font-size: var(--text-label); }
-  .roster { column-gap: var(--space-4); }
+  .pane, .votes { display: grid; grid-template-columns: minmax(0, 1fr); }
+  .board { --inset: var(--space-5); display: flex; flex-direction: column; flex: auto; min-block-size: 0; }
+  .board > :not(.pane) { flex-shrink: 0; }
+  .summary, .agreement, .actions, .compose { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
+  .summary { padding: var(--space-3) var(--inset); column-gap: var(--space-4); }
+  .round { font-weight: 600; }
+  .remaining, .usage, .roster, .hint, time, .kind { color: var(--muted); font-size: var(--text-label); }
+  .usage, .sender, .proof-tabs button { display: inline-flex; align-items: center; gap: var(--space-1); }
+  .usage, .sender { border: 0; padding: 0; background: transparent; text-align: start; }
+  .usage:hover, .sender:hover { color: var(--action); text-decoration: underline; text-underline-offset: 3px; }
+  .usage[aria-expanded='true'] svg { transform: rotate(180deg); }
+  svg { flex: none; width: 16px; height: 16px; stroke: currentColor; fill: none; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .agreement { margin-inline-start: auto; gap: var(--space-4); }
+  .seats { display: flex; gap: var(--space-1); }
+  .seats span { display: grid; place-items: center; inline-size: 26px; block-size: 26px; border: 1px solid var(--line); border-radius: 50%; color: var(--muted); background: var(--quiet); }
+  .seats [data-verdict='agree'] { background: var(--green-fill); color: var(--green-ink); }
+  .seats [data-verdict='object'] { background: var(--amber-fill); color: var(--amber-ink); }
+  .many { display: grid; grid-template-columns: repeat(10, 18px); gap: 3px; }
+  .many span { inline-size: 18px; block-size: 18px; }
+  .many svg { width: 12px; height: 12px; stroke-width: 2; }
+  .roster { max-block-size: 24dvh; overflow: auto; padding-inline: var(--inset); background: var(--quiet); }
+  .roster div { display: flex; justify-content: space-between; gap: var(--space-2); padding-block: var(--space-2); border-top: 1px solid var(--line); }
+  .proof-tabs { padding-inline: var(--inset); gap: var(--space-5); }
+  .proof-tabs [role='tab'] { padding-inline: 0; background: transparent; gap: var(--space-2); }
+  .proof-tabs [aria-selected='true'] { color: var(--action); }
+  .board > p, .board > .notice { margin: 0 var(--inset) var(--space-2); }
   h3, p { margin: 0; }
   h3 { font-size: var(--text-section); }
-  .posts { max-block-size: 35dvh; overflow: auto; overscroll-behavior: contain; }
-  .posts:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
-  article { padding: var(--space-2) var(--space-1); }
-  article + article, .votes, .actions { border-block-start: 1px solid var(--line); }
-  article p { white-space: pre-wrap; margin-block-start: var(--space-1); }
-  .votes, .actions { padding-block-start: var(--space-3); }
-  .actions { justify-content: end; }
-  label, summary { font-size: var(--text-label); font-weight: 650; }
-  textarea { resize: vertical; font: inherit; }
+  .pane { flex: 1; grid-template-rows: auto minmax(100px, 1fr) auto; }
+  .posts { grid-row: 2; contain: size; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
+  .posts:focus-visible, .roster:focus-visible, .draft:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
+  .posts > p { padding: var(--inset); }
+  table { width: 100%; table-layout: fixed; border-spacing: 0; }
+  th, td { text-align: start; vertical-align: middle; padding: var(--space-2) var(--space-3); border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-size: var(--text-label); font-weight: 600; background: var(--quiet); position: sticky; inset-block-start: 0; z-index: 1; }
+  th:first-child, td:first-child { padding-inline-start: var(--inset); }
+  th:first-child { width: 92px; }
+  th:nth-child(2) { width: 190px; }
+  th:nth-child(3) { width: 170px; }
+  td:last-child { white-space: pre-wrap; padding-inline-end: var(--inset); overflow-wrap: anywhere; }
+  time { font-family: var(--mono); }
+  .sender { display: block; max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
+  .kind { font-weight: 600; }
+  .kind[data-kind='object'] { color: var(--amber-ink); }
+  .kind[data-kind='agree'] { color: var(--green-ink); }
+  .kind[data-kind='revision'] { color: var(--blue-ink); }
+  tr[aria-current='true'] { background: color-mix(in srgb, var(--selection) 54%, var(--surface)); }
+  tr[aria-current='true'] .sender { color: var(--action); }
+  .jump { justify-self: center; }
+  .draft { grid-template-rows: none; align-content: start; gap: var(--space-3); padding: var(--inset); overflow: auto; }
+  .votes, .actions { border-block-start: 1px solid var(--line); gap: var(--space-3); }
+  .votes { padding-block-start: var(--space-3); }
+  .actions { padding: var(--space-4) var(--inset); justify-content: end; }
+  .compose { flex: 1 1 360px; flex-wrap: nowrap; min-inline-size: 0; }
+  .compose button { min-block-size: 36px; }
+  .hint { flex-basis: 100%; }
+  summary { font-size: var(--text-label); font-weight: 650; }
+  textarea { flex: 1; min-inline-size: 0; resize: vertical; min-block-size: 36px; max-block-size: 20dvh; font: inherit; }
+  @media (max-width: 850px) {
+    .seats { display: none; }
+    th:nth-child(2) { width: 120px; }
+    th:nth-child(3) { width: 142px; }
+  }
+  @media (max-width: 680px) {
+    .board { --inset: var(--space-4); }
+    .summary { gap: var(--space-1) var(--space-3); }
+    .usage { order: 1; }
+    .remaining { order: 2; }
+    .proof-tabs { gap: var(--space-4); }
+    .proof-tabs svg, .compose svg { display: none; }
+    table, tbody { display: block; }
+    thead { position: absolute; clip-path: inset(50%); height: 1px; overflow: hidden; }
+    tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 2px var(--space-2); padding: var(--space-2) var(--inset); border-bottom: 1px solid var(--line); }
+    td, td:first-child, td:last-child { padding: 0; border: 0; }
+    td:first-child { grid-area: 1 / 2; }
+    td:nth-child(2) { min-inline-size: 0; }
+    td:nth-child(3), td:last-child { grid-column: 1 / -1; }
+    .compose { flex-basis: 100%; order: -2; }
+    .hint { flex: 1 1 100px; order: -1; }
+    .actions { padding-block: var(--space-3); }
+  }
 </style>

@@ -45,7 +45,7 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v51`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v52`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 Hosted connector bindings retain profile and connection generations; replacing a

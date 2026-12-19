@@ -12,6 +12,10 @@
 
 ## Global Constraints
 
+Tasks 1–8 describe the original two- and three-peer implementation. The
+[Event horizon extension](#event-horizon-extension) replaces the roster
+limit, scheduling and message board presentation, not the approval rules.
+
 - One owner, one connection generation, one issue per brainstorm. Only GitHub.com and Classic Git. No fourth runtime, agentic run, workspace, tools, owner loadouts, branch-backed board or feature flag.
 - Two or three peers, two by default, from three warm slots. One model with optional second known family and supported effort per model. A/B or A/B/A. No extra judge, substitutions or partial leases.
 - Three automatic rounds, then one per explicit continuation. Three minutes per round. `2N + 1` sends per round at most, including the rotating writer. All peers must agree on the same version and guidance sequence.
@@ -158,3 +162,49 @@ named task files, tests and necessary allowlist changes at each commit.
 - [ ] **Implement** only missing composition and recovery behavior surfaced by the proof. Document the two supported destinations, independent sessions, limits, release/retention rules, incomplete live evidence and no-running-code guarantee. Leave ADR acceptance to the owner.
 - [ ] **Green:** repeat Red, `npm run check`, `npm run coverage` and `git diff --check`. Expect no failures, both coverage gates met and no whitespace defects. Recheck the container allowlist and explicit live-proof requirements; simulated agents are not evidence of real concurrency.
 - [ ] **Commit:** `test(issues): prove brainstorm recovery and publication without coding runs`.
+
+### Event horizon extension
+
+Use the [bounded discussion design](../specs/2026-12-18-work-item-brainstorming-design.md#event-horizon-and-larger-discussions)
+and the file abbreviations above. For each step, run the named tests before
+and after the change; the new assertion must fail first and then pass.
+
+- [ ] **Contract and upgrade.** In `D/{constants,brainstorm,brainstorm.test}.ts`
+  accept integer counts 2 through 20, rejecting 1, 2.5 and 21. Register a
+  forward v52 migration in `P` for boards, posts and votes. Prove that the
+  v51 upgrade preserves votes and receipts, permits peer 20 and passes
+  `foreign_key_check`. Run `npm test -- brainstorm.test.ts migrations.test.ts`.
+- [ ] **Workers.** In `B/{pool,peer,service,store}.ts` and adjacent tests
+  separate process count from session count, alternate models, and resume the
+  pinned roster. Prove 20 independent sessions on three clients, no work on
+  partial setup and complete teardown. In `B/discussion.ts` cap concurrent
+  calls at three, sharing a snapshot per stage. Check that 20 votes need 41
+  sends, that a single objection blocks approval and that steering cancels
+  queued calls. Run `npm test -- brainstorming`.
+- [ ] **Board.** In `U/{BrainstormDialog,BrainstormBoard,BrainstormHorizon}.svelte`
+  and `W/brainstorm-horizon.ts`, render the selected design from committed
+  posts. Check `W/Brainstorm.test.ts` in Chromium for the 123-turn disclosure,
+  accessible log, selection without writes, scroll retention and reduced motion.
+  Check the active and resting views at small and large widths; no clipping,
+  idle animation or extra model calls. Include added sources in `.containerignore`.
+- [ ] **Delivery.** Exercise both destinations in `W/Brainstorm.e2e.test.ts`,
+  including the 20-peer path across multiple post pages. Update operations,
+  proposed ADR 0035 and diagrams. Run `npm run check`, `npm run build`, both
+  coverage gates and `npm run test:browser -- Brainstorm.e2e.test.ts`.
+
+### Readiness follow-up
+
+- [ ] Preserve catalog token prices in `D/brainstorm.ts` and `B/service.ts`.
+  In `U/BrainstormDialog.svelte` suggest a low-cost model and effort for
+  each family. Verify unit conversion, missing prices and manual choices
+  in the service and Chromium tests.
+- [ ] In `B/{discussion,peer}.ts` compact stage context and reserve space
+  only for mandatory posts. Check exact guidance, outstanding objections,
+  fresh contributions, safe overflow and all three rounds at 20 peers.
+- [ ] Extract the unchanged run tab list from `RunDetailPage.svelte` into
+  `components/RunDetailTabs.svelte` to restore the existing composition
+  budget. Verify the architecture rule and run detail browser tests.
+- [ ] Exercise cold starts, cancellation, restart and cleanup. Run the
+  pinned desktop and container smoke checks on disposable data. Any live
+  model benchmarks require separate authorization and a strict send limit;
+  no publication or repository content.

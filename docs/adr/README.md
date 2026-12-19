@@ -38,7 +38,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Run state and effect reconciliation | See the [engine](../superpowers/specs/2026-11-29-run-engine-design.md) for current states and receipts |
 | [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) | BYOC scheduling and leases | Implemented in v1 with single-PR parity (2026-12-13 amendment): leases, scheduler, parallel runs across issues and `ask_owner` questions; multi-PR per-piece swarm and parking remain deferred |
 | [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers all three runtimes; telemetry has a separate stream |
-| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v51`) and `user_version` still determine order |
+| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v52`) and `user_version` still determine order |
 | [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
@@ -50,7 +50,7 @@ Raise an `adr-conflict` issue if two accepted decisions conflict without naming 
 | [0032](0032-vertical-slice-architecture-across-shared-server-and-web.md) | Vertical slice architecture across `shared`, `server` and `web` | Implemented (`src/{shared,server,web}/{core,shell,slices}`, `architecture-rules.ts`); amends 0002, 0003 and 0021 |
 | [0033](0033-enterprise-repository-connectors.md) | Hosted enterprise connectors, secretless authorization and immutable bindings | URL inspection, profile/grant storage and linked GitHub device server operations exist; connector routes, Entra authorization and live proofs remain outstanding |
 | [0034](0034-classic-git-local-repositories.md) | Same-host Classic Git repositories and a branch-backed tracker | [Factory-managed runs, local merge and recovery](../operations.md#classic-git) implemented; [design](../superpowers/specs/2026-12-17-classic-git-connector-design.md) |
-| [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Private, multi-agent work-item brainstorming | [Issues MVP](../operations.md#brainstorm-a-work-item) and [publication recovery](../architecture/diagrams/m3-draft-states.md) implemented; [live proofs](../live-proofs.md#work-item-brainstorming) outstanding. Proposed amendment to 0004 and 0014 |
+| [0035](0035-work-item-brainstorms-use-a-private-message-board.md) | Private, multi-agent work-item brainstorming | [Event horizon](../operations.md#brainstorm-a-work-item) suggests models by cost and supports 2–20 peer sessions on up to three processes with [publication recovery](../architecture/diagrams/m3-draft-states.md). [Windows worker measurements and remaining live checks](../live-proofs.md#work-item-brainstorming). Proposed amendment to 0004 and 0014 |
 
 ## Superseded
 
