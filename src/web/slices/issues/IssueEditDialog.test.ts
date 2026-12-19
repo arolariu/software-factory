@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../shell/AppShell.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import IssueEditDialog from './IssueEditDialog.svelte';
+import { reconcileEdit } from './edit-values.js';
 import { connections, reactiveComposerState } from './work-pages.test-helper.js';
 
 let target: HTMLDivElement;
@@ -137,6 +138,119 @@ it('preserves edits on conflict and confirms discard before reloading or closing
   expect(onClose).toHaveBeenCalledOnce();
 });
 
+it('reconciles unordered choices and separates competing changes from withdrawn capabilities', () => {
+  const base = { title: 'Original', description: 'Text', labels: ['bug'], assignees: ['a', 'b'] };
+  const mine = { ...base, title: 'Mine', description: 'New', assignees: ['b', 'a'] };
+  const host = { ...base, labels: ['feature'], assignees: ['c'] };
+  const result = reconcileEdit(base, mine, host, ['title', 'labels', 'assignees']);
+  expect(result.proposed).toEqual({ ...host, title: 'Mine' });
+  expect(result.conflicts).toEqual([]);
+  expect(result.unavailable).toEqual(['description']);
+  expect(reconcileEdit(base, mine, { ...host, title: 'Remote' }, ['title']).conflicts).toEqual(['title']);
+});
+
+it('does not silently convert a changed description format or submit an invalid label', async () => {
+  let newer = false;
+  start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') { newer = true; return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 }); }
+    if (!newer) return json(detail);
+    return json({ ...detail, edit: { available: true, revision: 'r2', fields: [
+      { name: 'description', value: { format: 'html', content: '<p>Remote</p>' } },
+      { name: 'labels', value: ['bug'], options: ['bug'] },
+    ] } });
+  });
+  await page.getByLabelText('Description (markdown)').fill('**Local**');
+  await page.getByRole('checkbox', { name: 'feature' }).click();
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await expect.element(btn('Use reviewed values')).toBeDisabled();
+  await expect.element(btn('Copy my edits')).toBeVisible();
+  await btn('Back to my edits').click();
+  await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('**Local**');
+});
+
+it('compares without discarding edits, carries host labels and saves only a reviewed title against the new revision', async () => {
+  let revision = 1;
+  const writes: { requestId: string; expectedRevision: string; changes: object }[] = [];
+  const { onSaved } = start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') {
+      writes.push(JSON.parse(String(init.body)));
+      if (++revision < 4) return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+      return json({ issue });
+    }
+    return json({ ...detail, edit: { ...detail.edit, revision: `r${revision}`, fields: detail.edit.fields.map((field) =>
+      field.name === 'title' && revision === 3 ? { ...field, value: 'Remote title' } :
+      field.name === 'labels' && revision > 1 ? { ...field, value: ['feature'] } : field) } });
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Mine');
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await btn('Use reviewed values').click();
+  await expect.element(title).toHaveValue('Mine');
+  await expect.element(page.getByRole('checkbox', { name: 'feature' })).toBeChecked();
+  expect(writes).toHaveLength(1);
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await expect.element(btn('Use reviewed values')).toBeDisabled();
+  const group = page.getByRole('group', { name: 'Title', exact: true });
+  await expect.element(group).toMatchTextContent(/Original.*Mine.*Remote title/);
+  await group.getByLabelText('Keep mine').click();
+  await btn('Use reviewed values').click();
+  expect(writes).toHaveLength(2);
+  await btn('Save changes').click();
+  await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
+  expect(writes.map((write) => write.expectedRevision)).toEqual(['r1', 'r2', 'r3']);
+  expect(new Set(writes.map((write) => write.requestId)).size).toBe(3);
+  expect(writes[2]!.changes).toEqual({ title: 'Mine' });
+});
+
+it('keeps local work through a failed comparison and permits only rescue for a closed issue', async () => {
+  let reads = 0;
+  start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    if (++reads === 1) return json(detail);
+    if (reads === 2) return new Response(null, { status: 503 });
+    return json({ ...detail, issue: { ...issue, state: 'closed' }, edit: { available: false, reasonCode: 'ISSUE_CLOSED' } });
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Local');
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not load the latest/i);
+  await expect.element(title).toHaveValue('Local');
+  await btn('Compare with latest').click();
+  await expect.element(btn('Copy my edits')).toBeVisible();
+  await expect.element(btn('Use reviewed values')).not.toBeInTheDocument();
+  await expect.element(btn('Save changes')).toBeDisabled();
+});
+
+it('does not apply a deferred comparison to a replacement subject and clears work on confirmed access loss', async () => {
+  const late = Promise.withResolvers<Response>();
+  let reads = 0;
+  const { props, onClose } = start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    if (++reads === 1) return json(detail);
+    if (reads === 2) return late.promise;
+    return new Response(null, { status: 403 });
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Mine');
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  props.issueKey = '43';
+  late.resolve(json(detail));
+  await new Promise(requestAnimationFrame);
+  expect(target.querySelector('[aria-label="Compare issue edits"]')).toBeNull();
+  props.issueKey = '42';
+  await btn('Compare with latest').click();
+  await vi.waitFor(() => expect(onClose).toHaveBeenCalledOnce());
+  await expect.element(page.getByLabelText('Title', { exact: true })).not.toBeInTheDocument();
+});
+
 it('replays the same request after an uncertain save without allowing edits', async () => {
   const updates: Record<string, unknown>[] = [];
   const { onSaved } = start(async (input, init) => {
@@ -151,6 +265,7 @@ it('replays the same request after an uncertain save without allowing edits', as
   await page.getByLabelText('Title', { exact: true }).fill('Changed');
   await page.getByRole('button', { name: 'Save changes' }).click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toBeDisabled();
+  await expect.element(btn('Compare with latest')).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Save changes' }).click();
   await vi.waitFor(() => expect(onSaved).toHaveBeenCalledOnce());
   expect(updates[1]).toEqual(updates[0]);

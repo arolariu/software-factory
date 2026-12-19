@@ -1089,6 +1089,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/DraftReview.svelte
 !src/web/slices/issues/components/MarkdownField.svelte
 !src/web/slices/issues/components/IssueComposerPanel.svelte
+!src/web/slices/issues/components/IssueConflict.svelte
 !src/web/slices/issues/components/IssueDetailPane.svelte
 !src/web/slices/issues/components/IssuesQueueList.svelte
 !src/web/slices/jobs/

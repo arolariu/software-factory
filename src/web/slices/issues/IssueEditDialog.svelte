@@ -4,7 +4,7 @@
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
   import type { DraftedIssueDto, DraftedIssueFieldDto, IssueDetailDto, IssueUpdatedDto, UpdateIssueDto } from '../../../shared/slices/issues/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
+  import { accessProblem, PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import DialogShell from '../../shell/feedback/DialogShell.svelte';
@@ -15,9 +15,11 @@
   import CharacterCount from './components/CharacterCount.svelte';
   import MarkdownField from './components/MarkdownField.svelte';
   import DraftReview from './components/DraftReview.svelte';
+  import IssueConflict from './components/IssueConflict.svelte';
   import AiAssistance from './AiAssistance.svelte';
   import ChoicePicker from './ChoicePicker.svelte';
-  import { changedFields, draftParts, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
+  import { changedFields, draftParts, editValues, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
+  import { fetchIssueDetail } from './api.js';
   import {
     COMPOSER_BODY_MAX_LENGTH,
     COMPOSER_DRAFT_BODY_MAX_LENGTH,
@@ -61,7 +63,13 @@
   const labelField = $derived(fields.find((f) => f.name === 'labels'));
   const descriptionField = $derived(fields.find((f) => f.name === 'description'));
   const subject = $derived({ path, detail, owner: shell.drafts, scope: shell.scope, access: shell.accessVersion });
-  $effect.pre(() => { void subject; candidate = null; });
+  let comparison = $state.raw<{ detail: IssueDetailDto; latest: Values; editable: Field[]; subject: typeof subject }>();
+  let comparing = $state.raw<AbortController>();
+  $effect.pre(() => {
+    void subject;
+    candidate = null;
+    comparison = undefined;
+  });
   const parts = $derived(draftParts(values.description));
   const fieldContext = $derived({
     issueKey, title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH), body: parts.included,
@@ -98,13 +106,7 @@
       const result = await readPortal<IssueDetailDto>(`${path}?limit=1`, signal);
       signal.throwIfAborted();
       detail = result;
-      const next: Values = { title: result.issue.title, description: result.description.content, labels: [], assignees: [] };
-      if (result.edit.available) for (const field of result.edit.fields) {
-        if (field.name === 'title') next.title = field.value;
-        if (field.name === 'description') next.description = field.value.content;
-        if (field.name === 'labels') next.labels = [...field.value];
-        if (field.name === 'assignees') next.assignees = field.value.map((p) => p.id);
-      }
+      const next = editValues(result);
       values = copy(next); baseline = copy(next);
       conflict = false; uncertain = false; candidate = null; undoEdits = {}; aiError = ''; pending = undefined;
     } catch {
@@ -112,7 +114,54 @@
     } finally { loading = false; }
   }
 
+  async function compare() {
+    if (!conflict || uncertain || comparing || saving || aiBusy || anyBusy || confirmation) return;
+    const requested = subject;
+    const read = new AbortController();
+    comparing = read;
+    const lifetime = AbortSignal.any([signal, read.signal]);
+    error = '';
+    try {
+      const result = await fetchIssueDetail(connectionId, issueKey, lifetime, '?limit=1');
+      if (lifetime.aborted || requested !== subject) return;
+      if (result.issue.key !== issueKey) throw new Error('Unexpected issue');
+      const latest = editValues(result);
+      const editable = result.issue.state === 'open' && result.edit.available ? result.edit.fields.filter((field) => {
+        if (field.name === 'description') return field.value.format === descriptionField?.value.format;
+        if (field.name === 'labels') return allowNewLabels || values.labels.every((label) => field.options.includes(label));
+        if (field.name === 'assignees') return values.assignees.every((id) => field.options.some((p) => p.id === id));
+        return true;
+      }).map((field) => field.name) : [];
+      comparison = { detail: result, latest, editable, subject: requested };
+    } catch (failure) {
+      if (lifetime.aborted || requested !== subject) return;
+      const problem = accessProblem(failure);
+      if (problem === 'AUTH_REQUIRED' || problem === 'ACCESS_DENIED') {
+        detail = null;
+        baseline = values = { title: '', description: '', labels: [], assignees: [] };
+        undoEdits = {}; prompt = ''; candidate = null;
+        error = 'Access changed. Reopen the issue after checking access.';
+        onClose();
+      } else error = 'Could not load the latest issue. Your edits are preserved.';
+    } finally {
+      if (comparing === read) comparing = undefined;
+    }
+  }
+
+  function useReviewed(next: Values) {
+    if (!comparison || comparison.subject !== subject || !comparison.detail.edit.available ||
+        comparison.detail.issue.state !== 'open' || uncertain || signal.aborted) return;
+    baseline = copy(comparison.latest);
+    values = copy(next);
+    detail = comparison.detail;
+    comparison = undefined;
+    conflict = rescue = false;
+    undoEdits = {}; pending = undefined; error = aiError = '';
+    reviewing = true;
+  }
+
   function close() {
+    if (comparing || comparison) { comparing?.abort(); comparing = comparison = undefined; return; }
     if (saving || aiBusy || anyBusy) return;
     if (changed || candidate) confirmation = 'close';
     else onClose();
@@ -314,7 +363,12 @@
           <a href="/settings" target="_blank" rel="noopener noreferrer">Open sign-in in a new tab</a>
         </div>
       {/if}
-      {#if !detail}<button type="button" onclick={() => void load()}>Retry loading</button>
+      {#if comparing}<p role="status">Loading latest issue…</p>
+      {:else if comparison}
+        <IssueConflict original={baseline} mine={values} latest={comparison.latest} editable={comparison.editable}
+          readOnly={!comparison.detail.edit.available || comparison.detail.issue.state !== 'open'}
+          onApply={useReviewed} onCancel={() => { comparison = undefined; }} />
+      {:else if !detail}<button type="button" onclick={() => void load()}>Retry loading</button>
       {:else if !detail.edit.available}<p role="status">{`Editing is unavailable (${detail.edit.reasonCode}).`}</p>
       {:else}
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
@@ -391,6 +445,9 @@
               {/if}
             {/each}
           {/if}
+        {/if}
+        {#if conflict && !uncertain}
+          <button type="button" disabled={aiBusy || anyBusy || !!confirmation} onclick={compare}>Compare with latest</button>
         {/if}
         {#if conflict || uncertain}<button type="button" onclick={reload}>Reload from host</button>{/if}
       {/if}
