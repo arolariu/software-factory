@@ -6,6 +6,7 @@ import ErrorBoundary from './ErrorBoundary.svelte';
 import MiddleTruncate from './MiddleTruncate.svelte';
 import NoticeBanner from './NoticeBanner.svelte';
 import OpenFileTabs from './OpenFileTabs.svelte';
+import LineChanges from './LineChanges.svelte';
 import { fileDrop } from './file-drop.js';
 import '../../portal.css';
 
@@ -14,6 +15,32 @@ const apps: ReturnType<typeof mount>[] = [];
 afterEach(async () => {
   for (const app of apps.splice(0)) await unmount(app);
   target.remove();
+});
+
+it('folds long runs, keeps three lines of context and marks changed words in isolated replacements', async () => {
+  document.body.append(target);
+  const rows = Array.from({ length: 100 }, (_, index) => `Line ${index + 1} old value`);
+  const before = rows.join('\r\n');
+  rows[49] = 'Line 50 new value';
+  apps.push(mount(LineChanges, { target, props: { before, after: rows.join('\n'), label: 'Edits' } }));
+  expect([...target.querySelectorAll('[data-kind=same]')].map((row) => row.textContent?.trim()))
+    .toEqual([...rows.slice(46, 49), ...rows.slice(50, 53)]);
+  expect([...target.querySelectorAll('mark')].map((el) => el.textContent)).toEqual(['old', 'new']);
+  const reveal = page.getByRole('button', { name: /unchanged lines/ });
+  await reveal.first().click();
+  await reveal.first().click();
+  expect(target.textContent).toContain('Line 100 old value');
+  expect(target.querySelectorAll('[data-kind=same]')).toHaveLength(99);
+});
+
+it('preserves punctuation, long words and separate replacement pairs without rendering markup', () => {
+  const long = 'x'.repeat(600);
+  apps.push(mount(LineChanges, { target, props: { label: 'Notes', before: `one old.\n${long}\n<two>`,
+    after: `one new.\n${long}\n<other>` } }));
+  expect([...target.querySelectorAll('mark')].map((el) => el.textContent)).toEqual(['old', 'new', 'two', 'other']);
+  expect(target.textContent).toContain(long);
+  expect(target.textContent).toContain('+ <other>');
+  expect(target.querySelector('other')).toBeNull();
 });
 
 it('keeps the distinguishing leaf of a long path and exposes the full identifier', () => {

@@ -483,6 +483,20 @@ it('honors an explicit session destination without overwriting the selected tab 
   }
 });
 
+it('wraps long paths in plan feedback at 320 px without changing copyable whitespace', async () => {
+  const feedback = `Review\n  topic/${'long-branch'.repeat(38)}`;
+  const data = structuredClone(sampleDetail);
+  data.revisions![0]!.feedback = feedback;
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
+  await page.viewport(320, 720);
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Plan' }).click();
+  const panel = target.querySelector('.feedback-quote')!;
+  expect(panel.textContent).toContain(feedback);
+  expect(getComputedStyle(panel).whiteSpace).toBe('pre-wrap');
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+});
+
 it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));

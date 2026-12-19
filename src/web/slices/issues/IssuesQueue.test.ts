@@ -86,6 +86,24 @@ it('adds the first label to a Classic Git issue with no existing choices', async
   await vi.waitFor(() => expect(saved).toMatchObject({ expectedRevision: '1', changes: { labels: ['frontend'] } }));
 });
 
+it('wraps a long URL in a narrow discussion and keeps the original text for copying', async () => {
+  const content = `See  https://example.invalid/${'long'.repeat(125)}\nnext`;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ items: [sampleIssue], freshness: 'current', nextCursor: null });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ issue: sampleIssue, description: { format: 'text', content: '' },
+      comments: { items: [{ id: '1', createdAt: sampleIssue.createdAt, body: { content } }], nextCursor: null } });
+  });
+  await page.viewport(320, 720);
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await expect.element(page.getByText(/example\.invalid/)).toBeVisible();
+  const panel = target.querySelector('.description')!;
+  expect(panel.querySelector('.comment-text')?.textContent).toBe(content);
+  expect(panel.scrollWidth).toBeLessThanOrEqual(panel.clientWidth);
+});
+
 it('retries only the current discussion, reveals loaded comments first and appends unique earlier comments', async () => {
   let lists = 0, reads = 0, pages = 0;
   const comment = (id: number) => ({ id: String(id), createdAt: sampleIssue.createdAt, author: null, body: { format: 'text', content: `Note ${id}` } });

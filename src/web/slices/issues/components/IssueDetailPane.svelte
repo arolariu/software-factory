@@ -221,7 +221,7 @@
   .byline span { font-size: var(--text-label); }
   .md-body { overflow: auto; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
-  .pre-body { margin: 0; white-space: pre-wrap; }
+  .pre-body, .comment-text { margin: 0; white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
   .md-body :global(p) { margin: 0 0 var(--space-2); }
   .md-body :global(p:last-child) { margin-block-end: 0; }
   .comments-block { display: grid; gap: var(--space-2); padding-block-start: var(--space-3); border-block-start: 1px solid var(--line); }
@@ -229,7 +229,6 @@
   .comments-list li { display: grid; gap: 2px; padding-block: var(--space-2); }
   .comments-list li + li { border-block-start: 1px solid var(--line); }
   .comment-meta { display: flex; gap: var(--space-2); font-size: var(--text-label); }
-  .comment-text { margin: 0; white-space: pre-wrap; }
   @container (max-width: 719px) {
     .detail-panel { grid-template-columns: minmax(0, 1fr); }
     .detail-bar { grid-area: 2 / 1; }
