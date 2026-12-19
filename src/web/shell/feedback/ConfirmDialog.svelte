@@ -4,12 +4,13 @@
 
   const { controller }: { controller: ReturnType<typeof createConfirmController> } = $props();
   const request = $derived(controller.active);
+  const consequence = $props.id();
 </script>
 
 {#if request}
-  <DialogShell open title={request.title} closeLabel={null} onClose={() => controller.resolve(false)}>
+  <DialogShell open title={request.title} describedBy={consequence} closeLabel={null} onClose={() => controller.resolve(false)}>
     <div class="copy">
-      <p>{request.message}</p>
+      <p id={consequence}>{request.message}</p>
       {#if request.detail}<p class="muted">{request.detail}</p>{/if}
     </div>
     {#snippet footer()}
