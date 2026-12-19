@@ -1168,6 +1168,7 @@ src/web/slices/runners/**
 !src/web/slices/runners/api.test.ts
 !src/web/slices/runners/api.ts
 !src/web/slices/runners/constants.ts
+!src/web/slices/runners/model.ts
 !src/web/slices/runners/RelaySettings.svelte
 !src/web/slices/runners/RunnerPairingPanel.svelte
 !src/web/slices/runners/RunnersPage.svelte

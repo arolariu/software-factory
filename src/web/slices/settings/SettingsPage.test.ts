@@ -1853,6 +1853,7 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   const account = page.getByLabelText('Account session limit');
   await account.fill('9');
   await expect.element(page.getByText('devbox-runner')).toBeVisible();
+  expect(page.getByText('devbox-runner').element().closest('li')!.textContent).toContain('Engine not reported');
   await expect.element(page.getByText('1/4 sessions')).toBeVisible();
   await expect.element(page.getByText('Needs Copilot')).toBeVisible();
   await expect.element(page.getByText('Offline')).toBeVisible();
