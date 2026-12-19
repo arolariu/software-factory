@@ -18,6 +18,7 @@ import {
   createDefaultsAndRequestQueries,
   rescheduleVisualEvidenceHeldRuns,
 } from './defaults-queries.js';
+import { createHandoffQueries } from './handoff-queries.js';
 import { createLifecycleQueries } from './lifecycle-queries.js';
 import { createPiecesAndReviewsQueries } from './pieces-reviews-queries.js';
 import {
@@ -144,6 +145,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
   function runInTx<Args extends unknown[], R>(work: (...args: Args) => R): (...args: Args) => R {
     const txn = db.transaction(work);
     return (...args: Args): R => {
+      const callbackStart = pendingAfterCommit.length;
       txDepth += 1;
       let committed = false;
       try {
@@ -152,14 +154,12 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
         return result;
       } finally {
         txDepth -= 1;
+        // A caught savepoint rollback must not publish its events when the outer transaction commits.
+        if (!committed) pendingAfterCommit.length = callbackStart;
         if (txDepth === 0) {
           const callbacks = pendingAfterCommit;
           pendingAfterCommit = [];
-          if (committed) {
-            for (const callback of callbacks) {
-              callback();
-            }
-          }
+          for (const callback of callbacks) callback();
         }
       }
     };
@@ -250,6 +250,7 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     ...createDefaultsAndRequestQueries(ctx),
     ...createLifecycleQueries(ctx),
     ...createPiecesAndReviewsQueries(ctx),
+    ...createHandoffQueries(ctx),
     ...createConflictsAndTakeoverQueries(ctx),
     ...createTelemetryAndCostsQueries(ctx, insertActivityEvent),
   };

@@ -31,6 +31,20 @@ const failedPiece = piece('p1', { state: 'failed' });
 const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'reviewer_failed' });
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
 
+it.each(['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE'])('does not offer a bypass of %s', (attentionCode) => {
+  const held = run({ state: 'needs_attention', resumeState: 'working', attentionCode });
+  const denied = { available: false, reasonCode: attentionCode };
+  expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedReview] })).toEqual({
+    approve: denied, requestChanges: denied, reject: denied, merge: denied, retryPlanning: denied,
+    retryConflicts: denied, retryVisualEvidence: denied, recheck: denied, stop: { available: true },
+  });
+  for (const item of [failedPiece, failedReview]) {
+    expect(pieceActions({ run: held, piece: item, ...idle })).toEqual({
+      retryPiece: denied, retryReview: denied, skipPiece: denied,
+    });
+  }
+});
+
 it('treats only completed, rejected, stopped and failed runs as terminal', () => {
   expect(runStates.filter(isTerminal)).toEqual(['completed', 'rejected', 'stopped', 'failed']);
 });

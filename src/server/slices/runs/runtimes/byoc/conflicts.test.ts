@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PinnedLoadoutFile } from '../../../loadouts/module.js';
 import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
+import { createRunCommands } from '../../commands/commands.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -10,6 +11,7 @@ import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
 import { byocBranchName, resolveInstructionPin, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocConflicts, enterByocConflictStage } from './conflicts.js';
+import { byocWatch } from './watch.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -25,6 +27,11 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
   const now = () => clock;
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
+  const unused = async (): Promise<never> => { throw new Error('Unexpected admission'); };
+  const commands = createRunCommands({
+    store, effects, now, access: () => 'valid', requestKey: new Uint8Array(32),
+    capabilities: { options: unused, admit: unused, offered: () => true },
+  });
   const runner = createEffectsRunner({ effects, store, now });
   const ports = createFakePorts();
   ports.state.now = now;
@@ -149,6 +156,7 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
   return {
     db,
     store,
+    commands,
     ports,
     byoc,
     leases,
@@ -163,6 +171,34 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
 }
 
 describe('byocConflicts', () => {
+  it.each(['ask_owner', 'ask_user'] as const)('binds intent to a prepared merge and escalates ambiguity through %s', async (channel) => {
+    const { store, ports, byoc, run, headSha, makeCtx } = await makeFixture();
+    store.appendRevision(run.id, {
+      summary: 'Reject empty rows.',
+      pieces: [{ id: 'parser', title: 'Parse rows', scope: 'Guard empty rows', acceptanceChecks: ['Reports the row'], dependsOn: [] }],
+    });
+    store.decideRevision(run.id, 1, 'approve', null);
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    const ctx = makeCtx();
+    const pin = ctx.instructionPin(run.id, 'resolver');
+    if (channel === 'ask_owner') ctx.instructionPin = () => ({ ...pin, builtinTools: [...pin.builtinTools, 'ask_owner'] });
+    await byocConflicts(ctx);
+
+    const { offer } = vi.mocked(byoc.enqueueLease).mock.calls[0]![0];
+    expect(offer.loadoutDigest).toBe(pin.digest);
+    const text = offer.prompt;
+    expect(text.includes(headSha) && text.includes(fakeBaseMainSha)).toBe(true);
+    expect(/<untrusted-data source="approved-intent">[^<]*Reject empty rows\./s.test(text)).toBe(true);
+    expect(/both intentions.*consequence.*ask.*smallest.*choice/i.test(text)).toBe(true);
+    expect(/both parents.*failing check.*merge regression/i.test(text)).toBe(true);
+    expect(text.includes(channel)).toBe(true);
+    expect(text.includes(channel === 'ask_owner' ? 'ask_user' : 'ask_owner')).toBe(false);
+    const hasSecondMergeInstruction = /git fetch|\bgit merge\b|--mode clean|create a true merge commit/i.test(text);
+    expect(hasSecondMergeInstruction).toBe(false);
+    expect(/edit only the conflicted files/i.test(text)).toBe(true);
+    expect(text.includes('conflicted-files') || text.includes('ask_requester')).toBe(false);
+  });
+
   it('skips conflict stage immediately to ready_for_review when PR is clean (visualEvidenceEnabled=false)', async () => {
     const { store, ports, run, makeCtx } = await makeFixture({
       mergeable: true,
@@ -187,6 +223,182 @@ describe('byocConflicts', () => {
     expect(store.conflictStage(run.id)?.outcome).toBe('failed');
     expect(byoc.enqueueLease).not.toHaveBeenCalled();
   });
+
+  it.each(['automatic', 'owner'] as const)('does not spend an %s retry on an already integrated base', async (trigger) => {
+    const { store, ports, byoc, run, headSha, makeCtx } = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    store.startConflictStage(run.id, headSha);
+    const prior = store.addConflictAttempt({
+      runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+      expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+    });
+    store.updateConflictAttempt(run.id, prior.attempt, {
+      state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED',
+    });
+    if (trigger === 'owner') {
+      store.addConflictAttempt({
+        runId: run.id, trigger, guidance: 'Keep the guard.', mergerModel: run.merger.model,
+        expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+      });
+    } else store.updateConflictStage(run.id, { attempts: 1 });
+    ports.state.ancestry.set(headSha, new Set([fakeBaseMainSha]));
+
+    await byocConflicts(makeCtx());
+
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_FAILED' });
+    expect(store.conflictStage(run.id)?.attempts).toBe(trigger === 'owner' ? 0 : 1);
+    expect(store.conflictAttempts(run.id).at(-1)).toMatchObject({ state: 'completed', outcome: 'failed' });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'expired'] as const)('holds when the pre-lease ancestry check is %s', async (mode) => {
+    const { store, ports, run, makeCtx, advanceClock } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    vi.spyOn(ports.github, 'compareAncestry').mockImplementationOnce(async () => {
+      if (mode === 'missing') return null;
+      advanceClock(2_000_000);
+      return 'diverged';
+    });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention',
+      attentionCode: mode === 'missing' ? 'CONFLICT_BASE_NOT_CONTAINED' : 'CONFLICT_RESOLUTION_TIMEOUT',
+    });
+    expect(store.sessions(run.id)).toHaveLength(0);
+  });
+
+  it.each(['reported', 'observed'] as const)('waits on a live question and holds an unanswered push until verified correction (%s)', async (source) => {
+    const { store, ports, run, makeCtx, leases, byoc, headSha, commands } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    await byocConflicts(makeCtx());
+    const session = store.activeSession(run.id, 'resolver', null)!;
+    const lease = leases.get(session.id)!;
+    lease.state = 'waiting_owner';
+    const resultSha = ports.copilot.commit(run.pull!.number, { 'src/app.ts': 'unconfirmed choice' });
+    ports.state.ancestry.get(resultSha)!.add(fakeBaseMainSha);
+    if (source === 'reported') ports.state.pulls[0]!.headSha = headSha;
+    store.updateLocalTurn(session.id, { status: 'running', resultSha: source === 'reported' ? resultSha : null });
+    await byocConflicts(makeCtx());
+    expect(store.activeSession(run.id, 'resolver', null)?.id).toBe(session.id);
+    lease.state = 'failed';
+    store.updateLocalTurn(session.id, { status: 'failed', errorCode: 'AGENT_QUESTION' });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_WAITING', pull: { headSha },
+    });
+    expect(store.conflictAttempts(run.id)).toMatchObject([{ state: 'completed', outcome: 'failed' }]);
+    const owner = { id: run.requesterId };
+    Object.assign(ports.state.pulls[0]!, { headSha: resultSha, mergeable: true, mergeableState: 'clean' });
+    commands.act(owner, run.id, { action: 'recheck', requestId: 'same-result' });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_WAITING', pull: { headSha },
+    });
+
+    const corrected = ports.copilot.commit(run.pull!.number, { 'src/app.ts': 'owner correction' });
+    commands.act(owner, run.id, { action: 'recheck', requestId: 'corrected-result' });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: corrected } });
+
+    const later = ports.copilot.commit(run.pull!.number, { 'src/app.ts': 'later edit' });
+    ports.state.workflowRuns.push({
+      id: 'deploy', status: 'waiting', conclusion: null, event: 'pull_request',
+      headSha: later, pullNumbers: [run.pull!.number], url: null,
+    });
+    await byocWatch(makeCtx());
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_BLOCKED', pull: { headSha: corrected },
+    });
+    commands.act(owner, run.id, { action: 'recheck', requestId: 'checks-still-blocked' });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_BLOCKED' });
+
+    Object.assign(ports.state.workflowRuns[0]!, { status: 'completed', conclusion: 'success' });
+    commands.act(owner, run.id, { action: 'recheck', requestId: 'checks-passed' });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: later } });
+    expect(store.localTurn(session.id)).toMatchObject({
+      status: 'failed', errorCode: 'AGENT_QUESTION', resultSha: source === 'reported' ? resultSha : null,
+    });
+    expect(store.conflictAttempts(run.id)).toMatchObject([{
+      state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_RESOLUTION_WAITING', expectedHeadSha: headSha,
+    }]);
+    expect(byoc.enqueueLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects a forward replay of a questioned result on Recheck after a blocked check', async () => {
+    const { store, ports, run, makeCtx, leases, commands } = await makeFixture();
+    const pull = ports.state.pulls[0]!;
+    const recheck = async (requestId: string) => {
+      commands.act({ id: run.requesterId }, run.id, { action: 'recheck', requestId });
+      await byocConflicts(makeCtx());
+    };
+    await enterByocConflictStage(makeCtx(), pull);
+    await byocConflicts(makeCtx());
+    const resolver = store.activeSession(run.id, 'resolver', null)!;
+    const merge = ports.copilot.commit(pull.number, { 'src/app.ts': 'integrated base' });
+    ports.state.ancestry.get(merge)!.add(fakeBaseMainSha);
+    const questioned = ports.copilot.commit(pull.number, { 'src/app.ts': 'unconfirmed choice' });
+    leases.get(resolver.id)!.state = 'failed';
+    store.updateLocalTurn(resolver.id, { status: 'failed', errorCode: 'AGENT_QUESTION', resultSha: questioned });
+    await byocConflicts(makeCtx());
+
+    Object.assign(pull, { headSha: merge, mergeable: true, mergeableState: 'clean' });
+    await recheck('restore-merge');
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: merge } });
+
+    const later = ports.copilot.commit(pull.number, { 'src/app.ts': 'later edit' });
+    ports.state.workflowRuns.push({
+      id: 'deploy', status: 'waiting', conclusion: null, event: 'pull_request',
+      headSha: later, pullNumbers: [pull.number], url: null,
+    });
+    await byocWatch(makeCtx());
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_BLOCKED' });
+
+    pull.headSha = questioned;
+    await recheck('replayed-result');
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_WAITING', pull: { headSha: merge },
+    });
+
+    const corrected = ports.copilot.commit(pull.number, { 'src/app.ts': 'owner correction' });
+    await recheck('new-correction');
+    expect(store.run(run.id)).toMatchObject({ state: 'ready_for_review', pull: { headSha: corrected } });
+    expect(leases.size).toBe(1);
+  });
+
+  it.each(['unchanged', 'still conflicted', 'missing base'] as const)(
+    'requires an owner relaunch after an unanswered question and an unverified recheck (%s)', async (mode) => {
+      const { store, ports, run, makeCtx, leases, commands } = await makeFixture();
+      const pull = ports.state.pulls[0]!;
+      await enterByocConflictStage(makeCtx(), pull);
+      await byocConflicts(makeCtx());
+      const session = store.activeSession(run.id, 'resolver', null)!;
+      leases.get(session.id)!.state = 'failed';
+      store.updateLocalTurn(session.id, { status: 'failed', errorCode: 'AGENT_QUESTION' });
+      await byocConflicts(makeCtx());
+
+      if (mode !== 'unchanged') ports.copilot.commit(pull.number, { 'src/app.ts': 'partial fix' });
+      if (mode === 'missing base') Object.assign(pull, { mergeable: true, mergeableState: 'clean' });
+      const owner = { id: run.requesterId };
+      commands.act(owner, run.id, { action: 'recheck', requestId: 'inspect' });
+      await byocConflicts(makeCtx());
+      expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_WAITING' });
+      expect(leases.size).toBe(1);
+
+      commands.act(owner, run.id, { action: 'retry_conflicts', requestId: 'retry', guidance: 'Keep the guard.' });
+      await byocConflicts(makeCtx());
+      const next = store.activeSession(run.id, 'resolver', null)!;
+      expect(leases.size).toBe(2);
+      expect(leases.get(next.id)?.offer.prompt.includes('Keep the guard.')).toBe(true);
+      expect(store.conflictAttempts(run.id).at(-1)).toMatchObject({
+        trigger: 'owner', state: 'running', expectedHeadSha: pull.headSha,
+      });
+    },
+  );
 
   it('holds only the resolver when the implementer pin still instructs it to start synchronization', async () => {
     const { store, ports, leases, run, makeCtx } = await makeFixture();
@@ -290,6 +502,60 @@ describe('byocConflicts', () => {
     await byocConflicts(makeCtx());
     expect(store.conflictAttempts(run.id)[0]!.problemCode).toBe('CONFLICT_MARKERS_PRESENT');
   });
+
+  it('holds a merge that contains the base but discards the bound PR head', async () => {
+    const { store, ports, run, makeCtx, leases, headSha } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    await byocConflicts(makeCtx());
+    const resolver = store.activeSession(run.id, 'resolver', null)!;
+    const resultSha = 'd'.repeat(40);
+    ports.state.files.set(resultSha, new Map([['README.md', '# merged']]));
+    ports.state.ancestry.set(resultSha, new Set([fakeBaseMainSha]));
+    ports.state.pulls[0]!.headSha = resultSha;
+    leases.get(resolver.id)!.state = 'completed';
+    store.updateLocalTurn(resolver.id, { status: 'completed', resultSha });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_BASE_NOT_CONTAINED', pull: { headSha },
+    });
+    expect(store.conflictAttempts(run.id)).toMatchObject([{ state: 'completed', outcome: 'failed' }]);
+    Object.assign(ports.state.pulls[0]!, { mergeable: true, mergeableState: 'clean' });
+    store.resetConflictStage(run.id, resultSha, true);
+    store.transition(run.id, ['needs_attention'], 'resolving_conflicts');
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', pull: { headSha } });
+  });
+
+  it.each(['edited review', 'different push', 'moved after push'] as const)(
+    'cannot validate a substituted BYOC result (%s)', async (mode) => {
+      const { store, ports, run, makeCtx, leases } = await makeFixture();
+      await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+      await byocConflicts(makeCtx());
+      const session = store.activeSession(run.id, 'resolver', null)!;
+      const resultSha = ports.copilot.commit(run.pull!.number, mode === 'edited review'
+        ? { 'docs/plans/issue-42/reviews/piece-parser-round-1.md': 'Replacement' }
+        : { 'src/app.ts': 'resolved' });
+      ports.state.ancestry.get(resultSha)!.add(fakeBaseMainSha);
+      const move = () => ports.copilot.commit(run.pull!.number, { 'src/other.ts': 'Later change' });
+      if (mode === 'different push') move();
+      Object.assign(ports.state.pulls[0]!, { mergeable: true, mergeableState: 'clean' });
+      leases.get(session.id)!.state = 'completed';
+      store.updateLocalTurn(session.id, { status: 'completed', resultSha });
+      await byocConflicts(makeCtx());
+      if (mode === 'moved after push') {
+        move();
+        await byocConflicts(makeCtx());
+      }
+      expect(store.run(run.id)?.state).toBe('needs_attention');
+      expect(store.conflictAttempts(run.id)).toMatchObject([{ outcome: 'failed' }]);
+      if (mode === 'edited review') {
+        store.resetConflictStage(run.id, resultSha, true);
+        store.transition(run.id, ['needs_attention'], 'resolving_conflicts');
+        await byocConflicts(makeCtx());
+        expect(store.run(run.id)?.state).toBe('needs_attention');
+      }
+    },
+  );
 
   it('revokes leases and fails conflict stage on deadline timeout', async () => {
     const { store, ports, byoc, run, makeCtx, advanceClock } = await makeFixture({
@@ -802,7 +1068,7 @@ describe('byocConflicts', () => {
         ['src/app.ts', 'export const v = 3;\n'],
       ]),
     );
-    f.ports.state.ancestry.set(resolvedSha, new Set([baseSha]));
+    f.ports.state.ancestry.set(resolvedSha, new Set([baseSha, f.headSha]));
     f.store.transition(f.run.id, ['working'], 'resolving_conflicts');
     await byocConflicts(f.makeCtx());
 
@@ -813,6 +1079,9 @@ describe('byocConflicts', () => {
     // Resolver merge commit preserves main's .github/workflows/ci.yml unchanged -> accepted!
     await byocConflicts(f.makeCtx());
     expect(f.store.conflictStage(f.run.id)?.expectedHeadSha).toBe(resolvedSha);
+    await byocConflicts(f.makeCtx());
+    expect(f.store.run(f.run.id)).toMatchObject({ state: 'resolving_conflicts', pull: { headSha: f.headSha } });
+    expect(f.leases.size).toBe(1);
 
     // Repeated validation ticks while required checks stay pending must NOT re-download PR files.
     f.ports.state.pulls[0]!.headSha = resolvedSha;

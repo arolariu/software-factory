@@ -12,6 +12,7 @@ import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';
 import type { Plan, PullFile, PullInfo, RequiredCheck, RunPorts } from '../../../types.js';
+import { recheckScope } from '../../../phase-handoffs.js';
 import {
   enterFactoryConflictStage,
   factoryConflicts,
@@ -20,7 +21,7 @@ import {
 import { commitSubject, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
 import * as localInstructions from '../instructions/builders.js';
-import type { LocalSessionSupervisor, LocalTurnLaunch } from '../sessions/supervisor.js';
+import { createLocalSessionSupervisor, type LocalSessionSupervisor, type LocalTurnLaunch } from '../sessions/supervisor.js';
 import * as visualEvidence from '../visual-evidence.js';
 import {
   visualEvidenceStagingDir,
@@ -196,6 +197,10 @@ function fixture(options: {
     startConflictMerge: vi.fn(async () => ({
       baseSha: baseSha2,
       conflictedFiles: ['src/app.ts', 'src/utils.ts'],
+    })),
+    resolutionDiff: vi.fn(async () => ({
+      conflictedFiles: ['src/app.ts', 'src/utils.ts'],
+      files: [{ path: 'src/app.ts', previousPath: null }],
     })),
     abortMergeIfActive: vi.fn(async () => undefined),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
@@ -470,6 +475,117 @@ describe('enterFactoryConflictStage', () => {
 });
 
 describe('factoryConflicts', () => {
+  it('holds an impossible retry before spending a session when preparation leaves no MERGE_HEAD', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull();
+    f.store.startConflictStage(f.run.id, pull.headSha);
+    f.store.updateConflictStage(f.run.id, { attempts: 1 });
+    vi.mocked(f.workspace.startConflictMerge).mockResolvedValue(null);
+    await factoryConflicts(f.ctx());
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'CONFLICT_RESOLUTION_FAILED', attentionNote: expect.stringMatching(/prepared merge/i),
+    });
+    expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
+    expect(f.store.sessions(f.run.id)).toHaveLength(0);
+    expect(f.launched.length).toBe(0);
+    expect(f.workspace.push).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing state', 'rename', 'plan', 'commit', 'restart', 'moved head', 'question'] as const)(
+    'does not publish edits outside the prepared merge (%s)', async (reason) => {
+      const f = fixture();
+      f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+      const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+      await factoryConflicts(f.ctx());
+      const row = f.launched[0]!.sessionRowId;
+      f.liveSessions.delete(row);
+      f.store.updateLocalTurn(row, {
+        status: 'completed', resultSha: reason === 'restart' ? resolvedSha1 : null,
+        errorCode: reason === 'question' ? 'AGENT_QUESTION' : null,
+      });
+      if (reason === 'moved head') f.updatePullState(pull.number, { headSha: resolvedSha2 });
+      vi.mocked(f.workspace.resolutionDiff).mockImplementation(async ({ resultSha }) => {
+        if (reason === 'missing state') return null;
+        const planPath = 'docs/plans/issue-42/plan.md';
+        return {
+          conflictedFiles: ['src/app.ts', planPath],
+          files: [{
+            path: reason === 'plan' ? planPath : resultSha ? 'src/unrelated.ts' : 'src/app.ts',
+            previousPath: reason === 'rename' ? 'src/unrelated.ts' : null,
+          }],
+        };
+      });
+
+      await factoryConflicts(f.ctx());
+
+      expect(f.workspace.push).not.toHaveBeenCalled();
+      expect(f.workspace.commitAll).toHaveBeenCalledTimes(reason === 'commit' ? 1 : 0);
+      expect(f.store.run(f.run.id)?.state).toBe('needs_attention');
+      expect(f.store.conflictAttempts(f.run.id)).toMatchObject([{ state: 'completed', outcome: 'failed' }]);
+      expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    },
+  );
+
+  it('checks resolver edits, not unchanged base files or the first-parent merge diff', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    await factoryConflicts(f.ctx());
+    const row = f.launched[0]!.sessionRowId;
+    f.liveSessions.delete(row);
+    f.store.updateLocalTurn(row, { status: 'completed' });
+    const files = ['docs/plans/issue-42/plan.md', '.github/workflows/ci.yml', 'src/app.ts']
+      .map((path) => ({ path, previousPath: null }));
+    vi.mocked(f.workspace.validateChanges).mockResolvedValue({ ok: true, files });
+    vi.mocked(f.workspace.commitAll).mockResolvedValue({ sha: resolvedSha1, files });
+    await factoryConflicts(f.ctx());
+    expect(f.workspace.resolutionDiff).toHaveBeenCalledWith(expect.objectContaining({
+      baseSha: baseSha2, headSha: headSha1, resultSha: resolvedSha1,
+    }));
+    expect(f.workspace.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not validate a different remote head after publishing a verified merge', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    const pull = f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    await factoryConflicts(f.ctx());
+    const row = f.launched[0]!.sessionRowId;
+    f.liveSessions.delete(row);
+    f.store.updateLocalTurn(row, { status: 'completed' });
+    await factoryConflicts(f.ctx());
+    await factoryConflicts(f.ctx());
+    expect(f.store.run(f.run.id)?.state).toBe('resolving_conflicts');
+    f.updatePullState(pull.number, { headSha: resolvedSha2, mergeable: true, mergeableState: 'clean' });
+    await factoryConflicts(f.ctx());
+    expect(f.store.run(f.run.id)).toMatchObject({ state: 'needs_attention', pull: { headSha: resolvedSha1 } });
+    expect(f.store.conflictAttempts(f.run.id)).toMatchObject([{ outcome: 'failed' }]);
+    expect(f.workspace.push).toHaveBeenCalledTimes(1);
+  });
+
+  it('binds the approved intent and actual conflicts to a prepared merge, never a second merge', async () => {
+    const f = fixture();
+    f.store.appendRevision(f.run.id, plan);
+    f.store.decideRevision(f.run.id, 1, 'approve', null);
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    f.seedPull({ mergeable: false, mergeableState: 'dirty' });
+    await factoryConflicts(f.ctx());
+
+    const launch = f.launched[0]!;
+    const text = launch.prompt;
+    expect(launch.toolContext?.planSummary).toBe(plan.summary);
+    expect(text.includes(headSha1) && text.includes(baseSha2)).toBe(true);
+    expect(/<untrusted-data source="approved-intent">[^<]*Add button styling and fix parser\./s.test(text)).toBe(true);
+    expect(/<untrusted-data source="conflicted-files">[^<]*src\/app\.ts[^<]*src\/utils\.ts/s.test(text)).toBe(true);
+    const hasSecondMergeInstruction = /git fetch|\bgit merge\b|--mode clean|create a true merge commit/i.test(text);
+    expect(hasSecondMergeInstruction).toBe(false);
+    expect(/both intentions.*consequence.*ask.*smallest.*choice/i.test(text)).toBe(true);
+    expect(/both parents.*failing check.*merge regression/i.test(text)).toBe(true);
+    expect(/ask_requester.*end this attempt.*new assignment/i.test(text)).toBe(true);
+    expect(/edit only the conflicted files/i.test(text)).toBe(true);
+  });
+
   it('completes full local conflict resolution cycle through push_branch and remote checks to ready_for_review', async () => {
     const f = fixture();
     f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
@@ -1060,6 +1176,50 @@ describe('factoryConflicts', () => {
 });
 
 describe('recoverFactoryVisual', () => {
+  it('rejects working-tree edits outside visual staging before publishing any screenshots', async () => {
+    const f = fixture();
+    f.store.block(f.run.id, 'needs_attention', visualEvidenceAttention);
+    f.seedPull({ files: [{ path: 'src/web/Modal.svelte', previousPath: null }] });
+    await recoverFactoryVisual(f.ctx());
+    const active = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.store.updateLocalTurn(active.id, { status: 'completed' });
+    const publish = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence');
+    await recoverFactoryVisual(f.ctx());
+    expect(publish).not.toHaveBeenCalled();
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({ pass: 'fix_visual_evidence', paths: ['src/app.ts'] });
+    expect(f.store.run(f.run.id)?.attentionCode).toBe('PHASE_SCOPE_INVALID');
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    await recheckScope(f.ctx().phaseCtx, f.store.scopeHold(f.run.id)!);
+    expect(f.store.run(f.run.id)?.attentionCode).toBe(visualEvidenceAttention);
+  });
+
+  it.each(['before', 'after', 'forbidden'] as const)('will not resume visual work from a moved or unverified head (%s)', async (mode) => {
+    const f = fixture();
+    f.store.block(f.run.id, 'needs_attention', visualEvidenceAttention);
+    const pull = f.seedPull({ files: [{ path: 'src/web/Modal.svelte', previousPath: null }] });
+    await recoverFactoryVisual(f.ctx());
+    const active = f.store.activeSession(f.run.id, 'resolver', null)!;
+    f.store.updateLocalTurn(active.id, { status: 'completed' });
+    const move = () => f.updatePullState(pull.number, { headSha: 'e'.repeat(40) });
+    if (mode === 'before') move();
+    vi.mocked(f.workspace.validateChanges).mockResolvedValueOnce(mode === 'forbidden'
+      ? { ok: false, code: 'WORKSPACE_ESCAPE', paths: ['unsafe'] }
+      : { ok: true, files: [] });
+    const publish = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence').mockImplementationOnce(async () => {
+      move();
+      return { status: 'none' };
+    });
+    await recoverFactoryVisual(f.ctx());
+    expect(publish).toHaveBeenCalledTimes(mode === 'after' ? 1 : 0);
+    expect(f.store.scopeHold(f.run.id)).toMatchObject({
+      pass: 'fix_visual_evidence', startSha: headSha1,
+      observedHeadSha: mode === 'forbidden' ? headSha1 : 'e'.repeat(40),
+    });
+    expect(f.store.run(f.run.id)?.state).toBe('needs_attention');
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    publish.mockRestore();
+  });
+
   it('runs full local fix_visual_evidence cycle, publishes staged screenshots, resets workspace, and resumes to working', async () => {
     const root = resolve(`.test-visual-ws-${Date.now()}`);
     tempDirs.push(root);
@@ -1106,6 +1266,9 @@ describe('recoverFactoryVisual', () => {
     );
     f.liveSessions.delete(resolver!.id);
     f.store.updateLocalTurn(resolver!.id, { status: 'completed', endedAt: f.clock.now });
+    vi.mocked(f.workspace.validateChanges).mockResolvedValueOnce({
+      ok: true, files: [{ path: `${visualEvidenceStagingDir}/manifest.json`, previousPath: null }],
+    });
 
     await recoverFactoryVisual(f.ctx());
 
@@ -1294,6 +1457,7 @@ describe('recoverFactoryVisual', () => {
     f3.liveSessions.delete(s3.id);
     f3.store.updateLocalTurn(s3.id, { status: 'completed', endedAt: f3.clock.now });
 
+    vi.mocked(f3.workspace.validateChanges).mockResolvedValueOnce({ ok: true, files: [] });
     await recoverFactoryVisual(f3.ctx());
     expect(f3.store.activeSession(f3.run.id, 'resolver', null)).toBeUndefined();
     expect(f3.store.run(f3.run.id)?.attentionCode).toBe(visualEvidenceAttention);
@@ -1426,6 +1590,7 @@ describe('recoverFactoryVisual', () => {
     const sPub = fPub.store.activeSession(fPub.run.id, 'resolver', null)!;
     fPub.liveSessions.delete(sPub.id);
     fPub.store.updateLocalTurn(sPub.id, { status: 'completed', endedAt: fPub.clock.now });
+    vi.mocked(fPub.workspace.validateChanges).mockResolvedValue({ ok: true, files: [] });
 
     const publishSpy = vi.spyOn(visualEvidence, 'publishStagedVisualEvidence')
       .mockResolvedValueOnce({ status: 'pending' });
@@ -1447,6 +1612,7 @@ describe('recoverFactoryVisual', () => {
     const sCloseMid = fCloseMid.store.activeSession(fCloseMid.run.id, 'resolver', null)!;
     fCloseMid.liveSessions.delete(sCloseMid.id);
     fCloseMid.store.updateLocalTurn(sCloseMid.id, { status: 'completed', endedAt: fCloseMid.clock.now });
+    vi.mocked(fCloseMid.workspace.validateChanges).mockResolvedValueOnce({ ok: true, files: [] });
     publishSpy.mockResolvedValueOnce({ status: 'none' });
     vi.mocked(fCloseMid.workspace.resetToHead).mockImplementationOnce(async () => {
       fCloseMid.updatePullState(pCloseMid.number, { state: 'closed', merged: false });
@@ -2507,12 +2673,22 @@ describe('Task 8 review regression tests', () => {
     });
 
     f.liveSessions.delete(resolver.id);
-    f.store.updateLocalTurn(resolver.id, {
-      status: 'failed',
-      errorCode: 'AGENT_QUESTION',
-      errorNote: 'Keep main branch parser signature or PR signature?',
-      endedAt: f.clock.now,
+    const supervisor = createLocalSessionSupervisor({
+      store: f.store, platform: 'linux', now: () => f.clock.now,
+      createClient: async () => ({
+        start: async () => {}, forceStop: async () => {},
+        createSession: async ({ tools }) => ({
+          sessionId: 'resolver', on: () => () => {}, disconnect: async () => {}, abort: async () => {},
+          rpc: { usage: { getMetrics: async () => null } },
+          sendAndWait: async () => tools!.find(({ name }) => name === 'ask_requester')!.handler({
+            question: 'Keep main branch parser signature or PR signature?',
+          }),
+        }),
+      }),
     });
+    supervisor.enqueue({ ...launch, workspacePath: process.cwd() });
+    await vi.waitFor(() => expect(supervisor.isLive(resolver.id)).toBe(false));
+    expect(f.store.localTurn(resolver.id)).toMatchObject({ status: 'failed', errorCode: 'AGENT_QUESTION', retryCount: 0 });
     await factoryConflicts(f.ctx());
 
     // Immediately transitions to needs_attention on attempt 1 (does not retry up to maxAttempts=3)
@@ -2521,6 +2697,10 @@ describe('Task 8 review regression tests', () => {
       attentionCode: 'CONFLICT_RESOLUTION_FAILED',
       attentionNote: 'Keep main branch parser signature or PR signature?',
     });
+    expect(f.store.activeSession(f.run.id, 'resolver', null)).toBeUndefined();
+    expect(f.store.conflictAttempts(f.run.id)).toMatchObject([{ state: 'completed', outcome: 'failed' }]);
+    expect(f.workspace.commitAll).not.toHaveBeenCalled();
+    expect(f.workspace.push).not.toHaveBeenCalled();
 
     // 2. fix_visual_evidence wires factory-implementer, bundledScripts, toolContext, and surfaces AGENT_QUESTION in attentionNote
     const fVis = fixture();

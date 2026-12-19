@@ -122,6 +122,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217100100-repo-connectors-profiles-bindings.sql
 !src/server/core/persistence/migrations/20261217100200-identity-linked-authorization.sql
 !src/server/core/persistence/migrations/20261217210100-runs-local-history.sql
+!src/server/core/persistence/migrations/20261218210000-runs-phase-handoffs.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -499,6 +500,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/module.test.ts
 !src/server/slices/runs/module.ts
 !src/server/slices/runs/phase.ts
+!src/server/slices/runs/phase-handoffs.ts
+!src/server/slices/runs/phase-handoffs.test.ts
 !src/server/slices/runs/plan.test.ts
 !src/server/slices/runs/plan.ts
 !src/server/slices/runs/pull-checks.test.ts
@@ -510,6 +513,8 @@ src/server/slices/runs/**
 !src/server/slices/runs/reads.ts
 !src/server/slices/runs/review-policy.test.ts
 !src/server/slices/runs/review-policy.ts
+!src/server/slices/runs/review-evidence.test.ts
+!src/server/slices/runs/review-evidence.ts
 !src/server/slices/runs/routes.test.ts
 !src/server/slices/runs/routes.ts
 !src/server/slices/runs/session-url.test.ts
@@ -688,6 +693,7 @@ src/server/slices/runs/store/**
 !src/server/slices/runs/store/conflicts-takeover-queries.ts
 !src/server/slices/runs/store/constants.ts
 !src/server/slices/runs/store/defaults-queries.ts
+!src/server/slices/runs/store/handoff-queries.ts
 !src/server/slices/runs/store/lifecycle-queries.ts
 !src/server/slices/runs/store/pieces-reviews-queries.ts
 !src/server/slices/runs/store/row-mappers.ts

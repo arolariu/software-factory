@@ -1,1 +1,1 @@
-<poml><p>The host prepared the merge. Verify HEAD and MERGE_HEAD before editing. Work on that merge only. Preserve the active merge and leave resolved files in the working tree. Do not start another merge, abort or rebase.</p></poml>
+<poml><p>The host prepared the merge. Verify HEAD and MERGE_HEAD before editing. Edit only the conflicted files identified in that merge. Leave resolved files in the working tree with the merge active. Do not start another merge, abort or rebase.</p></poml>

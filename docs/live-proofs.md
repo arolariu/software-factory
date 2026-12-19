@@ -82,6 +82,32 @@ earlier sessions, and 10 needs a PR from 5 or 2. Use `--model` and
 [ten proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.
 
+## Offline instruction sizes
+
+The [synthetic delivery cases](../src/server/slices/runs/instructions/pass-sections.test.ts)
+use the same inputs on `fa2e0d0a` and the phase-contract build. Measure
+the rendered Markdown in UTF-8 bytes, including the reduced BYOC tool pin,
+without saving the text. The small GitHub assignment went from 4,566 to
+2,597 bytes (43% smaller). The initial local and BYOC cases include a
+20,000-character issue body; compare each case only with its own baseline.
+
+| Pass | GitHub-managed delta | Factory-managed delta | BYOC delta |
+| --- | ---: | ---: | ---: |
+| Initial plan | -1,969 | -2,054 | -2,173 |
+| Revise plan | -2,052 | -2,025 | -2,144 |
+| Correct plan | -1,861 | -1,834 | -1,953 |
+| Replan | -1,911 | -1,884 | -2,003 |
+| Implement piece | +461 | +488 | +419 |
+| Review piece | -469 | -393 | -512 |
+| Fix piece | +790 | +817 | +748 |
+| Resolve conflicts | +769 | +800 | +731 |
+| Repair visual evidence | +206 | +233 | Not supported |
+
+Planning and review use field guides instead of sample answers. The larger
+passes spell out verification against the starting revision, evidence for
+each fix, constraints on mechanical merges and checks for matched images.
+These measurements do not establish token savings or better model behavior.
+
 ## Compare run instructions
 
 This comparison requires separate owner authorization for the disposable

@@ -1,8 +1,13 @@
-import type { CheckRun, ChecksState, CommitStatus, PullFile, WorkflowRunInfo } from './types.js';
+import type { CheckRun, ChecksState, CommitStatus, PullFile, ReviewCheckEvidence, WorkflowRunInfo } from './types.js';
 
 const heldEvents = ['pull_request', 'push'];
-const failedConclusions: readonly (string | null)[] = ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required'];
+const failedConclusions = ['failure', 'timed_out', 'cancelled', 'startup_failure', 'stale', 'action_required'];
 const workflowsDirectory = '.github/workflows/';
+
+export function knownCheckResult({ status, conclusion }: CheckRun): boolean {
+  return status !== 'completed' || (conclusion !== null &&
+    (failedConclusions.includes(conclusion) || ['success', 'neutral', 'skipped'].includes(conclusion)));
+}
 
 /** Returns `true` when a workflow run is held awaiting `action_required` approval. */
 export function isHeldRun(run: WorkflowRunInfo): boolean {
@@ -45,12 +50,14 @@ export function touchesWorkflows(listing: { files: readonly PullFile[]; complete
 /** Aggregates check runs, commit statuses, and held/gated/running workflows into `ChecksState`. */
 export function classifyChecks(input: {
   checkRuns: readonly CheckRun[]; statuses: readonly CommitStatus[]; heldRuns: number; runningRuns?: number; gatedRuns?: number;
-}): { state: ChecksState; passed: number; total: number; failing: { name: string; url: string | null }[] } {
+}): { state: ChecksState; passed: number; total: number; failing: ReviewCheckEvidence[] } {
   const { checkRuns, statuses, heldRuns, runningRuns = 0, gatedRuns = 0 } = input;
   const failing = [
-    ...checkRuns.filter(({ status, conclusion }) => status === 'completed' && failedConclusions.includes(conclusion))
-      .map(({ name, url }) => ({ name, url })),
-    ...statuses.filter(({ state }) => state === 'error' || state === 'failure').map(({ context, url }) => ({ name: context, url })),
+    ...checkRuns.flatMap(({ name, status, conclusion, url }) =>
+      status === 'completed' && conclusion && failedConclusions.includes(conclusion)
+        ? [{ name, url, outcome: conclusion }] : []),
+    ...statuses.filter(({ state }) => state === 'error' || state === 'failure')
+      .map(({ context, url, state }) => ({ name: context, url, outcome: state })),
   ];
   // A workflow run that hasn't concluded may not have created its check runs yet, so its checks are still to come.
   const pending = runningRuns > 0 || checkRuns.some((run) => run.status !== 'completed') ||

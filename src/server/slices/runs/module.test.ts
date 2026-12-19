@@ -122,12 +122,16 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   ports.state.now = () => clock.now;
   const workspacesRoot = join(tmpdir(), 'module-workspaces');
   const committedSha = 'b'.repeat(40);
+  ports.state.files.set(fakeBaseMainSha, new Map());
+  const pullFiles = ports.github.pullFiles;
+  ports.github.pullFiles = (number) => ports.state.pulls.find((item) => item.number === number)?.headSha === committedSha
+    ? ports.github.compare(fakeBaseMainSha, committedSha) : pullFiles(number);
   const enqueued: { runId: string; sessionRowId: string; passKind: string; model: string; reasoningEffort: string | null }[] = [];
   const cleanedPaths: string[] = [];
   const workspace: GitWorkspacePort = {
-    ensureWorkspace: vi.fn(async ({ runId }) => ({
+    ensureWorkspace: vi.fn(async ({ runId, expectedHeadSha }) => ({
       workspacePath: join(workspacesRoot, runId), relativePath: runId,
-      baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, diverged: false,
+      baseSha: fakeBaseMainSha, headSha: expectedHeadSha ?? fakeBaseMainSha, diverged: false,
     })),
     resetToHead: vi.fn(async () => {}),
     validateChanges: vi.fn(async () => ({
@@ -148,6 +152,10 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
       files: [{ path: 'docs/plans/issue-42/plan.md', previousPath: null }, { path: 'docs/plans/issue-42/adr.md', previousPath: null }],
     })),
     push: vi.fn(async ({ branchName, expectedSha }) => {
+      ports.state.files.set(expectedSha, new Map([
+        ['docs/plans/issue-42/plan.md', planMarkdown], ['docs/plans/issue-42/adr.md', adrMarkdown],
+      ]));
+      ports.state.ancestry.set(expectedSha, new Set([fakeBaseMainSha]));
       ports.state.branchHeads.set(branchName, expectedSha);
       return { sha: expectedSha };
     }),
@@ -155,6 +163,7 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
       baseSha: fakeBaseMainSha, headSha: committedSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => {}),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),
@@ -886,6 +895,7 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
   const clock = { now: 1_000_000 };
   const ports = createFakePorts();
   ports.state.now = () => clock.now;
+  ports.state.files.set(fakeBaseMainSha, new Map());
   const instance = createFactoryInstanceStore(db, {
     defaultHostname: () => 'Alex-Workstation',
     newId: () => 'instance-device-1',

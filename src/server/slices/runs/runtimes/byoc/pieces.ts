@@ -2,7 +2,9 @@ import Value from 'typebox/value';
 import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
-import { classifyChanges, documentPaths, reviewPath } from '../github-managed/documents.js';
+import { documentPaths, reviewPath } from '../github-managed/documents.js';
+import { bindScope } from '../../instructions/phase-contract.js';
+import { canEnterConflictStage, canStartPiece, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
 import { pieceNotes, pieceOrder } from '../github-managed/pieces.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { nextReviewStep } from '../../review-policy.js';
@@ -23,14 +25,13 @@ import {
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   effectiveByocPhaseCtx,
-  formatForbiddenPathsNote,
   recordByocHead,
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
   type InstructionPin,
 } from './context.js';
-import { readReviewDocumentFromGitHub, validatePushedCompare } from './github-validator.js';
+import { readReviewDocumentFromGitHub, validatePushedCompare, type PushedCompareResult } from './github-validator.js';
 import { renderByocInstruction } from './instructions.js';
 import { watchByocPull } from './watch.js';
 
@@ -154,7 +155,7 @@ function clipCodePoints(text: string, maxChars: number): string {
     : `${codePoints.slice(0, maxChars - 1).join('')}…`;
 }
 
-function normalizeFailingChecks(checks: Checks['failing']): Checks['failing'] {
+function normalizeFailingChecks(checks: Checks['failing']) {
   return checks.map(({ name, url }) => {
     const trimmedName = name.trim();
     const trimmedUrl = url?.trim() ?? '';
@@ -240,6 +241,7 @@ function launchPieceLease(
       sessionId: null,
       headSha: input.headSha,
       pendingTurnId: input.passKind,
+      startsPiece: input.passKind === 'implement_piece',
     });
     const promptSummary = piecePromptSummary(input.passKind, input.piece);
     ctx.store.addLocalTurn({
@@ -356,6 +358,22 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
   });
 }
 
+function rejectPush(
+  ctx: ByocPhaseContext, row: SessionRecord, pull: PullInfo, startSha: string,
+  pass: 'implement_piece' | 'fix_piece' | 'review_piece', valid: PushedCompareResult, attempt?: number,
+): void {
+  const outside = !valid.ok && valid.code === 'FORBIDDEN_PATH_MODIFIED';
+  ctx.store.atomic(() => {
+    recordByocValidationFailure(ctx, row.id, {
+      code: outside ? 'FORBIDDEN_PATH_MODIFIED' : 'COMPARE_INCOMPLETE',
+      summary: outside ? 'The push changed files outside the assigned phase.' : 'The pushed change could not be verified.',
+    });
+    holdHandoff(effectiveByocPhaseCtx(ctx), outside ? { kind: 'outside', paths: valid.paths } : { kind: 'incomplete' }, {
+      pass, row, startSha, pull, ...(attempt !== undefined && { attempt }),
+    });
+  });
+}
+
 async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull: PullInfo): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const row = ctx.store.activeSession(run.id, 'implementer', piece.pieceId);
@@ -403,6 +421,12 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
     return;
   }
 
+  const pass = piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
+  if (pull.headSha !== turn.baseSha && (turn.status !== 'completed' || turn.resultSha !== pull.headSha)) {
+    return holdHandoff(effectiveByocPhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass, row, pull, startSha: turn.baseSha,
+    });
+  }
   if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
     failImplementer(turn.errorNote ?? undefined);
     return;
@@ -415,21 +439,20 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
     return;
   }
 
-  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha);
-  if (!valid.ok) {
-    const note = valid.code === 'FORBIDDEN_PATH_MODIFIED'
-      ? formatForbiddenPathsNote(valid.code, valid.paths)
-      : 'GitHub compare could not list all changed files for the implementer push.';
-    recordByocValidationFailure(ctx, row.id, { code: valid.code, summary: note });
-    failImplementer(note);
+  const scope = bindScope({ pass, issueNumber: run.parentIssueNumber });
+  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, [], { scope });
+  if (!valid.ok || turn.baseSha !== row.headSha || await ctx.github.compareAncestry(turn.baseSha, resultSha) !== 'ahead' ||
+      !await stillAtHead(ctx.github, run, pull, resultSha)) {
+    return rejectPush(ctx, row, pull, turn.baseSha, pass, valid);
+  }
+  if (!valid.files.length) {
+    recordByocValidationFailure(ctx, row.id, { code: 'NO_CHANGES', summary: pieceNotes.noChanges });
+    failImplementer(pieceNotes.noChanges);
     return;
   }
-
-  const planChanged = classifyChanges(valid.files, run.parentIssueNumber).planDocuments.length > 0;
   ctx.store.atomic(() => {
     retireByocSession(ctx, row);
-    recordByocHead(ctx, { ...pull, headSha: resultSha });
-    if (planChanged) ctx.store.addActivity(run.id, 'note', pieceNotes.planChanged, piece.pieceId);
+    recordByocHead(ctx, pull);
     ctx.store.updatePiece(run.id, piece.pieceId, {
       state: 'in_review',
       blocker: null,
@@ -502,26 +525,6 @@ async function requestReview(
   });
 }
 
-function useUpRound(
-  ctx: ByocPhaseContext,
-  piece: PieceRecord,
-  round: RoundRecord,
-  row: SessionRecord,
-): void {
-  const { run, store } = ctx;
-  const left = piece.roundsUsed < runLimits.maxReviewRounds;
-  store.atomic(() => {
-    retireByocSession(ctx, row);
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded', counted: left });
-    if (left) {
-      store.updatePiece(run.id, piece.pieceId, { roundsUsed: piece.roundsUsed + 1 });
-      return;
-    }
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings: null, blocker: null });
-    store.addActivity(run.id, 'note', pieceNotes.reviewChangedCode, piece.pieceId);
-  });
-}
-
 async function followReviewer(
   ctx: ByocPhaseContext,
   piece: PieceRecord,
@@ -568,6 +571,11 @@ async function followReviewer(
     return;
   }
 
+  if (pull.headSha !== turn.baseSha && (turn.status !== 'completed' || turn.resultSha !== pull.headSha)) {
+    return holdHandoff(effectiveByocPhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass: 'review_piece', row, pull, startSha: round.headSha, attempt: round.attempt,
+    });
+  }
   if (turn.status === 'failed' || turn.status === 'timed_out' || turn.status === 'aborted') {
     failReview(turn.errorNote ?? undefined);
     return;
@@ -583,32 +591,17 @@ async function followReviewer(
     return;
   }
 
-  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, [`${planDir}/`]);
-  if (!valid.ok) {
-    const note = valid.code === 'FORBIDDEN_PATH_MODIFIED'
-      ? formatForbiddenPathsNote(valid.code, valid.paths)
-      : 'GitHub compare could not list all changed files for the reviewer push.';
-    recordByocValidationFailure(ctx, row.id, { code: valid.code, summary: note });
-    failReview(note);
-    return;
+  const scope = bindScope({ pass: 'review_piece', issueNumber: run.parentIssueNumber, pieceId: piece.pieceId, round: round.attempt });
+  const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, [`${planDir}/`], { scope });
+  if (!valid.ok || turn.baseSha !== round.headSha || row.headSha !== round.headSha ||
+    pull.headSha !== resultSha || await ctx.github.compareAncestry(round.headSha, resultSha) !== 'ahead') {
+    return rejectPush(ctx, row, pull, round.headSha, 'review_piece', valid, round.attempt);
   }
 
   if (!valid.files.some((file) => file.path === path)) {
     const note = verdictProblemNote('REVIEW_FILE_MISSING', path);
     recordByocValidationFailure(ctx, row.id, { code: 'REVIEW_FILE_MISSING', summary: note });
     failReview(note);
-    return;
-  }
-
-  const elsewhere = valid.files.some(
-    (file) => file.path !== path || (file.previousPath !== null && file.previousPath !== path),
-  );
-  if (elsewhere) {
-    recordByocValidationFailure(ctx, row.id, {
-      code: 'REVIEW_MODIFIED_CODE',
-      summary: pieceNotes.reviewChangedCode,
-    });
-    useUpRound(ctx, piece, round, row);
     return;
   }
 
@@ -620,6 +613,9 @@ async function followReviewer(
     expectedHeadSha: round.headSha,
     acceptanceCheckCount: piece.acceptanceChecks.length,
   });
+  if (!await stillAtHead(ctx.github, run, pull, resultSha)) {
+    return rejectPush(ctx, row, pull, round.headSha, 'review_piece', valid, round.attempt);
+  }
   if (!read.ok) {
     const note = verdictProblemNote(read.problem, path, read.diagnostics);
     recordByocValidationFailure(ctx, row.id, { code: read.problem, summary: note });
@@ -629,7 +625,7 @@ async function followReviewer(
 
   ctx.store.atomic(() => {
     retireByocSession(ctx, row);
-    recordByocHead(ctx, { ...pull, headSha: resultSha });
+    recordByocHead(ctx, pull);
     ctx.store.updateRound(run.id, piece.pieceId, round.attempt, {
       state: 'posted',
       verdict: read.verdict,
@@ -734,7 +730,7 @@ async function actOnVerdict(
   }
 
   const checks = await readChecks(effectiveByocPhaseCtx(ctx), piece, pull);
-  if (!isWorking(ctx)) return;
+  if (!await stillAtHead(ctx.github, run, pull) || !isWorking(ctx)) return;
   const { verdict, findings } = round.verdict;
   const step = nextReviewStep({
     verdict,
@@ -812,12 +808,14 @@ export async function byocPieces(
   ctx: ByocPhaseContext,
   onAllPiecesReady: (ctx: ByocPhaseContext, pull: PullInfo) => Promise<void>,
 ): Promise<void> {
+  if (ctx.store.scopeHold(ctx.run.id)) return;
   const watched = await watchByocPull(ctx);
   if (watched.status !== 'open' || !isWorking(ctx)) return;
   const pull = watched.pull;
 
   const piece = currentPiece(ctx);
   if (piece === undefined) {
+    if (!await canEnterConflictStage(effectiveByocPhaseCtx(ctx), pull)) return;
     const run = ctx.store.run(ctx.run.id) as RunRecord;
     if (parked(run)) {
       ctx.store.transition(run.id, ['needs_attention'], 'working', cleared);
@@ -826,6 +824,7 @@ export async function byocPieces(
     return;
   }
 
+  if (!await canStartPiece(effectiveByocPhaseCtx(ctx), piece, pull)) return;
   if (!moving.has(piece.blocker)) {
     settle(ctx);
     return;

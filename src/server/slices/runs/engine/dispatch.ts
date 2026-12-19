@@ -2,6 +2,8 @@ import { domainOperation } from '../../../core/telemetry/domain.js';
 import { captureCost, costObservationMarker } from '../costs.js';
 import { lostAccess } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
+import { compareTurn, holdHandoff, stablePullFiles } from '../phase-handoffs.js';
+import { bindScope } from '../instructions/phase-contract.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
 import { retireByocSession, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import { retireLocalSession, type LocalPhaseContext } from '../runtimes/factory-managed/context.js';
@@ -213,7 +215,20 @@ export function createDispatchHelpers(
       if (activeVisual) retire(ctx, activeVisual);
       return void (await phases.githubWatch(ctx));
     }
+    const evidenceOnly = async () => {
+      if (!activeVisual) return true;
+      const scope = bindScope({
+        pass: 'fix_visual_evidence', planDirectory: documentPaths(run.parentIssueNumber).directory,
+      });
+      const diff = await compareTurn(github, scope, activeVisual.headSha, pull.headSha);
+      if (diff.kind === 'empty' && await stablePullFiles(github, run, pull)) return true;
+      holdHandoff(ctx, diff.kind === 'outside' ? diff : { kind: 'incomplete' }, {
+        pass: 'fix_visual_evidence', row: activeVisual, pull, startSha: activeVisual.headSha,
+      });
+      return false;
+    };
     if (ctx.visualEvidenceEnabled === false) {
+      if (!await evidenceOnly()) return;
       store.atomic(() => {
         if (activeVisual) retire(ctx, activeVisual);
         store.resetConflictStage(run.id, pull.headSha, true);
@@ -284,7 +299,8 @@ export function createDispatchHelpers(
           return;
         }
         const problem = await visualEvidenceProblem(ctx, pull);
-        if (problem === null) {
+        if (!await evidenceOnly()) return;
+        if (problem === null && progress.kind === 'ended') {
           resumeVerified();
           return;
         }
@@ -299,7 +315,7 @@ export function createDispatchHelpers(
         if (progress.kind === 'failed') {
           holdVisualEvidence(
             ctx,
-            `${problem} Copilot failed to add visual evidence. Update the pull request or retry with Copilot.`,
+            `${problem ?? ''} Copilot failed to add visual evidence. Update the pull request or retry with Copilot.`.trim(),
           );
           return;
         }
@@ -311,6 +327,7 @@ export function createDispatchHelpers(
       }
       const problem = await visualEvidenceProblem(ctx, pull);
       if (problem === null) {
+        if (!await evidenceOnly()) return;
         resumeVerified();
         return;
       }

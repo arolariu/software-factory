@@ -25,6 +25,9 @@ erDiagram
   runs ||--o{ run_plan_revisions : proposes
   runs ||--o{ run_local_history : preserves
   runs ||--o{ run_pieces : schedules
+  runs ||--o| run_phase_holds : holds
+  run_pieces ||--o| run_piece_review_controls : tracks
+  run_pieces ||--o{ run_piece_decisions : records
   runs ||--o{ run_sessions : records
   runs ||--o{ run_effects : reserves
   runs ||--o{ run_requests : deduplicates
@@ -39,7 +42,7 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v50`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v51`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 Hosted connector bindings retain profile and connection generations; replacing a

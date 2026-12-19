@@ -13,6 +13,7 @@ import {
   gateNotes,
   hasUncoveredPending,
   holdVisualEvidence,
+  observeChecks,
   readChecks,
   requiredChecksPassed,
   visualEvidenceProblem,
@@ -49,6 +50,42 @@ function fixture() {
 const heldRun = (id: string): WorkflowRunInfo => ({
   id, status: 'completed', conclusion: 'action_required', event: 'pull_request', headSha: 'head-1',
   pullNumbers: [50], url: null,
+});
+
+it('observes check state without taking the normal tick’s approval or persistence path', async () => {
+  const { ctx, ports } = fixture();
+  const head = 'head-1';
+  const before = ctx.store.run(ctx.run.id);
+  expect((await observeChecks(ports.github, head)).checks.state).toBe('none');
+  ports.state.statuses.set(head, [{ context: 'external', state: 'success', url: null }]);
+  expect((await observeChecks(ports.github, head)).checks.state).toBe('passed');
+  ports.state.workflowRuns.push({ ...heldRun('1'), status: 'queued', conclusion: null });
+  expect((await observeChecks(ports.github, head)).checks.state).toBe('pending');
+  ports.state.checkRuns.set(head, [{ name: 'test', status: 'completed', conclusion: 'failure', url: null }]);
+  expect((await observeChecks(ports.github, head)).checks.state).toBe('failed');
+  ports.state.workflowRuns.push(heldRun('2'), { ...heldRun('3'), status: 'waiting', conclusion: null });
+  const observed = await observeChecks(ports.github, head);
+  expect(observed.checks).toEqual({
+    state: 'awaiting_approval', passed: 1, total: 2, failing: [{ name: 'test', outcome: 'failure', url: null }],
+  });
+  expect(observed.held.map((run) => run.id)).toEqual(['2']);
+  expect(observed.gated.map((run) => run.id)).toEqual(['3']);
+  expect(ports.calls).not.toContain('github.approveWorkflowRun');
+  expect(ctx.store.run(ctx.run.id)).toEqual(before);
+});
+
+it('does not approve a held workflow or record a partial result if a required listing fails', async () => {
+  const { ctx, ports } = fixture();
+  ctx.store.createPieces(ctx.run.id, {
+    summary: 'Checks test.',
+    pieces: [{ id: 'p1', title: 'Task', scope: 'Do work.', acceptanceChecks: ['Done'], dependsOn: [] }],
+  });
+  ports.state.workflowRuns.push(heldRun('901'));
+  ports.fault('github.statuses', 'refuse', 'PROVIDER_ERROR');
+  const piece = ctx.store.pieces(ctx.run.id)[0]!;
+  await expect(readChecks(ctx, piece, ports.state.pulls[0]!)).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  expect(ports.calls).not.toContain('github.approveWorkflowRun');
+  expect(ctx.store.pieces(ctx.run.id)[0]).toEqual(piece);
 });
 
 it('stops approving held runs mid-loop when write permission is withdrawn', async () => {

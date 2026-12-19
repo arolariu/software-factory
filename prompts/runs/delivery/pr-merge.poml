@@ -1,1 +1,1 @@
-<poml><p>Push only a verified merge or authorized repair to this PR branch. Do not rebase, squash, amend or force-push.</p></poml>
+<poml><p>Push only a verified merge or one authorized repair to this PR branch. An integrated base permits only marker removal or repair of a proven merge regression as directed below. Do not rebase, squash, amend or force-push.</p></poml>

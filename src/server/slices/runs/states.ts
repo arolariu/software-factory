@@ -38,6 +38,12 @@ export function isPullClosed({ state, attentionCode }: Pick<RunRecord, 'state' |
 }
 const pullClosedReason = (run: RunRecord) => check(!isPullClosed(run), 'PULL_CLOSED');
 
+export function scopeReason(run: RunRecord): string | null {
+  return run.state === 'needs_attention' &&
+    (run.attentionCode === 'PHASE_SCOPE_INVALID' || run.attentionCode === 'PHASE_DIFF_INCOMPLETE')
+    ? run.attentionCode : null;
+}
+
 /** Returns `true` when `state` is a terminal `RunState` (`completed`, `rejected`, `stopped`, `failed`). */
 export function isTerminal(state: RunState): boolean {
   return terminal.has(state);
@@ -68,6 +74,14 @@ export function runActions(input: {
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
   const mirrored = mirroredReason(run);
+  const scope = scopeReason(run);
+  if (scope !== null) {
+    const held = availability(mirrored, scope);
+    return {
+      approve: held, requestChanges: held, reject: held, retryPlanning: held, retryConflicts: held,
+      retryVisualEvidence: held, recheck: held, merge: held, stop: availability(mirrored),
+    };
+  }
   const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
@@ -118,7 +132,7 @@ export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implem
   const { run, piece, implementerActive, reviewerActive } = input;
   const halted = haltReason(run.state);
   const mirrored = mirroredReason(run);
-  const pullClosed = pullClosedReason(run);
+  const pullClosed = pullClosedReason(run) ?? scopeReason(run);
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
     piece.blocker === 'prerequisite_closed';
   const skippable = retryable || piece.blocker === 'reviewer_failed' || piece.blocker === 'effect_uncertain';

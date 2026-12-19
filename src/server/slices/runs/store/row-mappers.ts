@@ -23,6 +23,7 @@ import type {
   LocalTurnStatus,
   LocalTurnStatusTransition,
   NewRunCostCheckpoint,
+  PieceDecisionRecord,
   PieceRecord,
   PieceState,
   Plan,
@@ -33,6 +34,7 @@ import type {
   RunState,
   RunSyncMode,
   RuntimeSource,
+  ScopeHold,
   SessionRecord,
   SessionRole,
   Verdict,
@@ -107,7 +109,7 @@ export type SessionPatch = Partial<Pick<
 export type NewSession = Pick<
   SessionRecord,
   'runId' | 'pieceId' | 'role' | 'workMode' | 'model' | 'reasoningEffort' | 'sessionId' | 'headSha' | 'pendingTurnId' | 'modelSource'
->;
+> & { startsPiece?: boolean };
 export type RoundPatch = Partial<Pick<
   RoundRecord,
   'state' | 'counted' | 'verdict' | 'commentId' | 'followUpRef' | 'apiReviewStatus' | 'apiReviewHeadSha'
@@ -187,6 +189,20 @@ export type RoundRow = {
   api_review_provider_ref: string | null; api_review_requested_at: number | null; api_review_completed_at: number | null;
   api_review_reason: string | null; api_review_finding_count: number | null;
   created_at: number; updated_at: number;
+};
+export type ScopeHoldRow = {
+  hold_id: string; pass: ScopeHold['pass']; session_row_id: string | null; piece_id: string | null; attempt: number | null;
+  base_sha: string | null; start_sha: string | null; observed_head_sha: string; branch_name: string | null;
+  pull_number: number | null; cause: string; paths_json: string;
+};
+export type ReviewControlRow = {
+  version: number; piece_start_sha: string | null; automatic_closed: number; owner_cycles: number;
+  last_unchanged_fix_attempt: number | null; decision_json: string | null;
+};
+export type PieceDecisionRow = {
+  run_id: string; piece_id: string; decision_id: string; request_id: string; version: number; ownership_epoch: number;
+  review_attempt: number; reviewed_sha: string; branch_head_sha: string; evidence_digest: string; reason: string;
+  action: PieceDecisionRecord['action']; decided_at: number;
 };
 export type ActivityRow = { id: number; run_id: string; piece_id: string | null; kind: ActivityKind; label: string; occurred_at: number };
 export type CostCheckpointRow = {
@@ -370,6 +386,13 @@ export const toRound = (row: RoundRow): RoundRecord => ({
   apiReviewRequestedAt: row.api_review_requested_at, apiReviewCompletedAt: row.api_review_completed_at,
   apiReviewReason: row.api_review_reason, apiReviewFindingCount: row.api_review_finding_count,
   createdAt: row.created_at, updatedAt: row.updated_at,
+});
+
+export const toPieceDecisionRecord = (row: PieceDecisionRow): PieceDecisionRecord => ({
+  runId: row.run_id, pieceId: row.piece_id, id: row.decision_id, requestId: row.request_id, version: row.version,
+  ownershipEpoch: row.ownership_epoch, reviewAttempt: row.review_attempt, reviewedSha: row.reviewed_sha,
+  branchHeadSha: row.branch_head_sha, evidenceDigest: row.evidence_digest, reason: row.reason,
+  action: row.action, decidedAt: row.decided_at,
 });
 
 /** Maps a SQLite `run_activity` row into a domain {@link ActivityRecord}. */

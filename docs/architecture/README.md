@@ -126,7 +126,14 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
 2. All three launchable runtimes use one draft pull request in v1. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
-   check the plan and per-piece review documents.
+   check the plan and per-piece review documents. The
+   [phase handoff checks](../../src/server/slices/runs/phase-handoffs.ts) compare
+   the entire planning proposal from its original base. Only the two assigned
+   documents may change. A different PR head withdraws the pending revision.
+   For a new revision, the factory compares `plan.md` at the two commits.
+   A merge-base file list cannot prove the text changed. The original base,
+   not the previous revision, determines whether an owner correction removed
+   all unrelated edits.
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
    [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
    [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
@@ -141,7 +148,10 @@ undo the issue. Uploading screenshots can write artifacts **before** issue publi
    secrets stay on the factory, enforces scoped planner/reviewer writes (`WriteScope`)
    and pushes from an isolated host `push.git` after `push_branch` effect reservation.
    The factory re-verifies pushed paths via the GitHub compare API with zero local `git`
-   or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
+   or repository code on the factory host. Implementations and fixes protect the
+   issue's plan directory. A review may change only its assigned review file; the
+   verdict covers the code at the start of the review, not the document commit.
+   A reviewer edit outside that file never consumes a fix. Reviews can lead to bounded fixes. Checks,
    visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
    (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
    a run for owner action.
@@ -162,6 +172,22 @@ the engine looks for evidence instead of assuming failure and repeating the writ
 Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
+An out-of-phase change (`PHASE_SCOPE_INVALID`) or unverifiable comparison
+(`PHASE_DIFF_INCOMPLETE`) puts the run in `needs_attention`. The store keeps
+the original pass, comparison endpoints and bounded path evidence. The factory
+can reset its own unpublished workspace, never somebody else's branch. Published
+corrections are checked from the saved base or turn start, including a run branch
+without a PR. BYOC checks that branch even if a planner fails, loses its lease
+or reports no push, and checks again before a replacement lease.
+Retargeting a PR discards a posted verdict. Restoring the target cannot apply
+that verdict to new code. Once all pieces are ready or skipped, the factory
+checks the final head before conflict handling. No resolver edits are authorized
+yet, so a correction at this boundary must restore the reviewed tree.
+The check does not launch an agent, approve workflows or merge.
+Only the normal engine tick may publish a verified pre-PR correction through
+the existing effect ledger. A held piece is neither skippable nor a finding the
+owner can accept.
+
 ### Observe and recover
 
 The Runs stage map shows current positions, not proof of completed checks. The
@@ -174,6 +200,33 @@ Live and newly recorded
 Skipped and neutral checks are non-blocking and remain in the total. Older
 piece counts can include both as passes; the stored totals lack the individual
 conclusions needed to recalculate them.
+
+The [review evidence reader](../../src/server/slices/runs/review-evidence.ts)
+keeps the verdict's code commit separate from the PR head that contains the
+review document. Without a completed native review pinning that head, it
+verifies the review-only diff from the code commit and matches the published
+verdict to the stored one. It checks the PR before and after collection and
+requires complete check, status and workflow listings. Each combined status
+page must identify the requested commit.
+
+The reader retrieves completed native feedback by PR, head and provider
+reference and preserves the provider's rate-limit delay. Missing, changed or
+oversized feedback is not a clean result. A review with more feedback than
+the factory can collect waits for **Retry review**. An unrelated provider
+failure before feedback is established can still skip the fallback. The reader
+neither requests a review nor approves a workflow. Only the normal engine
+tick can approve eligible workflows.
+
+For a failed GitHub check, the reader can compare bounded failure annotations
+on the piece's recorded start commit and the current head. It requires the
+same app, unique job name, diagnostic digests and locations, a complete
+ancestry-based comparison, no workflow changes and unchanged readable files
+at every reported location. Each diagnostic must also be reproducible from
+the file itself: currently trailing whitespace or a missing final newline.
+An unchanged wrapper or assertion cannot prove its inputs stayed the same.
+The reader retains the two check references, not logs or annotation text.
+A commit status, matching name alone, ambiguous job or missing proof leaves
+the failure unclassified. This comparison does not waive a check.
 
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.
@@ -266,6 +319,8 @@ Markdown instruction, including BYOC tool and scope guidance. Only eligible
 narrative text may be shortened. Plan and verdict validators, write guards
 and owner decisions still determine whether the run can proceed.
 
+The [run store](data-model.md#runs) records each piece's starting commit with
+its first implementation session. A retry does not replace that baseline.
 The local scope command compares a piece with its prepared commit. Only a
 fix command permits an empty diff; this helper does not authorize publication.
 For new reviews the [verdict validator](../../src/server/slices/runs/instructions/verdict-v2.ts)
@@ -276,7 +331,22 @@ native feedback and guidance when available. Classic Git recovery still verifies
 older verdicts against the recorded documents without requiring new links.
 
 The [resolver handoff](runtime-capability-matrix.md#instruction-handoff)
-distinguishes a repair on a GitHub PR from a prepared merge on a runner.
+binds both commits, the approved plan summary when available, the previous
+failure and owner guidance. The resolver must ask before choosing between
+incompatible behaviors. Only GitHub-managed work can repair an already
+integrated base. Local and BYOC work requires a prepared merge.
+
+The [local workspace](../../src/server/slices/runs/runtimes/factory-managed/workspace/workspace.ts)
+reconstructs Git's untouched merge tree from the two commits. It checks the
+resolver's edits against the actual conflicts before committing and checks the
+commit and its parents before publishing, including after restart. This excludes
+unchanged inherited files. The [remote check](../../src/server/slices/runs/github/mergeability.ts)
+protects the plan and reviews without treating a PR file list as a conflict
+list. A protected change counts as inherited only if the base alone changed
+that path since the common ancestor and the result retains the base version.
+Both rename paths count. GitHub does not expose the runner's or cloud
+agent's unmerged index.
+Ancestry, file checks and passing tests cannot establish semantic intent.
 
 ## Building blocks
 
@@ -296,7 +366,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
 | [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
 | [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v50`), instance lock and SQLite database lifecycle |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v51`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

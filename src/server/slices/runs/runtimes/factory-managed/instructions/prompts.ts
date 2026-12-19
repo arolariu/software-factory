@@ -248,6 +248,7 @@ const resolveConflictsSpecSchema = strictObject({
   conflictedFiles: Type.Array(repoRelativePathSchema),
   attempt: Type.Integer({ minimum: 1 }),
   maxAttempts: Type.Integer({ minimum: 1 }),
+  approvedIntent: optionalTextSchema,
   failureGuidance: optionalTextSchema,
   ownerGuidance: optionalTextSchema,
   customInstructions: optionalTextSchema,
@@ -364,6 +365,7 @@ export type LocalInstructionSpec = (
   | {
       pass: 'resolve_conflicts'; pullNumber: number; baseBranch: string; planDirectory: string;
       baseSha: string; headSha: string; conflictedFiles: readonly string[]; attempt: number; maxAttempts: number;
+      approvedIntent?: string | null | undefined;
       failureGuidance?: string | null | undefined; ownerGuidance?: string | null | undefined;
       customInstructions?: string | null | undefined;
     }

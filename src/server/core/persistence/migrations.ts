@@ -152,6 +152,7 @@ const migrations: readonly Migration[] = [
   { version: 48, sql: readMigration('20261217100100-repo-connectors-profiles-bindings.sql') },
   { version: 49, sql: readMigration('20261217100200-identity-linked-authorization.sql') },
   { version: 50, sql: readMigration('20261217210100-runs-local-history.sql') },
+  { version: 51, sql: readMigration('20261218210000-runs-phase-handoffs.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

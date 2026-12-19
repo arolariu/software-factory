@@ -1,7 +1,8 @@
 import type { Phase, PhaseContext } from '../../phase.js';
 import { documentPaths } from './documents.js';
-import { classifyMergeability } from '../../github/mergeability.js';
-import { checkEvidenceCurrent, checksReady, holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
+import { classifyMergeability, resolutionPlanProblem } from '../../github/mergeability.js';
+import { resolverIntent } from '../../instructions/pass-facts.js';
+import { checkEvidenceCurrent, checksReady, holdVisualEvidence, observeChecks, visualEvidenceProblem } from '../../pull-checks.js';
 import type { ConflictStageRecord, PullInfo, SessionRecord } from '../../types.js';
 import { progressOf, runningSession } from './copilot-sessions.js';
 import { conflictFailureGuidance, renderGitHubInstruction } from './instructions.js';
@@ -231,6 +232,11 @@ async function validateClean(ctx: PhaseContext, pull: PullInfo): Promise<Validat
   if (stage.expectedBaseSha === null && expectedBaseSha !== null) {
     store.updateConflictStage(run.id, { expectedBaseSha });
   }
+  const problem = stage.attempts > 0 ? await resolutionPlanProblem(ctx.ports.github, run, expectedBaseSha, pull.headSha) : null;
+  if (problem) {
+    fail(ctx, pull, codes.failed, problem);
+    return 'settled';
+  }
   const checks = await checksReady(ctx, pull, stage.deadlineAt);
   if (ctx.now() >= stage.deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
@@ -320,6 +326,11 @@ async function validateResolved(ctx: PhaseContext, pull: PullInfo, resolver: Ses
   if (ancestry !== 'ahead' && ancestry !== 'identical') {
     return retryOrFail(ctx, pull, codes.base, 'The resolved pull request does not contain the expected default-branch commit.');
   }
+  const problem = await resolutionPlanProblem(ctx.ports.github, run, stage.expectedBaseSha, pull.headSha);
+  if (problem) {
+    fail(ctx, pull, codes.failed, problem);
+    return 'settled';
+  }
   const checks = await checksReady(ctx, pull, stage.deadlineAt);
   if (ctx.now() >= stage.deadlineAt) {
     fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out before validation completed.');
@@ -401,7 +412,8 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
   const oldSubject = subject(ctx, pull, stage);
-  const reserved = ctx.store.activeSession(ctx.run.id, 'resolver', null)?.pendingTurnId === oldSubject;
+  const pending = resolverSession(ctx);
+  const reserved = pending?.pendingTurnId === oldSubject;
   if (!reserved && !ctx.effects.attempted(ctx, 'post_comment', oldSubject) &&
     await runningSession(ctx, pull) === null) {
     const live = await ctx.ports.github.pull(pull.number);
@@ -431,20 +443,42 @@ async function requestResolution(ctx: PhaseContext, pull: PullInfo, baseSha: str
     return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
   }
   const attemptPull = { ...pull, headSha: stage.expectedHeadSha };
-  const guidance = currentAttempt(ctx)?.guidance;
-  const latestFailedAttempt = ctx.store.conflictAttempts(run.id)
-    .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
+  const boundBase = stage.expectedBaseSha ?? baseSha;
+  const attempt = currentAttempt(ctx);
+  const previous = ctx.store.conflictAttempts(run.id).findLast(({ state }) => state === 'completed');
+  let failure = previous?.problemCode ?? null;
+  // A recheck can fail without a failed attempt. Recovering a different pending mention is not a recheck.
+  const rechecking = (!attempt || (failure === null && (!pending || reserved))) && classifyMergeability(pull) === 'clean';
+  const ancestry = rechecking ? await ctx.ports.github.compareAncestry(boundBase, stage.expectedHeadSha) : undefined;
+  if (ancestry === null) return fail(ctx, pull, codes.base, 'Cannot verify the base and pull request commits. Recheck the branch.');
+  if (ancestry === 'ahead' || ancestry === 'identical') {
+    const { checks } = await observeChecks(ctx.ports.github, stage.expectedHeadSha);
+    if (checks.state === 'failed') failure = codes.checks;
+    else {
+      const scan = await scanMarkers(ctx, attemptPull, stage.deadlineAt);
+      if (scan === 'pending') return;
+      if (scan === 'incomplete') return fail(ctx, pull, codes.scan, 'Verify the remaining conflict markers on GitHub.');
+      if (scan === 'expired') return fail(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
+      if (scan === 'clean') {
+        const validation = await validateResolved(ctx, pull, pending);
+        if (pending && validation === 'settled') retire(ctx, pending);
+        return;
+      }
+      failure = codes.markers;
+    }
+  }
   const rendered = renderGitHubInstruction({
     pass: 'resolve_conflicts',
     baseRef: run.defaultBranch,
-    baseSha: stage.expectedBaseSha as string,
+    baseSha: boundBase,
     headSha: stage.expectedHeadSha,
     planDirectory: documentPaths(run.parentIssueNumber).directory,
     keepDraft: pull.draft,
     attempt: stage.attempts,
     maxAttempts: stage.maxAttempts,
-    previousFailure: conflictFailureGuidance(latestFailedAttempt?.problemCode ?? null),
-    guidance: guidance ?? null,
+    approvedIntent: resolverIntent(ctx.store.revisions(run.id)),
+    previousFailure: conflictFailureGuidance(failure),
+    guidance: attempt?.guidance ?? null,
     customInstructions: run.customInstructions,
   });
   if (!rendered.ok) {
@@ -554,7 +588,7 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
       const validation = await validateClean(ctx, pull);
       return void validation;
     }
-    if (stage.attempts === 0) return enterClean(ctx, pull);
+    if (stage.attempts === 0 && currentAttempt(ctx)?.trigger !== 'owner') return enterClean(ctx, pull);
     if (!supportedTarget(ctx, pull)) {
       return fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));
     }
@@ -570,14 +604,11 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
     if (stage.expectedBaseSha !== null) {
       return requestResolution(ctx, pull, stage.expectedBaseSha);
     }
-    if (stage.attempts > 0) {
-      const baseSha = await readBaseSha(ctx);
-      if (baseSha === null) {
-        return fail(ctx, pull, codes.base, `The default branch ${run.defaultBranch} could not be read.`);
-      }
-      return requestResolution(ctx, pull, baseSha);
+    const baseSha = await readBaseSha(ctx);
+    if (baseSha === null) {
+      return fail(ctx, pull, codes.base, `The default branch ${run.defaultBranch} could not be read.`);
     }
-    return enterClean(ctx, pull);
+    return requestResolution(ctx, pull, baseSha);
   }
   if (!supportedTarget(ctx, pull)) {
     return fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));

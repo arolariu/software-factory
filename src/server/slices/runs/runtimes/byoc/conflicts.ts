@@ -1,5 +1,6 @@
 import { workspaceConflictGuidance } from '../factory-managed/instructions/builders.js';
-import { classifyMergeability } from '../../github/mergeability.js';
+import { classifyMergeability, resolutionPlanProblem } from '../../github/mergeability.js';
+import { resolverIntent } from '../../instructions/pass-facts.js';
 import { documentPaths } from '../github-managed/documents.js';
 import { renderByocInstruction } from './instructions.js';
 import { checkEvidenceCurrent, checksReady } from '../../pull-checks.js';
@@ -41,11 +42,13 @@ const codes = {
   scan: 'CONFLICT_MARKER_SCAN_INCOMPLETE',
   checks: 'CONFLICT_CHECKS_FAILED',
   checksBlocked: 'CONFLICT_CHECKS_BLOCKED',
+  waiting: 'CONFLICT_RESOLUTION_WAITING',
 } as const;
 
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const interruptedResolverNote = 'The BYOC conflict resolution session was interrupted before completion.';
 const validationTimeoutNote = 'Automatic conflict resolution timed out before validation completed.';
+const ownerDecisionNote = 'The resolver needs an owner decision. Provide guidance or correct the branch and recheck.';
 
 const isStoppingOrTerminal = (run: RunRecord | undefined): boolean =>
   run === undefined || run.state === 'stopping' || isTerminal(run.state);
@@ -66,6 +69,13 @@ function stageOf(ctx: ByocPhaseContext): ConflictStageRecord {
 
 function currentAttempt(ctx: ByocPhaseContext) {
   return ctx.store.conflictAttempts(ctx.run.id).findLast(({ state }) => state !== 'completed');
+}
+
+function pendingResolverQuestion(ctx: ByocPhaseContext, stage: ConflictStageRecord) {
+  if (!stage.manualRecheck || stage.expectedBaseSha !== null) return undefined;
+  const resolver = ctx.store.sessions(ctx.run.id).findLast(({ role }) => role === 'resolver');
+  const turn = resolver?.readMarker === null ? ctx.store.localTurn(resolver.id) : undefined;
+  return turn?.errorCode === 'AGENT_QUESTION' ? turn : undefined;
 }
 
 function concludeAttempt(
@@ -97,6 +107,7 @@ function failConflict(
   pull: PullInfo,
   code: string,
   note: string,
+  questionedHead?: string,
 ): void {
   const bounded = clipNote(note);
   ctx.store.atomic(() => {
@@ -108,7 +119,7 @@ function failConflict(
     ctx.store.updateConflictStage(ctx.run.id, {
       outcome: 'failed',
       problemCode: code,
-      expectedHeadSha: stage.attempts > 0 ? stage.expectedHeadSha : pull.headSha,
+      expectedHeadSha: questionedHead ?? (stage.attempts > 0 ? stage.expectedHeadSha : pull.headSha),
     });
     ctx.store.transition(
       ctx.run.id,
@@ -127,6 +138,7 @@ function retryOrFail(
   note: string,
 ): void {
   const stage = stageOf(ctx);
+  if (pendingResolverQuestion(ctx, stage)) return failConflict(ctx, pull, codes.waiting, ownerDecisionNote);
   if (currentAttempt(ctx)?.trigger === 'owner' || stage.attempts >= stage.maxAttempts) {
     failConflict(ctx, pull, code, note);
     return;
@@ -159,12 +171,13 @@ async function validateCleanByocPull(
   ctx: ByocPhaseContext,
   pull: PullInfo,
   baseSha: string,
+  questionSessionId: string | undefined,
 ): Promise<void> {
   const { run, store } = ctx;
   const stage = stageOf(ctx);
   const expectedBaseSha = stage.expectedBaseSha ?? baseSha;
 
-  if (stage.attempts > 0) {
+  if (stage.attempts > 0 || questionSessionId !== undefined) {
     const ancestry = await ctx.github.compareAncestry(expectedBaseSha, pull.headSha);
     if (ancestry !== 'ahead' && ancestry !== 'identical') {
       retryOrFail(ctx, pull, codes.base, 'Resolved branch does not contain the target base commit.');
@@ -172,6 +185,8 @@ async function validateCleanByocPull(
     }
   }
 
+  const problem = await resolutionPlanProblem(ctx.github, run, expectedBaseSha, pull.headSha);
+  if (problem) return failConflict(ctx, pull, codes.failed, problem);
   const markers = await markerScanner.scanPull(ctx.github, {
     runId: run.id,
     pullNumber: pull.number,
@@ -252,6 +267,8 @@ async function validateCleanByocPull(
     if (isStoppingOrTerminal(store.run(run.id))) return;
     concludeAttempt(ctx, 'resolved');
     recordByocHead(ctx, fresh);
+    // Retire the stage-head fallback, not the exclusion of an explicitly reported push.
+    if (questionSessionId !== undefined) store.updateSession(questionSessionId, { readMarker: ctx.now() });
     const outcome = stage.attempts === 0 ? 'skipped' : 'resolved';
     store.updateConflictStage(run.id, {
       outcome,
@@ -289,9 +306,9 @@ async function handleActiveResolver(
   }
 
   const activeLease = ctx.byoc.getActiveLeaseForSession(resolver.id);
+  if (activeLease || ctx.byoc.listOpenQuestions(run.id).some((q) => q.sessionRowId === resolver.id)) return;
 
   if (turn.status === 'queued' || turn.status === 'running') {
-    if (activeLease !== null) return;
     store.atomic(() => {
       store.updateLocalTurn(resolver.id, {
         status: 'failed',
@@ -302,6 +319,11 @@ async function handleActiveResolver(
       retireByocSession(ctx, resolver);
     });
     retryOrFail(ctx, pull, codes.failed, interruptedResolverNote);
+    return;
+  }
+
+  if (turn.errorCode === 'AGENT_QUESTION') {
+    failConflict(ctx, pull, codes.waiting, ownerDecisionNote, turn.resultSha ?? pull.headSha);
     return;
   }
 
@@ -357,6 +379,19 @@ async function handleActiveResolver(
     return;
   }
 
+  if (resolver.headSha !== turn.baseSha || await ctx.github.compareAncestry(turn.baseSha, resultSha) !== 'ahead') {
+    failConflict(ctx, pull, codes.base, 'The resolution does not preserve the bound pull request head.');
+    return;
+  }
+  if (pull.headSha !== turn.baseSha && pull.headSha !== resultSha) {
+    failConflict(ctx, pull, codes.failed, 'The branch no longer matches the reported resolution. Recheck the branch.');
+    return;
+  }
+  const problem = await resolutionPlanProblem(ctx.github, run, stage.expectedBaseSha, resultSha, {
+    startSha: turn.baseSha, files: valid.files,
+  });
+  if (problem) return failConflict(ctx, pull, codes.failed, problem);
+
   const markers = await scanConflictMarkersFromGitHub(ctx.github, valid.files, resultSha);
   if (markers === 'present') {
     const note = 'Conflict markers are still present after resolution.';
@@ -376,7 +411,7 @@ async function handleActiveResolver(
   store.atomic(() => {
     if (store.run(run.id)?.state !== 'resolving_conflicts') return;
     retireByocSession(ctx, resolver);
-    recordByocHead(ctx, { ...pull, headSha: resultSha });
+    if (pull.headSha === resultSha) recordByocHead(ctx, pull);
     store.updateConflictStage(run.id, {
       expectedHeadSha: resultSha,
       manualRecheck: true,
@@ -484,6 +519,30 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
+  const settling = currentAttempt(ctx);
+  const mergeability = classifyMergeability(pull);
+  const reportedReplay = stage.manualRecheck && store.localTurnsForRun(currentRun.id).some(
+    ({ passKind, errorCode, resultSha }) =>
+      passKind === 'resolve_conflicts' && errorCode === 'AGENT_QUESTION' && resultSha === pull.headSha,
+  );
+  const question = pendingResolverQuestion(ctx, stage);
+  const observedReplay = question?.resultSha === null && pull.headSha === stage.expectedHeadSha;
+  if (reportedReplay || observedReplay
+    || (question && (pull.headSha === question.baseSha || mergeability === 'conflicted'))) {
+    return failConflict(ctx, pull, codes.waiting, ownerDecisionNote);
+  }
+  if (stage.manualRecheck && settling?.state === 'running' && pull.headSha !== stage.expectedHeadSha) {
+    if (pull.headSha === settling.expectedHeadSha) return;
+    failConflict(ctx, pull, codes.failed, 'The pull request moved after the resolver push. Recheck the branch.');
+    return;
+  }
+  const reviewedHead = currentRun.pull?.headSha;
+  if (reviewedHead && pull.headSha !== reviewedHead &&
+      await ctx.github.compareAncestry(reviewedHead, pull.headSha) !== 'ahead') {
+    failConflict(ctx, pull, codes.base, 'The branch no longer contains the reviewed head. Restore it before rechecking.');
+    return;
+  }
+
   const baseInfo = await ctx.github.branch(currentRun.defaultBranch);
   if (store.run(currentRun.id)?.state !== 'resolving_conflicts') return;
   if (baseInfo === null) {
@@ -496,7 +555,6 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     return;
   }
 
-  const mergeability = classifyMergeability(pull);
   const currentStage = stageOf(ctx);
   const requestedOwnerAttempt = store.conflictAttempts(currentRun.id)
     .findLast(({ state, trigger }) => state === 'requested' && trigger === 'owner');
@@ -504,7 +562,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
   if (mergeability === 'clean'
     && requestedOwnerAttempt === undefined
     && (currentStage.attempts === 0 || currentStage.manualRecheck)) {
-    await validateCleanByocPull(ctx, pull, baseInfo.sha);
+    await validateCleanByocPull(ctx, pull, baseInfo.sha, question?.sessionRowId);
     return;
   }
 
@@ -548,6 +606,22 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     failConflict(ctx, pull, error.attentionCode, error.note);
     return;
   }
+  // The runner prepares a --no-commit merge. Git leaves no MERGE_HEAD for an integrated base.
+  const ancestry = await ctx.github.compareAncestry(baseInfo.sha, pull.headSha);
+  if (ctx.now() >= currentStage.deadlineAt) {
+    failConflict(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+  if (ancestry === null) {
+    failConflict(ctx, pull, codes.base, 'Cannot verify the base and pull request commits. Recheck the branch.');
+    return;
+  }
+  if (ancestry === 'ahead' || ancestry === 'identical') {
+    const code = latestFailed?.problemCode;
+    failConflict(ctx, pull, code === codes.checks || code === codes.markers ? code : codes.failed,
+      'The head already contains the base. No prepared merge is possible. Correct the branch and recheck.');
+    return;
+  }
   const rendered = renderByocInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
@@ -559,6 +633,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     conflictedFiles: [],
     attempt: currentStage.attempts + 1,
     maxAttempts: currentStage.maxAttempts,
+    approvedIntent: resolverIntent(store.revisions(currentRun.id)),
     failureGuidance,
     ownerGuidance: requestedOwnerAttempt?.guidance ?? null,
     customInstructions: currentRun.customInstructions,

@@ -2,13 +2,14 @@ import { isAbsolute, relative, resolve, sep } from 'node:path';
 import type { RunStore } from '../../store/store.js';
 import type { EffectsRunner } from '../../effects-runner.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullInfo, RunRecord, SessionRecord } from '../../types.js';
-import type { WorkspaceAccess } from '../../types.js';
+import type { LocalTurnRecord, PullInfo, RunRecord, SessionRecord, WorkspaceAccess, WorkspaceRecord } from '../../types.js';
 import type { PullRequestHostPort } from './host-port.js';
 import type { LocalSessionSupervisor } from './sessions/supervisor.js';
 import { redactAndTruncate } from './redact.js';
 import type { VisualEvidenceUploader } from './visual-evidence.js';
-import type { GitWorkspacePort } from './workspace/workspace.js';
+import type { DiffResult, PhaseScope } from '../../instructions/phase-contract.js';
+import { checkedFiles, holdHandoff, unpublished, validPull } from '../../phase-handoffs.js';
+import type { GitWorkspacePort, WorkspaceValidation } from './workspace/workspace.js';
 
 /** Retention duration (`24` hours) for failed/diverged local workspaces before cleanup. */
 export const workspaceRetentionMs = 86_400_000;
@@ -129,6 +130,69 @@ export function retireLocalSession(ctx: LocalPhaseContext, row: SessionRecord): 
   ctx.store.updateSession(row.id, { active: false, pendingTurnId: null });
 }
 
+/** Check the immutable candidate again on restart; the working tree is not proof of what would be pushed. */
+export async function checkCommit(
+  ctx: LocalPhaseContext, wsPath: string, scope: PhaseScope, start: string, head: string,
+): Promise<DiffResult> {
+  if (!await ctx.workspace.isAncestor(wsPath, start, head, ctx.signal)) return { kind: 'incomplete' };
+  return checkedFiles(scope, await ctx.workspace.diffFiles(wsPath, start, head, ctx.signal));
+}
+
+/** Reset only the private clone and only when publication has not been attempted. */
+export async function rejectLocalScope(
+  ctx: LocalPhaseContext, ws: WorkspaceRecord, row: SessionRecord, turn: LocalTurnRecord,
+  result: DiffResult | Extract<WorkspaceValidation, { ok: false }>, attempt?: number,
+): Promise<void> {
+  const phase = effectivePhaseCtx(ctx);
+  const { store, run } = phase;
+  const headSha = store.localTurn(row.id)?.resultSha ?? turn.baseSha;
+  const subject = commitSubject(ws.branchName, headSha);
+  const pushed = ctx.effects.confirmedAt(phase, 'push_branch', subject) !== null && headSha !== turn.baseSha;
+  if (!pushed) {
+    if (headSha !== turn.baseSha && ctx.effects.hasUncertainWrite(run.id)) return;
+    await ctx.workspace.resetToHead(resolveWorkspacePath(ctx, ws.workspacePath), turn.baseSha, ctx.signal);
+  }
+  store.atomic(() => {
+    recordPostTurnValidationFailure(ctx, row.id, {
+      code: 'code' in result ? result.code : 'PHASE_SCOPE_INVALID',
+      summary: 'The changes exceeded the assigned phase or could not be verified.',
+    });
+    store.updateWorkspace(run.id, {
+      headSha: pushed ? headSha : turn.baseSha, state: 'retained', retainUntil: ctx.now() + workspaceRetentionMs,
+    });
+    holdHandoff(phase, 'code' in result ? { kind: 'outside', paths: result.paths } : result, {
+      pass: turn.passKind, row, branchName: ws.branchName, headSha, baseSha: ws.baseSha, startSha: turn.baseSha,
+      ...(!pushed && { cause: unpublished }), ...(attempt !== undefined && { attempt }),
+    });
+  });
+}
+
+export function publicationBaseCurrent(
+  ctx: LocalPhaseContext, ws: WorkspaceRecord, pull: PullInfo, row: SessionRecord, turn: LocalTurnRecord, attempt?: number,
+): boolean {
+  if (pull.headSha === turn.baseSha) return true;
+  const phase = effectivePhaseCtx(ctx);
+  if (turn.resultSha === pull.headSha && ctx.effects.attempted(phase, 'push_branch', commitSubject(ws.branchName, pull.headSha))) {
+    return true;
+  }
+  holdHandoff(phase, { kind: 'incomplete' }, {
+    pass: turn.passKind, row, pull, startSha: turn.baseSha, ...(attempt !== undefined && { attempt }),
+  });
+  return false;
+}
+
+export async function observedPush(
+  ctx: LocalPhaseContext, pull: PullInfo, row: SessionRecord, turn: LocalTurnRecord, resultSha: string, attempt?: number,
+): Promise<PullInfo | null> {
+  const current = await ctx.host.pull(pull.number);
+  if (current && validPull(ctx.run, current) && current.headRef === pull.headRef && current.headSha === resultSha) return current;
+  holdHandoff(effectivePhaseCtx(ctx), { kind: 'incomplete' }, {
+    pass: turn.passKind, row, pull: { ...pull, headSha: current?.headSha ?? resultSha },
+    startSha: turn.baseSha, ...(attempt !== undefined && { attempt }),
+  });
+  return null;
+}
+
 /** Records post-turn validation failure details on `run_local_turns` and activity. */
 export function recordPostTurnValidationFailure(
   ctx: LocalPhaseContext,
@@ -190,12 +254,4 @@ export function commitSubject(branchName: string, commitSha: string): string {
   return `push:${branchName}:${commitSha}`;
 }
 
-/** Builds the `create_pull` effect subject for `branchName`. */
-export function pullSubject(branchName: string): string {
-  return `pull:${branchName}`;
-}
-
-/** marker() requires opaqueIdSegment characters (no '/'), so replace '/' when embedding the pull marker in PR bodies. */
-export function pullMarkerSubject(branchName: string): string {
-  return `pull:${branchName.replaceAll('/', '-')}`;
-}
+export { pullSubject, pullMarkerSubject } from '../../phase-handoffs.js';

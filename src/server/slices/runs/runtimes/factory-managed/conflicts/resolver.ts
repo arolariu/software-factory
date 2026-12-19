@@ -1,10 +1,13 @@
 import { classifyMergeability } from '../../../github/mergeability.js';
+import { bindScope, checkPhaseDiff } from '../../../instructions/phase-contract.js';
+import { holdHandoff, stablePullFiles } from '../../../phase-handoffs.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../../pull-checks.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../../../types.js';
 import { documentPaths } from '../../github-managed/documents.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   effectivePhaseCtx,
+  rejectLocalScope,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -195,6 +198,13 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  const settling = currentAttempt(ctx);
+  if (stage.manualRecheck && settling?.state === 'running' && pull.headSha !== stage.expectedHeadSha) {
+    if (pull.headSha === settling.expectedHeadSha) return;
+    await failConflict(ctx, pull, CONFLICT_CODES.failed, 'The pull request moved after the resolver push. Recheck the branch.');
+    return;
+  }
+
   const branchName = branchNameFor(ctx, currentRun);
   const ensured = await ctx.workspace.ensureWorkspace({
     runId: currentRun.id,
@@ -276,6 +286,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const started = await ctx.workspace.startConflictMerge({
     workspacePath: ensured.workspacePath,
     defaultBranch: currentRun.defaultBranch,
+    expectedHeadSha: pull.headSha,
     auth: await ctx.gitAuth(),
     author: ctx.author,
     ...signalOpt(ctx.signal),
@@ -285,6 +296,14 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
     await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
     await failConflict(ctx, pull, CONFLICT_CODES.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+
+  if (!started) {
+    await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
+    await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
+    await failConflict(ctx, pull, CONFLICT_CODES.failed,
+      'There is no prepared merge matching the base and pull request head. Check the branch and recheck the run.');
     return;
   }
 
@@ -300,6 +319,12 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
 
   const phaseAgent = resolvePhaseAgent('resolve_conflicts');
   const agentScripts = phaseAgent.scripts.map((script) => script.name);
+  const toolContext = conflictToolContext(ctx, currentRun, {
+    pullNumber: pull.number,
+    baseBranch: currentRun.defaultBranch,
+    expectedBaseSha: started.baseSha,
+    expectedHeadSha: pull.headSha,
+  });
   const rendered = renderLocalInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
@@ -312,6 +337,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     conflictedFiles: started.conflictedFiles,
     attempt: currentStage.attempts + 1,
     maxAttempts: currentStage.maxAttempts,
+    approvedIntent: toolContext.planSummary,
     failureGuidance,
     ownerGuidance: requestedOwnerAttempt?.guidance ?? null,
     customInstructions: currentRun.customInstructions,
@@ -422,12 +448,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     prompt: rendered.text,
     promptSummary: `Resolve merge conflicts for PR #${pull.number} (attempt ${currentStage.attempts + 1} of ${currentStage.maxAttempts})`,
     agent: phaseAgent,
-    toolContext: conflictToolContext(ctx, launched.run, {
-      pullNumber: pull.number,
-      baseBranch: currentRun.defaultBranch,
-      expectedBaseSha: started.baseSha,
-      expectedHeadSha: pull.headSha,
-    }),
+    toolContext,
     copilotToken: ctx.copilotToken,
   });
 }
@@ -671,6 +692,17 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
     }
 
     const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
+    const scope = bindScope({
+      pass: 'fix_visual_evidence', planDirectory: documentPaths(run.parentIssueNumber).directory, evidenceChannel: 'workspace',
+    });
+    const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
+    const diff = valid.ok ? checkPhaseDiff(scope, { complete: true, files: valid.files })
+      : { kind: 'outside', paths: valid.paths } as const;
+    if (diff.kind === 'outside') return rejectLocalScope(ctx, ws, activeVisual, turn, diff);
+    const rejectMoved = (observed: PullInfo) => holdHandoff(effectivePhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass: 'fix_visual_evidence', row: activeVisual, pull: observed, startSha: turn.baseSha,
+    });
+    if (pull.headSha !== turn.baseSha || !await stablePullFiles(ctx.host, run, pull)) return rejectMoved(pull);
     const published = await publishStagedVisualEvidence({
       run,
       pull,
@@ -692,6 +724,7 @@ export async function recoverFactoryVisual(ctx: LocalPhaseContext): Promise<void
       return;
     }
 
+    if (fresh.headSha !== turn.baseSha) return rejectMoved(fresh);
     const problem = await visualEvidenceProblem(effectivePhaseCtx(ctx), fresh);
     if (problem === null) {
       resumeVerified(activeVisual);

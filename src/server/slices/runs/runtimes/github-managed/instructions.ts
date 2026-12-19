@@ -312,6 +312,7 @@ const resolveConflictsSpecSchema = strictObject({
   keepDraft: Type.Boolean(),
   attempt: Type.Integer({ minimum: 1 }),
   maxAttempts: Type.Integer({ minimum: 1 }),
+  approvedIntent: optionalTextSchema,
   previousFailure: Type.Optional(Type.Union([previousFailureSchema, Type.Null()])),
   guidance: optionalTextSchema,
   customInstructions: optionalTextSchema,

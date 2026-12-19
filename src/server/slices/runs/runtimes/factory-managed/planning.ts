@@ -1,23 +1,20 @@
-import { ApiFailure } from '../../../../core/http/problems.js';
 import {
   planProblemNote,
   validatePlanDocuments,
   type PlanDocumentProblem,
 } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
-import { classifyChanges, documentPaths } from '../github-managed/documents.js';
-import { marker, neutralizeGitHubText } from '../../instructions/shared-instructions.js';
-import type { LocalPassKind, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
+import { documentPaths } from '../github-managed/documents.js';
+import { bindScope, checkPhaseDiff } from '../../instructions/phase-contract.js';
+import { checkPlanFiles, holdHandoff, publishCorrection, publishPlan } from '../../phase-handoffs.js';
+import type { LocalPassKind, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
   clipNote,
   commitSubject,
   effectivePhaseCtx,
-  formatForbiddenPathsNote,
-  pullMarkerSubject,
-  pullSubject,
-  recordLocalHead,
   recordPostTurnValidationFailure,
+  rejectLocalScope,
   resolveWorkspacePath,
   retainOrCleanupWorkspace,
   retireLocalSession,
@@ -65,20 +62,6 @@ function plannerCommitMessage(passKind: LocalPassKind, issueNumber: number): str
     default:
       return `docs(plan): create plan for issue #${issueNumber}`;
   }
-}
-
-function buildPullBody(run: RunRecord, planSummary: string, branchName: string): string {
-  const summary = neutralizeGitHubText(planSummary.trim());
-  const tag = marker(run.id, pullMarkerSubject(branchName));
-  return [
-    `Closes #${run.parentIssueNumber}`,
-    '',
-    '## Summary',
-    '',
-    summary,
-    '',
-    tag,
-  ].join('\n');
 }
 
 interface WorkspaceSnapshot {
@@ -287,7 +270,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   const workspace: WorkspaceSnapshot = {
     branchName,
     relativePath: ensured.relativePath,
-    baseSha: ensured.baseSha,
+    baseSha: existingWs?.baseSha ?? ensured.baseSha,
     headSha: ensured.headSha,
   };
 
@@ -296,6 +279,24 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  if (workspace.headSha !== workspace.baseSha) {
+    const inherited = checkPlanFiles(run.parentIssueNumber, {
+      complete: true,
+      files: await ctx.workspace.diffFiles(ensured.workspacePath, workspace.baseSha, workspace.headSha, ctx.signal),
+    });
+    if (inherited.kind === 'outside') {
+      ctx.store.atomic(() => {
+        ctx.store.updateWorkspace(run.id, {
+          baseSha: workspace.baseSha, headSha: workspace.headSha, state: 'retained', retainUntil: ctx.now() + workspaceRetentionMs,
+        });
+        holdHandoff(effectivePhaseCtx(ctx), inherited, {
+          pass: run.pull ? 'planner_revise' : 'planner_initial', branchName,
+          startSha: workspace.headSha, headSha: workspace.headSha, baseSha: workspace.baseSha,
+        });
+      });
+      return;
+    }
+  }
   await ctx.workspace.resetToHead(ensured.workspacePath, ensured.headSha, ctx.signal);
   try {
     await ensurePlanDir(ctx, ensured.workspacePath, run.parentIssueNumber);
@@ -387,6 +388,8 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
 
 /** Advances factory-managed local planning, plan validation, draft PR creation, and plan revisions. */
 export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
+  const pending = ctx.store.scopeHold(ctx.run.id);
+  if (pending) return publishCorrection(effectivePhaseCtx(ctx), pending, runBranchName(ctx.run.parentIssueNumber, ctx.run.id));
   if (ctx.run.pull !== null) {
     const watched = await watchLocalPull(ctx);
     if (watched.status !== 'open') return;
@@ -438,19 +441,15 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
 
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
   const paths = documentPaths(run.parentIssueNumber);
+  const scope = bindScope({ pass: 'planner_initial', issueNumber: run.parentIssueNumber });
   let resultSha = turn.resultSha;
 
   // Subcase B1: Validate working tree and commit locally before any remote push/PR side effects.
   if (resultSha === null) {
     const valid = await ctx.workspace.validateChanges(wsPath, ctx.signal);
-    if (!valid.ok) {
-      const note = formatForbiddenPathsNote(valid.code, valid.paths);
-      recordPostTurnValidationFailure(ctx, planner.id, { code: valid.code, summary: note });
-      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
-      giveUp(ctx, planner, 'PLANNING_FAILED', note);
-      await retainOrCleanupWorkspace(ctx, 'retain');
-      return;
-    }
+    if (!valid.ok) return rejectLocalScope(ctx, ws, planner, turn, valid);
+    const draft = checkPhaseDiff(scope, { complete: true, files: valid.files });
+    if (draft.kind === 'outside') return rejectLocalScope(ctx, ws, planner, turn, draft);
 
     const [planText, adrText] = await Promise.all([
       ctx.workspace.readFile(wsPath, paths.plan, undefined, ctx.signal),
@@ -548,7 +547,44 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
     resultSha = committed.sha;
   }
 
-  // Subcase B2: Local commit already persisted — push branch and open/update PR through the effect ledger.
+  // A recovered result SHA must pass the same full-diff and document gates as a newly committed tree.
+  const baseSha = ws.baseSha ?? turn.baseSha;
+  const proposal = checkPlanFiles(run.parentIssueNumber, {
+    files: await ctx.workspace.diffFiles(wsPath, baseSha, resultSha, ctx.signal), complete: true,
+  });
+  if (proposal.kind === 'outside') return rejectLocalScope(ctx, ws, planner, turn, proposal);
+  const previous = ctx.store.revisions(run.id).at(-1)?.headSha;
+  const revision = previous ? checkPlanFiles(run.parentIssueNumber, {
+    files: await ctx.workspace.diffFiles(wsPath, previous, resultSha, ctx.signal), complete: true,
+  }) : proposal;
+  if (revision.kind === 'outside') return rejectLocalScope(ctx, ws, planner, turn, revision);
+  if (!await ctx.workspace.isAncestor(wsPath, turn.baseSha, resultSha, ctx.signal)) {
+    return rejectLocalScope(ctx, ws, planner, turn, { kind: 'incomplete' });
+  }
+  const [committedPlanText, committedAdrText] = await Promise.all([
+    ctx.workspace.readFile(wsPath, paths.plan, resultSha, ctx.signal),
+    ctx.workspace.readFile(wsPath, paths.adr, resultSha, ctx.signal),
+  ]);
+  const committedParsed = validatePlanDocuments({
+    planText: committedPlanText,
+    adrText: committedAdrText,
+    expectedIssueNumber: run.parentIssueNumber,
+    planDirectory: paths.directory,
+  });
+  if (!committedParsed.ok || proposal.kind !== 'ok' || revision.kind !== 'ok') {
+    const note = committedParsed.ok ? 'The planning revision must change plan.md.'
+      : localPlanProblemNote(committedParsed.problem, committedParsed.diagnostics, paths.directory);
+    const code = committedParsed.ok ? 'PLAN_UNCHANGED' : 'PLAN_INVALID';
+    recordPostTurnValidationFailure(ctx, planner.id, { code, summary: note });
+    if (!ctx.effects.attempted(effectivePhaseCtx(ctx), 'push_branch', commitSubject(ws.branchName, resultSha))) {
+      await ctx.workspace.resetToHead(wsPath, turn.baseSha, ctx.signal);
+      ctx.store.updateWorkspace(run.id, { headSha: turn.baseSha });
+    }
+    giveUp(ctx, planner, code, note);
+    await retainOrCleanupWorkspace(ctx, 'retain');
+    return;
+  }
+  if (!isPlanning(ctx)) return;
   const phaseCtx = effectivePhaseCtx(ctx);
   const pushSubj = commitSubject(ws.branchName, resultSha);
   const pushResult = await ctx.effects.perform(
@@ -574,71 +610,11 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
 
   ctx.store.updateWorkspace(run.id, { pushedSha: resultSha, state: 'ready', retainUntil: null });
 
-  const [committedPlanText, committedAdrText] = await Promise.all([
-    ctx.workspace.readFile(wsPath, paths.plan, resultSha, ctx.signal),
-    ctx.workspace.readFile(wsPath, paths.adr, resultSha, ctx.signal),
-  ]);
-  const committedParsed = validatePlanDocuments({
-    planText: committedPlanText,
-    adrText: committedAdrText,
-    expectedIssueNumber: run.parentIssueNumber,
-    planDirectory: paths.directory,
+  const failed = await publishPlan(phaseCtx, {
+    branchName: ws.branchName, headSha: resultSha, plan: committedParsed.plan, row: planner, turn, baseSha,
   });
-  if (!committedParsed.ok) {
-    const note = localPlanProblemNote(committedParsed.problem, committedParsed.diagnostics, paths.directory);
-    recordPostTurnValidationFailure(ctx, planner.id, { code: 'PLAN_INVALID', summary: note });
-    giveUp(ctx, planner, 'PLAN_INVALID', note);
+  if (failed !== null) {
+    giveUp(ctx, planner, 'PLANNING_FAILED', failed);
     await retainOrCleanupWorkspace(ctx, 'retain');
-    return;
   }
-
-  let pull: PullInfo;
-  if (run.pull === null) {
-    const pullSubj = pullSubject(ws.branchName);
-    const createResult = await ctx.effects.perform(
-      phaseCtx,
-      { pieceId: null, kind: 'create_pull', subject: pullSubj },
-      async () => {
-        const created = await ctx.host.createPull({
-          title: neutralizeGitHubText(run.title),
-          body: buildPullBody(run, committedParsed.plan.summary, ws.branchName),
-          head: ws.branchName,
-          base: run.defaultBranch,
-          draft: true,
-        });
-        return String(created.number);
-      },
-    );
-    if (createResult.status === 'failed') {
-      giveUp(ctx, planner, 'PLANNING_FAILED', refusal({ pieceId: null, kind: 'create_pull', subject: pullSubj }, createResult.code));
-      await retainOrCleanupWorkspace(ctx, 'retain');
-      return;
-    }
-    const prNumberRef = proceed(phaseCtx, createResult);
-    if (prNumberRef === null) return;
-
-    const fetched = await ctx.host.pull(Number(prNumberRef));
-    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
-    pull = fetched;
-  } else {
-    const fetched = await ctx.host.pull(run.pull.number);
-    if (fetched === null) throw new ApiFailure('PROVIDER_ERROR');
-    pull = fetched;
-  }
-
-  const diffBaseSha = ws.baseSha ?? turn.baseSha;
-  const changedFiles = await ctx.workspace.diffFiles(wsPath, diffBaseSha, resultSha, ctx.signal);
-  const outsideFiles = classifyChanges(changedFiles, run.parentIssueNumber).other.length;
-
-  ctx.store.atomic(() => {
-    ctx.store.appendRevision(run.id, committedParsed.plan, { headSha: resultSha, outsideFiles });
-    recordLocalHead(ctx, { ...pull, headSha: resultSha });
-    retireLocalSession(ctx, planner);
-    ctx.store.transition(run.id, planningStates, 'awaiting_approval', {
-      attentionCode: null,
-      attentionNote: null,
-      pendingFeedback: null,
-      planCorrectionUsed: false,
-    });
-  });
 }

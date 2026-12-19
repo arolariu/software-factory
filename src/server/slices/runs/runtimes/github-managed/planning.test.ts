@@ -4,7 +4,9 @@ import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-he
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
 import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
-import { createFakePorts, seedRun } from '../../fake-ports.js';
+import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
+import { recheckScope, verifyPlanHead } from '../../phase-handoffs.js';
+import { githubWatch } from './pull.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import { planProblemNote, validatePlanDocuments, type PlanV2 } from '../../instructions/plan-v2.js';
 import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
@@ -100,6 +102,7 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);
   const ports = createFakePorts();
+  ports.state.files.set(fakeBaseMainSha, new Map());
   ports.state.now = now;
   const run = seedRun(db, store, { workMode: 'github_managed', ...patch });
   const runner = createEffectsRunner({ effects, store, now });
@@ -173,9 +176,9 @@ it("assigns Copilot to the parent issue with the planner's instructions and mode
     pieceId: null, state: 'confirmed', providerRef: 'copilot',
   });
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toBeUndefined();
-  expect(ports.calls).toEqual(['github.issue', 'github.assignCopilot']);
+  expect(ports.calls).toEqual(['github.branch', 'github.issue', 'github.assignCopilot']);
   expect(planner()).toMatchObject({
-    role: 'planner', pieceId: null, workMode: 'github_managed', model: 'claude-sonnet-4', sessionId: null, headSha: null,
+    role: 'planner', pieceId: null, workMode: 'github_managed', model: 'claude-sonnet-4', sessionId: null, headSha: fakeBaseMainSha,
     pendingTurnId: 'assign:plan:1',
   });
 });
@@ -193,7 +196,7 @@ it('unassigns Copilot first when it is already assigned', async () => {
   const { effects, ports, run, tick, issue } = fixture();
   issue().assigneeLogins = ['alice', 'copilot-swe-agent[bot]'];
   await tick();
-  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
+  expect(ports.calls).toEqual(['github.branch', 'github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toMatchObject({
     pieceId: null, state: 'confirmed', providerRef: 'unassigned',
   });
@@ -214,7 +217,7 @@ it('assigns Copilot only once its unassignment is confirmed', async () => {
   clock.now += reconcileDelayMs;
   await expect(runner.settle(ctx())).resolves.toEqual([]);
   await tick();
-  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.issue', 'github.assignCopilot']);
+  expect(ports.calls).toEqual(['github.branch', 'github.issue', 'github.unassignCopilot', 'github.issue', 'github.assignCopilot']);
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:1')).toMatchObject({ state: 'confirmed' });
   expect(issue().assigneeLogins).toEqual(['Copilot']);
 });
@@ -233,7 +236,7 @@ it("never unassigns Copilot from the run's own assignment", async () => {
   await tick();
   clock.now += 30_000;
   await tick();
-  expect(ports.calls).toEqual(['github.issue', 'github.assignCopilot', 'github.issue', 'tasks.tasksSince', 'tasks.tasksSince']);
+  expect(ports.calls).toEqual(['github.branch', 'github.issue', 'github.assignCopilot', 'github.issue', 'tasks.tasksSince', 'tasks.tasksSince']);
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:1')).toBeUndefined();
   expect(issue().assignment).toEqual({
     baseBranch: 'main',
@@ -348,7 +351,7 @@ it('holds the run when no pull request appears within 10 minutes, and assigns Co
   retryPlanning();
   ports.calls.splice(0);
   await tick();
-  expect(ports.calls).toEqual(['github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
+  expect(ports.calls).toEqual(['github.branch', 'github.issue', 'github.unassignCopilot', 'github.assignCopilot']);
   expect(effects.find(run.id, 'unassign_copilot', 'unassign:plan:2')).toMatchObject({ state: 'confirmed' });
   expect(effects.find(run.id, 'assign_copilot', 'assign:plan:2')).toMatchObject({ state: 'confirmed' });
   expect(planner()).toMatchObject({ pendingTurnId: 'assign:plan:2' });
@@ -370,11 +373,235 @@ it('reads a valid plan as the next revision at its head', async () => {
   expect(planner()).toBeUndefined();
 });
 
-it('counts the files the pull request changes outside the plan documents', async () => {
-  const { run, store, current, planned } = fixture();
+it('valid plan plus source never reaches approval, even after a correction that leaves the source', async () => {
+  const { run, store, current, planned, planner, ports, ctx, head } = fixture();
   await planned({ ...documents, 'src/rows.ts': 'export const rows = [];' });
-  expect(store.revisions(run.id)).toEqual([expect.objectContaining({ revision: 1, plan, outsideFiles: 1 })]);
-  expect(current().state).toBe('awaiting_approval');
+  expect(store.revisions(run.id)).toHaveLength(0);
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(planner()).toBeUndefined();
+  const hold = store.scopeHold(run.id)!;
+  expect(hold).toMatchObject({ baseSha: fakeBaseMainSha, observedHeadSha: head(), paths: ['src/rows.ts'] });
+  const corrected = ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  ports.state.pulls[0]!.files = [{ path: planPath, previousPath: null }];
+  ports.state.branchHeads.set('main', corrected);
+  await recheckScope(ctx(), hold);
+  expect(store.revisions(run.id)).toHaveLength(0);
+  expect(store.scopeHold(run.id)).toMatchObject({ baseSha: fakeBaseMainSha, observedHeadSha: corrected });
+  ports.copilot.commit(43, { 'src/rows.ts': null });
+  ports.state.pulls[0]!.files = [planPath, adrPath].map((path) => ({ path, previousPath: null }));
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(store.scopeHold(run.id)).toBeNull();
+  expect(store.revisions(run.id)).toMatchObject([{ headSha: head(), plan: revised, outsideFiles: 0 }]);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', pull: { headSha: head() } });
+  expect(ports.state.comments).toHaveLength(0);
+});
+
+it('holds a head changed during the PR listing and validates both documents again on recheck', async () => {
+  const { run, store, current, planned, ports, head, ctx } = fixture();
+  const files = ports.github.pullFiles;
+  vi.spyOn(ports.github, 'pullFiles').mockImplementationOnce(async (number) => {
+    const result = await files(number);
+    ports.copilot.commit(number, { [adrPath]: null });
+    return result;
+  });
+  await planned();
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(store.revisions(run.id)).toHaveLength(0);
+  ports.copilot.commit(43, { [adrPath]: adr });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(store.revisions(run.id)).toMatchObject([{ headSha: head() }]);
+});
+
+it('withdraws approval on head drift and requires a new changed plan, not an ADR-only revision', async () => {
+  const { run, store, current, planned, ports, head, ctx } = fixture();
+  await planned();
+  ports.copilot.commit(43, { [adrPath]: `${adr}\n\nMore detail.` });
+  await githubWatch(ctx());
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(current().state).toBe('needs_attention');
+  ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  await recheckScope(ctx(), store.scopeHold(run.id)!);
+  expect(current()).toMatchObject({ state: 'awaiting_approval', pull: { headSha: head() } });
+  expect(store.revisions(run.id).at(-1)).toMatchObject({ revision: 2, headSha: head(), plan: revised });
+});
+
+it.each(['planner', 'recheck'] as const)('rejects an identical plan on a sibling history during %s', async (mode) => {
+  const f = fixture();
+  const task = await f.planned();
+  const previous = f.head();
+  if (mode === 'planner') {
+    f.requestChanges('Clarify the approach.');
+    await f.tick();
+  }
+  const sibling = f.ports.copilot.commit(43, { [adrPath]: `${adr}\n\nMore detail.` });
+  f.ports.state.ancestry.get(sibling)!.delete(previous);
+  // GitHub's three-dot comparison reports both documents added since the merge base.
+  const compare = f.ports.github.compare;
+  vi.spyOn(f.ports.github, 'compare').mockImplementation((base, head) =>
+    compare(base === previous ? fakeBaseMainSha : base, head));
+  if (mode === 'planner') await f.work(task);
+  else {
+    await githubWatch(f.ctx());
+    await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  }
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+  expect(f.current()).toMatchObject({
+    state: 'needs_attention', attentionCode: mode === 'planner' ? 'PLAN_UNCHANGED' : 'PHASE_SCOPE_INVALID',
+  });
+});
+
+it('accepts an owner correction removing a legacy unauthorized file and revising the plan prose', async () => {
+  const f = fixture();
+  const extra = 'src/legacy.ts';
+  const task = await f.opened({ ...documents, [extra]: 'outside' });
+  f.ports.copilot.task(task, 'idle');
+  f.store.updateSession(f.planner()!.id, { active: false, pendingTurnId: null });
+  f.store.appendRevision(f.run.id, plan, { headSha: f.head(), outsideFiles: 1 });
+  f.store.transition(f.run.id, ['planning'], 'awaiting_approval');
+  const fixed = f.ports.copilot.commit(43, {
+    [extra]: null, [planPath]: documents[planPath].replace('Stream rows.', 'Stream rows in input order.'),
+  });
+  f.ports.state.pulls[0]!.files = [planPath, adrPath].map((path) => ({ path, previousPath: null }));
+  await githubWatch(f.ctx());
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.store.revisions(f.run.id).at(-1)).toMatchObject({ revision: 2, headSha: fixed, outsideFiles: 0, decision: null });
+  expect(f.current().state).toBe('awaiting_approval');
+  expect(f.ports.state.comments).toHaveLength(0);
+});
+
+it('cannot establish a revision when the earlier plan has no recorded commit', async () => {
+  const f = fixture();
+  const task = await f.opened();
+  f.ports.copilot.task(task, 'idle');
+  f.store.updateSession(f.planner()!.id, { active: false, pendingTurnId: null });
+  f.store.appendRevision(f.run.id, plan);
+  f.store.transition(f.run.id, ['planning'], 'awaiting_approval');
+  f.ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  await githubWatch(f.ctx());
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().attentionCode).toBe('PHASE_DIFF_INCOMPLETE');
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+});
+
+it('requires the approved head, complete comparisons and two valid documents at the observed commit', async () => {
+  const f = fixture();
+  await f.planned();
+  const pull = f.ports.state.pulls[0]!;
+  pull.baseSha = fakeBaseMainSha;
+  const verify = () => verifyPlanHead(f.ports.github, f.current(), { ...pull });
+  expect(await verify()).toEqual({ kind: 'ok' });
+  pull.changedFiles = 3;
+  expect(await verify()).toEqual({ kind: 'incomplete' });
+  pull.changedFiles = 2;
+  f.ports.state.files.get(f.head())!.set(adrPath, 'no ADR headings');
+  expect((await verify()).kind).not.toBe('ok');
+  f.ports.state.files.get(f.head())!.set(adrPath, adr);
+  f.ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  expect((await verify()).kind).not.toBe('ok');
+});
+
+it('does not accept a force-replaced planning tree whose compare misses removals from its launch base', async () => {
+  const f = fixture();
+  const task = await f.opened();
+  f.ports.state.ancestry.delete(f.head());
+  f.ports.copilot.task(task, 'completed');
+  await f.tick();
+  expect(f.current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
+  expect(f.store.revisions(f.run.id)).toHaveLength(0);
+});
+
+it('refuses an assignment when its starting branch cannot be verified', async () => {
+  const f = fixture();
+  f.ports.state.branchHeads.delete('main');
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PLANNING_FAILED');
+  expect(f.ports.calls).not.toContain('github.assignCopilot');
+});
+
+it('does not reserve an assignment if stop wins while the original branch is read', async () => {
+  const f = fixture();
+  vi.spyOn(f.ports.github, 'branch').mockImplementationOnce(async () => {
+    f.store.transition(f.run.id, ['planning'], 'stopping');
+    return { sha: fakeBaseMainSha };
+  });
+  await f.tick();
+  expect(f.planner()).toBeUndefined();
+  expect(f.ports.calls).not.toContain('github.assignCopilot');
+});
+
+it('rejects an unexpected file in a manual correction before a deferred planner fix is posted', async () => {
+  const f = fixture();
+  f.ports.fault('github.createComment', 'rate_limit');
+  await f.planned({ [adrPath]: adr });
+  f.ports.copilot.commit(43, { [planPath]: planDocument(plan), 'unexpected.md': 'extra' });
+  f.clock.now += 5_000;
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.store.revisions(f.run.id)).toHaveLength(0);
+  expect(f.ports.state.comments).toHaveLength(0);
+});
+
+it('restores an identical verified pending revision without duplicating it or repeating an owner decision', async () => {
+  const f = fixture();
+  await f.planned();
+  const launch = f.head();
+  f.ports.copilot.commit(43, { [planPath]: 'changed' });
+  await githubWatch(f.ctx());
+  await f.tick();
+  expect(f.planner()).toBeUndefined();
+  f.ports.state.pulls[0]!.headSha = launch;
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().state).toBe('awaiting_approval');
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+  f.requestChanges('Change it.');
+  await f.tick();
+  const task = f.ports.state.tasks[0]!.id;
+  await f.work(task, { 'docs/plans/issue-42/notes.md': 'extra' });
+  f.ports.state.pulls[0]!.headSha = launch;
+  f.ports.state.pulls[0]!.files = [planPath, adrPath].map((path) => ({ path, previousPath: null }));
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().state).toBe('needs_attention');
+  expect(f.store.revisions(f.run.id)).toHaveLength(1);
+});
+
+it('does not exceed the revision limit when a third proposed plan moves', async () => {
+  const f = fixture();
+  const task = await f.planned();
+  for (const summary of ['Second revision', 'Third revision']) {
+    f.requestChanges('Revise again');
+    await f.tick();
+    await f.work(task, { [planPath]: planDocument({ ...plan, summary }) });
+  }
+  f.ports.copilot.commit(43, { [planPath]: planDocument(revised) });
+  await githubWatch(f.ctx());
+  await recheckScope(f.ctx(), f.store.scopeHold(f.run.id)!);
+  expect(f.current().state).toBe('needs_attention');
+  expect(f.store.revisions(f.run.id)).toHaveLength(3);
+});
+
+it('does not append a plan or request another pass after a concurrent stop', async () => {
+  const f = fixture();
+  const task = await f.opened();
+  const list = f.ports.github.pullFiles;
+  vi.spyOn(f.ports.github, 'pullFiles').mockImplementationOnce(async (number) => {
+    f.store.transition(f.run.id, ['planning'], 'stopping');
+    return list(number);
+  });
+  f.ports.copilot.task(task, 'completed');
+  await f.tick();
+  expect(f.current().state).toBe('stopping');
+  expect(f.store.revisions(f.run.id)).toHaveLength(0);
+});
+
+it('holds an off-contract push even if the planner task failed', async () => {
+  const f = fixture();
+  const task = await f.opened({ ...documents, 'src/late.ts': 'unapproved' });
+  f.ports.copilot.task(task, 'failed');
+  await f.tick();
+  expect(f.current().attentionCode).toBe('PHASE_SCOPE_INVALID');
+  expect(f.store.scopeHold(f.run.id)?.paths).toEqual(['src/late.ts']);
 });
 
 it('asks Copilot once to fix a missing or invalid plan, then holds it', async () => {
@@ -487,21 +714,19 @@ it('revises the plan on the same pull request', async () => {
   ]);
 });
 
-it("reads a revision when GitHub can't list what its session changed", async () => {
+it("withholds a revision when GitHub can't list what its session changed", async () => {
   const { ports, run, store, tick, current, planned, work, requestChanges } = fixture();
   const taskId = await planned();
   requestChanges('Name the cursor format.');
   await tick();
   vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
   await work(taskId, { [adrPath]: `${adr}\n\nAn opaque cursor.` });
-  expect(store.revisions(run.id)).toEqual([
-    expect.objectContaining({ revision: 1, plan }), expect.objectContaining({ revision: 2, plan }),
-  ]);
-  expect(current().state).toBe('awaiting_approval');
+  expect(store.revisions(run.id)).toHaveLength(1);
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_DIFF_INCOMPLETE' });
 });
 
-it('counts a revision that moved plan.md away as a change to the plan', async () => {
-  const { ports, run, tick, current, planned, posted, work, requestChanges } = fixture();
+it('holds a rename to a sibling document before requesting a correction', async () => {
+  const { ports, store, run, tick, current, planned, posted, work, requestChanges } = fixture();
   const taskId = await planned();
   requestChanges('Keep each version of the plan.');
   await tick();
@@ -509,16 +734,9 @@ it('counts a revision that moved plan.md away as a change to the plan', async ()
   const moved = 'docs/plans/issue-42/plan-v1.md';
   vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [{ path: moved, previousPath: planPath }], complete: true });
   await work(taskId, { [planPath]: null, [moved]: planDocument(plan) });
-  const missingRead = validatePlanDocuments({
-    planText: null, adrText: adr, expectedIssueNumber: 42, planDirectory: 'docs/plans/issue-42',
-  });
-  expect(posted('mention:plan-fix:3')).toEqual([
-    `${renderText({
-      pass: 'planner_fix', issueNumber: 42, baseBranch: 'main', keepDraft: true, visualEvidence: true,
-      problem: 'PLAN_FILE_MISSING', diagnostics: missingRead.ok ? [] : missingRead.diagnostics, customInstructions: null,
-    })}\n\n${marker(run.id, 'mention:plan-fix:3')}`,
-  ]);
-  expect(current()).toMatchObject({ state: 'planning', planCorrectionUsed: true, pendingFeedback: 'Keep each version of the plan.' });
+  expect(posted('mention:plan-fix:3')).toEqual([]);
+  expect(current()).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(store.scopeHold(run.id)?.paths).toContain(moved);
 });
 
 it('asks Copilot on the existing pull request when planning is retried', async () => {
@@ -780,7 +998,7 @@ it('holds the run when GitHub refuses a request', async () => {
   expect(unassigning.current()).toMatchObject({
     attentionCode: 'PLANNING_FAILED', attentionNote: 'Refused: unassign Copilot (ACCESS_DENIED)',
   });
-  expect(unassigning.ports.calls).toEqual(['github.issue', 'github.unassignCopilot']);
+  expect(unassigning.ports.calls).toEqual(['github.branch', 'github.issue', 'github.unassignCopilot']);
   expect(unassigning.planner()).toBeUndefined();
 
   const revising = fixture();
@@ -903,7 +1121,7 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
   await oversizeActive.tick();
   expect(oversizeActive.store.run(oversizeActive.run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PLANNING_FAILED' });
 
-  // Incomplete compare response does not hold back an updated plan revision.
+  // Neither a partial comparison nor an off-contract rename counts as a revision.
   const incompleteCmp = fixture();
   await incompleteCmp.planned();
   incompleteCmp.requestChanges('Revise plan.');
@@ -914,9 +1132,8 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
   vi.spyOn(incompleteCmp.ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
   await incompleteCmp.tick();
   expect(revTask).toBeTruthy();
-  expect(incompleteCmp.store.run(incompleteCmp.run.id)?.state).toBe('awaiting_approval');
+  expect(incompleteCmp.store.run(incompleteCmp.run.id)?.state).toBe('needs_attention');
 
-  // Renamed plan.md (matching previousPath) also counts as a changed plan.
   const renamedCmp = fixture();
   await renamedCmp.planned();
   renamedCmp.requestChanges('Revise plan.');
@@ -929,5 +1146,5 @@ it('falls back to planner_replan when a pre-existing pendingFeedback is whitespa
     complete: true,
   });
   await renamedCmp.tick();
-  expect(renamedCmp.store.run(renamedCmp.run.id)?.state).toBe('awaiting_approval');
+  expect(renamedCmp.store.run(renamedCmp.run.id)?.state).toBe('needs_attention');
 });

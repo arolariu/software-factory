@@ -49,11 +49,27 @@ is a separate request, not another prompt.
 | Factory-managed | The factory validates, commits and publishes. Local `submit_plan` and `submit_review` validate files, not owner approval. `ask_requester` ends a blocked attempt. |
 | BYOC | The runner commits and pushes. Planners and reviewers inspect files without shell access and deliver documents, not submission calls. The [pinned tools](../../src/server/slices/runs/runtimes/byoc/context.ts) are filtered by runner policy. Without `ask_owner`, use the native `ask_user` channel. A textual blocker does not disable publication. |
 
-GitHub-managed resolvers check ancestry before merging. If the bound head
-already contains the base, only a retry for failed checks or remaining
-markers permits one repair commit on that head. Other cases escalate.
-Local and BYOC resolvers inspect a prepared merge and escalate a missing
-or unexpected merge state. No pass authorizes final integration.
+Resolvers inspect both sides against the approved intent. If one behavior
+would displace another, they explain each consequence and ask for the
+smallest owner decision. No pass authorizes final integration.
+
+GitHub-managed resolvers check ancestry before integrating the base. An
+error is not permission to merge. When the bound head already contains
+the base, the instructions permit one repair commit only for remaining
+markers or a resolution regression established by both parents and a
+failing check. If a skipped or previously resolved stage reopens, the
+factory reads current evidence on the integrated head before requesting
+repair. It checks the published result, not the agent's claim. It cannot
+prevent an independent push.
+
+Local and BYOC resolvers may work only on the prepared merge. No local
+turn starts without matching `HEAD` and `MERGE_HEAD`; no BYOC lease is
+offered for an already integrated base. Local `ask_requester` ends the
+attempt without publication. An unanswered BYOC question at lease end
+blocks advancement even when a commit was reported. **Recheck** cannot
+accept that push or start another lease. The owner can correct the branch
+and recheck a different head, or request another attempt with guidance
+when the runner can still prepare a merge.
 
 The BYOC resolver uses the implementer pin. If it contains the pre-POML
 `factory-merger` that starts synchronization, the factory holds conflict

@@ -542,6 +542,23 @@ it('leaves a working run as it was when the worker stops during a lookup', async
   expect(phases.githubPieces).not.toHaveBeenCalled();
 });
 
+it('restores a phase hold after access recovery, never planning over it, and permits stop', async () => {
+  const { engine, store, run, phases } = fixture();
+  store.setScopeHold(run.id, {
+    id: 'held', pass: 'planner_assignment', pieceId: null, sessionRowId: null, attempt: null,
+    baseSha: fakeBaseMainSha, startSha: null, observedHeadSha: 'a'.repeat(40), branchName: 'topic',
+    pullNumber: 43, cause: 'PHASE_SCOPE_INVALID', paths: ['outside.ts'],
+  });
+  store.block(run.id, 'needs_attention', 'PHASE_SCOPE_INVALID');
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  await engine.runNext();
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PHASE_SCOPE_INVALID' });
+  expect(phases.githubPlanning).not.toHaveBeenCalled();
+  store.transition(run.id, ['needs_attention'], 'stopping');
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('stopped');
+});
+
 it('resumes a run that was awaiting approval and watches its pull request', async () => {
   const { engine, store, ports, phases, run } = fixture();
   store.transition(run.id, ['planning'], 'awaiting_approval');
@@ -752,6 +769,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   };
 
   // 1. Planner assigns Copilot, opens a draft PR with plan.md and adr.md, and completes.
+  ports.state.files.set(fakeBaseMainSha, new Map());
   await tick();
   expect(ports.state.issues[0]?.assignment).toMatchObject({ baseBranch: 'main', model: gh.planner.model });
   clock.now += 10_000;
@@ -2217,6 +2235,45 @@ it('handles visual evidence recovery edge cases and post-ready merge checks', as
   }
 });
 
+it.each(['source', 'partial', 'disabled', 'failed'] as const)('holds unverified hosted evidence even when the screenshots are valid (%s)', async (mode) => {
+  const { clock, store, ports, engine, run, effects } = fixture();
+  const { pullNumber, taskId } = ports.copilot.openPull({ closes: 42, files: { 'src/web/Button.svelte': '<button/>' } });
+  const pull = ports.state.pulls[0]!;
+  const startSha = pull.headSha;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha: startSha });
+  store.block(run.id, 'needs_attention', 'VISUAL_EVIDENCE_INVALID');
+  ports.copilot.task(taskId, 'completed');
+  await engine.refreshRun(run.id);
+  clock.now += pollMs.active;
+  const visual = ports.copilot.newTask(pullNumber, 'in_progress');
+  await engine.refreshRun(run.id);
+  const head = mode === 'partial' || mode === 'failed' ? startSha : ports.copilot.commit(pullNumber, { 'src/app.ts': 'changed' });
+  if (mode === 'partial') pull.complete = false;
+  pull.body = '## Before and after\n![Before: old button](https://example.test/old.png)\n![After: new button](https://example.test/new.png)';
+  ports.copilot.task(visual, mode === 'failed' ? 'failed' : 'completed');
+  clock.now += pollMs.active;
+  const latest = mode === 'disabled' ? createRunEngine({
+    store, effects,
+    access: { open: async () => ports }, now: () => clock.now, visualEvidenceEnabled: () => false,
+  }) : engine;
+  await latest.refreshRun(run.id);
+  if (mode === 'failed') {
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'VISUAL_EVIDENCE_INVALID' });
+    expect(store.run(run.id)?.attentionNote).not.toContain('null');
+    expect(store.scopeHold(run.id)).toBeNull();
+    return;
+  }
+  expect(store.run(run.id)).toMatchObject({
+    state: 'needs_attention', attentionCode: mode === 'partial' ? 'PHASE_DIFF_INCOMPLETE' : 'PHASE_SCOPE_INVALID',
+  });
+  expect(store.scopeHold(run.id)).toMatchObject({
+    pass: 'fix_visual_evidence', startSha, observedHeadSha: head, paths: mode === 'partial' ? [] : ['src/app.ts'],
+  });
+  expect(store.activeSession(run.id, 'resolver', null)).toBeUndefined();
+  await engine.refreshRun(run.id);
+  expect(ports.state.comments).toHaveLength(1);
+});
+
 it('automatically triggers one bounded @copilot visual-evidence pass, handles failure/waiting/recheck, and supports manual retry', async () => {
   const { db, clock, store, ports, engine, run: factory } = fixture({ githubWatch, githubPieces, githubConflicts });
   store.transition(factory.id, ['planning'], 'stopped');
@@ -2589,6 +2646,7 @@ function localFixture(
       baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => {}),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),
@@ -2825,6 +2883,10 @@ it('recovers interrupted local turns cleanly and resumes post-commit push/PR aft
   });
   effects.begin(pushEff.id);
   ports.state.branchHeads.set(branchName, committedSha);
+  ports.github.pullFiles = async () => ({
+    files: ['plan.md', 'adr.md'].map((file) => ({ path: `docs/plans/issue-42/${file}`, previousPath: null })),
+    complete: true,
+  });
 
   // 2. Also seed a second run whose local planner turn was mid-flight ('running') when the server crashed.
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 43, id: '100043', url: 'https://github.com/org/repo/issues/43' });
@@ -3514,6 +3576,7 @@ it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS
       baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => {}),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),
@@ -4007,6 +4070,7 @@ it('persists terminal engine.state_changed before setting activity_finalized_at 
       baseSha: fakeBaseMainSha, headSha: fakeBaseMainSha, behindCount: 0, hasConflicts: false, conflictedFiles: [],
     })),
     startConflictMerge: vi.fn(async () => ({ baseSha: fakeBaseMainSha, conflictedFiles: [] })),
+    resolutionDiff: vi.fn(),
     abortMergeIfActive: vi.fn(async () => {}),
     scanConflictMarkers: vi.fn(async () => 'clean' as const),
     isAncestor: vi.fn(async () => true),
@@ -4180,6 +4244,7 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
     push: vi.fn(),
     syncBaseAndTestMerge: vi.fn(),
     startConflictMerge: vi.fn(),
+    resolutionDiff: vi.fn(),
     scanConflictMarkers: vi.fn(),
     cleanup: vi.fn(async () => {}),
   } as unknown as GitWorkspacePort;

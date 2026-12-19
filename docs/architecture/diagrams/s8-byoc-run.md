@@ -31,8 +31,11 @@ sequenceDiagram
   Byoc-->>Runner: Short-lived repository token
   Runner->>Platform: Isolated host push.git to factory/issue-N-runId8 (never forced)
   Runner->>Byoc: git.pushed + usage.report + session.state (ended)
-  Engine->>Platform: GitHub compare + contents API (verify scoped paths and validatePlanDocuments)
+  Engine->>Platform: Verify the run branch from the original base, both exact paths and both documents
+  Note over Engine,Platform: Check the branch before retry even when the planner failed or reported no push
+  Note over Engine,Platform: A scope hold retains the branch and base even before a PR exists
   Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
+  Engine->>Platform: Verify complete file listing and stable head
   Engine->>Portal: Run awaiting_approval
   Owner->>Portal: Approve plan
   Portal->>Engine: Plan approval to create run_pieces
@@ -61,13 +64,15 @@ sequenceDiagram
       end
     end
     Runner->>Platform: Push implementer commits via token.get + git.pushed
-    Engine->>Platform: Verify forbidden paths via GitHub compare API
-    loop Up to 2 review rounds per piece
+    Engine->>Platform: Verify protected paths and turn-start diff via GitHub compare API
+    loop Review with up to 2 automatic fixes per piece
       Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-N/)
       Byoc->>Runner: lease.offer (review_piece)
       Runner->>Session: Reviewer inspects files without shell and writes docs/plans/issue-N/reviews/piece-id-round-r.md
       Runner->>Platform: Push review doc via token.get + git.pushed
-      Engine->>Platform: GitHub compare API + validateReviewDocument (head and failed criterion links) + readChecks
+      Engine->>Platform: Verify only the assigned file changed and validate the verdict for the code head
+      Engine->>Platform: Observe complete checks on the published review head and verify that head again
+      Note over Engine,Platform: Evidence refresh rechecks the review-only diff and the published verdict
       alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)
@@ -77,16 +82,31 @@ sequenceDiagram
       end
     end
   end
+  Engine->>Platform: Verify the final PR target and reviewed head
   opt PR has merge conflicts
     Engine->>Engine: Check the implementer pin against the prepared-merge procedure
     break Incompatible legacy merger skill
       Engine-->>Portal: Pinned loadout unavailable, stop and start a new run
     end
-    Engine->>Byoc: Enqueue resolve_conflicts with implementer pin
+    Engine->>Platform: Check ancestry of bound base and head
+    break Base already integrated or ancestry unavailable
+      Engine-->>Portal: Hold without offering a lease
+    end
+    Engine->>Byoc: Enqueue resolve_conflicts with approved intent and implementer pin
     Byoc->>Runner: lease.offer (resolve_conflicts)
     Runner->>Runner: Prepare merge before container start
     Runner->>Session: Resolve the prepared merge and verify
+    opt Incompatible intentions
+      Session->>Runner: Ask for the smallest owner choice via ask_owner or native ask_user
+      Runner->>Byoc: question.ask
+    end
     Runner->>Platform: Commit in container and push after validation
+    break Unanswered question at lease end
+      Byoc->>Engine: Report failure even if the runner reported a commit
+      Engine-->>Portal: Hold for an owner retry or a verified correction
+      Note over Portal,Engine: Recheck cannot accept the questioned head or request another lease
+    end
+    Engine->>Platform: Verify both ancestors, protected paths on both branches, markers and checks
   end
   Byoc->>Platform: Rotate runner Copilot token when idle or stopped
   Engine->>Portal: Run ready_for_review (owner explicitly merges in portal or on GitHub)

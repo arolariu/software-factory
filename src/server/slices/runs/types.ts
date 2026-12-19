@@ -13,6 +13,7 @@ import {
   TERMINAL_RUN_STATES,
   WORKSPACE_STATES,
 } from './constants.js';
+import type { PassKind } from './instructions/phase-contract.js';
 import type { LocalAuthor } from './runtimes/factory-managed/context.js';
 import type { GitAuth } from './runtimes/factory-managed/git-exec.js';
 import type { PullRequestHostPort } from './runtimes/factory-managed/host-port.js';
@@ -354,8 +355,78 @@ export interface RoundRecord {
   apiReviewProviderRef: string | null;
   apiReviewRequestedAt: number | null;
   apiReviewCompletedAt: number | null;
+  /** Skip or incomplete-evidence reason, or a FEEDBACK_ digest binding a completed review to its original feedback. */
   apiReviewReason: string | null;
   apiReviewFindingCount: number | null;
+}
+
+/** The original pass and comparison endpoints survive retirement of the session. */
+export interface ScopeHold {
+  id: string;
+  pass: PassKind;
+  sessionRowId: string | null;
+  pieceId: string | null;
+  attempt: number | null;
+  baseSha: string | null;
+  startSha: string | null;
+  observedHeadSha: string;
+  branchName: string | null;
+  pullNumber: number | null;
+  cause: string;
+  paths: readonly string[];
+}
+
+export interface ReviewCheckEvidence {
+  name: string;
+  outcome: string;
+  url: string | null;
+  unrelated?: { beforeRef: string; afterRef: string };
+}
+
+export interface NativeReviewRef {
+  pullNumber: number;
+  headSha: string;
+  providerRef: string;
+  findingCount: number;
+}
+
+export interface PieceDecisionBinding {
+  id: string;
+  ownershipEpoch: number;
+  reviewAttempt: number;
+  reviewedSha: string;
+  branchHeadSha: string;
+  evidenceDigest: string;
+  reason: string;
+}
+
+export interface PieceDecision extends PieceDecisionBinding {
+  disposition: 'pending' | 'requested' | 'claimed' | 'accepted';
+  /** The run session row, not the provider's session ID. */
+  claimedSessionId: string | null;
+  guidance: string | null;
+  failingChecks: readonly ReviewCheckEvidence[];
+  nativeReview: NativeReviewRef | null;
+}
+
+export interface ReviewControl {
+  version: number;
+  /** Unknown for work already in progress when recording began. */
+  pieceStartSha: string | null;
+  automaticClosed: boolean;
+  ownerCycles: number;
+  lastUnchangedFixAttempt: number | null;
+  decision: PieceDecision | null;
+}
+
+export interface PieceDecisionRecord extends PieceDecisionBinding {
+  runId: string;
+  pieceId: string;
+  /** Version of the control disclosed to the owner before the choice. */
+  version: number;
+  requestId: string;
+  action: 'request_fix' | 'accept' | 'recheck';
+  decidedAt: number;
 }
 
 export interface EffectRecord {
@@ -465,13 +536,26 @@ export interface RequiredCheck {
   appId: number | null;
 }
 export interface CheckRun {
+  id?: number;
   name: string;
   status: string;
   conclusion: string | null;
   url: string | null;
   appId?: number | null;
 }
+/** One annotation in a complete set for a specific failed check run. No diagnostic prose crosses the port. */
+export interface FailureIdentity {
+  checkRunId: number;
+  appId: number;
+  name: string;
+  diagnosticDigest: string;
+  /** A file-local condition the reader can independently verify. A location alone does not identify all inputs. */
+  sourceRule?: 'trailing_whitespace' | 'missing_final_newline';
+  path: string;
+  location: { startLine: number; endLine: number; startColumn: number | null; endColumn: number | null };
+}
 export interface CommitStatus {
+  id?: number;
   context: string;
   state: 'error' | 'failure' | 'pending' | 'success';
   url: string | null;
@@ -533,6 +617,7 @@ export interface CopilotReviewFeedback {
 }
 export type CopilotReviewObservation =
   | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
+  | { status: 'incomplete'; headSha: string; providerRef: string; reason: 'REVIEW_FEEDBACK_TOO_LARGE' }
   | {
       status: 'completed';
       headSha: string;
@@ -587,6 +672,7 @@ export interface GitHubPort {
   compareAncestry(base: string, head: string): Promise<'identical' | 'ahead' | 'behind' | 'diverged' | null>;
   hasCommit(sha: string): Promise<boolean>;
   checkRuns(sha: string): Promise<CheckRun[]>;
+  failureEvidence?(sha: string): Promise<readonly FailureIdentity[]>;
   statuses(sha: string): Promise<CommitStatus[]>;
   workflowRuns(sha: string): Promise<WorkflowRunInfo[]>;
   approveWorkflowRun(runId: string): Promise<void>;

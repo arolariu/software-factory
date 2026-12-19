@@ -726,6 +726,17 @@ describe('createLocalFactoryTools', () => {
   });
 
   describe('ask_requester', () => {
+    it('describes escalation as ending this attempt, not an in-session answer', async () => {
+      const { byName } = makeHarness({ role: 'merger' });
+      const tool = byName('ask_requester');
+      const result = await tool.handler({ question: 'Reject empty rows or skip them?' });
+      const { message } = JSON.parse(result.textResultForLlm);
+      for (const instruction of [tool.description, message]) {
+        expect(instruction).toMatch(/ends? this attempt/i);
+        expect(instruction).not.toMatch(/\bwait(?:s|ing)?\b/i);
+      }
+    });
+
     it('validates { question, choices? }, invokes onAskRequester with formatted escalation, records console event, and returns { escalated: true }', async () => {
       const { byName, activities, consoleEvents, escalations } = makeHarness({ role: 'planner' });
       const tool = byName('ask_requester');

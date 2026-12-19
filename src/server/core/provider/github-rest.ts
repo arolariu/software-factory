@@ -45,10 +45,10 @@ export interface GitHubRest {
       ifNoneMatch?: string;
     },
   ): Promise<{ status: number; data: T; link: string | null; etag: string | null; retryAfter?: number }>;
-  /** Paginates a GitHub REST collection up to `maxPages` (`per_page=100`), verifying same-origin `Link` headers. */
+  /** Follows same-origin `Link` headers up to `maxPages`; `expectedSha` requires that commit on every page. */
   paginate<T>(
     path: string,
-    options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string },
+    options: { query?: Query; apiVersion?: ApiVersion; maxPages: number; key?: string; verifyTotal?: boolean; expectedSha?: string },
   ): Promise<{ items: T[]; complete: boolean }>;
   /** Executes a GitHub GraphQL operation and maps HTTP-200 `RATE_LIMITED` / `NOT_FOUND` errors to {@link ApiFailure}. */
   graphql<T>(query: string, variables: Record<string, unknown>): Promise<T>;
@@ -331,23 +331,37 @@ export function createGitHubRest({
         apiVersion,
         maxPages,
         key,
+        verifyTotal,
+        expectedSha,
       }: {
         query?: Query;
         apiVersion?: ApiVersion;
         maxPages: number;
         key?: string;
+        verifyTotal?: boolean;
+        expectedSha?: string;
       },
     ) {
       const items: T[] = [];
+      let total: number | undefined;
       let url: URL | null = address(path, { ...query, per_page: GITHUB_PAGE_SIZE });
       for (let page = 0; url !== null && page < maxPages; page += 1) {
         const { data, headers } = await send('GET', url, undefined, { apiVersion });
+        if (expectedSha !== undefined && record(data)['sha'] !== expectedSha) throw invalid();
         const batch = key === undefined ? data : record(data)[key];
         if (!Array.isArray(batch)) throw invalid();
+        if (verifyTotal) {
+          const reported = record(data)['total_count'];
+          if (reported !== undefined) {
+            if (typeof reported !== 'number' || !Number.isSafeInteger(reported) || reported < 0 ||
+              (total !== undefined && reported !== total)) return { items, complete: false };
+            total = reported;
+          }
+        }
         items.push(...(batch as T[]));
         url = nextPage(headers.get('link'));
       }
-      return { items, complete: url === null };
+      return { items, complete: url === null && (total === undefined || total === items.length) };
     },
     async graphql<T>(query: string, variables: Record<string, unknown>) {
       const { data } = await send(

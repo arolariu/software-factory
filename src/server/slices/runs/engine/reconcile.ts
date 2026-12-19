@@ -13,6 +13,7 @@ import {
   RunStopping,
 } from '../effects-runner.js';
 import type { FiledPieceIssue, PhaseContext, WorkModeStrategy } from '../phase.js';
+import { holdScope, pendingPlanPublication } from '../phase-handoffs.js';
 import { visualEvidenceAttention } from '../pull-checks.js';
 import { InvalidInstructionPin, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import {
@@ -437,6 +438,12 @@ export function createReconcileHelpers(
       if (isRunPlannerHeld(run)) {
         store.resume(run.id);
         store.schedule(run.id, now() + pollCadence(store.run(run.id) as RunRecord));
+      }
+      // Restoring access or settling an effect does not clear the independent phase hold.
+      const scope = store.scopeHold(run.id);
+      if (scope && scope.cause !== pendingPlanPublication) {
+        holdScope(ctx, scope);
+        return false;
       }
       return true;
     });

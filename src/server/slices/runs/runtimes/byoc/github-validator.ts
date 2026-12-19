@@ -1,5 +1,6 @@
 import { validatePlanDocuments } from '../../instructions/plan-v2.js';
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
+import { checkPhaseDiff, type PhaseScope } from '../../instructions/phase-contract.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
 import type { GitHubPort, PullFile } from '../../types.js';
 
@@ -18,6 +19,7 @@ export type PushedCompareResult =
 
 /** Options controlling GitHub compare validation for BYOC-pushed commits. */
 export interface ValidatePushedCompareOptions {
+  scope?: PhaseScope;
   /**
    * Verified merge-base commit SHA (`defaultBranch` head merged by the resolver). When provided,
    * `.github/workflows/**` files that are unchanged between `inheritedBaseSha` and `headSha`
@@ -127,6 +129,10 @@ export async function validatePushedCompare(
     return { ok: false, code: 'COMPARE_INCOMPLETE', paths: [] };
   }
   const initial = validatePushedPaths(compared.files, allowedWritePrefixes);
+  if (initial.ok && options?.scope) {
+    const exact = checkPhaseDiff(options.scope, compared);
+    if (exact.kind === 'outside') return { ok: false, code: 'FORBIDDEN_PATH_MODIFIED', paths: exact.paths };
+  }
   const inheritedBaseSha = options?.inheritedBaseSha ?? null;
   if (initial.ok || !inheritedBaseSha) {
     return initial;
