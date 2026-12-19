@@ -635,7 +635,37 @@ it('handles AI failures, label field generation/undo, description saves, >10 lab
   expect(onClose).toHaveBeenCalled();
 });
 
-it('advances AI staging timers, confirms reload, and validates assignee maxCount', async () => {
+it('cancels a whole request in place and ignores its late response while a newer request is busy', async () => {
+  const requests = [Promise.withResolvers<Response>(), Promise.withResolvers<Response>()];
+  const signals: AbortSignal[] = [];
+  const { onClose } = start(async (input, init) => {
+    if (String(input).endsWith('/draft')) {
+      signals.push(init!.signal!);
+      return requests[signals.length - 1]!.promise;
+    }
+    return suggestions()(input, init);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await btn('Generate title with AI').click();
+  await expect.element(title).toHaveValue('Field title');
+  await btn('Enhance with AI').click();
+  await expect.poll(() => signals.length).toBe(1);
+  await btn('Cancel generation').click();
+  expect(signals[0]?.aborted).toBe(true);
+  await expect.element(btn('Undo title AI edit')).toBeEnabled();
+  await btn('Enhance with AI').click();
+  await expect.poll(() => signals.length).toBe(2);
+  requests[0]!.resolve(json({ title: 'Late', body: 'Late', labels: [] }));
+  await new Promise(requestAnimationFrame);
+  await expect.element(title).toBeDisabled();
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).not.toBeInTheDocument();
+  requests[1]!.resolve(json({ title: 'Current', body: 'New', labels: [] }));
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toMatchTextContent('Current');
+  await expect.element(title).toHaveValue('Field title');
+  expect(onClose).not.toHaveBeenCalled();
+});
+
+it('shows indeterminate progress while required assignees are invalid', async () => {
   const deferred = Promise.withResolvers<Response>();
   start(async (input) => {
     const url = String(input);
@@ -661,17 +691,10 @@ it('advances AI staging timers, confirms reload, and validates assignee maxCount
   // Unchecking the sole required assignee makes assignees invalid -> Save disabled
   await page.getByLabelText('Alice').click();
   await expect.element(page.getByRole('button', { name: 'Save changes' })).toBeDisabled();
-  // Start whole-draft AI with fake timers so 2s and 5s stage timers execute cleanly
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
-  try {
-    const enhance = [...target.querySelectorAll<HTMLButtonElement>('button')].find((b) => b.textContent?.includes('Enhance with AI'));
-    enhance?.click();
-    await vi.advanceTimersByTimeAsync(5_500);
-    deferred.resolve(json({ title: 'Drafted', body: 'Body', labels: [] }));
-    await vi.advanceTimersByTimeAsync(50);
-  } finally {
-    vi.useRealTimers();
-  }
+  await btn('Enhance with AI').click();
+  expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
+  deferred.resolve(json({ title: 'Drafted', body: 'Body', labels: [] }));
+  await expect.element(page.getByRole('region', { name: 'Review AI draft' })).toBeVisible();
 });
 
 it('validates required labels and assignees, generates assignees with AI, passes custom prompts, and supports clean reload', async () => {

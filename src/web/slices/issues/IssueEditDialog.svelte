@@ -18,7 +18,6 @@
   import ChoicePicker from './ChoicePicker.svelte';
   import { changedFields, sameField, undoConflicts, type EditChange, type Field, type Values } from './edit-values.js';
   import {
-    AI_PROGRESS_DELAYS_MS,
     COMPOSER_BODY_MAX_LENGTH,
     COMPOSER_DRAFT_BODY_MAX_LENGTH,
     COMPOSER_PROMPT_MAX_LENGTH,
@@ -48,8 +47,8 @@
   let uncertain = $state(false);
   let confirmation = $state<'close' | 'reload' | null>(null);
   let prompt = $state('');
-  let aiBusy = $state(false);
-  let aiStage = $state(0);
+  let generating = $state.raw<AbortSignal>();
+  const aiBusy = $derived(!!generating);
   let aiError = $state('');
   let candidate = $state<DraftedIssueDto | null>(null);
   let undoEdits = $state.raw<Partial<Record<UndoTarget, EditChange>>>({});
@@ -121,6 +120,7 @@
   async function post<T>(url: string, payload: unknown, requestSignal: AbortSignal, traceContext?: Context): Promise<T> {
     const parentCtx = traceContext ?? context.active();
     const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', requestSignal, undefined, parentCtx);
+    requestSignal.throwIfAborted();
     return readPortal<T>(url, requestSignal, {
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
       body: JSON.stringify(payload),
@@ -171,9 +171,11 @@
     } finally { saving = false; }
   }
   async function generateWhole(requestSignal?: AbortSignal): Promise<DraftedIssueDto | undefined> {
-    const combined = AbortSignal.any([signal, requestSignal!]);
-    aiBusy = true; aiError = ''; aiStage = 0;
-    const timers = AI_PROGRESS_DELAYS_MS.map((delay, i) => setTimeout(() => { aiStage = i + 1; }, delay));
+    const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
+    generating = combined;
+    aiError = '';
+    const release = () => { if (generating === combined) generating = undefined; };
+    combined.addEventListener('abort', release, { once: true });
     try {
       const result = await trackAction('ui.action.draft.generate', {
         'ui.component': 'IssueEditDialog',
@@ -183,6 +185,7 @@
         mode: 'enhance', ...(prompt.trim() && { prompt: prompt.trim() }), title: values.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
         body: values.description.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH), labels: values.labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS),
       }, combined));
+      if (combined.aborted) return undefined;
       if (!result.title?.trim() || result.title.length > COMPOSER_TITLE_MAX_LENGTH || !result.body?.trim() || result.body.length > COMPOSER_DRAFT_BODY_MAX_LENGTH ||
           !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
         throw new Error('Invalid draft');
@@ -191,7 +194,10 @@
     } catch {
       if (!combined.aborted) aiError = 'Could not generate a draft. Your edits are preserved; try again.';
       return undefined;
-    } finally { timers.forEach(clearTimeout); aiBusy = false; }
+    } finally {
+      combined.removeEventListener('abort', release);
+      release();
+    }
   }
   function applyCandidate() {
     const next = candidate!;
@@ -294,7 +300,7 @@
       {:else if !detail.edit.available}<p role="status">{`Editing is unavailable (${detail.edit.reasonCode}).`}</p>
       {:else}
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
-          disabled={saving || anyBusy || uncertain} stage={aiStage} error={aiError} canUndo={!!undoEdits.whole}
+          disabled={saving || anyBusy || uncertain} error={aiError} canUndo={!!undoEdits.whole}
           note={values.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
           onGenerate={generateWhole} onResult={(result) => { candidate = result as DraftedIssueDto; }}
           onUndo={() => void undo('whole')} />

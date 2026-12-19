@@ -1252,7 +1252,27 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
   expect(target.textContent).toBe('');
 });
 
-it('shows staged optimistic placeholders until a generated draft replaces them together', async () => {
+it('cancels a whole enhancement without leaving or losing the previous Undo', async () => {
+  const { title } = await enhanceDraft();
+  const pending = Promise.withResolvers<Response>();
+  let request: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    request = init?.signal;
+    return pending.promise;
+  });
+  await button('Enhance with AI').click();
+  await expect.poll(() => request?.aborted).toBe(false);
+  await button('Cancel generation').click();
+  expect(request?.aborted).toBe(true);
+  pending.resolve(Response.json({ title: 'Late', body: 'Late', labels: [] }));
+  await expect.element(title).toBeEnabled();
+  await expect.element(title).toHaveValue('Revised');
+  await button('Undo AI edit').click();
+  await expect.element(title).toHaveValue('First');
+});
+
+it('shows indeterminate progress and elapsed time until a generated draft replaces the placeholders together', async () => {
   let resolveDraft!: (response: Response) => void;
   const pending = new Promise<Response>((resolve) => { resolveDraft = resolve; });
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -1271,7 +1291,7 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
   expect(status?.textContent).toBe('');
   const motion = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
   await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'no-preference' }] });
-  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
   try {
     (page.getByRole('button', { name: 'Generate with AI' }).element() as HTMLButtonElement).click();
     await tick();
@@ -1280,10 +1300,10 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     }
     const progress = target.querySelector('progress');
     expect(progress).not.toBeNull();
-    expect(progress?.getAttribute('aria-label')).toBe('Estimated AI draft progress');
-    expect(progress?.value).toBe(20);
+    expect(progress?.getAttribute('aria-label')).toBe('AI drafting');
+    expect(progress?.hasAttribute('value')).toBe(false);
     expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+    expect(status?.textContent).toBe('Generating draft…');
     expect(getComputedStyle(target.querySelector('[data-testid="draft-loading-title"]')!).animationName).not.toBe('none');
     await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value: 'reduce' }] });
     expect(matchMedia('(prefers-reduced-motion: reduce)').matches).toBe(true);
@@ -1292,20 +1312,13 @@ it('shows staged optimistic placeholders until a generated draft replaces them t
     }
     expect(target.querySelector('button[type="submit"]:not([disabled])')).toBeNull();
 
-    await vi.advanceTimersByTimeAsync(1_999);
-    await tick();
-    expect(progress?.value).toBe(20);
-    await vi.advanceTimersByTimeAsync(1);
-    await tick();
-    expect(progress?.value).toBe(55);
-    expect(status?.textContent).toBe('Estimated progress: Ranking relevant guidance…');
-    await vi.advanceTimersByTimeAsync(2_999);
-    await tick();
-    expect(progress?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(1);
-    await tick();
-    expect(progress?.value).toBe(85);
-    expect(status?.textContent).toBe('Estimated progress: Building your draft…');
+    await vi.advanceTimersByTimeAsync(10_000);
+    const slow = status?.textContent;
+    expect(slow).toMatch(/longer than usual/i);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(status?.textContent).toBe(slow);
+    expect(target.textContent).toContain('40s');
+    expect(progress?.hasAttribute('value')).toBe(false);
     resolveDraft(Response.json({ title: 'Retry deliveries', body: '## Requirements\n\nRetry safely.', labels: ['backend', 'reliability'] }));
   } finally {
     vi.useRealTimers();
@@ -1424,20 +1437,11 @@ it('cancels a pending draft on minimize and ignores its stale response and timer
     pending[0]!(staleResponse);
     await waitFor(() => staleRead);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
-    await vi.advanceTimersByTimeAsync(1_000);
+    await vi.advanceTimersByTimeAsync(5_000);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(2_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
-    await vi.advanceTimersByTimeAsync(1_000);
-    await tick();
-    expect(target.querySelector('progress')?.value).toBe(85);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     pending[1]!(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
     await waitFor(() => !target.querySelector('progress'));
   } finally {
@@ -1533,7 +1537,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('[Reference](https://example.com/)');
 });
 
-it('preserves an enhanced draft and undo on failure, and resets loading stages on retry and unmount', async () => {
+it('preserves an enhanced draft and undo on failure, and resets elapsed progress on retry and unmount', async () => {
   const pending: Array<(response: Response) => void> = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
@@ -1560,7 +1564,7 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await vi.waitFor(() => expect(pending).toHaveLength(2));
   expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-  expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
+  expect(status?.textContent).toBe('Generating draft…');
   await expect.element(page.getByTestId('draft-loading-description')).toBeVisible();
   expect(target.querySelector('[data-testid="draft-loading-title"]')).not.toBeNull();
   expect(target.querySelector('[data-testid="draft-loading-labels"]')).not.toBeNull();
@@ -1580,13 +1584,12 @@ it('preserves an enhanced draft and undo on failure, and resets loading stages o
   try {
     (page.getByRole('button', { name: 'Enhance with AI' }).element() as HTMLButtonElement).click();
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(20);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     expect(target.querySelector('[role="status"][aria-live="polite"]')).toBe(status);
-    expect(status?.textContent).toBe('Estimated progress: Extracting repository context…');
-    expect(target.textContent).toContain('Extracting repository context…');
+    expect(status?.textContent).toBe('Generating draft…');
     await vi.advanceTimersByTimeAsync(2_000);
     await tick();
-    expect(target.querySelector('progress')?.value).toBe(55);
+    expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
     await unmount(instance!);
     instance = undefined;
     expect(vi.getTimerCount()).toBe(0);

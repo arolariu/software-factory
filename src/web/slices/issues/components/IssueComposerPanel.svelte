@@ -19,7 +19,7 @@
   } from '../api.js';
   import ChoicePicker from '../ChoicePicker.svelte';
   import {
-    AI_PROGRESS_DELAYS_MS, COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
+    COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
@@ -66,10 +66,8 @@
   const validLabels = $derived(selectedCreateConn?.provider === 'local_git' || composer.labels.every((label) => knownLabels.includes(label)));
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
-  let aiStage = $state(0);
   let aiRequest = 0;
   let aiController: AbortController | undefined;
-  let aiTimers: ReturnType<typeof setTimeout>[] = [];
   let aiNote = $state('');
   type DraftSnapshot = WholeDraftAppliedResult['before'];
   type DraftValue = DraftSnapshot[keyof DraftSnapshot];
@@ -112,15 +110,11 @@
       : { start: composer.body.length, end: composer.body.length };
   }
 
-  /** Cancels any in-flight whole-draft AI request and clears its staged progress timers. */
   export function clearAiRequest(): void {
     aiRequest++;
     aiController?.abort();
     aiController = undefined;
-    for (const timer of aiTimers) clearTimeout(timer);
-    aiTimers = [];
     aiBusy = false;
-    aiStage = 0;
   }
 
   /** Resets transient composer UI banners, undo buffers, and preview toggles when restoring or discarding a draft. */
@@ -194,17 +188,18 @@
     return { title: composer.title, body: composer.body, labels: [...composer.labels] };
   }
 
-  async function enhanceWithAi(): Promise<WholeDraftAppliedResult | undefined> {
+  async function enhanceWithAi(requestSignal?: AbortSignal): Promise<WholeDraftAppliedResult | undefined> {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || composer.createBusy || composer.uploadsPending || !hasDraftInput || !validLabels) return undefined;
     const mode = aiMode;
     const ticket = ++aiRequest;
     activeConnection = conn.id;
     aiController = new AbortController();
-    const signal = AbortSignal.any([lifetime, aiController.signal]);
+    const signal = AbortSignal.any([lifetime, aiController.signal, ...(requestSignal ? [requestSignal] : [])]);
     const isCurrentRequest = () => ticket === aiRequest && !signal.aborted && composer.creating && selectedCreateConn?.id === conn.id;
-    aiBusy = true; aiStage = 0;
-    aiTimers = AI_PROGRESS_DELAYS_MS.map((delay, index) => setTimeout(() => { if (aiRequest === ticket) aiStage = index + 1; }, delay));
+    const cancel = () => { if (ticket === aiRequest) clearAiRequest(); };
+    requestSignal?.addEventListener('abort', cancel, { once: true });
+    aiBusy = true;
     composer.createError = ''; aiNote = '';
     const before = draftSnapshot();
     try {
@@ -222,7 +217,8 @@
       composer.createError = draftFailureMessage((code && DRAFT_PROBLEM_CATEGORIES[code]) || classifyDraftFailure(error), mode);
       return undefined;
     } finally {
-      if (ticket === aiRequest) clearAiRequest();
+      requestSignal?.removeEventListener('abort', cancel);
+      cancel();
     }
   }
 
@@ -397,7 +393,7 @@
       {/if}
       <AiAssistance mode="whole" bind:prompt={composer.prompt} context={fieldContext} field={aiMode} busy={aiBusy}
         disabled={composer.createBusy || anyFieldBusy || composer.uploadsPending > 0 || !validLabels}
-        canGenerate={hasDraftInput} stage={aiStage} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
+        canGenerate={hasDraftInput} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
         onGenerate={enhanceWithAi} onResult={(r) => applyWholeResult(r as WholeDraftAppliedResult)}
         onUndo={() => void undoAiEdit()} />
       {#if wholeEdit}
