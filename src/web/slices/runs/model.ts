@@ -1,4 +1,5 @@
 import { MAX_PIECE_REVIEW_ROUNDS, RUN_DETAIL_TABS } from './constants.js';
+import type { ConflictRetryPending } from './detail-actions.js';
 import {
   conflictStageLabel,
   formatCreditsCompact,
@@ -31,6 +32,7 @@ export class RunDraft {
     reviews: Record<string, string>;
     planning: string;
     visual: string;
+    conflict?: { key: string; guidance: string; pending: ConflictRetryPending | null };
   };
 
   constructor(revision: number | undefined, fields: RunDraft['fields']) {
@@ -39,8 +41,8 @@ export class RunDraft {
   }
 
   get unsentText() {
-    const { feedback, planning, visual, answers, pieces, reviews } = this.fields;
-    return [feedback, planning, visual, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
+    const { feedback, planning, visual, answers, pieces, reviews, conflict } = this.fields;
+    return [feedback, planning, visual, conflict?.guidance, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
       .filter(Boolean).join('\n\n');
   }
 }

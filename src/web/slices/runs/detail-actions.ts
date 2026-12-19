@@ -190,6 +190,7 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
                 ctx,
               );
             } catch (error) {
+              if (host.getConflictPending()?.requestId !== request.requestId) throw error;
               if (
                 !request.uncertain &&
                 error instanceof PortalReadError &&
@@ -200,13 +201,14 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
               ) {
                 host.setConflictPending(null);
               } else {
-                request.uncertain = true;
+                host.setConflictPending({ ...request, uncertain: true });
               }
               throw error;
             }
           },
         ),
       () => {
+        if (host.getConflictPending()?.requestId !== request.requestId) return 'The conflict attempt changed. Review the current run.';
         host.setConflictPending(null);
         host.setConflictSnapshot(host.getCurrentDetail());
         accepted();

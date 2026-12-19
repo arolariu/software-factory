@@ -302,6 +302,65 @@ it('rewrites generic conflict recheck copy when conflict recovery replaces reche
   expect(target.textContent).not.toContain('then recheck');
 });
 
+it('restores unsent conflict instructions for the same attempt only and protects a lost receipt on remount', async () => {
+  const detail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+    attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
+    conflictAttempts: [{ attempt: 1, trigger: 'owner', guidance: null, mergerModel: 'test', observedModel: null,
+      expectedBaseSha: 'base', expectedHeadSha: 'head', state: 'completed', outcome: 'failed',
+      problemCode: null, problemNote: null, createdAt: sampleDetail.run.updatedAt, updatedAt: sampleDetail.run.updatedAt }],
+  };
+  const drafts = createDrafts();
+  let discard: (() => void) | undefined, unsafe: () => string | boolean = () => false;
+  const context = shellContext({ drafts, guardLeave(check, close) { unsafe = check; discard = close; return () => {}; } });
+  const writes: { requestId: string; guidance: string }[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') {
+      writes.push(JSON.parse(String(init.body)));
+      throw new TypeError('No reply');
+    }
+    return Response.json(detail);
+  });
+  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const launch = page.getByRole('button', { name: 'Re-launch with instructions' });
+  const retry = page.getByRole('button', { name: 'Re-launch conflict resolution' });
+  const field = page.getByLabelText('Additional context for Copilot (optional)');
+  instance = show();
+  await launch.click();
+  await field.fill('Keep the import');
+  expect(unsafe()).toBeTruthy();
+  expect(drafts.areas()).toContain('Runs');
+  await unmount(instance);
+  instance = show();
+  await expect.element(field).toHaveValue('Keep the import');
+  await retry.click();
+  await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
+  discard!();
+  await unmount(instance);
+  instance = show();
+  await expect.element(field).toBeDisabled();
+  await expect.element(field).toHaveValue('Keep the import');
+  await retry.click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(writes[1]!.requestId).toBe(writes[0]!.requestId);
+  expect(writes[1]!.guidance).toBe(writes[0]!.guidance);
+  await unmount(instance);
+  detail.conflictAttempts![0]!.attempt = 2;
+  instance = show();
+  await launch.click();
+  await expect.element(field).toHaveValue('');
+  expect(drafts.hasAny()).toBe(false);
+  await field.fill('New attempt');
+  await unmount(instance);
+  drafts.retireConnection('c1');
+  instance = show();
+  await launch.click();
+  await expect.element(field).toHaveValue('');
+});
+
 it('replays an unconfirmed conflict request with the same guidance and request id', async () => {
   const detail: RunDetail = {
     ...sampleDetail,
