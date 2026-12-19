@@ -9,6 +9,7 @@
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { hiddenMatch } from '../../workbench/queue-filters.svelte.js';
+  import { createQueueInspection } from '../../workbench/queue-inspection.svelte.js';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -33,7 +34,8 @@
     scope,
     stateFilter,
     rows,
-    filtered,
+    filtered: matches,
+    checked,
     query = $bindable(),
     sort = $bindable(),
     factoryOnly = $bindable(),
@@ -72,6 +74,7 @@
     stateFilter: IssueStateFilter;
     rows: readonly ScopedIssue[];
     filtered: readonly ScopedIssue[];
+    checked: readonly Connection[];
     query: string;
     sort: IssueSortKey;
     factoryOnly: boolean;
@@ -107,6 +110,12 @@
   } = $props();
 
   const shell = useShell();
+  const inspection = createQueueInspection(() => matches, (r) => issueRowId(r.connection.id, r.item.key),
+    () => JSON.stringify([scope, stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly]), {
+      expanded: () => expandedKey, close: (row) => onToggleIssue(row), checked: () => checked,
+      partial: () => truncatedRepos, unavailable: () => [...failedRepos, ...notSyncedRepos, ...syncingRepos],
+    });
+  const filtered = $derived(inspection.rows);
   let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
   let searchInput = $state<HTMLInputElement>();
   let pending = $state.raw<ReturnType<typeof collisionReview>>();
@@ -220,6 +229,7 @@
   <span class="muted count-meta" data-numeric>{plural(filtered.length, 'issue', 'issues')}</span>
 </div>
 
+{#if inspection.notice}<p class="notice" role="status">{inspection.notice}</p>{/if}
 {#if filtered.length === 0}
   <div class="sheet state-panel">
     <p class="state-heading">{`No ${stateFilter} issues match`}</p>
@@ -231,7 +241,7 @@
 {:else}
   <section class="sheet" aria-label="Issues list">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table">
+    <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table" {@attach inspection.track}>
       <table class="work-table" data-numeric>
         <thead>
           <tr>

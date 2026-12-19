@@ -111,10 +111,9 @@
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
-      onBeforeLoad: () => {
+      onBeforeLoad: (cause) => {
         snapshotGeneration += 1; loadingMore = false;
-        // Sync can finish while the owner is writing or posting a local comment.
-        if (untrack(() => expandedKey && localExpansion?.episode === currentEpisode && localExpansion.access === shell.accessVersion)) return;
+        if (cause === 'poll' || untrack(() => expandedKey && localExpansion?.episode === currentEpisode && localExpansion.access === shell.accessVersion)) return;
         detailController?.abort();
         expandedKey = null; detail = null; detailError = ''; startedRunId = null;
       },
@@ -473,7 +472,7 @@
         onClose={() => { editing = null; }} onSaved={handleIssueSaved} />
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
-    <IssuesQueueList {uid} scope={shell.scope} {stateFilter} {rows} {filtered}
+    <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
       {expandedKey} {detail} {detailLoading} {detailError} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}

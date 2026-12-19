@@ -293,6 +293,35 @@ it('updates the run action when the overview arrives and disables it after a fai
   expect(runsReads).toBe(2);
 });
 
+it('anchors the inspected pull through a poll but drops it immediately on access loss', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  let checked = true;
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: checked ? [connections[0], other] : [other] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (url.includes('/c2/')) return Response.json({ freshness: 'syncing', items: null, nextCursor: null });
+    const items = [samplePull, { ...samplePull, key: '85', title: 'Next review' }];
+    return Response.json({ freshness: 'current', items: reads++ ? items.reverse() : items, nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    await page.getByRole('button', { name: samplePull.title }).click();
+    const action = page.getByRole('button', { name: 'Copy branch' }).element() as HTMLButtonElement;
+    action.focus();
+    const top = action.getBoundingClientRect().top;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.poll(() => reads).toBe(2);
+    expect(document.activeElement).toBe(action);
+    expect(action.getBoundingClientRect().top).toBeCloseTo(top, 0);
+    checked = false;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.poll(() => action.isConnected).toBe(false);
+    expect(target.textContent).not.toContain(samplePull.title);
+  } finally { vi.useRealTimers(); }
+});
+
 it('single-flights stalled runs-overview reads across pull-request polls', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const stalledRuns = Promise.withResolvers<Response>();

@@ -31,6 +31,7 @@
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import { createFilterReset, hiddenMatch } from '../workbench/queue-filters.svelte.js';
+  import { createQueueInspection } from '../workbench/queue-inspection.svelte.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
@@ -96,8 +97,6 @@
   function loadRuns(signal: AbortSignal) {
     if (runsRead !== null) return;
     const ticket = runReads.next();
-    runs.length = 0;
-    runRead = 'Loading';
     runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, signal).then((overview) => {
       if (runReads.current(ticket) && !signal.aborted) {
         runs.splice(0, runs.length, ...overview.runs);
@@ -134,11 +133,14 @@
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
-      onBeforeLoad: () => {
-        expandedKey = reopen ?? null;
-        reopen = null;
+      onBeforeLoad: (cause) => {
         pages.next();
         loadingMore = false;
+        if (cause === 'poll') return;
+        runs.length = 0;
+        runRead = 'Loading';
+        expandedKey = reopen ?? null;
+        reopen = null;
         rowsOverride = null;
         remainingTruncated = null;
       },
@@ -173,11 +175,18 @@
   function priority(run: ControlRoomRun | null | undefined) {
     return !run || isRunTerminal(run.state) ? 0 : run.pendingItems?.length ? 2 : 1;
   }
-  const filtered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {
+  const ordered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {
     if (sort === 'title') return a.item.title.localeCompare(b.item.title);
     if (sort === 'ready_first') return Number(a.item.draft) - Number(b.item.draft);
     return priority(b.run) - priority(a.run);
   }));
+  const inspection = createQueueInspection(() => ordered, (r) => rowId(r.connection.id, r.item.key),
+    () => JSON.stringify([shell.scope, stateFilter, query, sort, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter]), {
+      expanded: () => expandedKey, close: () => { expandedKey = null; }, checked: () => scopeParts.checked,
+      partial: () => remainingTruncated ?? loader.data?.truncated ?? [],
+      unavailable: () => loader.data ? [...loader.data.failed, ...loader.data.unsynced, ...loader.data.syncing] : [],
+    });
+  const filtered = $derived(inspection.rows);
   $effect(() => {
     if (loader.data && repository && !scopeParts.checked.some((connection) => connection.id === repository)) repository = '';
   });
@@ -390,6 +399,7 @@
       </div>
     {/if}
 
+    {#if inspection.notice}<p class="notice" role="status">{inspection.notice}</p>{/if}
     {#if filtered.length === 0}
       <div class="sheet state-panel">
         <p class="state-heading">{`No ${stateFilter} pull requests match`}</p>
@@ -399,7 +409,7 @@
     {:else}
       <section class="sheet" aria-label="Pull requests list">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Pull requests table">
+        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Pull requests table" {@attach inspection.track}>
           <table class="work-table" data-numeric>
             <thead>
               <tr>

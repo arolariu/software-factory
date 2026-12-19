@@ -120,6 +120,47 @@ it('opens a linked Classic Git issue, restricts previews to its tracker and pres
   } finally { history.replaceState(null, '', previous); }
 });
 
+it('holds the inspected issue across a poll, distinguishes partial pages and focuses a neighbor after removal', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  const next = { ...sampleIssue, key: '43', title: 'Next issue', createdAt: '2026-01-01' };
+  let phase = 0;
+  let details = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0], other] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (url.includes('/c2/issues?')) return Response.json({ freshness: 'syncing', items: null, nextCursor: null });
+    if (url.includes('/issues?')) {
+      const items = phase >= 2 ? [next] : [sampleIssue, { ...next, createdAt: phase ? '2027-01-01' : next.createdAt }];
+      return Response.json({ freshness: 'current', items: url.includes('&cursor') ? [] : items, nextCursor: phase === 2 ? 'more' : null });
+    }
+    details++;
+    return Response.json({ issue: sampleIssue, description: { format: 'text', content: 'Read this' }, comments: { items: [], nextCursor: null } });
+  });
+  try {
+    instance = mount(IssuesPage, { target, context: shellContext({}) });
+    await page.getByRole('button', { name: sampleIssue.title }).click();
+    await expect.element(page.getByText('Read this')).toBeVisible();
+    const action = page.getByRole('button', { name: 'Copy issue link' }).element() as HTMLButtonElement;
+    action.focus();
+    const top = action.getBoundingClientRect().top;
+    phase = 1;
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(document.activeElement).toBe(action);
+    expect(action.getBoundingClientRect().top).toBeCloseTo(top, 0);
+    expect(details).toBe(1);
+    phase = 2;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.element(page.getByText(/inspected item is not loaded/i)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: /Load more/ })).toBeVisible();
+    phase = 3;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.element(page.getByText(/inspected item is no longer/i)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: next.title })).toHaveFocus();
+    expect(target.textContent).not.toContain('Read this');
+  } finally { vi.useRealTimers(); }
+});
+
 it('refetches the expanded discussion on Back without stealing focus from a new search', async () => {
   const old = location.href;
   history.replaceState(null, '', '/issues?repo=r1');

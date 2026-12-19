@@ -13,7 +13,7 @@ export interface LoadResult<T> {
 export interface PageLoaderOptions<T> {
   /** Retain a scope-independent display while revalidating actions for the new scope. */
   watchScope?: boolean | 'retain';
-  onBeforeLoad?: () => void;
+  onBeforeLoad?: (cause: 'poll' | 'access' | 'scope' | 'explicit') => void;
   pollMs?: number;
   pollWhile?: (current: T) => boolean;
 }
@@ -38,14 +38,14 @@ export function createPageLoader<T>(
   let errorText = $state('');
   let inFlight = 0;
 
-  async function load(clearData = false) {
+  async function load(clearData = false, cause: 'poll' | 'access' | 'scope' | 'explicit' = 'explicit') {
     const ticket = reads.next();
     const requestedFor = access;
     inFlight += 1;
     if (clearData) data = null;
     loading = data === null;
     errorText = '';
-    options.onBeforeLoad?.();
+    options.onBeforeLoad?.(cause);
     try {
       const result = await fetcher(lifetime.signal);
       if (!reads.current(ticket) || requestedFor !== access || 'deferred' in result) return;
@@ -78,7 +78,10 @@ export function createPageLoader<T>(
 
   let seen: typeof access | undefined;
   $effect(() => {
-    if (seen && seen !== access) void load(options.watchScope === true && seen.scope !== access.scope);
+    if (seen && seen !== access) {
+      const changed = seen.scope !== access.scope;
+      void load(options.watchScope === true && changed, changed ? 'scope' : 'access');
+    }
     seen = access;
   });
 
@@ -88,7 +91,7 @@ export function createPageLoader<T>(
       ? setInterval(() => {
           if (document.visibilityState !== 'visible' || signedOut || inFlight > 0) return;
           if (options.pollWhile && (!data || !options.pollWhile(data))) return;
-          void load();
+          void load(false, 'poll');
         }, options.pollMs)
       : undefined;
     return () => {
