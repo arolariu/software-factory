@@ -1,0 +1,1 @@
+<poml><p>The factory owns local commits, branches, pushes and pull requests. Leave changes in the working tree. Never run `git commit`, `git push` or `git remote` or modify `.git/` or `.github/workflows/**`.</p></poml>

@@ -911,6 +911,8 @@ describe('factoryPieces — in_review -> local review & follow reviewer', () => 
     expect(f.mockSup.launched).toHaveLength(1);
     expect(f.mockSup.launched[0]!.passKind).toBe('review_piece');
     expect(f.mockSup.launched[0]!.prompt).toContain(reviewPath(42, 'stream-rows', 1));
+    expect(f.mockSup.launched[0]!.prompt.includes('submit_review')).toBe(true);
+    expect(f.mockSup.launched[0]!.prompt.includes('Request missing evidence')).toBe(true);
 
     // Stopping guard during review start.
     const fStop = fixture();

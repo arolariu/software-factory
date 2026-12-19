@@ -35,6 +35,41 @@ BYOC swarm remains deferred per the [ADR 0019](../adr/0019-byoc-runs-dispatch-se
 2026-12-13 amendment). Review documents live beside the plan in
 `docs/plans/issue-<number>/reviews/`. A run never silently changes runtimes.
 
+### Instruction handoff
+
+[POML](../adr/0035-author-run-instructions-in-poml.md) supplies the shared
+task, constraints, verification, output and stop rules. The factory sends
+Markdown for nine GitHub-managed passes, nine factory-managed passes and
+eight BYOC passes (no visual-evidence repair). Native GitHub code review
+is a separate request, not another prompt.
+
+| Runtime | Publication and escalation |
+| --- | --- |
+| GitHub-managed | The agent pushes on the same PR. It reports blockers on the current task or PR. Only the initial assignment requests a new draft PR. |
+| Factory-managed | The factory validates, commits and publishes. Local `submit_plan` and `submit_review` validate files, not owner approval. `ask_requester` ends a blocked attempt. |
+| BYOC | The runner commits and pushes. Planners and reviewers inspect files without shell access and deliver documents, not submission calls. The [pinned tools](../../src/server/slices/runs/runtimes/byoc/context.ts) are filtered by runner policy. Without `ask_owner`, use the native `ask_user` channel. A textual blocker does not disable publication. |
+
+GitHub-managed resolvers check ancestry before merging. If the bound head
+already contains the base, only a retry for failed checks or remaining
+markers permits one repair commit on that head. Other cases escalate.
+Local and BYOC resolvers require a prepared merge. If the head already
+contains the base, the factory holds the run without starting another
+resolver. Correct the branch and recheck. The runner fetches the default
+branch but merges only the offered `baseSha`, even if the tip advances.
+It checks `MERGE_HEAD` before starting the container. No pass authorizes
+final integration.
+
+At pinning, owner skills and plugin Markdown use the same replacement for
+`ask_requester` as the role's built-in instructions: `ask_owner` when
+available, otherwise `ask_user`. A pre-POML planner or reviewer skill that
+requires the missing `ask_owner` tool blocks dispatch.
+The BYOC resolver uses the implementer pin. If it contains the pre-POML
+`factory-merger` that starts synchronization, the factory holds conflict
+resolution before offering a lease. It never replaces the pinned bytes.
+This uses the same **Pinned loadout unavailable** (`BYOC_LOADOUT_INVALID`)
+hold as a missing or inconsistent pin or a missing context tool. Polling
+cannot repair a pin: stop that run, check the defaults and start a new one.
+
 ## Admission and defaults
 
 [Run capabilities](../../src/server/slices/runs/capabilities.ts) checks the connection, access,

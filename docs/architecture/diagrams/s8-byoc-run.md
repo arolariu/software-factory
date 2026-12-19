@@ -7,42 +7,46 @@ sequenceDiagram
   autonumber
   actor Owner
   participant Portal
-  participant Engine as Run engine &amp; runs/runtimes/byoc
-  participant Byoc as Runners &amp; MCP gateway<br/>slices/runners, slices/mcp-gateway
+  participant Engine as Run engine and runs/runtimes/byoc
+  participant Byoc as Runners and MCP gateway<br/>slices/runners, slices/mcp-gateway
   participant Runner as Runner<br/>factory-runner
   participant Session as Session container<br/>copilot-cli 1.0.117
-  participant Platform as GitHub API &amp; Git
+  participant Platform as GitHub API and Git
 
   Owner->>Portal: Launch run (workMode: byoc, runnerId defaulted to default online runner)
   Portal->>Engine: POST /api/runs (workMode: byoc, runnerId)
-  Engine->>Byoc: Check runner preconditions &amp; pin run loadouts (run_loadouts)
+  Engine->>Byoc: Check runner preconditions and pin run loadouts (run_loadouts)
   Engine-->>Portal: 202, run planning
-  Byoc->>Byoc: Scheduler checks runner room &amp; account_session_limit (default 3)
-  Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-&lt;N&gt;/)
+  Engine->>Engine: Bind the role pin and scope before measuring pass Markdown
+  break Legacy skill requires an unavailable question tool
+    Engine-->>Portal: Stop the run, check the loadout and restart
+  end
+  Byoc->>Byoc: Scheduler checks runner room and account_session_limit (default 3)
+  Byoc->>Runner: lease.offer (planner_initial, epoch 1, allowedWritePrefixes: docs/plans/issue-N/)
   Runner-->>Byoc: { accepted: true }
-  Runner->>Byoc: loadout.get + blob.get (SHA-256 verified) + token.get (copilot &amp; git clone)
-  Runner->>Session: gitoxide clone, mount /workspace (rw) &amp; /loadout/plugin (ro), start copilot-sdk 2.0.4
-  Session->>Runner: Writes docs/plans/issue-&lt;N&gt;/{adr,plan}.md (WriteScope enforced)
+  Runner->>Byoc: loadout.get + blob.get (SHA-256 verified) + token.get (copilot and git clone)
+  Runner->>Session: gitoxide clone, mount /workspace (rw) and /loadout/plugin (ro), start copilot-sdk 2.0.4
+  Session->>Runner: Writes docs/plans/issue-N/{adr,plan}.md (WriteScope enforced)
   Runner->>Byoc: session.events (158 Copilot SDK event types)
-  Byoc->>Portal: Unified run_activity_events (runtime_source='byoc') -&gt; RunActivityTab
+  Byoc->>Portal: Unified run_activity_events (runtime_source='byoc') to RunActivityTab
   Runner->>Byoc: token.get (repository push, branch, headSha)
   Byoc->>Engine: Reserve push_branch effect
   Byoc-->>Runner: Short-lived repository token
-  Runner->>Platform: Isolated host push.git -&gt; factory/issue-&lt;N&gt;-&lt;runId8&gt; (never forced)
+  Runner->>Platform: Isolated host push.git to factory/issue-N-runId8 (never forced)
   Runner->>Byoc: git.pushed + usage.report + session.state (ended)
-  Engine->>Platform: GitHub compare + contents API (verify scoped paths &amp; validatePlanDocuments)
+  Engine->>Platform: GitHub compare + contents API (verify scoped paths and validatePlanDocuments)
   Engine->>Platform: Open/update single draft PR via run_effects (create_pull)
   Engine->>Portal: Run awaiting_approval
   Owner->>Portal: Approve plan
-  Portal->>Engine: Plan approval -&gt; create run_pieces
+  Portal->>Engine: Plan approval to create run_pieces
   loop Sequential pieces in dependency order on the run branch
     Engine->>Byoc: Enqueue implement_piece lease
     Byoc->>Runner: lease.offer (implement_piece, headMustExist: true)
     Runner-->>Byoc: { accepted: true }
-    Runner->>Session: Checkout branch, run implementer container with pinned /loadout/plugin &amp; MCP shim
+    Runner->>Session: Checkout branch, run implementer container with pinned /loadout/plugin and MCP shim
     opt Agent calls remote HTTPS MCP tool
-      Session->>Runner: &lt;server&gt;__&lt;tool&gt;
-      Runner->>Byoc: tool.call -&gt; src/server/slices/mcp-gateway/ (schema-hash check, vault secrets)
+      Session->>Runner: server__tool
+      Runner->>Byoc: tool.call to src/server/slices/mcp-gateway/ (schema-hash check, vault secrets)
       Byoc-->>Runner: Tool result (metadata logged to byoc_tool_audit)
       Runner-->>Session: Tool result
     end
@@ -62,12 +66,12 @@ sequenceDiagram
     Runner->>Platform: Push implementer commits via token.get + git.pushed
     Engine->>Platform: Verify forbidden paths via GitHub compare API
     loop Up to 2 review rounds per piece
-      Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-&lt;N&gt;/)
+      Engine->>Byoc: Enqueue review_piece lease (allowedWritePrefixes: docs/plans/issue-N/)
       Byoc->>Runner: lease.offer (review_piece)
-      Runner->>Session: Reviewer writes docs/plans/issue-&lt;N&gt;/reviews/piece-&lt;id&gt;-round-&lt;r&gt;.md
+      Runner->>Session: Reviewer writes docs/plans/issue-N/reviews/piece-id-round-r.md
       Runner->>Platform: Push review doc via token.get + git.pushed
       Engine->>Platform: GitHub compare API + validateReviewDocument + readChecks
-      alt Changes requested &amp; rounds remaining
+      alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)
         Runner->>Platform: Push fix commits
@@ -77,9 +81,19 @@ sequenceDiagram
     end
   end
   opt PR has merge conflicts
-    Engine->>Byoc: Enqueue resolve_conflicts lease
-    Byoc->>Runner: lease.offer (resolve_conflicts)
-    Runner->>Platform: Merge defaultBranch, resolve conflicts, push
+    Engine->>Engine: Check the implementer pin against the prepared-merge procedure
+    break Incompatible legacy merger skill
+      Engine-->>Portal: Pinned loadout unavailable, stop and start a new run
+    end
+    Engine->>Platform: Check ancestry of the base and PR head
+    break Base already integrated or comparison unavailable
+      Engine-->>Portal: Hold for correction or recheck without a resolver lease
+    end
+    Engine->>Byoc: Enqueue resolve_conflicts with implementer pin
+    Byoc->>Runner: lease.offer (resolve_conflicts, baseSha, expectedHeadSha)
+    Runner->>Runner: Merge the offered base and verify HEAD and MERGE_HEAD before container start
+    Runner->>Session: Resolve the prepared merge and verify
+    Runner->>Platform: Commit in container and push after validation
   end
   Byoc->>Platform: Rotate runner Copilot token when idle or stopped
   Engine->>Portal: Run ready_for_review (owner explicitly merges in portal or on GitHub)

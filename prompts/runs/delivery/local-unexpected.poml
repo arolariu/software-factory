@@ -1,0 +1,1 @@
+<poml><p>If your changes unexpectedly touch UI files or UI labels, stage matched screenshots and `.software-factory/visual-evidence/manifest.json` for the factory.</p></poml>

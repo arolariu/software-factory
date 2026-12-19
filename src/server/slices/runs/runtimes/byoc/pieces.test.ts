@@ -193,7 +193,7 @@ async function makeFixture() {
       run: latestRun,
       github: ports.github,
       byoc,
-      loadoutDigest: (_runId, role) => `digest-${role}`,
+      instructionPin: (_runId, role) => ({ digest: `digest-${role}`, builtinTools: ['get_run_context', 'ask_owner'] }),
       store,
       effects: runner,
       phaseCtx,
@@ -255,6 +255,9 @@ describe('byocPieces', () => {
 
     // 3. Enqueue review_piece with allowedWritePrefixes
     await byocPieces(makeCtx(), onAllReady);
+    const reviewPrompt = vi.mocked(byoc.enqueueLease).mock.calls[1]![0].offer.prompt;
+    expect(reviewPrompt.includes('no shell') && reviewPrompt.includes('missing evidence')).toBe(true);
+    expect(/submit_review|ask_requester|report_progress/.test(reviewPrompt)).toBe(false);
     expect(vi.mocked(byoc.enqueueLease).mock.calls[1]![0]).toMatchObject({
       role: 'reviewer',
       passKind: 'review_piece',

@@ -1,0 +1,1 @@
+<poml><p>For frontend, UI, UX or accessibility changes, set `visualEvidenceRequired: true` on relevant pieces and include matched screenshots for `## Before and after` in the acceptance checks. Set it false for backend-only work.</p></poml>

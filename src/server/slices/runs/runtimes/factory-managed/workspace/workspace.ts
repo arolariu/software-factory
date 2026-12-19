@@ -104,10 +104,11 @@ export interface GitWorkspacePort {
   startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
+    expectedHeadSha?: string;
     auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
-  }): Promise<{ baseSha: string; conflictedFiles: string[] }>;
+  }): Promise<{ baseSha: string; conflictedFiles: string[] } | null>;
   abortMergeIfActive(workspacePath: string, signal?: AbortSignal): Promise<void>;
   scanConflictMarkers(
     workspacePath: string,
@@ -695,10 +696,11 @@ export function createGitWorkspacePort(options: {
   async function startConflictMerge(input: {
     workspacePath: string;
     defaultBranch: string;
+    expectedHeadSha?: string;
     auth: WorkspaceAccess;
     author?: { name: string; email: string };
     signal?: AbortSignal;
-  }): Promise<{ baseSha: string; conflictedFiles: string[] }> {
+  }): Promise<{ baseSha: string; conflictedFiles: string[] } | null> {
     assertSafeRefName(input.defaultBranch, 'defaultBranch');
 
     await fetchBase(input.workspacePath, input.defaultBranch, input.auth, input.signal);
@@ -722,6 +724,11 @@ export function createGitWorkspacePort(options: {
       if (!(error instanceof GitExecError && error.code === 1)) throw error;
     }
 
+    // A successful "already up to date" is not a prepared merge.
+    if (await readGitObjectOid(input.workspacePath, 'MERGE_HEAD', input.signal) !== baseSha ||
+        (input.expectedHeadSha && await readGitObjectOid(input.workspacePath, 'HEAD', input.signal) !== input.expectedHeadSha)) {
+      return null;
+    }
     const { stdout } = await git(
       input.workspacePath,
       ['diff', '--name-only', '--diff-filter=U', '-z'],

@@ -1,0 +1,6 @@
+<poml>
+  <list>
+    <item>Never modify product source code, `.git/**` or `.github/workflows/**`; write only the review document.</item>
+    <item>Never push commits, create branches, mutate git remotes or open pull requests.</item>
+  </list>
+</poml>

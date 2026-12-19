@@ -82,6 +82,29 @@ earlier sessions, and 10 needs a PR from 5 or 2. Use `--model` and
 [ten proof definitions](../src/server/slices/runs/proofs/proof-steps.ts) and the
 resulting JSON receipts rather than treating an attempted proof as a pass.
 
+## Compare run instructions
+
+This comparison requires separate owner authorization for the disposable
+repositories, writes and Copilot quota. Do not run it in CI. Use normal
+issue runs, not the older trial prompts. Use a fresh run for each case
+on the baseline and candidate builds. Match the starting commit, task,
+runtime, owner guidance, tool selection and model settings where supported.
+
+| Case | Evidence of a correct handoff |
+| --- | --- |
+| Invalid plan document | The correction addresses the named diagnostic and produces a valid plan/ADR without code changes. |
+| Scoped defect | The implementer changes only the approved scope and verifies the fix. |
+| Failing acceptance criterion | The reviewer writes only the assigned file and returns a head-bound `changes_requested` verdict with evidence. Missing access alone is not a finding. |
+| Conflicting branches | Each resolver preserves both sides. On local and BYOC turns it resolves the prepared merge without restarting it. No agent executes the final PR merge. |
+| Missing frontend evidence | GitHub updates the PR or local stages real matched images. Record BYOC as unsupported. |
+
+For each build and runtime report accepted first attempts / eligible passes,
+wrong-path edits and retries. Use the existing validators and observed file
+changes, not an agent's claim that it finished. A correct negative verdict
+counts as success. Separate provider failures and unsupported cases; do not
+store prompts or transcripts. Investigate wrong-scope activity or regressions
+before release. Offline checks alone cannot show model compliance or savings.
+
 ## Runner checks
 
 The [Rust workspace](../src-byoc/Cargo.toml) contains the runner, launcher,

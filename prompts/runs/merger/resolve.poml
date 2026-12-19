@@ -1,0 +1,1 @@
+<poml><task>Resolve the merge conflicts between the bound head and base. Preserve both intended behaviors within scope. Leave plan documents alone unless they are themselves conflicted. This is not authorization to merge the pull request.</task></poml>

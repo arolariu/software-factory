@@ -2,7 +2,6 @@ import { classifyMergeability } from '../../../github/mergeability.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../../../pull-checks.js';
 import type { PullInfo, RunRecord, SessionRecord } from '../../../types.js';
 import { documentPaths } from '../../github-managed/documents.js';
-import { conflictFailureGuidance } from '../../github-managed/instructions.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
 import {
   effectivePhaseCtx,
@@ -11,7 +10,7 @@ import {
   retireLocalSession,
   type LocalPhaseContext,
 } from '../context.js';
-import { renderLocalInstruction } from '../instructions/builders.js';
+import { renderLocalInstruction, workspaceConflictGuidance } from '../instructions/builders.js';
 import { publishStagedVisualEvidence } from '../visual-evidence.js';
 import { watchLocalPull } from '../watch.js';
 import {
@@ -277,6 +276,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const started = await ctx.workspace.startConflictMerge({
     workspacePath: ensured.workspacePath,
     defaultBranch: currentRun.defaultBranch,
+    expectedHeadSha: pull.headSha,
     auth: await ctx.gitAuth(),
     author: ctx.author,
     ...signalOpt(ctx.signal),
@@ -289,6 +289,14 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
     return;
   }
 
+  if (!started) {
+    await ctx.workspace.abortMergeIfActive(ensured.workspacePath, ctx.signal);
+    await ctx.workspace.resetToHead(ensured.workspacePath, pull.headSha, ctx.signal);
+    await failConflict(ctx, pull, CONFLICT_CODES.failed,
+      'There is no prepared merge matching the base and pull request head. Check the branch and recheck the run.');
+    return;
+  }
+
   const usingImplementerFallback = currentRun.merger.model === 'auto';
   const model = usingImplementerFallback ? currentRun.implementer.model : currentRun.merger.model;
   const reasoningEffort = usingImplementerFallback
@@ -297,7 +305,7 @@ export async function factoryConflicts(ctx: LocalPhaseContext): Promise<void> {
   const latestFailed = store
     .conflictAttempts(currentRun.id)
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
-  const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
+  const failureGuidance = workspaceConflictGuidance(latestFailed?.problemCode ?? null);
 
   const phaseAgent = resolvePhaseAgent('resolve_conflicts');
   const agentScripts = phaseAgent.scripts.map((script) => script.name);

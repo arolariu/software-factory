@@ -1,0 +1,1 @@
+<poml><p>If the diff unexpectedly touches UI files or UI labels, check available `## Before and after` evidence. Do not assume previously staged images remain accessible.</p></poml>

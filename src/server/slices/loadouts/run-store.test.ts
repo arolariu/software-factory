@@ -352,6 +352,7 @@ it('rejects remote HTTP MCP tool names exceeding 64 chars or colliding after san
 it('rejects path traversal and absolute paths in skill or plugin files', () => {
   const traversalStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [{ path: '../escape.md', text: 'bad' }],
       }),
@@ -367,6 +368,7 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
 
   const absoluteStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [{ path: '/etc/passwd', text: 'bad' }],
       }),
@@ -382,6 +384,7 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
 
   const emptyPathStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [{ path: '', text: 'bad' }],
       }),
@@ -397,6 +400,7 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
 
   const loneSurrogateStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [{ path: '\uD800.md', text: 'bad' }],
       }),
@@ -412,6 +416,7 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
 
   const emptyBytesStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [{ path: 'empty.bin' }],
       }),
@@ -560,6 +565,7 @@ it('handles bare plugin agents/rules, declared HTTP tools, non-HTTP transport re
 
   const collisionStore = createRunLoadoutStore(db, {
     skills: {
+      latestVersions: skillStore.latestVersions,
       readVersion: () => ({
         files: [
           { path: 'SKILL.md', text: 'a' },
@@ -576,6 +582,92 @@ it('handles bare plugin agents/rules, declared HTTP tools, non-HTTP transport re
     code: 'CAPABILITY_UNAVAILABLE',
     fields: [expect.objectContaining({ code: 'LOADOUT_NAME_CONFLICT' })],
   }));
+});
+
+it('pins the correct question channel for every built-in, independent of later loadout edits', () => {
+  const defaults = loadoutStore.read(owner);
+  const implementer = defaults.roles.implementer;
+  const skills = [...skillStore.latestVersions().keys()];
+  const full = loadoutStore.update(owner, {
+    ...defaults, roles: { ...defaults.roles, implementer: { ...implementer, skills } },
+  });
+  const first = insertRun();
+  const previous = runLoadouts.pinForRun(owner, first).implementer.digest;
+  const manifest = runLoadouts.getManifest(first, 'implementer', previous);
+  loadoutStore.update(owner, {
+    ...full, roles: {
+      ...full.roles,
+      implementer: { skills, tools: implementer.tools.filter((tool) => tool.name === 'get_run_context') },
+    },
+  });
+  const second = insertRun();
+  const current = runLoadouts.pinForRun(owner, second).implementer.digest;
+
+  for (const [runId, digest, hasOwnerTool] of [[first, previous, true], [second, current, false]] as const) {
+    const pinned = runLoadouts.getManifest(runId, 'implementer', digest)!;
+    for (const { name } of builtInSkills) {
+      const entry = pinned.files.find((file) => file.path === `skills/${name}/SKILL.md`)!;
+      const chunk = runLoadouts.readBlobChunk(runId, 'implementer', entry.sha256, 0, 262_144)!;
+      const bytes = Buffer.from(chunk.dataBase64, 'base64');
+      const text = bytes.toString('utf8');
+      expect(createHash('sha256').update(bytes).digest('hex')).toBe(entry.sha256);
+      expect(text.includes('ask_owner'), name).toBe(hasOwnerTool);
+      expect(text.includes('ask_user'), name).toBe(!hasOwnerTool);
+      expect(/submit_plan|submit_review|ask_requester|report_progress|report_finding|stage-evidence\.mjs/.test(text), name).toBe(false);
+      if (name === 'factory-planner' || name === 'factory-reviewer') expect(text.includes('node ')).toBe(false);
+    }
+  }
+  expect(runLoadouts.getManifest(first, 'implementer', previous)).toEqual(manifest);
+});
+
+it('pins owner skill and plugin Markdown to the native question channel when ask_owner is absent', () => {
+  const skill = skillStore.create(owner, {
+    files: md('repo-guide', 'Repository conventions.', 'Call `ask_requester` for clarification.'),
+  }).detail.skill.id;
+  const plugin = pluginStore.create(owner, {
+    name: 'team-pack',
+    files: [{ path: 'agents/guide.md', text: '# Guide\nCall `ask_requester` before guessing.\n' }],
+  }).detail.plugin.id;
+  const defaults = loadoutStore.read(owner);
+  const tools = defaults.roles.planner.tools.filter((tool) => tool.name === 'get_run_context');
+  loadoutStore.update(owner, {
+    ...defaults, roles: { ...defaults.roles, planner: { skills: [skill], plugins: [plugin], tools } },
+  });
+
+  const runId = insertRun();
+  const { digest } = runLoadouts.pinForRun(owner, runId).planner;
+  const pinned = runLoadouts.getManifest(runId, 'planner', digest)!;
+  expect(pinned.builtinTools).not.toContain('ask_owner');
+  for (const path of ['skills/repo-guide/SKILL.md', 'plugin/agents/team-pack-guide.md']) {
+    const file = pinned.files.find((entry) => entry.path === path)!;
+    const blob = runLoadouts.readBlobChunk(runId, 'planner', file.sha256, 0, 262_144)!;
+    const text = Buffer.from(blob.dataBase64, 'base64').toString('utf8');
+    expect(text.includes('ask_user'), path).toBe(true);
+    expect(/ask_owner|ask_requester/.test(text), path).toBe(false);
+  }
+});
+
+it('keeps an owner skill with a historical built-in name and refuses a stale version before pinning', () => {
+  const versions = skillStore.latestVersions();
+  const id = loadoutStore.read(owner).roles.planner.skills[0]!;
+  const planner = versions.get(id)!;
+  versions.set(id, { ...planner, origin: 'owner' });
+  const skills = {
+    latestVersions: () => versions,
+    readVersion: (requester: typeof owner, skillId: string, version: number) => skillId === id
+      ? { files: md(planner.name, 'Owner', 'owner-sentinel') }
+      : skillStore.readVersion(requester, skillId, version),
+  };
+  const store = createRunLoadoutStore(db, { skills, plugins: pluginStore, servers: serverStore, loadouts: loadoutStore });
+  const first = insertRun();
+  const digest = store.pinForRun(owner, first).planner.digest;
+  const file = store.getManifest(first, 'planner', digest)!.files.find((item) => item.path.endsWith('/SKILL.md'))!;
+  const chunk = store.readBlobChunk(first, 'planner', file.sha256, 0, 262_144)!;
+  expect(Buffer.from(chunk.dataBase64, 'base64').toString().includes('owner-sentinel')).toBe(true);
+  versions.set(id, { ...planner, version: 2 });
+  const second = insertRun();
+  expect(() => store.pinForRun(owner, second)).toThrow(expect.objectContaining({ code: 'CAPABILITY_UNAVAILABLE' }));
+  expect(store.getDigest(second, 'planner')).toBeNull();
 });
 
 it('adapts delivered BYOC built-in skills and plugin markdown to file artifacts and ask_owner while preserving SkillStore for Factory-managed', () => {

@@ -12,6 +12,7 @@ import { createActivityEventBus, type ActivityStreamMessage } from '../../../act
 import { createActivityIngest } from '../../../activity/ingest.js';
 import { startBackendTelemetry } from '../../../../../core/telemetry/sdk.js';
 import { resolvePhaseAgent } from '../agent-binding.js';
+import { renderLocalInstruction } from '../instructions/builders.js';
 import {
   createDefaultLocalClient,
   createLocalSessionSupervisor,
@@ -285,7 +286,13 @@ describe('createLocalSessionSupervisor', () => {
 
     try {
       const workspace = makeTempDir('factory-local-happy-');
-      const launch = seedTurn(store, 42, { workspacePath: workspace });
+      const rendered = renderLocalInstruction({
+        pass: 'planner_initial', repository: 'org/repo', issueNumber: 42, baseBranch: 'main',
+        issue: { title: 'Scope', body: 'SECRET_PROMPT_BODY_DO_NOT_LOG' },
+        requesterComments: [], visualEvidence: false, workspacePath: workspace,
+      });
+      if (!rendered.ok) throw new Error('Planner prompt exceeded budget');
+      const launch = seedTurn(store, 42, { workspacePath: workspace, prompt: rendered.text });
       store.schedule(launch.runId, 999_999);
 
       const { factory, handles } = createFakeClientFactory();
@@ -302,6 +309,9 @@ describe('createLocalSessionSupervisor', () => {
 
       await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
       const handle = handles[0]!;
+      expect(handle.sendPrompt?.includes('submit_plan')).toBe(true);
+      expect(handle.sendPrompt?.includes('## When to stop')).toBe(true);
+      expect(handle.sendPrompt?.includes('ask_owner')).toBe(false);
 
       // Verify stripped env and client options (baseDirectory points to ephemeralHome, not workspace)
       expect(handle.clientOptions.gitHubToken).toBe('ghu_secret_ephemeral_token_12345');

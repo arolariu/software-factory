@@ -1,2 +1,6 @@
 *.sh text eol=lf
 Containerfile text eol=lf
+prompts/runs/**/*.poml text eol=lf
+agents/**/*.md text eol=lf
+src/server/slices/loadouts/byoc-skills.generated.ts text eol=lf
+src/server/slices/runs/instructions/pass-sections.generated.ts text eol=lf

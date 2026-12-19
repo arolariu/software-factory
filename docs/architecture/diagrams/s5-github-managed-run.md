@@ -9,6 +9,7 @@ sequenceDiagram
   participant GitHub
   participant Agent as Copilot cloud agent
   Owner->>Factory: Start GitHub-managed run
+  Factory->>Factory: Bind planning facts to generated Markdown and check assignment size
   Factory->>GitHub: Verify access and assign Copilot to the issue
   GitHub->>Agent: Plan only
   Agent->>GitHub: Open draft PR with plan and ADR
@@ -21,7 +22,7 @@ sequenceDiagram
   end
   Owner->>Factory: Approve current revision
   loop Approved pieces
-    Factory->>GitHub: Request implementation and review via mentions
+    Factory->>GitHub: Send fenced, size-checked pass Markdown via marked mentions
     GitHub->>Agent: Continue on the same branch
     Agent->>GitHub: Push changes and review document
     Factory->>GitHub: Verify verdict, head and checks
@@ -33,6 +34,12 @@ sequenceDiagram
     end
   end
   Factory->>GitHub: Check conflicts, checks and required evidence
+  opt Checks fail or markers remain after resolution and a retry is available
+    Factory->>GitHub: Request repair at the current head and base
+    GitHub->>Agent: Verify ancestry before editing
+    Agent->>GitHub: If the base is already integrated, push only a verified repair commit
+    Factory->>GitHub: Recheck ancestry, checks and markers
+  end
   Factory-->>Owner: Ready for review or action required
 ```
 

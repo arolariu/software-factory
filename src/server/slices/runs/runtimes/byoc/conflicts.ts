@@ -1,7 +1,7 @@
-import { renderLocalInstruction } from '../factory-managed/instructions/builders.js';
+import { workspaceConflictGuidance } from '../factory-managed/instructions/builders.js';
 import { classifyMergeability } from '../../github/mergeability.js';
 import { documentPaths } from '../github-managed/documents.js';
-import { conflictFailureGuidance } from '../github-managed/instructions.js';
+import { renderByocInstruction } from './instructions.js';
 import { checkEvidenceCurrent, checksReady } from '../../pull-checks.js';
 import { isTerminal } from '../../states.js';
 import type {
@@ -11,16 +11,17 @@ import type {
   SessionRecord,
 } from '../../types.js';
 import {
-  appendByocToolGuidance,
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   clipNote,
   effectiveByocPhaseCtx,
   formatForbiddenPathsNote,
+  InvalidInstructionPin,
   recordByocHead,
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
+  type InstructionPin,
 } from './context.js';
 import {
   createConflictMarkerScanner,
@@ -536,9 +537,35 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     : currentRun.merger.reasoningEffort;
   const latestFailed = store.conflictAttempts(currentRun.id)
     .findLast(({ state, outcome }) => state === 'completed' && outcome === 'failed');
-  const failureGuidance = conflictFailureGuidance(latestFailed?.problemCode ?? null)?.guidance ?? null;
+  const failureGuidance = workspaceConflictGuidance(latestFailed?.problemCode ?? null);
 
-  const rendered = renderLocalInstruction({
+  // Conflict resolution uses the implementer's lease and its exact pinned loadout.
+  let pin: InstructionPin;
+  try {
+    pin = ctx.instructionPin(currentRun.id, 'resolver');
+  } catch (error) {
+    if (!(error instanceof InvalidInstructionPin)) throw error;
+    failConflict(ctx, pull, error.attentionCode, error.note);
+    return;
+  }
+  // The runner prepares a --no-commit merge. Git leaves no MERGE_HEAD for an integrated base.
+  const ancestry = await ctx.github.compareAncestry(baseInfo.sha, pull.headSha);
+  if (store.run(currentRun.id)?.state !== 'resolving_conflicts') return;
+  if (ctx.now() >= currentStage.deadlineAt) {
+    failConflict(ctx, pull, codes.timeout, 'Automatic conflict resolution timed out.');
+    return;
+  }
+  if (ancestry === null) {
+    failConflict(ctx, pull, codes.base, 'Cannot verify the base and pull request commits. Recheck the branch.');
+    return;
+  }
+  if (ancestry === 'ahead' || ancestry === 'identical') {
+    const code = latestFailed?.problemCode;
+    failConflict(ctx, pull, code === codes.checks || code === codes.markers ? code : codes.failed,
+      'The head already contains the base. No prepared merge is possible. Correct the branch and recheck.');
+    return;
+  }
+  const rendered = renderByocInstruction({
     pass: 'resolve_conflicts',
     pullNumber: pull.number,
     baseBranch: currentRun.defaultBranch,
@@ -552,7 +579,7 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
     failureGuidance,
     ownerGuidance: requestedOwnerAttempt?.guidance ?? null,
     customInstructions: currentRun.customInstructions,
-  });
+  }, pin, []);
 
   if (!rendered.ok) {
     failConflict(ctx, pull, codes.failed, 'Conflict resolution instructions exceed the size limit.');
@@ -560,16 +587,6 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
   }
 
   const branchName = pull.headRef || byocBranchName(currentRun.parentIssueNumber, currentRun.id);
-  const byocMergePrompt = [
-    rendered.text,
-    '',
-    `## BYOC Conflict Resolution Step`,
-    `- Merge \`origin/${currentRun.defaultBranch}\` (commit \`${baseInfo.sha}\`) into \`${branchName}\` inside the container workspace, resolve all conflicts, verify no conflict markers remain, and leave the resolved repository ready for the runner to commit and push.`,
-  ].join('\n');
-
-  // Preflight Ruling 4: resolve_conflicts enqueues a BYOC lease with role 'implementer' and the implementer's pinned loadout digest.
-  const loadoutDigest = ctx.loadoutDigest(currentRun.id, 'implementer');
-
   const launched = store.atomic(() => {
     const latest = store.run(currentRun.id);
     if (!latest || latest.state !== 'resolving_conflicts' || !latest.runnerId) return null;
@@ -651,8 +668,8 @@ export async function byocConflicts(ctx: ByocPhaseContext): Promise<void> {
       model,
       reasoningEffort: reasoningEffort ?? '',
       instructions: '',
-      prompt: appendByocToolGuidance(byocMergePrompt, 'implementer'),
-      loadoutDigest,
+      prompt: rendered.text,
+      loadoutDigest: pin.digest,
       author: ctx.author,
       commitMessage: conflictCommitMessage(launched.run, pull),
       pushBranch: true,

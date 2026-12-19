@@ -11,7 +11,7 @@ sequenceDiagram
   participant Repo as Hosted or Classic Git repository
   Owner->>Engine: Start factory-managed run
   Engine->>Workspace: Prepare private branch and checkout
-  Engine->>SDK: Start planner with bundled planner package
+  Engine->>SDK: Send checked Markdown with the generated planner package
   SDK->>Workspace: Write plan and ADR
   Engine->>Workspace: Validate and commit
   Engine->>Repo: Publish branch and create draft PR
@@ -28,7 +28,11 @@ sequenceDiagram
   end
   Engine->>Workspace: Test merge against base
   opt Resolution required
-    Engine->>SDK: Run resolver turn
+    Engine->>Workspace: Prepare merge at the bound heads
+    break No matching active merge
+      Engine-->>Owner: Check the branch and recheck without spending a resolver turn
+    end
+    Engine->>SDK: Resolve the prepared merge without publishing
     Engine->>Workspace: Verify resolution and commit
     Engine->>Repo: Publish resolution
   end

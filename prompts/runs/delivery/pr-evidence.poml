@@ -1,0 +1,1 @@
+<poml><p>Attach real images to the current pull request. Update `## Before and after` with labeled images and descriptive captions or alt text. Replace `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL` placeholders. Do not mark the pull request ready.</p></poml>

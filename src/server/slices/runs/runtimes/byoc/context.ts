@@ -1,6 +1,7 @@
-import type { ByocLeaseRole, ByocModule } from '../../../runners/module.js';
+import { ApiFailure } from '../../../../core/http/problems.js';
+import type { ByocModule } from '../../../runners/module.js';
 import type { RunStore } from '../../store/store.js';
-import type { RunLoadoutRole } from '../../../loadouts/module.js';
+import type { RunLoadoutRole, RunLoadoutStore } from '../../../loadouts/module.js';
 import type { EffectsRunner } from '../../effects-runner.js';
 import type { LocalAuthor } from '../factory-managed/context.js';
 import { redactAndTruncate } from '../factory-managed/redact.js';
@@ -15,16 +16,65 @@ const maxForbiddenPathsShown = 10;
 const maxForbiddenPathChars = 200;
 const maxForbiddenPathsNoteChars = 1_500;
 
+// Match the delivered bytes at a126fd19, not just a skill name that an owner can reuse.
+const legacyMergerSha256 = 'a487d6577323af8d412ed77609533d849886272cd4314614aa683be0efbdcfe1';
+const legacyOwnerQuestionSkills = new Map([
+  ['skills/factory-planner/SKILL.md', '5d82dc86625b9ad7b4823d87b208e0a2d5f9e7d53e3f3b744a7b9f5c47538fc8'],
+  ['skills/factory-reviewer/SKILL.md', '7a16e4f1748ec99ca99acf54aef9435519ab01ff5e5d22f790268602498a67c0'],
+]);
+
 export type ByocRuntimePort = Pick<
   ByocModule,
   'enqueueLease' | 'getActiveLeaseForSession' | 'revokeRunLeases' | 'listOpenQuestions'
 >;
 
+export interface InstructionPin {
+  readonly digest: string;
+  readonly builtinTools: readonly string[];
+}
+
+export class InvalidInstructionPin extends ApiFailure {
+  readonly attentionCode = 'BYOC_LOADOUT_INVALID';
+  readonly note: string;
+
+  constructor(reason = 'The pinned loadout is unavailable.') {
+    super('CAPABILITY_UNAVAILABLE');
+    this.note = `${reason} Stop this run, check the default loadout in Settings and start a new run.`;
+  }
+}
+
+export function resolveInstructionPin(
+  loadouts: Pick<RunLoadoutStore, 'getDigest' | 'getManifest'> | undefined,
+  runId: string,
+  sessionRole: RunLoadoutRole,
+): InstructionPin {
+  const role = sessionRole === 'resolver' ? 'implementer' : sessionRole;
+  const digest = loadouts?.getDigest(runId, role);
+  if (!loadouts || !digest) throw new InvalidInstructionPin();
+  const manifest = loadouts.getManifest(runId, role, digest);
+  if (!manifest || manifest.digest !== digest || !manifest.builtinTools.includes('get_run_context')) {
+    throw new InvalidInstructionPin();
+  }
+  if (sessionRole === 'resolver' && manifest.files.some(({ path, sha256 }) =>
+    path === 'skills/factory-merger/SKILL.md' && sha256 === legacyMergerSha256)) {
+    throw new InvalidInstructionPin('The pinned factory-merger skill conflicts with the merge prepared by the runner.');
+  }
+  if (!manifest.builtinTools.includes('ask_owner') &&
+      manifest.files.some(({ path, sha256 }) => legacyOwnerQuestionSkills.get(path) === sha256)) {
+    throw new InvalidInstructionPin('A pinned skill requires ask_owner, which is unavailable in this loadout.');
+  }
+  // Mirror factory_tools.rs: the catalogue also declares submission tools which no runner role can use.
+  const builtinTools = manifest.builtinTools.filter((name) =>
+    name === 'get_run_context' || name === 'ask_owner' || name === 'report_finding' ||
+    (name === 'report_progress' && role === 'implementer'));
+  return { digest, builtinTools };
+}
+
 export interface ByocPhaseContext {
   run: RunRecord;
   github: GitHubPort;
   byoc: ByocRuntimePort;
-  loadoutDigest: (runId: string, role: RunLoadoutRole) => string;
+  instructionPin: (runId: string, role: RunLoadoutRole) => InstructionPin;
   store: RunStore;
   effects: EffectsRunner;
   phaseCtx: PhaseContext;
@@ -153,28 +203,4 @@ export function recordByocValidationFailure(
       });
     }
   });
-}
-
-/** Appends role-specific BYOC tool and branch-push instructions onto a rendered prompt. */
-export function appendByocToolGuidance(
-  prompt: string,
-  role: ByocLeaseRole,
-  allowedWritePrefixes?: readonly string[],
-): string {
-  const lines = [
-    '',
-    '## BYOC Runner Environment & Built-in Tools',
-    '- You are executing inside an isolated container managed by a paired BYOC runner. The runner handles committing and pushing your changes when you finish; do not run `git push` or modify `.git/` or `.github/workflows/`.',
-    '- Built-in Factory tools available to you:',
-    '  - `get_run_context`: inspect structured run metadata and current state.',
-    '  - `ask_owner`: pause and ask the owner a clarifying question when blocked on a decision.',
-    ...(role === 'implementer' || role === 'resolver'
-      ? ['  - `report_progress`: report a short progress update to the run activity timeline.']
-      : []),
-    '  - `report_finding`: record a notable repository finding during this pass.',
-  ];
-  if (allowedWritePrefixes && allowedWritePrefixes.length > 0) {
-    lines.push(`- Write restriction: ONLY create, edit, or delete files inside ${allowedWritePrefixes.map((p) => `\`${p}\``).join(', ')}. Any change outside those paths will be rejected.`);
-  }
-  return `${prompt}\n${lines.join('\n')}`;
 }

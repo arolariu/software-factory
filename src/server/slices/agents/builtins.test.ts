@@ -124,6 +124,9 @@ describe('builtins disk-backed package loader', () => {
     for (const skill of builtInSkills) {
       const parsed = parseSkill(skill.files);
       expect(parsed.name).toBe(skill.name);
+      expect(parsed.description.startsWith('Use when '), skill.name).toBe(true);
+      expect(parsed.body.includes('ask_requester'), skill.name).toBe(true);
+      expect(parsed.body.includes('ask_owner'), skill.name).toBe(false);
       expect(parsed.hiddenCharacters).toBe(0);
       expect(skill.files.map((file) => file.path)).toEqual(['SKILL.md', expectedScripts[skill.name]!]);
       for (const file of skill.files) {

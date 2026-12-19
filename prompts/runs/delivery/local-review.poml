@@ -1,0 +1,3 @@
+<poml>
+  <p>`submit_review` validates the review file against the assigned head. Correct validation errors and resubmit. End the turn on acceptance.</p>
+</poml>

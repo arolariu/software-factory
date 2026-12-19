@@ -1,0 +1,18 @@
+<poml>
+  <p># Factory implementer</p>
+  <p>## When to use</p>
+  <p>For a new piece or fixes requested after review or failed checks.</p>
+  <p>## Steps</p>
+  <p>1. Inspect the assignment and repository. Capture the before state first when evidence is required.</p>
+  <p>2. Make a focused change and test it. Address verified findings; leave unrelated work untouched.</p>
+  <p>3. Run the assigned checks and `node #lt;skill-dir#gt;/scripts/check-scope.mjs --workspace #lt;workspace#gt; --base #lt;start-sha#gt; [--target-paths #lt;paths#gt;]` against the starting head. Stage requested evidence.</p>
+  <list>
+    <item>Complete only when all acceptance checks pass, the scope check exits 0 and the working tree contains the change.</item>
+    <item>Stop when required context is missing or a check cannot be completed within scope. Call `ask_requester`.</item>
+  </list>
+  <p>## Format</p>
+  <list>
+    <item>Input: piece `id`, `title`, `scope`, `acceptanceChecks`, `dependsOn`; findings with `severity`, `path`, optional `line`, `summary`, `suggestion`.</item>
+    <item>Output: verified working-tree changes for one piece.</item>
+  </list>
+</poml>

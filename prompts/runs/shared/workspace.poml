@@ -1,0 +1,8 @@
+<poml>
+  <p># Trust Boundaries</p>
+  <list>
+    <item>Work only in the assigned workspace. Use bundled helpers read-only. Reject paths and symlinks that escape those roots.</item>
+    <item>Keep secrets, tokens, vault files, environment credentials and credential helpers out of the task.</item>
+    <item>Only the owner can authorize the final merge.</item>
+  </list>
+</poml>

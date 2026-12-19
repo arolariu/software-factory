@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { PinnedLoadoutFile } from '../../../loadouts/module.js';
 import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
@@ -7,7 +8,7 @@ import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import type { PhaseContext } from '../../phase.js';
-import { byocBranchName, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
+import { byocBranchName, resolveInstructionPin, type ByocPhaseContext, type ByocRuntimePort } from './context.js';
 import { byocConflicts, enterByocConflictStage } from './conflicts.js';
 
 const databases: SQLite.Database[] = [];
@@ -106,7 +107,7 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
   };
 
   let ids = 0;
-  const makeCtx = (): ByocPhaseContext => {
+  const makeCtx = (implementerFiles: PinnedLoadoutFile[] = []): ByocPhaseContext => {
     const latestRun = store.run(run.id)!;
     const phaseCtx: PhaseContext = {
       run: latestRun,
@@ -129,7 +130,12 @@ async function makeFixture(options: { mergeable?: boolean; mergeableState?: stri
       run: latestRun,
       github: ports.github,
       byoc,
-      loadoutDigest: (_runId, role) => `digest-${role}`,
+      instructionPin: (id, role) => resolveInstructionPin({
+        getDigest: (_id, pinnedRole) => `digest-${pinnedRole}`,
+        getManifest: (_id, pinnedRole, digest) => ({
+          digest, builtinTools: ['get_run_context'], files: pinnedRole === 'implementer' ? implementerFiles : [], mcpTools: [],
+        }),
+      }, id, role),
       store,
       effects: runner,
       phaseCtx,
@@ -169,6 +175,40 @@ describe('byocConflicts', () => {
     expect(store.conflictStage(run.id)!.outcome).toBe('skipped');
   });
 
+  it('closes the conflict deadline instead of retrying an invalid pin', async () => {
+    const { store, ports, byoc, run, makeCtx } = await makeFixture({ mergeable: false, mergeableState: 'dirty' });
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    const ctx = makeCtx();
+    ctx.instructionPin = (id, role) => resolveInstructionPin({
+      getDigest: () => 'missing', getManifest: () => null,
+    }, id, role);
+    await byocConflicts(ctx);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID' });
+    expect(store.conflictStage(run.id)?.outcome).toBe('failed');
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
+  });
+
+  it('holds only the resolver when the implementer pin still instructs it to start synchronization', async () => {
+    const { store, ports, leases, run, makeCtx } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    // Delivered SKILL.md in a pre-POML run, after the BYOC question-tool substitution.
+    const ctx = makeCtx([{
+      path: 'skills/factory-merger/SKILL.md', size: 4_831, mode: '100644',
+      sha256: 'a487d6577323af8d412ed77609533d849886272cd4314614aa683be0efbdcfe1',
+    }]);
+
+    expect(ctx.instructionPin(run.id, 'implementer').digest).toBe('digest-implementer');
+    await byocConflicts(ctx);
+
+    expect(store.run(run.id)).toMatchObject({
+      state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID',
+      attentionNote: expect.stringMatching(/factory-merger.*Stop this run.*start a new run/),
+    });
+    expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'failed', attempts: 0 });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(leases.size).toBe(0);
+  });
+
   it('enqueues resolve_conflicts lease with role=implementer and implementer loadoutDigest (Preflight Ruling 4), validates via GitHub API, and reaches ready_for_review', async () => {
     const { store, ports, byoc, leases, run, branch, headSha, makeCtx } = await makeFixture({
       mergeable: false,
@@ -178,16 +218,22 @@ describe('byocConflicts', () => {
     await enterByocConflictStage(makeCtx(), pull);
     expect(store.run(run.id)!.state).toBe('resolving_conflicts');
 
-    // Enqueue conflict resolution lease.
-    await byocConflicts(makeCtx());
+    // A skill name alone does not identify the incompatible procedure.
+    await byocConflicts(makeCtx([{
+      path: 'skills/factory-merger/SKILL.md', size: 500, mode: '100644', sha256: 'c'.repeat(64),
+    }]));
     expect(byoc.enqueueLease).toHaveBeenCalledTimes(1);
     const enqueued = vi.mocked(byoc.enqueueLease).mock.calls[0]![0];
     expect(enqueued.role).toBe('implementer');
     expect(enqueued.passKind).toBe('resolve_conflicts');
     expect(enqueued.offer.loadoutDigest).toBe('digest-implementer');
+    expect(enqueued.offer.prompt.includes('MERGE_HEAD is missing')).toBe(true);
+    expect(enqueued.offer.prompt.includes('ask_user')).toBe(true);
+    expect(/Merge `origin|git fetch|ask_owner|--mode clean/.test(enqueued.offer.prompt)).toBe(false);
     expect(enqueued.offer.pushBranch).toBe(true);
     expect(enqueued.offer.headMustExist).toBe(true);
     expect(enqueued.offer.expectedHeadSha).toBe(headSha);
+    expect(enqueued.offer.baseSha).toBe(fakeBaseMainSha);
 
     const resolver = store.activeSession(run.id, 'resolver', null)!;
     expect(resolver.workMode).toBe('byoc');
@@ -244,6 +290,53 @@ describe('byocConflicts', () => {
 
     await byocConflicts(makeCtx());
     expect(store.conflictAttempts(run.id)[0]!.problemCode).toBe('CONFLICT_MARKERS_PRESENT');
+
+    ports.state.pulls[0]!.headSha = badSha;
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_MARKERS_PRESENT' });
+    expect(store.conflictStage(run.id)?.attempts).toBe(1);
+    expect(leases.size).toBe(1);
+  });
+
+  it.each(['automatic', 'owner'] as const)('does not spend an %s retry on an already integrated base', async (trigger) => {
+    const { store, ports, byoc, run, headSha, makeCtx } = await makeFixture({ mergeable: true, mergeableState: 'clean' });
+    store.transition(run.id, ['working'], 'resolving_conflicts');
+    store.startConflictStage(run.id, headSha);
+    const prior = store.addConflictAttempt({
+      runId: run.id, trigger: 'automatic', guidance: null, mergerModel: run.merger.model,
+      expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+    });
+    store.updateConflictAttempt(run.id, prior.attempt, {
+      state: 'completed', outcome: 'failed', problemCode: 'CONFLICT_CHECKS_FAILED',
+    });
+    if (trigger === 'owner') {
+      store.addConflictAttempt({
+        runId: run.id, trigger, guidance: 'Keep the guard.', mergerModel: run.merger.model,
+        expectedBaseSha: fakeBaseMainSha, expectedHeadSha: headSha,
+      });
+    } else store.updateConflictStage(run.id, { attempts: 1 });
+    ports.state.ancestry.set(headSha, new Set([fakeBaseMainSha]));
+
+    await byocConflicts(makeCtx());
+
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'CONFLICT_CHECKS_FAILED' });
+    expect(store.conflictStage(run.id)?.attempts).toBe(trigger === 'owner' ? 0 : 1);
+    expect(store.conflictAttempts(run.id).at(-1)).toMatchObject({ state: 'completed', outcome: 'failed' });
+    expect(store.sessions(run.id)).toHaveLength(0);
+    expect(byoc.enqueueLease).not.toHaveBeenCalled();
+  });
+
+  it.each(['missing', 'expired'] as const)('holds when the pre-lease ancestry check is %s', async (mode) => {
+    const { store, ports, run, makeCtx, advanceClock } = await makeFixture();
+    await enterByocConflictStage(makeCtx(), (await ports.github.pull(run.pull!.number))!);
+    vi.spyOn(ports.github, 'compareAncestry').mockImplementationOnce(async () => {
+      if (mode === 'missing') return null;
+      advanceClock(2_000_000);
+      return 'diverged';
+    });
+    await byocConflicts(makeCtx());
+    expect(store.run(run.id)?.attentionCode).toBe(mode === 'missing' ? 'CONFLICT_BASE_NOT_CONTAINED' : 'CONFLICT_RESOLUTION_TIMEOUT');
+    expect(store.conflictAttempts(run.id)).toHaveLength(0);
   });
 
   it('revokes leases and fails conflict stage on deadline timeout', async () => {

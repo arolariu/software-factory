@@ -741,6 +741,7 @@ describe('factory-implementer Open Plugin package', () => {
     const visualSection = (heading: string) => visualBody.split(`## ${heading}\n`)[1]!.split('\n## ')[0]!;
     expect(visualSection('Format')).toContain('- Input: ');
     expect(visualSection('Format')).toContain('- Output: ');
+    expect(/relative to `\.software-factory\/visual-evidence\/`.*`before\.png`/.test(visualSection('Format'))).toBe(true);
     expect(visualSection('Steps')).toContain('- Complete only when ');
     expect(visualSection('Steps')).toContain('- Stop when required context is missing');
     expect(visualSection('Steps')).toContain('stage-evidence.mjs');
@@ -1268,7 +1269,8 @@ describe('factory-merger Open Plugin package', () => {
     expect(section('Steps')).toContain('- Stop when required context is missing');
     expect(section('Steps')).toContain('check-merge-state.mjs');
     expect(section('Steps')).toContain('--mode active-merge');
-    expect(section('Steps')).toContain('--mode clean');
+    expect(section('Steps').includes('--mode clean')).toBe(false);
+    expect(section('Steps').includes('MERGE_HEAD is missing')).toBe(true);
     expect([...new Set(section('Tools').match(/(?<=`)[a-z]+(?:_[a-z]+)+(?=`)/g))].sort())
       .toEqual(['ask_requester', 'get_run_context', 'report_finding', 'report_progress']);
     for (const field of ['pullRequest', 'baseBranch', 'headShas', 'syncStrategy', 'resolvedConflicts', 'validationResults']) {
@@ -1293,12 +1295,12 @@ describe('factory-merger Open Plugin package', () => {
     expect(body).toContain('Before the owner-controlled final merge, verify the pull request is reviewed, not a draft, and required checks are green.');
     expect(body).toContain('the owner merge flow may mark it ready; do not mark it ready yourself.');
     const conflictResolution = body.indexOf('For each conflict, inspect both sides');
-    const finishSynchronization = body.indexOf('Finish the authorized synchronization, then record its actual resulting local head SHA');
-    const verifyHeads = body.indexOf('Before publishing your update, recheck the live base and pull request heads');
-    expect(conflictResolution).toBeGreaterThan(body.indexOf('Start synchronizing the work branch'));
+    const finishSynchronization = body.indexOf('Leave resolved files in the working tree');
+    const verifyHeads = body.indexOf('the factory rechecks the live base and pull request heads');
+    expect(conflictResolution).toBeGreaterThan(body.indexOf('MERGE_HEAD is missing'));
     expect(finishSynchronization).toBeGreaterThan(conflictResolution);
     expect(verifyHeads).toBeGreaterThan(finishSynchronization);
-    expect(body).toContain('after publication, check the pull request head against your recorded update.');
+    expect(body).toContain('after publication, the factory checks the resulting head.');
     expect(body).toContain('Stop and call `ask_requester` if either head moves unexpectedly.');
     expect(body).toContain('Stop and call `ask_requester` on any unexpected change.');
     expect(body).toContain('verify the resulting base and pull request state as a separate follow-up.');

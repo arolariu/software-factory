@@ -248,6 +248,28 @@ that version as historical if another version has since been saved. The editor
 compares edits with the selected version and restores it on **Discard edits**.
 Saving from a historical version creates a new version.
 
+### How a pass gets its instructions
+
+The [build tool](../../scripts/generate-run-prompts.mjs) renders reviewed
+[POML sections](../../prompts/runs/) into native [role packages](../../agents/),
+typed run instructions and BYOC skill variants. The generated files are
+committed so tests and source launches do not need a build. Generation
+checks required and optional sections against the same text limits as
+dispatch. GitHub-bound sections also use the dispatch checks for mentions
+and HTML comment openers. Neither the server nor the runner interprets POML. See
+[ADR 0035](../adr/0035-author-run-instructions-in-poml.md).
+
+At dispatch the adapter selects the assignment and handoff. The
+[fact binder](../../src/server/slices/runs/instructions/pass-facts.ts)
+adds the current paths, heads, evidence and feedback. The [renderer](../../src/server/slices/runs/instructions/blueprint.ts)
+checks the blueprint, fences untrusted inputs and measures the complete
+Markdown instruction, including BYOC tool and scope guidance. Only eligible
+narrative text may be shortened. Plan and verdict validators, write guards
+and owner decisions still determine whether the run can proceed.
+The [resolver handoff](runtime-capability-matrix.md#instruction-handoff)
+distinguishes a GitHub-managed repair from a prepared merge. Local and
+BYOC sessions require an active merge of the assigned base commit.
+
 ## Building blocks
 
 Code across `src/shared/`, `src/server/` and `src/web/` is organized into vertical slices

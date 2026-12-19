@@ -2492,7 +2492,10 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
       byoc: {
         byoc: () => fakeByoc as unknown as import('../runners/module.js').ByocModule,
         mcpGateway: () => fakeMcp,
-        runLoadouts: { pinForRun, getDigest: () => 'd-plan' },
+        runLoadouts: {
+          pinForRun, getDigest: () => 'd-plan',
+          getManifest: () => ({ digest: 'd-plan', files: [], builtinTools: ['get_run_context'], mcpTools: [] }),
+        },
       },
     },
     fetcher: vi.fn<typeof fetch>(),
@@ -2678,6 +2681,9 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   let tokenExpiresAt: number | undefined = 999_999;
   let byocAvailable = true;
   let digestValue: string | null = 'digest-plan-v1';
+  const getManifest = vi.fn((_runId: string, _role: string, digest: string) => ({
+    digest, files: [], builtinTools: ['get_run_context', 'submit_plan'], mcpTools: [],
+  }));
   let runnersList: Array<{
     id: string; name: string; online: boolean; linkPath: 'direct' | 'relay' | null;
     capacity: number; runningSessions: number; engineAvailable: boolean; isDefault: boolean;
@@ -2746,7 +2752,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
         byoc: () => (byocAvailable ? (fakeByoc as unknown as import('../runners/module.js').ByocModule) : undefined),
         mcpGateway: () => fakeMcp,
         loadouts: { preview: previewLoadouts as unknown as import('../loadouts/module.js').LoadoutStore['preview'] },
-        runLoadouts: { pinForRun, getDigest: () => digestValue },
+        runLoadouts: { pinForRun, getDigest: () => digestValue, getManifest },
         onBridgeReady,
       },
     },
@@ -2814,9 +2820,12 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   }));
   expect(store.run(startedFirst.runId)?.runnerId).toBe(runnerAlt);
 
-  // 3. Advance BYOC run through engine -> exercises loadoutDigest, enqueueLease, getActiveLeaseForSession, listOpenQuestions
+  // 3. Dispatch reads the immutable pin, not a fresh preview of owner defaults.
+  previewLoadouts.mockClear();
   await runs.runNext();
   expect(fakeByoc.enqueueLease).toHaveBeenCalled();
+  expect(getManifest).toHaveBeenCalledExactlyOnceWith(fakeByoc.enqueueLease.mock.calls[0]![0].runId, 'planner', 'digest-plan-v1');
+  expect(previewLoadouts).not.toHaveBeenCalled();
   // Advance remaining queued runs once, then tick startedAlt again while its lease is still active to hit getActiveLeaseForSession
   await runs.runNext();
   await runs.runNext();
@@ -3044,7 +3053,7 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   store.transition(runId, ['stopping'], 'stopped');
   store.transition(nonByocId, ['planning'], 'stopped');
 
-  // Fresh sole active BYOC run exercises loadoutDigest throw, enqueueLease throw, and getActiveLeaseForSession fallback when byoc() is undefined
+  // A missing immutable pin cannot recover by polling or consulting the latest defaults.
   const noDigestRunId = store.createRun({
     requesterId: 'alice', connectionId: 'conn', repoId: 'repo', identityId: 'identity', connectionGeneration: 1,
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
@@ -3056,8 +3065,15 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
   });
   ports.state.issues.push({ ...ports.state.issues[0]!, number: 46, id: '100046', url: 'https://github.com/org/repo/issues/46' });
   digestValue = null;
-  await runs.runNext(); // hits loadoutDigest missing throw (CAPABILITY_UNAVAILABLE)
+  await runs.runNext();
+  expect(store.run(noDigestRunId)).toMatchObject({
+    state: 'needs_attention', attentionCode: 'BYOC_LOADOUT_INVALID',
+    attentionNote: expect.stringContaining('start a new run'),
+  });
+  expect(store.nextDue(clock.now + 60_000)?.id).not.toBe(noDigestRunId);
+  expect(store.sessions(noDigestRunId)).toHaveLength(0);
   digestValue = 'digest-plan-v1';
+  store.transition(noDigestRunId, ['needs_attention'], 'planning');
   store.schedule(noDigestRunId, clock.now);
   await runs.runNext(); // hits enqueueLease when byoc() is undefined (throws CAPABILITY_UNAVAILABLE)
   // With an existing active session + local turn, byoc() undefined hits getActiveLeaseForSession ?? null

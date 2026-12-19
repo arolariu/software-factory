@@ -1,0 +1,1 @@
+<poml><p>Required checks failed on the merged head. Reproduce and fix only merge regressions. Escalate unrelated or unconfirmed failures. If the base is already integrated, make one repair commit on the bound head limited to that fix. Rerun the checks before pushing.</p></poml>

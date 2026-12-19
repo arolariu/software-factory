@@ -121,6 +121,13 @@ describe('resolvePhaseAgent and buildPhaseSessionAgentConfig', () => {
     });
   });
 
+  it('gives a conflict turn the prepared-merge procedure rather than a standalone sync', () => {
+    const { customAgent } = resolvePhaseAgent('resolve_conflicts');
+    expect(customAgent.prompt.includes('MERGE_HEAD')).toBe(true);
+    expect(customAgent.prompt.includes('--mode clean')).toBe(false);
+    expect(customAgent.prompt.includes('ask_requester')).toBe(true);
+  });
+
   it('resolves relative script paths and missing disk roots cleanly when given custom packages', () => {
     const plannerPkg = builtInAgentPackages.find((pkg) => pkg.packageName === 'factory-planner')!;
     const syntheticDir = resolve('nonexistent-synthetic-plugin-root', 'factory-planner');

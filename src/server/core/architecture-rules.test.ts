@@ -891,6 +891,13 @@ describe('scanArchitectureViolations', () => {
 
     const requiredNonSrcTestInputs = [
       '.containerignore',
+      'scripts/generate-run-prompts.mjs',
+      'scripts/run-prompt-map.mjs',
+      'scripts/poml-render.mjs',
+      'scripts/ts-loader.mjs',
+      ...readdirSync(resolve(repoRoot, 'prompts/runs'), { recursive: true, encoding: 'utf8' })
+        .filter((name) => name.endsWith('.poml'))
+        .map((name) => `prompts/runs/${name.replaceAll('\\', '/')}`),
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
       'AGENTS.md',

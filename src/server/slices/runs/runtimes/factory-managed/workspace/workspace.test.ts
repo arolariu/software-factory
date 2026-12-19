@@ -578,7 +578,7 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
       defaultBranch: 'main',
       auth: testAuth,
     });
-    expect(started.conflictedFiles).toEqual(['src/app.ts']);
+    expect(started?.conflictedFiles).toEqual(['src/app.ts']);
     expect(existsSync(join(workspacePath, '.git', 'MERGE_HEAD'))).toBe(true);
 
     // Also leave modified tracked file & untracked garbage from a failed turn
@@ -1143,6 +1143,9 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(existsSync(join(workspacePath, '.git', 'MERGE_HEAD'))).toBe(false);
     expect(await fixture.port.isAncestor(workspacePath, mainConflictSha, mergeCommit!.sha)).toBe(true);
     expect(await fixture.port.isAncestor(workspacePath, branchCommit!.sha, mergeCommit!.sha)).toBe(true);
+    await expect(fixture.port.startConflictMerge({
+      workspacePath, defaultBranch: 'main', auth: testAuth,
+    })).resolves.toBeNull();
     expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 100;\n');
     expect(await fixture.port.validateChanges(workspacePath)).toEqual({ ok: true, files: [] });
   });
@@ -1167,7 +1170,7 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
       defaultBranch: 'main',
       auth: testAuth,
     });
-    expect(cleanMerge.conflictedFiles).toEqual([]);
+    expect(cleanMerge?.conflictedFiles).toEqual([]);
     await fixture.port.resetToHead(ensured.workspacePath, ensured.headSha);
 
     // isAncestor returns false for unknown SHA; pre-aborted signals reject across git operations
@@ -1283,7 +1286,7 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
       auth: testAuth,
       author: { name: 'Ada Lovelace', email: 'ada@example.test' },
     });
-    expect(realStarted.conflictedFiles).toEqual(['src/app.ts']);
+    expect(realStarted?.conflictedFiles).toEqual(['src/app.ts']);
   });
 
   it('allows unchanged inherited .github/workflows/** from MERGE_HEAD during conflict validation and commitAll', async ({ onTestFinished }) => {
@@ -1342,7 +1345,7 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
       defaultBranch: 'main',
       auth: testAuth,
     });
-    expect(started.conflictedFiles).toEqual(['src/app.ts']);
+    expect(started?.conflictedFiles).toEqual(['src/app.ts']);
 
     // Resolver resolves ONLY src/app.ts
     writeFileSync(join(workspacePath, 'src', 'app.ts'), 'export const value = 303;\n', 'utf8');
@@ -1524,7 +1527,7 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
       defaultBranch: 'main',
       auth: testAuth,
     });
-    expect(started.conflictedFiles).toEqual(['.github/workflows/ci.yml']);
+    expect(started?.conflictedFiles).toEqual(['.github/workflows/ci.yml']);
 
     // Unmerged workflow conflict MUST be rejected even with allowInheritedFromMergeHead: true
     expect(

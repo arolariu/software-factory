@@ -2,7 +2,6 @@ import Value from 'typebox/value';
 import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
-import { renderLocalInstruction } from '../factory-managed/instructions/builders.js';
 import { classifyChanges, documentPaths, reviewPath } from '../github-managed/documents.js';
 import { pieceNotes, pieceOrder } from '../github-managed/pieces.js';
 import { gates, readChecks, type Checks } from '../../pull-checks.js';
@@ -21,7 +20,6 @@ import {
   type Verdict,
 } from '../../types.js';
 import {
-  appendByocToolGuidance,
   BYOC_LEASE_TIMEOUT_SECS,
   byocBranchName,
   effectiveByocPhaseCtx,
@@ -30,8 +28,10 @@ import {
   recordByocValidationFailure,
   retireByocSession,
   type ByocPhaseContext,
+  type InstructionPin,
 } from './context.js';
 import { readReviewDocumentFromGitHub, validatePushedCompare } from './github-validator.js';
+import { renderByocInstruction } from './instructions.js';
 import { watchByocPull } from './watch.js';
 
 type Reviewed = RoundRecord & { verdict: Verdict };
@@ -216,6 +216,7 @@ function launchPieceLease(
     baseSha: string;
     headSha: string;
     prompt: string;
+    pin: InstructionPin;
     commitMessage: string;
     allowedWritePrefixes?: string[];
     piecePatch?: PiecePatch;
@@ -223,7 +224,6 @@ function launchPieceLease(
     followUpRoundAttempt?: number;
   },
 ): void {
-  const loadoutDigest = ctx.loadoutDigest(ctx.run.id, input.role);
   const launched = ctx.store.atomic(() => {
     if (!isWorking(ctx)) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
@@ -288,8 +288,8 @@ function launchPieceLease(
       model: launched.choice.model,
       reasoningEffort: launched.choice.reasoningEffort ?? '',
       instructions: '',
-      prompt: appendByocToolGuidance(input.prompt, input.role, input.allowedWritePrefixes),
-      loadoutDigest,
+      prompt: input.prompt,
+      loadoutDigest: input.pin.digest,
       author: ctx.author,
       commitMessage: input.commitMessage,
       pushBranch: true,
@@ -312,7 +312,8 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
     return;
   }
 
-  const rendered = renderLocalInstruction({
+  const pin = ctx.instructionPin(run.id, 'implementer');
+  const rendered = renderByocInstruction({
     pass: 'implement_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
@@ -324,7 +325,7 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
     pieceProgress: context.pieceProgress,
     retryGuidance: piece.retryGuidance,
     customInstructions: run.customInstructions,
-  });
+  }, pin, []);
   if (!rendered.ok) {
     block(
       ctx,
@@ -339,6 +340,7 @@ async function requestImplementation(ctx: ByocPhaseContext, piece: PieceRecord, 
     piece,
     role: 'implementer',
     passKind: 'implement_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,
@@ -460,7 +462,9 @@ async function requestReview(
   const prev = previousReviewPath(run.parentIssueNumber, piece.pieceId, rounds);
   const planDir = documentPaths(run.parentIssueNumber).directory;
 
-  const rendered = renderLocalInstruction({
+  const pin = ctx.instructionPin(run.id, 'reviewer');
+  const allowedWritePrefixes = [`${planDir}/`];
+  const rendered = renderByocInstruction({
     pass: 'review_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
@@ -477,7 +481,7 @@ async function requestReview(
     piecePosition: context.piecePosition,
     pieceProgress: context.pieceProgress,
     customInstructions: run.customInstructions,
-  });
+  }, pin, allowedWritePrefixes);
   if (!rendered.ok) {
     block(ctx, piece, { blocker: 'reviewer_failed' }, { note: pieceNotes.instructionTooLarge });
     return;
@@ -487,12 +491,13 @@ async function requestReview(
     piece,
     role: 'reviewer',
     passKind: 'review_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,
     prompt: rendered.text,
     commitMessage: `docs(review): review piece ${piece.pieceId} round ${attempt}`,
-    allowedWritePrefixes: [`${planDir}/`],
+    allowedWritePrefixes,
     addReviewRound: true,
   });
 }
@@ -668,7 +673,8 @@ async function requestFix(
     return;
   }
 
-  const rendered = renderLocalInstruction({
+  const pin = ctx.instructionPin(run.id, 'implementer');
+  const rendered = renderByocInstruction({
     pass: 'fix_piece',
     issueNumber: run.parentIssueNumber,
     baseBranch: run.defaultBranch,
@@ -681,7 +687,7 @@ async function requestFix(
     findings: round.verdict.findings,
     failingChecks: normalizeFailingChecks(failingChecks),
     customInstructions: run.customInstructions,
-  });
+  }, pin, []);
   if (!rendered.ok) {
     block(
       ctx,
@@ -696,6 +702,7 @@ async function requestFix(
     piece,
     role: 'implementer',
     passKind: 'fix_piece',
+    pin,
     branchName: pull.headRef || byocBranchName(run.parentIssueNumber, run.id),
     baseSha,
     headSha: pull.headSha,

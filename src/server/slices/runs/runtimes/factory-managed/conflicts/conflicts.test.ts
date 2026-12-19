@@ -505,6 +505,8 @@ describe('factoryConflicts', () => {
     expect(f.launched).toHaveLength(1);
     expect(f.launched[0]!.prompt).not.toContain('@copilot');
     expect(f.launched[0]!.prompt).toContain('src/app.ts');
+    expect(f.launched[0]!.prompt.includes('MERGE_HEAD is missing')).toBe(true);
+    expect(/git fetch|--mode clean/.test(f.launched[0]!.prompt)).toBe(false);
     expect(f.store.conflictStage(f.run.id)?.attempts).toBe(1);
     expect(f.store.conflictAttempts(f.run.id)).toHaveLength(1);
     expect(f.store.conflictAttempts(f.run.id)[0]?.state).toBe('running');
@@ -811,6 +813,27 @@ describe('factoryConflicts', () => {
     await factoryConflicts(f5.ctx());
     expect(f5.store.run(f5.run.id)?.state).toBe('needs_attention');
     expect(f5.store.run(f5.run.id)?.attentionCode).toBe('CONFLICT_RESOLUTION_TIMEOUT');
+  });
+
+  it('holds a failed-check retry without another resolver when Git cannot prepare a merge', async () => {
+    const f = fixture();
+    f.store.transition(f.run.id, ['planning'], 'resolving_conflicts');
+    f.seedPull({ headSha: resolvedSha1, mergeable: true, mergeableState: 'clean' });
+    f.store.startConflictStage(f.run.id, resolvedSha1);
+    f.store.updateConflictStage(f.run.id, { attempts: 1, expectedBaseSha: baseSha2, manualRecheck: true });
+    f.fakePorts.state.checkRuns.set(resolvedSha1, [
+      { name: 'ci/test', status: 'completed', conclusion: 'failure', url: null },
+    ]);
+    await factoryConflicts(f.ctx());
+    vi.mocked(f.workspace.startConflictMerge).mockResolvedValueOnce(null);
+    await factoryConflicts(f.ctx());
+
+    expect(f.store.run(f.run.id)).toMatchObject({
+      state: 'needs_attention', attentionNote: expect.stringMatching(/prepared merge.*recheck/i),
+    });
+    expect(f.store.conflictStage(f.run.id)).toMatchObject({ attempts: 1, outcome: 'failed' });
+    expect(f.launched).toHaveLength(0);
+    expect(f.store.sessions(f.run.id)).toHaveLength(0);
   });
 
   it('handles checks failed, checks blocked, pending checks, and test-merge commit checks', async () => {

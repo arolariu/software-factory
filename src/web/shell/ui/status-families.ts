@@ -79,6 +79,7 @@ const reasons = byFamily({
     PULL_CLOSED: 'The pull request was closed without merging', PLAN_UNCHANGED: "Copilot didn't change the plan",
     REAUTH_REQUIRED: 'Reconnect to continue this run', ACCESS_LOST: 'Reconnect to continue this run',
     ACCOUNT_CHANGED: 'Reconnect the account that started this run',
+    BYOC_LOADOUT_INVALID: 'Pinned loadout unavailable',
     CONFLICT_RESOLUTION_UNAVAILABLE: 'Conflict resolution unavailable',
     CONFLICT_TARGET_UNSUPPORTED: 'Conflict target unsupported',
     CONFLICT_RESOLUTION_TIMEOUT: 'Conflict resolution timed out',

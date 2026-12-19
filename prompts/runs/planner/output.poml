@@ -1,0 +1,1 @@
+<poml><output-format>Write the v2 plan and ADR at the assigned paths. Include a non-empty closed Mermaid diagram in the plan. End the plan with exactly one final closed `json` block matching the contract. Wait for owner approval before implementation.</output-format></poml>

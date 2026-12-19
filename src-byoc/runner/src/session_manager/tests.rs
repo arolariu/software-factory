@@ -794,6 +794,44 @@ async fn loadout_materialization_rejects_traversal_symlinks_hooks_lsp_and_bad_sh
 }
 
 #[tokio::test]
+async fn resolver_without_a_prepared_merge_never_starts_a_container() {
+    let dir = tempfile::tempdir().unwrap();
+    seed_paired(dir.path(), PairingState::Paired);
+    let (loadout, blobs) = valid_loadout_fixture();
+    let mut offer = sample_offer("lease-merge", "sess-merge", &loadout.digest);
+    offer.pass_kind = "resolve_conflicts".to_owned();
+    offer.head_must_exist = true;
+    let peer = MockRpcPeer::new(loadout, blobs);
+    let link = LinkHandle::disconnected();
+    let _peer_task = peer.attach(&link);
+    let backend = FakeBackend::new(true);
+    let manager = Arc::new(SessionManager::new(
+        dir.path().to_path_buf(),
+        backend.clone(),
+    ));
+    assert_eq!(
+        manager.handle_lease_offer(offer, link).await,
+        LeaseOfferResult::accept()
+    );
+    wait_until(Duration::from_secs(5), || async {
+        !backend.started_containers.lock().unwrap().is_empty()
+            || peer
+                .state_updates
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|s| s.state == "failed")
+    })
+    .await;
+    assert!(backend.started_containers.lock().unwrap().is_empty());
+    assert!(
+        peer.state_updates.lock().unwrap().iter().any(|s| {
+            s.state == "failed" && s.error_code.as_deref() == Some("WORKSPACE_DIVERGED")
+        })
+    );
+}
+
+#[tokio::test]
 async fn post_turn_checkout_validation_blocks_forbidden_paths_and_outside_prefixes() {
     let dir = tempfile::tempdir().unwrap();
     let checkout = dir.path().join("checkout");
@@ -1632,6 +1670,13 @@ fn conflict_merge_allows_unchanged_inherited_workflow_and_rejects_resolver_workf
     run_git_fixture(&seed, &["add", "."]);
     run_git_fixture(&seed, &["commit", "-m", "main updates workflow and app"]);
     run_git_fixture(&seed, &["push", "origin", "main"]);
+    let offered_base = run_git_fixture(&seed, &["rev-parse", "HEAD"]);
+
+    // The lease is queued while the default branch advances again.
+    fs::write(seed.join("later.txt"), "not part of the offer\n").unwrap();
+    run_git_fixture(&seed, &["add", "later.txt"]);
+    run_git_fixture(&seed, &["commit", "-m", "later change"]);
+    run_git_fixture(&seed, &["push", "origin", "main"]);
 
     let remote_url = format!(
         "file:///{}",
@@ -1645,16 +1690,22 @@ fn conflict_merge_allows_unchanged_inherited_workflow_and_rejects_resolver_workf
     let cloned = git::clone_existing_branch(&remote_url, Protocol::File, branch, None, &paths)
         .expect("clone existing PR branch");
     let git_home = data_dir.join("git-home");
-    let fetched_main_sha = merge_default_branch_isolated(
+    let merge_base_sha = merge_default_branch_isolated(
         &paths.checkout,
         &remote_url,
         Protocol::File,
         "main",
+        &offered_base,
         None,
         &git_home,
     )
-    .expect("merge default branch records fetched SHA");
-    assert_eq!(fetched_main_sha.len(), 40);
+    .expect("prepare the offered commit rather than the newer tip");
+    assert_eq!(merge_base_sha, offered_base);
+    assert_eq!(
+        run_git_fixture(&paths.checkout, &["rev-parse", "MERGE_HEAD"]),
+        offered_base
+    );
+    assert!(!paths.checkout.join("later.txt").exists());
 
     // Resolver resolves app.txt conflict while leaving main's `.github/workflows/ci.yml` untouched.
     fs::write(paths.checkout.join("app.txt"), "resolved\n").unwrap();
@@ -1677,7 +1728,7 @@ fn conflict_merge_allows_unchanged_inherited_workflow_and_rejects_resolver_workf
         paths: paths.clone(),
         branch_name: branch.to_owned(),
         base_commit: cloned.base_commit.clone(),
-        inherited_merge_sha: Some(fetched_main_sha.clone()),
+        inherited_merge_sha: Some(merge_base_sha.clone()),
         git_home: git_home.clone(),
     })
     .expect("copy and diff resolved merge");
@@ -1720,7 +1771,7 @@ fn conflict_merge_allows_unchanged_inherited_workflow_and_rejects_resolver_workf
         paths: paths.clone(),
         branch_name: branch.to_owned(),
         base_commit: cloned.base_commit,
-        inherited_merge_sha: Some(fetched_main_sha),
+        inherited_merge_sha: Some(merge_base_sha),
         git_home,
     })
     .expect("copy tampered branch");
@@ -2117,12 +2168,30 @@ fn clone_existing_branch_and_merge_default_branch_hardening() {
         "push.git must contain cloned head commit"
     );
 
+    let base_sha = run_git_fixture(&seed, &["rev-parse", "main"]);
+    let integrated = run_git_fixture(&seed, &["rev-parse", "main^"]);
+    for invalid_base in ["main", &cloned.base_commit, &integrated] {
+        assert!(
+            merge_default_branch_isolated(
+                &paths.checkout,
+                &origin_url,
+                Protocol::File,
+                "main",
+                invalid_base,
+                None,
+                &git_home,
+            )
+            .is_err()
+        );
+    }
+
     // Merge conflicting `main` before container starts -> succeeds because real unmerged entries exist.
     merge_default_branch_isolated(
         &paths.checkout,
         &origin_url,
         Protocol::File,
         "main",
+        &base_sha,
         None,
         &git_home,
     )
@@ -2139,6 +2208,7 @@ fn clone_existing_branch_and_merge_default_branch_hardening() {
         &origin_url,
         Protocol::File,
         "does-not-exist",
+        &base_sha,
         None,
         &git_home,
     );
@@ -2149,6 +2219,7 @@ fn clone_existing_branch_and_merge_default_branch_hardening() {
         "https://user:pass@github.com/example/repo.git",
         Protocol::Https,
         "main",
+        &base_sha,
         None,
         &git_home,
     );
