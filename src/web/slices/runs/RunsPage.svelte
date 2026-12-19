@@ -3,7 +3,7 @@
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { RunStage } from './control-room-client.js';
 
-  type SortKey = 'progress' | 'updated' | 'credits' | 'newest';
+  type SortKey = 'progress' | 'updated' | 'credits' | 'newest' | 'waiting';
   const useRunQueue = defineQueue<{
     stageFilter: RunStage | null;
     needsOnly: boolean;
@@ -33,6 +33,7 @@
   import { runStatus } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
+  import PopoverCard from '../../shell/ui/PopoverCard.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
@@ -51,6 +52,7 @@
     formatCreditsCompact,
     isMirroredRun,
     isRunTerminal,
+    oldestPendingAt,
     mirroredDeviceLabel,
     pendingFamily,
     pipelineStages,
@@ -91,7 +93,7 @@
   let maxRoundsOnly = $state(saved?.maxRoundsOnly ?? initial.get('rounds') === 'max');
   let query = $state(saved?.query ?? '');
   const sort = initial.get('sort');
-  let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' ? sort : 'progress'));
+  let sortBy = $state<SortKey>(saved?.sortBy ?? (sort === 'updated' || sort === 'credits' || sort === 'newest' || sort === 'waiting' ? sort : 'progress'));
   let finishedOpen = $state(saved?.finishedOpen ?? initial.get('finished') === '1');
   const selectedIds = new SvelteSet<string>(saved?.selected);
   type StopReview = {
@@ -188,6 +190,13 @@
       if (q && !`#${run.workItemKey} ${run.title} ${run.repoName}`.toLowerCase().includes(q)) return false;
       return true;
     });
+    if (sortBy === 'waiting') {
+      const times = new Map(list.map((run) => {
+        const since = oldestPendingAt(run);
+        return [run.runId, since ? Date.parse(since) : Infinity];
+      }));
+      return list.toSorted((a, b) => times.get(a.runId)! - times.get(b.runId)! || a.runId.localeCompare(b.runId));
+    }
     return list.toSorted((left, right) => {
       if (sortBy === 'updated') return right.updatedAt.localeCompare(left.updatedAt);
       if (sortBy === 'newest') return right.createdAt.localeCompare(left.createdAt);
@@ -391,6 +400,7 @@
     {#snippet actions()}
       {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
       <CopyButton text={viewLink} label="Copy view link" />
+      {#if query.trim() || selectedIds.size}<span class="muted copy-note">Link excludes search and selection.</span>{/if}
       <button type="button" bind:this={refreshButton} onclick={async () => { await loader.load(); buffered.flush(); }} disabled={loader.loading}>Refresh</button>
       <a class="primary" href="/issues">Start a run</a>
     {/snippet}
@@ -477,6 +487,7 @@
         <label for={`${uid}-sort`} class="muted">Sort</label>
         <select id={`${uid}-sort`} bind:value={sortBy}>
           <option value="progress">Closest to done</option>
+          <option value="waiting">Waiting on me longest</option>
           <option value="updated">Last updated</option>
           <option value="credits">Most credits</option>
           <option value="newest">Newest</option>
@@ -573,6 +584,7 @@
               <tbody use:listKeys>
                 {#each group.runs as run (run.runId)}
                   {@const firstPending = run.pendingItems[0]}
+                  {@const oldest = oldestPendingAt(run)}
                   {@const pendingTarget = firstPending ? runPendingHref(run, firstPending) : null}
                   {@const checks = checksSummary(run)}
                   {@const mirroredActive = isMirroredRun(run.ownership, run.state)}
@@ -597,6 +609,7 @@
                           <span>{pullStatusChip(run.pull.status)}</span>
                         {/if}
                         <span>Updated <When at={run.updatedAt} ago /></span>
+                        {#if oldest}<span>Waiting since <When at={oldest} /></span>{/if}
                       </div>
                     </td>
                     <td class="map-col">
@@ -621,7 +634,20 @@
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                       {/if}
                       {#if run.pendingItems.length > 1}
-                        <span class="more-count muted">{`+${run.pendingItems.length - 1} more`}</span>
+                        <span class="more-count muted">
+                          <PopoverCard label={`+${run.pendingItems.length - 1} more`}>
+                            {#each run.pendingItems.slice(1) as item (item.id)}
+                              {@const link = runPendingHref(run, item)}
+                              {#if link.external}
+                                <a href={link.href} target="_blank" rel="noreferrer">{item.label}: {item.actionLabel}
+                                  <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5"><path d={icons.external} /></svg>
+                                </a>
+                              {:else}
+                                <a use:remember={item.id} href={link.href}>{item.label}: {item.actionLabel}</a>
+                              {/if}
+                            {/each}
+                          </PopoverCard>
+                        </span>
                       {/if}
                       <div class="facts muted">
                         {#if run.pieces.length}<PiecesBar pieces={run.pieces} />{/if}
@@ -656,12 +682,14 @@
       {/each}
 
       {#if groups.finished.length > 0}
+        {@const offerMatches = !finishedOpen && query.trim() && !activeGroups.length}
         <section class="sheet group-sheet" aria-labelledby={`${uid}-g-finished`}>
           <div class="group-head">
             <button type="button" class="collapse-btn" aria-expanded={finishedOpen} onclick={() => { finishedOpen = !finishedOpen; }}>
               <svg class:rotated={finishedOpen} aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} /></svg>
-              <span id={`${uid}-g-finished`}>Recently finished</span>
-              <span class="group-count muted" data-numeric>{groups.finished.length}</span>
+              <span id={`${uid}-g-finished`}>{offerMatches
+                ? `Show ${plural(groups.finished.length, 'finished match', 'finished matches')}` : 'Recently finished'}</span>
+              {#if !offerMatches}<span class="group-count muted" data-numeric>{groups.finished.length}</span>{/if}
             </button>
           </div>
           {#if finishedOpen}
@@ -834,7 +862,8 @@
   .title-cell a:hover { color: var(--link); text-decoration: underline; }
   .mono { font: var(--text-label)/1.4 var(--mono); color: var(--muted); flex: none; }
   .repo-cell { max-inline-size: 150px; }
-  .more-count { margin-inline-start: var(--space-1); font-size: var(--text-label); }
+  .more-count { display: inline-block; margin-inline-start: var(--space-1); font-size: var(--text-label); }
+  .copy-note { font-size: var(--text-label); }
   .failed-checks { color: var(--red-ink); font-weight: 600; }
   .row-btn { font-size: var(--text-label); padding-inline: var(--space-2); white-space: normal; text-align: center; max-inline-size: 100%; }
   .ext-icon { inline-size: 13px; block-size: 13px; }

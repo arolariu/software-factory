@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import PiecesBar from './components/PiecesBar.svelte';
 import {
-  conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
+  conflictStageLabel, formatCreditsCompact, isRunTerminal, oldestPendingAt, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
   resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, stageOccupancy, timeRangeLabel, timeRanges,
   type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
@@ -164,6 +164,8 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   const r2 = makeRun({ runId: 'r2', repoId: 'repo-2', state: 'completed', usage: { measured: 6.4, unmeasuredSessions: 0, premiumRequests: 2 } });
   const r3 = makeRun({ runId: 'r3', repoId: 'repo-2', pendingItems: [extItem] });
 
+  expect(oldestPendingAt({ ...r1, pendingItems: [{ ...actionItem, since: '' }, decisionItem, actionItem] })).toBe(actionItem.since);
+  expect(oldestPendingAt(r2)).toBeNull();
   expect(runPendingHref(r1, decisionItem)).toEqual({ href: '/runs/r1#pending-plan', external: false });
   expect(runPendingHref(r3, extItem)).toEqual({ href: 'https://github.com/org/catalog-api/pull/84', external: true });
   expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings/factory', external: false });

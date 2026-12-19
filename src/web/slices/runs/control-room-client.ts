@@ -207,6 +207,16 @@ export interface PendingQueueEntry {
   external: boolean;
 }
 
+export function oldestPendingAt(run: ControlRoomRun): string | null {
+  let oldest: string | null = null;
+  let earliest = Infinity;
+  for (const { since } of run.pendingItems) {
+    const time = Date.parse(since);
+    if (time < earliest) { earliest = time; oldest = since; }
+  }
+  return oldest;
+}
+
 /** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
 export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry[] {
   const entries: PendingQueueEntry[] = [];

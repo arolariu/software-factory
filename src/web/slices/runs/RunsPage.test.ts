@@ -73,6 +73,53 @@ const overview: RunsOverview = {
   },
 };
 
+it('orders by oldest pending wait and discloses external and reconnect requests without changing selection', async () => {
+  const first = overview.runs[0]!;
+  const pending = first.pendingItems[0]!;
+  const older = { ...first, runId: 'older', workItemKey: '19', updatedAt: '2026-12-05T10:00:00Z', pendingItems: [
+    pending, { ...pending, id: 'ext', label: 'Question', actionLabel: 'Respond', since: '2026-12-01T10:00:00Z', externalUrl: first.issueUrl },
+    { ...pending, id: 'auth', type: 'reconnect', label: 'Access', actionLabel: 'Reconnect' },
+  ] };
+  const unknown = { ...first, runId: 'unknown', workItemKey: '10', pendingItems: [{ ...pending, since: '' }] };
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [unknown, first, older] }));
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  history.replaceState(null, '', '/runs?sort=waiting');
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  await expect.element(page.getByLabelText('Sort')).toHaveValue('waiting');
+  expect([...target.querySelectorAll('a[data-row-primary] .mono')].map((el) => el.textContent)).toEqual(['#19', '#42', '#10']);
+  expect(target.querySelector('tbody tr')?.textContent).toContain('Waiting');
+  await page.getByLabelText('Select run #19').click();
+  const more = page.getByRole('button', { name: '+2 more' });
+  await more.click();
+  const ext = page.getByRole('link', { name: /Question.*Respond/ });
+  await expect.element(ext).toHaveAttribute('href', first.issueUrl);
+  await expect.element(ext).toHaveAttribute('target', '_blank');
+  await expect.element(page.getByRole('link', { name: /Access.*Reconnect/ })).toHaveAttribute('href', '/settings/repository');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(more).toHaveFocus();
+  await expect.element(page.getByLabelText('Select run #19')).toBeChecked();
+  await page.getByLabelText('Search runs').fill('manifest');
+  expect(target.textContent).toMatch(/excludes search and selection/i);
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  expect(new URL(write.mock.calls[0]![0]).search).toBe('?sort=waiting');
+  expect(location.search).toBe('?sort=waiting');
+});
+
+it('offers finished-only search matches but leaves the group closed until explicitly opened', async () => {
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  instance = mount(RunsPage, { target, context: shellContext({}) });
+  const query = page.getByLabelText('Search runs');
+  await query.fill('category');
+  await expect.element(query).toHaveFocus();
+  await expect.element(page.getByText('Cache category tree')).not.toBeInTheDocument();
+  const show = page.getByRole('button', { name: 'Show 1 finished match' });
+  await show.click();
+  await expect.element(page.getByRole('link', { name: /Cache category tree/ })).toBeVisible();
+  await page.getByRole('button', { name: /Recently finished/ }).click();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(show).toBeVisible();
+});
+
 it('shares only safe facets, removes individual empty-result filters and highlights literal matches', async () => {
   history.replaceState(null, '', '/runs?sort=credits&needs=1');
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
