@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { ISSUE_BODY_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
   import { problemCode } from '../../../shell/http/client.js';
@@ -21,6 +22,8 @@
     detail: IssueDetailDto | null;
     detailLoading: boolean;
     detailError: string;
+    pageFailed: boolean;
+    onRead: (cursor?: string) => Promise<void>;
     startedRunId: string | null;
     hasPendingStart: boolean;
     lifetime: AbortSignal;
@@ -36,6 +39,8 @@
     detail,
     detailLoading,
     detailError,
+    pageFailed,
+    onRead,
     startedRunId,
     hasPendingStart,
     lifetime,
@@ -51,25 +56,50 @@
   let closing = $state(false);
   let busy = $state(false);
   let problem = $state('');
+  let conflicted = $state(false);
+  let visible = $state(RECENT_COMMENTS_DISPLAY_LIMIT);
+  const panel = new AbortController();
+  onDestroy(() => panel.abort());
   let pending: { revision: string; body: string | null; id: string } | undefined;
   $effect(() => shell.guardLeave?.(() => busy || !!comment.trim()));
 
+  async function refresh() {
+    await onRead();
+    await tick();
+    if (detailError || panel.signal.aborted) return;
+    visible = RECENT_COMMENTS_DISPLAY_LIMIT;
+    conflicted = closing = false;
+    pending = undefined;
+    problem = '';
+  }
+
+  async function earlier() {
+    if (!detail || detailLoading) return;
+    if (visible >= detail.comments.items.length && detail.comments.nextCursor) {
+      await onRead(detail.comments.nextCursor);
+      await tick();
+    }
+    if (!pageFailed) visible += RECENT_COMMENTS_DISPLAY_LIMIT;
+  }
+
   async function change(body: string | null) {
     const revision = detail?.issue.revision;
-    if (!local || !detail || !revision || busy || body === '') return;
+    if (!local || !detail || !revision || detail.issue.state !== 'open' || busy || detailLoading || conflicted || body === '') return;
     if (pending?.revision !== revision || pending.body !== body) pending = { revision, body, id: crypto.randomUUID() };
     busy = true;
     problem = '';
     try {
-      const updated = await changeLocalIssue(entry.connection.id, detail, revision, pending.id, body, lifetime);
-      if (lifetime.aborted) return;
+      const signal = AbortSignal.any([lifetime, panel.signal]);
+      const updated = await changeLocalIssue(entry.connection.id, detail, revision, pending.id, body, signal);
+      if (signal.aborted) return;
       pending = undefined;
       comment = '';
       closing = false;
       onLocalChange(entry, updated, revision);
     } catch (error) {
-      problem = problemCode(error) === 'ISSUE_CHANGED'
-        ? 'The issue changed. Reopen the issue to review the latest revision.'
+      conflicted = problemCode(error) === 'ISSUE_CHANGED';
+      problem = conflicted
+        ? 'The issue changed. Refresh the discussion before submitting again.'
         : 'The update was not confirmed. Check the local tracker before retrying.';
     } finally { busy = false; }
   }
@@ -107,11 +137,13 @@
 
   <section class="description" aria-label="Issue details">
     <div class="byline"><strong>Description</strong><span class="muted">{issue.author?.displayName ?? (local ? 'Local tracker' : 'Unknown author')}</span></div>
-    {#if detailLoading}
+    {#if detailLoading && !detail}
       <p class="muted">Loading issue details…</p>
-    {:else if detailError}
-      <p class="muted">{detailError}</p>
-    {:else if detail}
+    {:else if detailError && !pageFailed}
+      <p role="alert">{detailError}</p>
+      {#if !conflicted}<button type="button" onclick={refresh} disabled={detailLoading}>Retry details</button>{/if}
+    {/if}
+    {#if detail}
       {#if detail.description.content.trim()}
         {#if detail.description.format === 'text'}
           <p class="pre-body">{detail.description.content}</p>
@@ -126,11 +158,12 @@
       {:else}
         <p class="muted">No description provided.</p>
       {/if}
-      {#if detail.comments.items.length > 0}
+      {#if detail.comments.items.length > 0 || detail.comments.nextCursor}
+        {@const more = detail.comments.nextCursor || detail.comments.items.length > visible}
         <div class="comments-block">
-          <strong>{`Recent comments (${Math.min(RECENT_COMMENTS_DISPLAY_LIMIT, detail.comments.items.length)}${detail.comments.nextCursor || detail.comments.items.length > RECENT_COMMENTS_DISPLAY_LIMIT ? '+' : ''})`}</strong>
+          <strong>{`Recent comments (${Math.min(visible, detail.comments.items.length)}${more ? '+' : ''})`}</strong>
           <ul class="comments-list">
-            {#each detail.comments.items.slice(0, RECENT_COMMENTS_DISPLAY_LIMIT) as comment (comment.id)}
+            {#each detail.comments.items.slice(0, visible) as comment (comment.id)}
               <li>
                 <span class="comment-meta">
                   <strong>{comment.author?.displayName ?? (local ? 'Local comment' : 'Unknown')}</strong>
@@ -140,6 +173,14 @@
               </li>
             {/each}
           </ul>
+          {#if pageFailed}<p role="alert">{detailError}</p>{/if}
+          {#if more}
+            <button class="quiet-action" type="button" disabled={detailLoading || busy || conflicted} onclick={earlier}>
+              {pageFailed ? 'Retry earlier comments' : 'Show earlier comments'}
+            </button>
+          {:else if !detailError}
+            <span class="muted" role="status">End of discussion</span>
+          {/if}
         </div>
       {:else}
         <p class="muted">No recent comments.</p>
@@ -153,11 +194,16 @@
           {:else}
             <label for={`${uid}-discussion`}>Add a comment</label>
             <textarea id={`${uid}-discussion`} bind:value={comment} rows="2" maxlength={ISSUE_BODY_MAX_LENGTH} disabled={busy}></textarea>
-            <button type="button" disabled={busy || !comment.trim()} onclick={() => void change(comment.trim())}>Post comment</button>
-            <button type="button" class="danger-action" disabled={busy || !!comment.trim()} onclick={() => { closing = true; }}>Close issue</button>
+            <button type="button" disabled={busy || conflicted || detailLoading || !comment.trim()} onclick={() => void change(comment.trim())}>Post comment</button>
+            <button type="button" class="danger-action" disabled={busy || conflicted || detailLoading || !!comment.trim()} onclick={() => { closing = true; }}>Close issue</button>
           {/if}
           {#if problem}<p role="alert">{problem}</p>{/if}
+          {#if conflicted}<button type="button" disabled={detailLoading} onclick={refresh}>Refresh discussion</button>{/if}
         </div>
+      {:else if local && comment}
+        <p role="status">This issue is closed. Copy your unsent comment before leaving.</p>
+        <textarea aria-label="Add a comment" readonly value={comment}></textarea>
+        <CopyButton text={comment} label="Copy unsent comment" />
       {/if}
     {/if}
   </section>

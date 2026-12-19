@@ -28,6 +28,7 @@
     ScopedIssue,
   } from '../types.js';
   import IssueDetailPane from './IssueDetailPane.svelte';
+  import type { createDiscussion } from '../discussion.svelte.js';
 
   let {
     uid,
@@ -42,9 +43,7 @@
     hasRunOnly = $bindable(),
     unassignedOnly = $bindable(),
     expandedKey,
-    detail,
-    detailLoading,
-    detailError,
+    discussion,
     startedRunId,
     pendingStarts,
     automaticSyncError,
@@ -81,9 +80,7 @@
     hasRunOnly: boolean;
     unassignedOnly: boolean;
     expandedKey: string | null;
-    detail: IssueDetailDto | null;
-    detailLoading: boolean;
-    detailError: string;
+    discussion: ReturnType<typeof createDiscussion>;
     startedRunId: string | null;
     pendingStarts: ReadonlyMap<string, PendingRunStart>;
     automaticSyncError: string;
@@ -301,9 +298,11 @@
                     {uid}
                     {rowKey}
                     {entry}
-                    {detail}
-                    {detailLoading}
-                    {detailError}
+                    detail={discussion.detail}
+                    detailLoading={discussion.loading}
+                    detailError={discussion.error}
+                    pageFailed={discussion.pageFailed}
+                    onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
                     hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
                     {lifetime}

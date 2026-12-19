@@ -86,6 +86,71 @@ it('adds the first label to a Classic Git issue with no existing choices', async
   await vi.waitFor(() => expect(saved).toMatchObject({ expectedRevision: '1', changes: { labels: ['frontend'] } }));
 });
 
+it('retries only the current discussion, reveals loaded comments first and appends unique earlier comments', async () => {
+  let lists = 0, reads = 0, pages = 0;
+  const comment = (id: number) => ({ id: String(id), createdAt: sampleIssue.createdAt, author: null, body: { format: 'text', content: `Note ${id}` } });
+  const thread = { issue: sampleIssue, description: { format: 'text', content: 'Details' } };
+  const cursor = 'notes + 3';
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) { lists++; return Response.json({ items: [sampleIssue], freshness: 'current', nextCursor: null }); }
+    if (url.endsWith('/issues/42')) return ++reads === 1 ? new Response(null, { status: 503 }) : Response.json({
+      ...thread, comments: { items: [1, 2, 3, 4, 5, 6, 7].map(comment), nextCursor: cursor },
+    });
+    if (url.includes('/issues/42?') && new URL(url, location.href).searchParams.get('commentCursor') === cursor) {
+      if (!pages++) return new Response(null, { status: 503 });
+      return Response.json({ ...thread, comments: { items: [7, 8, 8].map(comment), nextCursor: null } });
+    }
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await page.getByRole('button', { name: 'Retry details' }).click();
+  await expect.element(page.getByText('Note 5')).toBeVisible();
+  const comments = () => target.querySelectorAll('.comments-list li');
+  expect(comments()).toHaveLength(5);
+  const more = page.getByRole('button', { name: 'Show earlier comments' });
+  await more.click();
+  expect(comments()).toHaveLength(7);
+  expect(pages).toBe(0);
+  const top = comments()[0]!.getBoundingClientRect().top;
+  await more.click();
+  await page.getByRole('button', { name: 'Retry earlier comments' }).click();
+  await expect.element(page.getByText('End of discussion')).toBeVisible();
+  expect(comments()).toHaveLength(8);
+  expect(comments()[0]!.getBoundingClientRect().top).toBeCloseTo(top, 0);
+  expect([lists, reads, pages]).toEqual([1, 2, 2]);
+});
+
+it('rejects a late page after switching discussions and retires the open detail on sign-out', async () => {
+  const later = Promise.withResolvers<Response>();
+  const second = { ...sampleIssue, key: '43', title: 'Another issue' };
+  let denied = false;
+  const detail = (issue: typeof sampleIssue) => ({
+    issue, description: { format: 'text', content: `Reading ${issue.key}` }, comments: { items: [], nextCursor: 'more' },
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ items: [sampleIssue, second], freshness: 'current', nextCursor: null });
+    if (url.includes('commentCursor')) return denied ? new Response(null, { status: 401 }) : later.promise;
+    if (url.includes('/issues/')) return Response.json(detail(url.endsWith('42') ? sampleIssue : second));
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  const earlier = page.getByRole('button', { name: 'Show earlier comments' });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await earlier.click();
+  await page.getByRole('button', { name: second.title }).click();
+  await expect.element(page.getByText('Reading 43')).toBeVisible();
+  later.resolve(Response.json(detail(sampleIssue)));
+  await new Promise(requestAnimationFrame);
+  expect(target.textContent).not.toContain('Reading 42');
+  denied = true;
+  await earlier.click();
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  expect(target.textContent).not.toContain('Reading 43');
+});
+
 it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {
   const previous = location.href;
   const repositoryId = 'e740f740-4007-4512-b24f-bddccec01234';
@@ -95,14 +160,19 @@ it('opens a linked Classic Git issue, restricts previews to its tracker and pres
   const other = url.replace(repositoryId, '9a28b4cb-7549-4564-b072-9c6a502a1313');
   const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '3', run: undefined,
     linkedPr: { key: '1', url: '/runs/run-1' } };
-  vi.stubGlobal('fetch', async (path: string) => {
+  const posted: string[] = [];
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
     if (path === '/api/connections') return Response.json({ items: [local] });
     if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'guard' });
     if (path.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [item], nextCursor: null });
-    if (path.endsWith('/issues/42')) return Response.json({ issue: item, description: { format: 'markdown',
+    if (path.endsWith('/issues/42')) return Response.json({ issue: { ...item, revision: String(3 + posted.length),
+      state: posted.length === 2 ? 'closed' : 'open' }, description: { format: 'markdown',
       content: `![Local](${url}) ![Foreign](${other}) ![Remote](https://example.invalid/remote.png)` },
       comments: { items: [], nextCursor: null } });
-    if (path.endsWith('/comments')) return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    if (path.endsWith('/comments')) {
+      posted.push(JSON.parse(String(init?.body)).expectedRevision);
+      return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    }
     return new Response(null, { status: 404 });
   });
   try {
@@ -114,9 +184,17 @@ it('opens a linked Classic Git issue, restricts previews to its tracker and pres
     await page.getByRole('button', { name: 'Cancel', exact: true }).click();
     await page.getByLabelText('Add a comment').fill('New evidence');
     await page.getByRole('button', { name: 'Post comment' }).click();
-    await expect.element(page.getByText(/Reopen the issue/)).toBeVisible();
+    const refresh = page.getByRole('button', { name: 'Refresh discussion' });
+    await refresh.click();
+    expect(posted).toEqual(['3']);
     await expect.element(page.getByLabelText('Add a comment')).toHaveValue('New evidence');
     await expect.element(page.getByRole('button', { name: 'Close issue' })).toBeDisabled();
+    await page.getByRole('button', { name: 'Post comment' }).click();
+    await refresh.click();
+    await expect.element(page.getByText(/issue is closed/i)).toBeVisible();
+    expect(posted).toEqual(['3', '4']);
+    await expect.element(page.getByLabelText('Add a comment')).toHaveValue('New evidence');
+    await expect.element(page.getByRole('button', { name: 'Post comment' })).not.toBeInTheDocument();
   } finally { history.replaceState(null, '', previous); }
 });
 

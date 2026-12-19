@@ -28,17 +28,18 @@
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
-    fetchIssueDetail, fetchMoreIssueSnapshotPages,
+    fetchMoreIssueSnapshotPages,
     fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerDrafts } from './composer-drafts.svelte.js';
+  import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
   import IssueEditDialog from './IssueEditDialog.svelte';
   import {
-    applyReconciledEdits, applySavedIssueOverlay, buildCreatedIssueDetail, collectFailedRecoveryTargets,
+    applyReconciledEdits, applySavedIssueOverlay, collectFailedRecoveryTargets,
     composerSlotKey, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
     mergeCreatedAndEditedRows, reconcileOpenEditedIssues, shouldPollIssuesPage,
@@ -49,7 +50,7 @@
   } from './types.js';
 
   const shell = useShell(), uid = $props.id();
-  let detailController: AbortController | undefined, composerPanel = $state<IssueComposerPanel>();
+  let composerPanel = $state<IssueComposerPanel>();
   let composerToggle = $state<HTMLButtonElement>(), discarding = $state(false);
 
   const { saved, remember } = useIssueQueue(() => ({ stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly, expandedKey, elsewhere }));
@@ -76,9 +77,7 @@
   let startingConnection = $state<string | null>(null);
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
 
-  let expandedKey = $state<string | null>(null), detail = $state<IssueDetailDto | null>(null);
-  let localExpansion: { episode: string; access: number } | undefined;
-  let detailLoading = $state(false), detailError = $state(''), startedRunId = $state<string | null>(null);
+  let startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null);
 
   async function resolveCollision(kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) {
@@ -113,13 +112,17 @@
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
         snapshotGeneration += 1; loadingMore = false;
-        if (cause === 'poll' || untrack(() => expandedKey && localExpansion?.episode === currentEpisode && localExpansion.access === shell.accessVersion)) return;
-        detailController?.abort();
-        expandedKey = null; detail = null; detailError = ''; startedRunId = null;
+        if (cause === 'poll' || (cause === 'explicit' && untrack(() => discussion.local))) return;
+        discussion.clear(); startedRunId = null;
       },
     },
   );
 
+  const discussion = createDiscussion(loader.signal, () => createdRows, (signedOut) => {
+    if (signedOut) loader.markSignedOut();
+    else void loader.load(true);
+  });
+  const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => cur.id === c.id && cur.repoId === c.repoId);
@@ -157,6 +160,7 @@
   $effect.pre(() => {
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (loader.signedOut) {
+      discussion.clear();
       pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
       untrack(drafts.clear); return;
     }
@@ -250,22 +254,9 @@
     else shell.refreshSummary?.();
   }
 
-  async function showIssue(entry: ScopedIssue, action: 'toggle' | 'created' = 'toggle') {
-    const id = issueRowId(entry.connection.id, entry.item.key);
-    detailController?.abort();
-    if (action === 'toggle' && expandedKey === id) { expandedKey = null; detail = null; detailError = ''; startedRunId = null; return; }
-    expandedKey = id;
-    localExpansion = entry.connection.provider === 'local_git' ? { episode: currentEpisode, access: shell.accessVersion } : undefined;
-    const cached = buildCreatedIssueDetail(entry, createdRows);
-    detail = cached; detailError = ''; startedRunId = null; detailLoading = cached === null;
-    if (action === 'created' && cached) return;
-    detailController = new AbortController();
-    const signal = AbortSignal.any([loader.signal, detailController.signal]);
-    try {
-      const loaded = await fetchIssueDetail(entry.connection.id, entry.item.key, signal);
-      if (!signal.aborted) detail = loaded;
-    } catch { if (!signal.aborted && cached === null) detailError = 'Issue details could not be loaded.'; }
-    finally { if (!signal.aborted) detailLoading = false; }
+  function showIssue(entry: ScopedIssue, action: 'toggle' | 'created' = 'toggle') {
+    startedRunId = null;
+    discussion.open(entry, action);
   }
 
   async function syncScope() {
@@ -364,20 +355,22 @@
     if (!entry) return;
     const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
     rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;
-    editing = null; localExpansion = undefined;
+    editing = null;
+    if (expandedKey === issueRowId(entry.connection.id, entry.item.key)) discussion.clear();
     syncNote = { connection: entry.connection, message: `${issue.state === 'closed' ? 'Closed' : 'Updated'} work item #${issue.key} in ${entry.connection.name}.` };
-    if (issue.state === 'closed') { expandedKey = null; shell.refreshSummary?.(); }
+    if (issue.state === 'closed') shell.refreshSummary?.();
     else void loader.load();
   }
 
   function onLocalChange(entry: ScopedIssue, updated: IssueDetailDto, revision: string) {
     if (expandedKey !== issueRowId(entry.connection.id, entry.item.key)) return;
-    detail = updated;
+    discussion.replace(updated);
     if (updated.issue.state === 'closed') handleIssueSaved(updated.issue, revision, entry);
   }
 
   function switchState(next: IssueStateFilter) {
     if (stateFilter === next) return;
+    discussion.clear();
     autoSync = createAutomaticSyncState({ recoveryEpisode: autoSync.recoveryEpisode });
     stateFilter = next; rowsOverride = null; remainingTruncated = null; void loader.load();
   }
@@ -474,7 +467,7 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
-      {expandedKey} {detail} {detailLoading} {detailError} {startedRunId} {pendingStarts}
+      {expandedKey} {discussion} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
