@@ -680,9 +680,10 @@ it('does not show the previous view while an archived read is pending or fails',
   await expect.element(page.getByText('No archived issues found in the synced snapshots.')).toBeVisible();
 });
 
-it('ignores a previous view’s delayed pagination after switching to Archived', async () => {
+it('cancels a previous view’s pagination and ignores a late response after switching to Archived', async () => {
   let releasePage: ((response: Response) => void) | undefined;
-  vi.stubGlobal('fetch', vi.fn(async (url: string) => {
+  let pageSignal: AbortSignal | null | undefined;
+  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?state=archived')) return Response.json({
       freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
@@ -691,7 +692,10 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
     if (url.includes('/issues?state=open')) {
       const cursor = new URL(url, location.origin).searchParams.get('cursor');
       const n = cursor ? Number(cursor) : 1;
-      if (n === 11) return new Promise<Response>((resolve) => { releasePage = resolve; });
+      if (n === 11) {
+        pageSignal = init?.signal;
+        return new Promise<Response>((resolve) => { releasePage = resolve; });
+      }
       return Response.json({
         freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
         items: [{ ...sampleIssue, key: String(n), title: `Open page ${n}` }], nextCursor: String(n + 1),
@@ -709,6 +713,7 @@ it('ignores a previous view’s delayed pagination after switching to Archived',
     freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
     items: [{ ...sampleIssue, key: '11', title: 'Late open page' }], nextCursor: null,
   }));
+  expect(pageSignal?.aborted).toBe(true);
   await new Promise((resolve) => setTimeout(resolve, 50));
   await expect.element(page.getByText('Archived result')).toBeVisible();
   await expect.element(page.getByText('Late open page')).not.toBeInTheDocument();

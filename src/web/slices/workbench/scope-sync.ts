@@ -95,6 +95,13 @@ export interface TruncatedSnapshot {
   nextCursor: string;
 }
 
+interface SnapshotRows<Item> {
+  rows: { connection: Connection; item: Item }[];
+  truncated: TruncatedSnapshot[];
+}
+
+export type SnapshotPagination<Item> = Partial<SnapshotRows<Item>> & { loading: boolean };
+
 /** Per-connection failure reason captured while loading scoped snapshots. */
 export interface SnapshotFailure {
   connection: Connection;
@@ -257,6 +264,28 @@ export async function loadMoreSnapshotPages<Item>(
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   return { entries, truncated, reloadedIds };
+}
+
+/** Append to the current view only; a refresh supersedes both the cursor and its pending read. */
+export async function appendSnapshotPages<Item>(
+  pages: SnapshotPagination<Item>,
+  initial: SnapshotRows<Item>,
+  pathFor: (connection: Connection) => string,
+  signal: AbortSignal,
+) {
+  if (pages.loading) return;
+  pages.loading = true;
+  try {
+    const more = await loadMoreSnapshotPages<Item>(pages.truncated ?? initial.truncated, pathFor, signal);
+    if (signal.aborted) return;
+    const retained = (pages.rows ?? initial.rows).filter((row) => !more.reloadedIds.has(row.connection.id));
+    pages.rows = [...retained, ...more.entries];
+    pages.truncated = more.truncated;
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    if (!signal.aborted) pages.loading = false;
+  }
 }
 
 async function waitForSyncOperation(

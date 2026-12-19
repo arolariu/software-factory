@@ -22,6 +22,7 @@ sequenceDiagram
     Factory-->>Portal: Validated result or explicit problem
     opt Whole-draft suggestion applied
       Portal->>Portal: Keep the original and applied fields for comparison
+      Portal-->>Owner: Show changes or ask for full-text review if a line or edit limit is exceeded
     end
     Owner->>Portal: Review and edit
     opt Undo would discard later edits

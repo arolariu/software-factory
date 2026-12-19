@@ -15,7 +15,7 @@ flowchart TB
   end
 
   subgraph factoryLane["Factory: stores, loadouts, factory MCP gateway"]
-    s2["(2) Imports: safe unpack, normalize<br/>to typed parts, SHA-256 tree hash"]
+    s2["(2) Imports: safe unpack, normalize to typed parts,<br/>count hidden characters, SHA-256 tree hash"]
     s4["(4) The version becomes current,<br/>its MCP server joins the store"]
     s6["(6) Lists the server's tools<br/>and hashes each definition"]
     check{"Standalone and embedded skill YAML<br/>valid before and after BYOC adaptation?"}
@@ -83,6 +83,7 @@ flowchart TB
 ## Notes
 
 - Everything here is planned (ADRs 0016 and 0017, proposed). Route, message and table names are proposals from the [plugins and loadouts spec](../../superpowers/specs/2026-11-29-plugins-and-loadouts-design.md).
+- Step 2 counts hidden characters decoded from skill metadata keys and values as well as literal characters. The loadout preview uses the saved count.
 - Steps 5 to 7 repeat for each MCP server in the plugin. A server without its secrets or an accepted listing isn't offered (`SECRET_UNSET`, `LISTING_NEEDED`), but the plugin's skills, instructions and custom agents are.
 - In step 6, a local server is started on the factory host as a separate low-privilege process (ADR 0017 rules 10 and 11); a remote one is reached over guarded HTTPS.
 - In step 8, "enabled" means offered and in that role's default loadout; a plugin joins every role's default loadout when it is installed. Configure run appears only for runtimes that declare the customizations capability; Start run without it uses the enabled items.

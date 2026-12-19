@@ -90,7 +90,8 @@ pending or running Sync per connection generation. A fresh pull-request snapshot
 not renew access to a different source. Issues and Pull requests share a
 [four-repository read limit](diagrams/s2-connect-a-repository-and-sync.md)
 within each portal tab. A slot covers one repository's sequential snapshot pages,
-not Sync writes or operation polling.
+including **Load more**. Reloading a view cancels its previous reads, including
+queued ones, without cancelling another view's reads, Sync writes or operation polling.
 
 [Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
 not the URL inspector. The desktop picker or operator registers an exact repository
@@ -113,9 +114,10 @@ tools; it still calls Copilot over the network. The portal checks the result bef
 replacing fields. The [composer comparison](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the applied suggestion separately from later manual edits.
 Editing an existing issue can request a suggestion for one field.
-The [shared line comparison](../../src/shared/core/line-diff.ts) uses `diff` on
-normalized lines. More than 2,000 lines on either side makes the default
-comparison unavailable, not unchanged.
+The [shared line comparison](../../src/shared/core/line-diff.ts) groups consecutive
+lines absent from the other side before calling `diff`. More than 2,000 lines
+per side by default, or more than 256 insertions and deletions of grouped tokens,
+makes a comparison unavailable, not unchanged.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
 
@@ -169,8 +171,10 @@ Stopping a run revokes active BYOC leases and rotates the runner's Copilot token
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
 The [skill reader](../../src/shared/slices/skills/frontmatter.ts) uses YAML 1.2
-text fields and flat metadata, without aliases, anchors or explicit tags. An
-owner can inspect intact, hash-verified files that no longer parse and save a
+text fields and flat metadata, without aliases, anchors or explicit tags.
+Hidden-character warnings include escapes decoded in metadata keys and values,
+without counting literal controls twice.
+An owner can inspect intact, hash-verified files that no longer parse and save a
 new version. [Defaults](../../src/server/slices/loadouts/default-store.ts)
 reject new selections of those skills or plugins. Retained selections block
 BYOC starts until corrected or removed. [Pinning](diagrams/l5-plugin-install-to-session.md)

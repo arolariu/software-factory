@@ -36,6 +36,7 @@ sequenceDiagram
       Queue->>Factory: Record source problem
     end
   end
+  Portal->>Portal: Cancel superseded reads for this view only
   Portal->>Factory: Read snapshot pages (up to four repositories per tab)
   Factory-->>Portal: Source state and available results
 ```
@@ -48,8 +49,9 @@ checks ready runs and can record a verified manual merge. It never merges a targ
 
 Issues and Pull requests [share four reads](../../../src/web/slices/workbench/scope-sync.ts)
 per browser tab, including **Load more**. One repository holds a slot for its
-sequential pages. Leaving a view cancels only its reads, not another view's
-work or the server's Sync queue.
+sequential pages. A scope change, state switch or refresh aborts that view's
+previous requests and skips its queued reads before they start. Other views
+and the server's Sync queue keep running.
 
 [Sync implementation](../../../src/server/slices/repositories/sync.ts) ·
 [Artifact branch](../data-model.md#artifact-branch) · [Issue decisions](../../adr/issue-decisions.md#repositories-and-work-items)

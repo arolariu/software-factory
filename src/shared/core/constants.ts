@@ -43,6 +43,9 @@ export const MAX_PROBLEM_HTTP_STATUS = 599;
 /** Default per-side line ceiling for `lineDiff` before returning `null`. */
 export const DEFAULT_DIFF_MAX_LINES = 2000;
 
+/** Maximum insertions and deletions searched after grouping unmatched lines. */
+export const MAX_DIFF_EDIT_LENGTH = 256;
+
 /** Default maximum output length in UTF-16 characters for `formatLineDiff`. */
 export const DEFAULT_DIFF_MAX_CHARS = 65_536;
 

@@ -255,6 +255,13 @@ it('counts hidden characters that frontmatter escapes produce, once each', () =>
   ].join('\n'))).hiddenCharacters).toBe(4);
 });
 
+it('counts only newly decoded controls in quoted metadata keys and values', () => {
+  const header = `name: ok\ndescription: d\nmetadata: {"\\u202Eowner": yes, "\u200Braw": "\\uFEFF", '\\u202Etext': no, : empty}`;
+  const parsed = parseSkill(skill(header));
+  expect(parsed.frontmatter.metadata?.['']).toBe('empty');
+  expect(parsed.hiddenCharacters).toBe(3);
+});
+
 it('stores text as UTF-8 and base64 as decoded bytes, sorted by path', () => {
   const parsed = parseSkill([{ path: 'z.png', base64: 'iVBORw==' }, ...skill(ok), { path: 'a.txt', text: 'é' }]);
   expect(parsed.files).toEqual([
