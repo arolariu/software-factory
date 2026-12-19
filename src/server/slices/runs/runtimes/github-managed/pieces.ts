@@ -13,8 +13,8 @@ import { gates, readChecks, type Checks } from '../../pull-checks.js';
 import { matchesNativeReview, nativeFeedbackBinding } from '../../review-evidence.js';
 import { nextReviewStep } from '../../review-policy.js';
 import {
-  runLimits, type CopilotReviewFeedback, type PieceBlocker, type PieceRecord, type PullInfo, type PullRef, type RevisionRecord,
-  type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
+  runLimits, type CopilotReviewFeedback, type CopilotReviewObservation, type PieceBlocker, type PieceRecord, type PullInfo,
+  type PullRef, type RevisionRecord, type RoundRecord, type RunRecord, type SessionRecord, type Verdict,
 } from '../../types.js';
 import { progressOf, type Progress } from './copilot-sessions.js';
 import { readVerdict, reviewPath } from './documents.js';
@@ -580,6 +580,29 @@ async function requestApiFix(ctx: PhaseContext, piece: PieceRecord, round: Revie
   });
 }
 
+function recordCompletedReview(ctx: PhaseContext, round: RoundRecord, pullNumber: number,
+  observed: Extract<CopilotReviewObservation, { status: 'completed' }>): void {
+  const { store } = ctx;
+  const { runId, pieceId, attempt } = round;
+  const count = observed.feedback.length;
+  if (round.apiReviewStatus !== 'completed' || round.apiReviewFindingCount === null) {
+    store.atomic(() => {
+      store.updateRound(runId, pieceId, attempt, {
+        apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
+        apiReviewCompletedAt: ctx.now(), apiReviewFindingCount: count,
+        apiReviewReason: count ? nativeFeedbackBinding(pullNumber, observed) : null,
+      });
+      store.addActivity(runId, 'note', count === 0
+        ? 'Copilot API review: nothing to address'
+        : `Copilot API review: completed, ${count} finding${count === 1 ? '' : 's'}`, pieceId);
+      if (count === 0) store.addActivity(runId, 'note', 'Copilot remediation: skipped', pieceId);
+    });
+  } else if (!round.apiReviewReason?.startsWith('FEEDBACK_')) {
+    // Bind a recovered legacy review before any deferred dispatch can lose this observation.
+    store.updateRound(runId, pieceId, attempt, { apiReviewReason: nativeFeedbackBinding(pullNumber, observed) });
+  }
+}
+
 async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: Reviewed, pull: PullInfo): Promise<boolean> {
   const { run, store, ports: { github }, effects } = ctx;
   if (round.apiReviewStatus === 'completed' && (round.apiReviewFindingCount ?? 0) > 0 &&
@@ -638,7 +661,7 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
       store.addActivity(run.id, 'note', 'Copilot API review: scheduled', piece.pieceId);
     }
   }
-  let observed: Awaited<ReturnType<typeof github.observeCopilotReview>>;
+  let observed: CopilotReviewObservation;
   try {
     observed = await github.observeCopilotReview({ pullNumber: pull.number, headSha, providerRef });
   } catch (error) {
@@ -674,6 +697,10 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
        (stored.apiReviewReason === 'REVIEW_FEEDBACK_TOO_LARGE' && observed.feedback.length === 0))) {
     return skipApiReview(ctx, piece, stored, 'UNAVAILABLE');
   }
+  // A failed head check must not let the fallback deadline erase correlated feedback.
+  if (observed.status === 'incomplete') recordIncompleteReview(ctx, piece.pieceId, observed);
+  else if (observed.feedback.length > 0) recordCompletedReview(ctx, stored, pull.number, observed);
+
   const livePull = await github.pull(pull.number);
   if (livePull === null || livePull.state !== 'open') return true;
   if (!sameReviewHead(run, pull, livePull)) {
@@ -681,30 +708,13 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
     return true;
   }
   if (observed.status === 'incomplete') {
-    store.atomic(() => {
-      recordIncompleteReview(ctx, piece.pieceId, observed);
-      holdApiFeedback(ctx, piece, observed.reason);
-    });
+    holdApiFeedback(ctx, piece, observed.reason);
     return true;
   }
-  if (stored.apiReviewStatus !== 'completed' || stored.apiReviewFindingCount === null) {
-    store.atomic(() => {
-      store.updateRound(run.id, piece.pieceId, stored.attempt, {
-        apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
-        apiReviewCompletedAt: ctx.now(), apiReviewFindingCount: observed.feedback.length,
-        apiReviewReason: observed.feedback.length ? nativeFeedbackBinding(pull.number, observed) : null,
-      });
-      store.addActivity(run.id, 'note', observed.feedback.length === 0
-        ? 'Copilot API review: nothing to address'
-        : `Copilot API review: completed, ${observed.feedback.length} finding${observed.feedback.length === 1 ? '' : 's'}`,
-      piece.pieceId);
-      if (observed.feedback.length === 0) store.addActivity(run.id, 'note', 'Copilot remediation: skipped', piece.pieceId);
-    });
-  } else if (!stored.apiReviewReason?.startsWith('FEEDBACK_')) {
-    // Bind a recovered legacy review before any deferred dispatch can lose this observation.
-    store.updateRound(run.id, piece.pieceId, stored.attempt, { apiReviewReason: nativeFeedbackBinding(pull.number, observed) });
+  if (observed.feedback.length === 0) {
+    recordCompletedReview(ctx, stored, pull.number, observed);
+    return false;
   }
-  if (observed.feedback.length === 0) return false;
   const current = store.rounds(run.id, piece.pieceId).find(({ attempt }) => attempt === round.attempt) as Reviewed;
   if (piece.roundsUsed >= runLimits.maxReviewRounds) {
     const checks = await readChecks(ctx, piece, pull);

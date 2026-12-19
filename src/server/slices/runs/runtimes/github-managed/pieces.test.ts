@@ -1183,6 +1183,38 @@ it('fails open when observing the API review fails', async () => {
   expect(notes()[0]?.[0]).toContain('Copilot API review: skipped (PROVIDER_ERROR)');
 });
 
+it.each([['oversized', 'timeout'], ['actionable', 'provider skip']] as const)(
+  'keeps %s feedback when a failed PR reread is followed by a %s', async (kind, next) => {
+    const f = fixture();
+    await f.implemented();
+    await f.reviewed(approved);
+    const review = { headSha: f.head(), providerRef: 'RR_known' };
+    vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'already_pending', providerRef: 'pending' });
+    vi.spyOn(f.ports.github, 'observeCopilotReview').mockImplementationOnce(async () => {
+      f.ports.fault('github.pull', 'lose');
+      return kind === 'oversized'
+        ? { status: 'incomplete', ...review, reason: 'REVIEW_FEEDBACK_TOO_LARGE' }
+        : { status: 'completed', ...review, findings: [], feedback: [{ source: 'review_body', body: 'Check the cursor.' }] };
+    }).mockResolvedValueOnce(next === 'timeout'
+      ? { status: 'pending', ...review }
+      : { status: 'skipped', reason: 'PROVIDER_ERROR' });
+    await expect(f.tick()).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+    expect(f.piece()).toMatchObject({ state: 'in_review', blocker: null, roundsUsed: 0 });
+    const saved = f.rounds()[0];
+    if (next === 'timeout') f.clock.now += copilotReviewWaitMs;
+    await f.tick();
+    expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+    expect(saved).toMatchObject({
+      state: 'posted', apiReviewStatus: 'completed', apiReviewHeadSha: review.headSha, apiReviewProviderRef: review.providerRef,
+      apiReviewFindingCount: kind === 'oversized' ? null : 1,
+      apiReviewReason: kind === 'oversized' ? 'REVIEW_FEEDBACK_TOO_LARGE' : expect.stringMatching(/^FEEDBACK_[a-f0-9]{64}$/),
+    });
+    expect(f.rounds()[0]).toEqual(saved);
+    expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+    expect(f.subjects().some((subject) => subject?.startsWith('mention:fix:'))).toBe(false);
+  },
+);
+
 it('holds oversized first-time feedback across the fallback deadline and a failed or empty reread', async () => {
   const f = fixture();
   await f.implemented();
