@@ -72,6 +72,9 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
       return problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' });
     },
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(holder)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [
+      { path: 'SKILL.md', text: tabs }, { path: 'old.bin', base64: 'AAE=' },
+    ], 'Use tabs.')),
     'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
       versions.push(body);
       return saved(holder, 3);
@@ -82,7 +85,12 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
   const choose = () => page.getByLabelText('Upload SKILL.md').upload(new File([text], 'SKILL.md', { type: 'text/markdown' }));
   await choose();
   await expect.element(page.getByText('A skill named repo-conventions already exists.')).toBeVisible();
+  expect(change(root, 'SKILL.md')?.textContent).toContain('Modified');
+  expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs.']);
+  expect(change(root, 'old.bin')?.textContent).toContain('Removed');
+  expect(change(root, 'old.bin')?.textContent).toContain('Binary file changed.');
   await page.getByRole('button', { name: 'Cancel' }).click();
+  expect(versions).toEqual([]);
   await expect.element(page.getByRole('button', { name: 'Add as version 3' })).not.toBeInTheDocument();
   await choose();
   await page.getByRole('button', { name: 'Add as version 3' }).click();
@@ -92,16 +100,44 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
   expect(root.textContent).not.toContain('Add as version');
 });
 
+it('requires a fresh, exact bundle comparison after a failed or mismatched read', async () => {
+  let reads = 0;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: conventions.id }),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => ++reads === 1 ? problem(503, 'UNAVAILABLE') :
+      json(versionOf(reads === 2 ? 1 : 2, [{ path: 'SKILL.md', text: tabs.replaceAll('\n', '\r\n') }], 'Use tabs.')),
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
+  const choose = () => chooseFolder({ 'repo/SKILL.md': tabs, 'repo/guide.md': 'Use examples.' });
+  for (const count of [1, 2]) {
+    choose();
+    await vi.waitFor(() => {
+      expect(reads).toBe(count);
+      expect(alertText(root)).not.toBe('');
+    });
+    expect(root.textContent).not.toContain('Add as version');
+  }
+  choose();
+  await vi.waitFor(() => expect(change(root, 'guide.md')?.textContent).toContain('Added'));
+  expect(change(root, 'SKILL.md')?.textContent).toContain('Line endings changed.');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+});
+
 it('says when an uploaded skill matches its latest version', async () => {
   serve({
     'GET /api/settings/skills?archived=false': () => listing(conventions),
     'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.')),
     'POST /api/settings/skills/repo-conventions-id/versions': () => saved(conventions, 2, false),
   });
   const root = mountSkills();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
   await page.getByLabelText('Upload SKILL.md').upload(new File([tabs], 'SKILL.md'));
+  await expect.element(page.getByText('No file changes.')).toBeVisible();
   await page.getByRole('button', { name: 'Add as version 3' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Nothing changed: repo-conventions v2 already has these files.'));
 });
@@ -111,6 +147,7 @@ it('asks for a new upload when the skill changed before the version was added', 
     'GET /api/settings/skills?archived=false': () => listing(conventions),
     'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.')),
     'POST /api/settings/skills/repo-conventions-id/versions': () => problem(409, 'SKILL_CHANGED'),
   });
   const root = mountSkills();
