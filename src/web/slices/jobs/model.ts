@@ -6,10 +6,11 @@ import type {
 } from '../../../shared/slices/artifacts/schemas.js';
 import {
   describeCron,
+  formatPreview,
+  isValidCron,
   nextScheduledRuns,
-  parseCron,
+  previewSchedule,
   validateTimezone,
-  type ParsedCron,
 } from '../../../shared/slices/jobs/cron.js';
 import type {
   JobDto,
@@ -39,11 +40,12 @@ import {
 
 export {
   describeCron,
+  formatPreview,
+  isValidCron,
   nextScheduledRuns,
-  parseCron,
+  previewSchedule,
   validateTimezone,
   type JobTemplate,
-  type ParsedCron,
   type SchedulePreset,
 };
 
@@ -470,13 +472,12 @@ export function jobMetricsText(job: ScheduledJob): string {
 }
 
 /** Formats the health header summary combining next fire time, pass rate, and average credits. */
-export function healthMetaText(job: ScheduledJob, nextFire: string | undefined): string {
-  const lead =
-    nextFire && job.status === 'active'
-      ? `Next fire: ${nextFire}`
-      : job.status === 'paused'
-        ? 'Schedule paused'
-        : 'Check cron syntax';
+export function healthMetaText(job: ScheduledJob, preview: ReturnType<typeof previewSchedule>, zone: string): string {
+  const nextFire = formatPreview(preview.instants, zone)[0];
+  const lead = job.status === 'paused' ? 'Schedule paused'
+    : !validateTimezone(zone) ? 'Check timezone'
+    : !preview.valid ? 'Check cron syntax'
+    : nextFire ? `Next fire: ${nextFire}` : 'No scheduled times in the preview window.';
   const rate = passRate(job.executions);
   const avg = averageCredits(job.executions);
   return `${lead}${rate !== null ? ` · ${rate}% passed` : ''}${avg !== null ? ` · Avg ${avg} cr/run` : ''}`;
@@ -644,6 +645,7 @@ export function buildBlankJobCreateInput(
   }
   const cronCheck = describeCron(form.cron);
   if (!cronCheck.valid) return { ok: false, error: cronCheck.text };
+  if (!validateTimezone(form.timezone)) return { ok: false, error: 'Choose a valid timezone.' };
   return {
     ok: true,
     input: {

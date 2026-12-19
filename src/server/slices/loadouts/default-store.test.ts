@@ -21,9 +21,10 @@ import {
   type Role,
   type ServerSnapshot,
 } from '../mcp-servers/module.js';
-import { createPluginStore, type PluginStore } from '../plugins/module.js';
+import { computePluginTreeHash, createPluginStore, type PluginStore } from '../plugins/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInSkills, createSkillStore, type SkillStore } from '../skills/module.js';
+import { seedHistoricalSkill } from '../skills/historical-skill.test-helper.js';
 import { createLoadoutStore, resolveRole, type LoadoutStore } from './default-store.js';
 
 type Tool = RoleLoadout['tools'][number];
@@ -212,6 +213,59 @@ it('refuses unknown, archived and role-mismatched entries', () => {
   expect(saved.roles.reviewer.tools).toEqual([{ serverId: docs, name: 'search' }, ...current.roles.reviewer.tools]);
 });
 
+it('blocks new uses of a repair-only skill per role without preventing unrelated edits or removal', () => {
+  const { id } = seedHistoricalSkill(db);
+  const other = skillStore.create(owner, { files: md('other', 'Valid') }).detail.skill.id;
+  loadouts.update(owner, loadouts.read(owner));
+  db.prepare("INSERT INTO default_loadout_skills VALUES ('owner', 'planner', ?)").run(id);
+  const current = loadouts.read(owner);
+  const copied = adding(current, 'reviewer', { skills: [id] });
+  expect(() => loadouts.update(owner, { ...copied, version: 0 })).toThrow('SETTINGS_CHANGED');
+  expect(() => loadouts.update(owner, copied)).toThrow(expect.objectContaining({
+    code: 'INVALID_LOADOUT', fields: [{ field: 'roles.reviewer.skills[1]', code: 'SKILL_NEEDS_REPAIR' }],
+  }));
+  expect(loadouts.read(owner)).toEqual(current);
+  expect(audit()).toHaveLength(1);
+  const kept = loadouts.update(owner, adding(current, 'reviewer', { skills: [other] }));
+  const preview = loadouts.preview(owner);
+  expect(Value.Check(LoadoutPreview, preview)).toBe(true);
+  expect(preview.roles.planner).toMatchObject({
+    ready: false, problems: [{ code: 'SKILL_NEEDS_REPAIR', subject: 'legacy-skill' }],
+  });
+  expect(preview.roles.reviewer.ready).toBe(true);
+  const removed = loadouts.update(owner, withRole(kept, 'planner', (role) => ({
+    ...role, skills: role.skills.filter((skill) => skill !== id),
+  })));
+  const readded = adding(removed, 'planner', { skills: [id] });
+  expect(() => loadouts.update(owner, readded)).toThrow('INVALID_LOADOUT');
+  skillStore.addVersion(owner, id, { baseVersion: 1, files: md(id, 'Fixed') });
+  loadouts.update(owner, readded);
+  expect(loadouts.preview(owner).roles.planner.ready).toBe(true);
+});
+
+it('rejects a plugin with an invalid embedded header until the owner corrects it', () => {
+  const path = 'skills/guide/SKILL.md';
+  const files = [{ path, text: md('guide', 'Example')[0]!.text }];
+  const id = pluginStore.create(owner, { name: 'team-kit', files }).detail.plugin.id;
+  const bytes = Buffer.from(files[0]!.text.replace('description:', 'extra: &ignored text\ndescription:'));
+  const hash = computePluginTreeHash([{ path, mode: '100644', bytes }]);
+  db.prepare(`INSERT INTO plugin_versions (plugin_id, version, tree_hash, source_kind, description, hidden_characters, parts_json, author, created_at)
+    SELECT plugin_id, 2, ?, source_kind, description, 0, parts_json, author, 2 FROM plugin_versions WHERE plugin_id = ?`)
+    .run(hash, id);
+  db.prepare("INSERT INTO plugin_files VALUES (?, 2, ?, '100644', 'text', ?, 'skill')").run(id, path, bytes);
+  const current = loadouts.update(owner, loadouts.read(owner));
+  expect(() => loadouts.update(owner, adding(current, 'planner', { plugins: [id] }))).toThrow(expect.objectContaining({
+    code: 'INVALID_LOADOUT', fields: [{ field: 'roles.planner.plugins[0]', code: 'PLUGIN_SKILL_NEEDS_REPAIR' }],
+  }));
+  db.prepare("INSERT INTO default_loadout_plugins VALUES ('owner', 'planner', ?)").run(id);
+  expect(loadouts.preview(owner).roles.planner).toMatchObject({
+    ready: false, problems: [{ code: 'PLUGIN_SKILL_NEEDS_REPAIR', subject: 'team-kit' }],
+  });
+  pluginStore.addVersion(owner, id, { baseVersion: 2, files });
+  expect(loadouts.preview(owner).roles.planner.ready).toBe(true);
+  expect(pluginStore.needsSkillRepair(new Map([[id, 2]]))).toEqual(new Set([id]));
+});
+
 it('checks only the entries a save adds to a role, and keeps the ones it already has', () => {
   db.exec("UPDATE skills SET archived_at = 1 WHERE name = 'factory-reviewer'");
   const first = loadouts.update(owner, loadouts.read(owner));
@@ -285,6 +339,14 @@ it('rolls a save back when its audit row fails', () => {
   expect(() => loadouts.update(owner, withoutTool(saved, 'implementer', 'report_progress'))).toThrow('audit down');
   expect(loadouts.read(owner)).toEqual(saved);
   expect(count('default_loadout_tools')).toBe(12);
+});
+
+it('carries an escaped metadata-key warning from a saved skill into its loadout preview', () => {
+  const text = '---\nname: guide\ndescription: Guide\nmetadata: {"\\u202Eowner": yes}\n---\nBody';
+  const { skill } = skillStore.create(owner, { files: [{ path: 'SKILL.md', text }] }).detail;
+  loadouts.update(owner, adding(loadouts.read(owner), 'implementer', { skills: [skill.id] }));
+  const selected = loadouts.preview(owner).roles.implementer.skills.find((entry) => entry.skillId === skill.id);
+  expect([skill.hiddenCharacters, selected?.hiddenCharacters]).toEqual([1, 1]);
 });
 
 it('resolves listed tools by hash, declared tools by name, and names every blocking problem', () => {

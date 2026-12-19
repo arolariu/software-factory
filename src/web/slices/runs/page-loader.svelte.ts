@@ -29,21 +29,26 @@ export function createPageLoader<T>(
   const shell = useShell();
   const lifetime = new AbortController();
   const reads = requestVersion();
+  let currentRead: AbortController | undefined;
   let data = $state<T | null>(null);
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
-  let inFlight = 0;
+  let inFlight = false;
 
   async function load(clearData = false) {
+    if (lifetime.signal.aborted) return;
     const ticket = reads.next();
-    inFlight += 1;
+    currentRead?.abort();
+    currentRead = new AbortController();
+    const { signal } = currentRead;
+    inFlight = true;
     if (clearData) data = null;
     loading = data === null;
     errorText = '';
     options.onBeforeLoad?.();
     try {
-      const result = await fetcher(lifetime.signal);
+      const result = await fetcher(signal);
       if (!reads.current(ticket) || 'deferred' in result) return;
       data = result.data;
       signedOut = false;
@@ -65,8 +70,10 @@ export function createPageLoader<T>(
         );
       }
     } finally {
-      inFlight -= 1;
-      if (reads.current(ticket)) loading = false;
+      if (reads.current(ticket)) {
+        inFlight = false;
+        loading = false;
+      }
     }
   }
 
@@ -87,7 +94,7 @@ export function createPageLoader<T>(
     void load();
     const timer = options.pollMs
       ? setInterval(() => {
-          if (document.visibilityState !== 'visible' || signedOut || inFlight > 0) return;
+          if (document.visibilityState !== 'visible' || signedOut || inFlight) return;
           if (options.pollWhile && (!data || !options.pollWhile(data))) return;
           void load();
         }, options.pollMs)
@@ -96,6 +103,7 @@ export function createPageLoader<T>(
       if (timer !== undefined) clearInterval(timer);
       reads.next();
       lifetime.abort();
+      currentRead?.abort();
       shell.reportFreshness(null);
     };
   });
@@ -114,6 +122,10 @@ export function createPageLoader<T>(
       return errorText;
     },
     signal: lifetime.signal,
+    /** Continuations belong to this load, not to the lifetime of the page. */
+    get readSignal() {
+      return currentRead?.signal ?? lifetime.signal;
+    },
     load,
     markSignedOut() {
       signedOut = true;

@@ -1,9 +1,11 @@
+import { diffArrays } from 'diff';
 import {
   DEFAULT_DIFF_CONTEXT_LINES,
   DEFAULT_DIFF_MAX_CHARS,
   DEFAULT_DIFF_MAX_LINES,
   DIFF_HUNK_SEPARATOR,
   DIFF_TRUNCATION_SUFFIX,
+  MAX_DIFF_EDIT_LENGTH,
 } from './constants.js';
 
 /** Single line entry produced by {@link lineDiff}. */
@@ -29,9 +31,22 @@ function linesOf(text: string): string[] {
   return lines.at(-1) === '' ? lines.slice(0, -1) : lines;
 }
 
+// Lines absent from the other side can never match. Group consecutive ones
+// into a single edit token so even a rewrite with a few shared lines stays cheap.
+function groupUnmatched(lines: string[], other: string[]): (string | string[])[] {
+  const candidates = new Set(other);
+  const tokens: (string | string[])[] = [];
+  for (const line of lines) {
+    const last = tokens.at(-1);
+    if (candidates.has(line)) tokens.push(line);
+    else if (Array.isArray(last)) last.push(line);
+    else tokens.push([line]);
+  }
+  return tokens;
+}
+
 /**
- * Computes a longest-common-subsequence line diff between `before` and `after`, normalizing CRLF and LF endings.
- * Returns `null` when either input exceeds `maxLines` so quadratic LCS memory stays bounded.
+ * Compares normalized lines. Returns `null` if either the line or edit limit is exceeded.
  */
 export function lineDiff(
   before: string,
@@ -41,36 +56,21 @@ export function lineDiff(
   const old = linesOf(before);
   const next = linesOf(after);
   if (old.length > maxLines || next.length > maxLines) return null;
-  const width = next.length + 1;
-  const common = new Uint32Array((old.length + 1) * width);
-  for (let i = old.length - 1; i >= 0; i--) {
-    for (let j = next.length - 1; j >= 0; j--) {
-      common[i * width + j] = old[i] === next[j]
-        ? common[(i + 1) * width + j + 1]! + 1
-        : Math.max(common[(i + 1) * width + j]!, common[i * width + j + 1]!);
-    }
-  }
-  const lines: DiffLine[] = [];
-  let i = 0;
-  let j = 0;
-  while (i < old.length || j < next.length) {
-    if (i < old.length && j < next.length && old[i] === next[j]) {
-      lines.push({ kind: 'same', text: old[i++]! });
-      j++;
-    } else if (j === next.length || (i < old.length && common[(i + 1) * width + j]! >= common[i * width + j + 1]!)) {
-      lines.push({ kind: 'removed', text: old[i++]! });
-    } else {
-      lines.push({ kind: 'added', text: next[j++]! });
-    }
-  }
-  return lines;
+  const changes = diffArrays(groupUnmatched(old, next), groupUnmatched(next, old), {
+    maxEditLength: MAX_DIFF_EDIT_LENGTH,
+  });
+  if (changes === undefined) return null;
+  return changes.flatMap(({ added, removed, value }) => {
+    const kind: DiffLine['kind'] = removed ? 'removed' : added ? 'added' : 'same';
+    return value.flat().map((text) => ({ kind, text }));
+  });
 }
 
 const prefixOf = (kind: DiffLine['kind']): string => (kind === 'added' ? '+' : kind === 'removed' ? '-' : ' ');
 
 /**
  * Formats a compact unified-style diff with bounded surrounding context and character truncation.
- * Returns `''` when inputs are line-identical, or `null` when either input exceeds `options.maxLines`.
+ * Returns `''` for identical lines, or `null` when the comparison exceeds its line or edit limit.
  */
 export function formatLineDiff(
   before: string,

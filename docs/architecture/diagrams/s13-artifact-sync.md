@@ -29,6 +29,7 @@ sequenceDiagram
       Store->>Repo: Read changes and verify provenance and contents
       Store->>Store: Validate metadata records and any committed schemas
       alt Verified fast-forward
+        Store->>Repo: Read changed blobs (four at once per hydration, batches of 16 by default)
         Store->>DB: Apply remote changes
         Store-->>Outbox: Re-evaluate pending local updates
       else Drift
@@ -46,6 +47,12 @@ The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
 checks size and UTF-8 on every read. Only an exact match with a previously
 verified local schema reuses its validator. Reordered object keys still pass
 full verification; array order matters.
+
+Each [hydration](../../../src/server/slices/artifacts/metadata-sync/hydrator.ts)
+records successful reads even if another read fails. A transient failure leaves
+the head pending so the next poll can retry missing records. The separate
+[image validation](../../../src/server/slices/artifacts/attachments/image-validation.ts)
+limit is two decodes across the server process.
 
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued

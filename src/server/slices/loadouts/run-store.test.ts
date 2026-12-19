@@ -413,7 +413,7 @@ it('rejects path traversal and absolute paths in skill or plugin files', () => {
   const emptyBytesStore = createRunLoadoutStore(db, {
     skills: {
       readVersion: () => ({
-        files: [{ path: 'empty.bin' }],
+        files: [...md('guide', 'Valid'), { path: 'empty.bin' }],
       }),
     },
     plugins: pluginStore,
@@ -562,7 +562,7 @@ it('handles bare plugin agents/rules, declared HTTP tools, non-HTTP transport re
     skills: {
       readVersion: () => ({
         files: [
-          { path: 'SKILL.md', text: 'a' },
+          ...md('guide', 'Valid'),
           { path: 'skill.md', text: 'b' },
         ],
       }),
@@ -578,10 +578,39 @@ it('handles bare plugin agents/rules, declared HTTP tools, non-HTTP transport re
   }));
 });
 
+it.each(['standalone', 'missing', 'plugin'])('rechecks %s YAML during pinning even after a ready preview', (kind) => {
+  const invalid = '---\nname: guide\ndescription: Example\nextra: &ignored text\n---\nBody';
+  const id = pluginStore.create(owner, { name: 'team-pack', files: [{ path: 'rules/example.md', text: 'Example' }] }).detail.plugin.id;
+  const defaults = loadoutStore.read(owner);
+  defaults.roles.reviewer.plugins = [id];
+  loadoutStore.update(owner, defaults);
+  const runId = insertRun();
+  const late = createRunLoadoutStore(db, {
+    loadouts: loadoutStore, servers: serverStore,
+    skills: kind === 'plugin' ? skillStore : {
+      readVersion: () => ({ files: kind === 'missing' ? [] : [{ path: 'SKILL.md', text: invalid }] }),
+    },
+    plugins: kind === 'plugin' ? { readVersion: () => ({ files: [
+      { path: 'skills/guide/SKILL.md', partKind: 'skill', mode: '100644', text: invalid },
+    ] }) } : pluginStore,
+  });
+  expect(() => late.pinForRun(owner, runId)).toThrow(expect.objectContaining({
+    code: 'CAPABILITY_UNAVAILABLE',
+    fields: [expect.objectContaining({ code: kind === 'plugin' ? 'PLUGIN_SKILL_NEEDS_REPAIR' : 'SKILL_NEEDS_REPAIR' })],
+  }));
+  expect(count('run_loadouts')).toBe(0);
+  expect(count('run_loadout_blobs')).toBe(0);
+  expect(runLoadouts.pinForRun(owner, runId).reviewer.digest).toMatch(sha256Pattern);
+});
+
 it('adapts delivered BYOC built-in skills and plugin markdown to file artifacts and ask_owner while preserving SkillStore for Factory-managed', () => {
+  const source = '\uFEFF---\r\nname: guide\r\ndescription: ", submit_plan" # ask_requester\r\n...\r\nask_requester\n';
+  const guide = skillStore.create(owner, { files: [{ path: 'SKILL.md', text: source }] }).detail.skill.id;
   const customPlugin = pluginStore.create(owner, {
     name: 'team-pack',
     files: [
+      { path: 'skills/guide/SKILL.md', text: source },
+      { path: 'skills/guide/docs/SKILL.md', text: 'ask_requester' },
       { path: 'agents/guide.md', text: '# Guide\nCall `ask_requester` and submit the plan with `submit_plan`.\n' },
       { path: 'rules/review.md', text: '# Rule\nUse `ask_requester` and submit the head-bound verdict with `submit_review`.\n' },
     ],
@@ -592,7 +621,7 @@ it('adapts delivered BYOC built-in skills and plugin markdown to file artifacts 
     ...defaults,
     roles: {
       ...defaults.roles,
-      planner: { ...defaults.roles.planner, plugins: [customPlugin] },
+      planner: { ...defaults.roles.planner, skills: [...defaults.roles.planner.skills, guide], plugins: [customPlugin] },
     },
   });
 
@@ -607,6 +636,14 @@ it('adapts delivered BYOC built-in skills and plugin markdown to file artifacts 
     return Buffer.from(chunk.dataBase64, 'base64').toString('utf8');
   };
 
+  const delivered = '\uFEFF---\r\nname: guide\r\ndescription: ", submit_plan" # ask_requester\r\n...\r\nask_owner\n';
+  expect(readFileText('planner', 'skills/guide/SKILL.md')).toBe(delivered);
+  // Plugin import already strips a leading BOM before computing the immutable tree hash.
+  expect(pluginStore.readVersion(owner, customPlugin, 1).files).toContainEqual(
+    expect.objectContaining({ path: 'skills/guide/SKILL.md', text: source.slice(1) }),
+  );
+  expect(readFileText('planner', 'plugin/skills/team-pack-guide/SKILL.md')).toBe(delivered.slice(1));
+  expect(readFileText('planner', 'plugin/skills/team-pack-guide/docs/SKILL.md')).toBe('ask_owner');
   const byocPlanner = readFileText('planner', 'skills/factory-planner/SKILL.md');
   expect(byocPlanner).toContain('ask_owner');
   expect(byocPlanner).toContain('docs/plans/issue-<N>/plan.md');

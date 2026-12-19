@@ -49,6 +49,21 @@ function setup() {
 const enc = (s: string) => new TextEncoder().encode(s);
 const sampleSkill = `---\nname: semver-bump\ndescription: Compute next semantic version\n---\n\n# Semver\n`;
 
+it('checks embedded entry documents but not identically named companion files', () => {
+  const { stores } = setup();
+  const path = 'skills/semver-bump/SKILL.md';
+  const saved = stores.plugins.create(owner, { name: 'kit', files: [
+    { path, text: sampleSkill },
+    { path: 'skills/semver-bump/docs/SKILL.md', text: 'Example, not an entry document.' },
+  ] });
+  const id = saved.detail.plugin.id;
+  expect(stores.plugins.needsSkillRepair(new Map([[id, 1]]))).toEqual(new Set());
+  expect(() => stores.plugins.addVersion(owner, id, {
+    baseVersion: 1, files: [{ path, text: sampleSkill.replace('description:', 'extra: &ignored text\ndescription:') }],
+  })).toThrow('INVALID_PLUGIN');
+  expect(stores.plugins.readVersion(owner, id, 1).version).toBe(1);
+});
+
 it('creates, lists, inspects, reads versions, adds versions, diffs idempotently, and enforces optimistic concurrency', () => {
   const { stores } = setup();
   const created = stores.plugins.create(owner, {

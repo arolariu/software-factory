@@ -491,6 +491,29 @@ it('warns above 25 tools and reloads after a conflicting save', async () => {
   expect(region().getByRole('alert').query()).toBeNull();
 });
 
+it('identifies selected repair blockers in the picker without directing owners to edit a built-in', async () => {
+  serve(stores({
+    loadouts: withRole(initial, 'planner', { plugins: [releaseKit.id] }),
+    preview: withPreview('planner', {
+      ...initialPreview.roles.planner,
+      ready: false,
+      plugins: [{ pluginId: releaseKit.id, name: releaseKit.name, version: 2, treeHash: 'd'.repeat(64), hiddenCharacters: 0 }],
+      problems: [
+        { code: 'SKILL_NEEDS_REPAIR', subject: plannerSkill.name },
+        { code: 'PLUGIN_SKILL_NEEDS_REPAIR', subject: releaseKit.name },
+      ],
+    }),
+  }));
+  mountSetup();
+  const builtin = choice('Planner', plannerSkill.name);
+  await expect.element(builtin).toBeChecked();
+  expect(builtin.element().getAttribute('aria-describedby')).not.toBeNull();
+  await expect.element(builtin).toHaveAccessibleDescription(/untick.*update the factory/i);
+  await expect.element(choice('Planner', releaseKit.name)).toHaveAccessibleDescription(/corrected version in Plugins/i);
+  await builtin.click();
+  await expect.element(builtin).not.toBeChecked();
+});
+
 it('previews blocked roles with one sentence per problem', async () => {
   const loadouts = withRole(initial, 'implementer', {
     skills: ['factory-implementer-id', 'repo-conventions-id'], tools: [factoryTool('get_run_context'), sentryTool('get_issue')],
@@ -558,6 +581,7 @@ const troubled: Required<Stores> = {
     ],
     problems: [
       { code: 'SKILL_ARCHIVED', subject: 'release-notes' }, { code: 'SKILL_MISSING', subject: 'gone-id' },
+      { code: 'SKILL_NEEDS_REPAIR', subject: 'guide' }, { code: 'PLUGIN_SKILL_NEEDS_REPAIR', subject: 'team-kit' },
       { code: 'TOOL_MISSING', subject: 'sentry.resolve_issue' }, { code: 'SERVER_ARCHIVED', subject: 'legacy' },
       { code: 'LISTING_NEEDED', subject: 'moved' }, { code: 'TOOL_MISSING', subject: 'gone-id.lookup' },
       { code: 'SECRET_UNSET', subject: 'legacy.API_KEY' }, { code: 'SECRET_UNCONFIRMED', subject: 'moved.TOKEN' },
@@ -637,6 +661,8 @@ it('writes each problem of the preview as a sentence', async () => {
   expect(texts(reviewer, '.problems li')).toEqual([
     'Skill release-notes is archived.',
     'Skill gone-id no longer exists.',
+    'Skill guide needs repair. Untick it, correct it in Skills or update the factory for a built-in.',
+    'Plugin team-kit contains invalid skill YAML. Save a corrected version in Plugins.',
     'Tool sentry.resolve_issue is no longer offered.',
     'Server legacy is archived.',
     'Server moved needs its tools listed and accepted.',
@@ -1039,6 +1065,7 @@ it('explains refused plugin loadout field errors for PLUGIN_ARCHIVED and PLUGIN_
 });
 
 const loadoutCodes = [
+  'SKILL_NEEDS_REPAIR', 'PLUGIN_SKILL_NEEDS_REPAIR',
   'SKILL_UNKNOWN', 'SKILL_ARCHIVED', 'PLUGIN_MISSING', 'PLUGIN_ARCHIVED', 'SERVER_UNKNOWN', 'SERVER_ARCHIVED',
   'TOOL_UNKNOWN', 'TOOL_ROLE_MISMATCH', 'SERVER_INCOMPLETE', 'TOOL_REVIEW_PENDING', 'LISTING_NEEDED',
 ];

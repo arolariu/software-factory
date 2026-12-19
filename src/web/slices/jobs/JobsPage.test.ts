@@ -571,6 +571,68 @@ it('protects instructions typed before a new job has a name, including when swit
   expect(unsafe()).toBe(false);
 });
 
+it('shares a repeated-hour preview with the header and does not reschedule when toggling the display clock', async () => {
+  vi.setSystemTime(new Date('2026-11-01T04:59Z'));
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, cron: '*/30 1 * * *', timezone: 'America/New_York' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const first = 'Sun Nov 1 01:00 New_York (UTC-04:00)';
+  const header = page.getByText(/Next fire:/);
+  await expect.element(header).toMatchTextContent(`Next fire: ${first}`);
+  await expect.element(page.getByText(first, { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Sun Nov 1 01:00 New_York (UTC-05:00)', { exact: true })).toBeVisible();
+  vi.setSystemTime(new Date('2026-11-03T00:00Z'));
+  await page.getByRole('button', { name: 'Local timezone' }).click();
+  await expect.element(header).toMatchTextContent(`Next fire: ${first}`);
+  await page.getByRole('button', { name: 'Job timezone' }).click();
+  await expect.element(page.getByText(first, { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/\+MON/)).toBeVisible();
+  await page.getByLabelText('Schedule & timezone').fill('0 9 1 * +MON');
+  await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeEnabled();
+  await page.getByLabelText('Schedule & timezone').fill('@weekly');
+  await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeDisabled();
+  await expect.element(page.getByText(/Check cron syntax/)).toBeVisible();
+});
+
+it('shows a valid leap day outside the window without reporting a syntax error', async () => {
+  vi.setSystemTime(new Date('2026-04-01T00:00Z'));
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, cron: '0 9 29 2 *', timezone: 'UTC' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('No scheduled times in the preview window.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Check cron syntax/)).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await expect.element(page.getByText(/\+MON/)).toBeVisible();
+});
+
+it('identifies an unsupported job timezone without blaming valid cron and lets the owner correct it', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, timezone: 'Mars/Olympus' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText(/Check timezone/)).toBeVisible();
+  await expect.element(page.getByText('Choose a valid timezone.')).toBeVisible();
+  await page.getByLabelText('Schedule & timezone').fill('0 8 * * *');
+  const save = page.getByRole('button', { name: 'Save contract' });
+  await expect.element(save).toBeDisabled();
+  expect(page.getByText('Invalid cron').query()).toBeNull();
+  await page.getByLabelText('Timezone', { exact: true }).selectOptions('UTC');
+  await expect.element(save).toBeEnabled();
+  await expect.element(page.getByText(/Next fire:/)).toBeVisible();
+});
+
+it('shows an unavailable comparison rather than a blank instruction diff', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.versions[0]!.instructions = 'x\n'.repeat(2001);
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await page.getByRole('tab', { name: /Diff v1 → v2/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Instruction line diff' }))
+    .toHaveTextContent('Too large to compare');
+});
+
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));

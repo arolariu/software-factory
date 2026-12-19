@@ -4,6 +4,36 @@ Run one factory process per data directory. The browser can be closed, but the
 server must be running to advance runs and scheduled jobs. Never share a live
 SQLite directory between installations.
 
+## Before upgrading scheduled jobs to Croner
+
+**Review active schedules before starting the new build.** Existing and new
+jobs automatically use the new calendar on the first eligible tick. A job
+can start additional paid work immediately, including within the ten-minute
+catch-up window. Pause affected jobs before the upgrade if necessary.
+
+1. Stop **all** older instances sharing an artifact branch. Upgrade them
+   together. Do not restart an old scheduler alongside an upgraded one.
+2. Reload open portals. Check both the next times and the preceding ten
+   minutes in the job's timezone before resuming. The preview only shows
+   future times. Resuming can immediately claim a recent slot that it does
+   not show. No job file, instruction version or claim is rewritten. Paused
+   and deleted jobs stay inactive.
+3. A restricted day of month and weekday now mean **either**:
+   `0 9 1 * 1` runs every first and every Monday at 09:00, once on a
+   Monday the first. To require both again, save `0 9 1 * +MON`.
+   To avoid even one extra run, pause first and edit after the upgrade.
+4. A fixed time in a spring gap moves to the first valid time that day;
+   during a repeated hour it runs only the first time. An interval skips
+   missing times and can run in both copies of a repeated hour. A step
+   such as `*/90` remains an interval even if only one value fits. Claims use
+   distinct UTC minutes. The scheduler still takes only the latest eligible
+   minute since creation within the catch-up window.
+
+**Downgrade:** stop upgraded instances first. Verify the old readers can
+read every job, immutable instruction version and saved skill or plugin.
+New cron syntax or YAML forms can make a downgrade unsafe. In that case
+fix forward; never discard claims, rewrite history or repeat completed work.
+
 ## Local server
 
 Follow the [quick start](../README.md#quick-start). `npm start` runs the compiled
@@ -225,7 +255,13 @@ never receive owner customizations.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
-  server validates on save.
+  server validates on save. Use text fields and flat metadata, inline or
+  indented. Remove aliases, anchors, tags and merge keys even from extra fields.
+  If a version **needs repair**, inspect the raw files and save a correction
+  to the latest owner version. For an embedded skill, update its plugin.
+  Alternatively, remove it from the affected role in **Default loadouts**.
+  Existing selections can stay while editing another role but block new BYOC
+  runs. Historical files and running sessions are not changed.
 - For MCP, import `mcpServers`
   (Copilot) or `servers` (VS Code). Review which literal environment and header
   values will become secrets before saving.

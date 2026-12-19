@@ -87,7 +87,11 @@ and a **write**: initialization of the owner-scoped artifact branch on a writabl
 Sync publishes a source snapshot only after the fetch succeeds. An unavailable source can
 schedule recovery through the same queue without delaying the read. The queue admits one
 pending or running Sync per connection generation. A fresh pull-request snapshot does
-not renew access to a different source.
+not renew access to a different source. Issues and Pull requests share a
+[four-repository read limit](diagrams/s2-connect-a-repository-and-sync.md)
+within each portal tab. A slot covers one repository's sequential snapshot pages,
+including **Load more**. Reloading a view cancels its previous reads, including
+queued ones, without cancelling another view's reads, Sync writes or operation polling.
 
 [Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
 not the URL inspector. The desktop picker or operator registers an exact repository
@@ -110,6 +114,10 @@ tools; it still calls Copilot over the network. The portal checks the result bef
 replacing fields. The [composer comparison](diagrams/s4-draft-and-publish-a-work-item.md)
 shows the applied suggestion separately from later manual edits.
 Editing an existing issue can request a suggestion for one field.
+The [shared line comparison](../../src/shared/core/line-diff.ts) groups consecutive
+lines absent from the other side before calling `diff`. More than 2,000 lines
+per side by default, or more than 256 insertions and deletions of grouped tokens,
+makes a comparison unavailable, not unchanged.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
 
@@ -162,6 +170,17 @@ the engine looks for evidence instead of assuming failure and repeating the writ
 Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
 is not a promise that a remote cloud agent stopped or that its PR was deleted.
 
+The [skill reader](../../src/shared/slices/skills/frontmatter.ts) uses YAML 1.2
+text fields and flat metadata, without aliases, anchors or explicit tags.
+Hidden-character warnings include escapes decoded in metadata keys and values,
+without counting literal controls twice.
+An owner can inspect intact, hash-verified files that no longer parse and save a
+new version. [Defaults](../../src/server/slices/loadouts/default-store.ts)
+reject new selections of those skills or plugins. Retained selections block
+BYOC starts until corrected or removed. [Pinning](diagrams/l5-plugin-install-to-session.md)
+checks the actual entry documents again. Tool-name substitutions in owner skills
+change only the Markdown body; previously pinned runs keep their original bytes.
+
 ### Observe and recover
 
 The Runs stage map shows current positions, not proof of completed checks. The
@@ -185,6 +204,14 @@ the selected path disappears from the listing. An unchanged revision returns
 and invalidates the cached live PR. The portal clears both the
 preview and any open merge confirmation when the revision changes. See the
 [evidence boundary](threat-model.md#boundaries).
+
+`lru-cache` bounds six disposable server stores. Documentation keeps 32
+entries; PR file lists, plan excerpts and live summaries each keep 64. Only
+live summaries have a 15-second deadline. Artifact repository verification
+keeps 256 entries for 15 minutes from the last verified write, including
+successful conditional checks. A read changes eviction order, not the deadline
+or access decision. Activity counters retain 512 sessions by default; the
+durable cap notice survives eviction.
 
 The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
@@ -219,6 +246,9 @@ uses a separate Git branch, not a shared data directory. [Metadata sync](../../s
 coalesces writes, checks remote changes and hydrates run snapshots. A mirrored run is
 read-only. **Take over** verifies ownership and advances the ownership epoch with a
 conditional write; the prior instance checks ownership before further writes.
+Each [hydration](diagrams/s13-artifact-sync.md) normally admits four blob
+reads at a time in batches of 16. A separate `p-limit` budget admits two image
+decodes per server process.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
@@ -229,6 +259,12 @@ copies cannot coordinate writers. Stop the earlier instance first.
 ### Schedule a job
 
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs.
+The [shared calendar](../../src/shared/slices/jobs/cron.ts) uses Croner to
+calculate UTC minutes in the job timezone, not to start timers. The editor and
+header share one preview; changing the display timezone only reformats it.
+Restricted day fields match either day unless the weekday starts with `+`.
+This applies to existing jobs too. See the [upgrade procedure](../operations.md#before-upgrading-scheduled-jobs-to-croner)
+for changed daylight-saving behavior and coordinated rollout.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.
 Factory-managed jobs save reports or issue drafts on that branch. Publishing a

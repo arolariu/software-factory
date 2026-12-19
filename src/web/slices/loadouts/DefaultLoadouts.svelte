@@ -206,7 +206,7 @@
       version: skill.latestVersion,
       builtIn: skill.origin === 'builtin',
       hidden: skill.hiddenCharacters,
-      note: '',
+      note: problemsWith(resolved, { skill: skill.name }),
     }));
     const kept = resolved.skills
       .filter((skill) => !skills.some((entry) => entry.id === skill.skillId))
@@ -227,7 +227,7 @@
       name: plugin.name,
       version: plugin.latestVersion,
       hidden: plugin.hiddenCharacters,
-      note: '',
+      note: problemsWith(resolved, { plugin: plugin.name }),
     }));
     const kept = (resolved.plugins ?? [])
       .filter((plugin) => !plugins.some((entry) => entry.id === plugin.pluginId))

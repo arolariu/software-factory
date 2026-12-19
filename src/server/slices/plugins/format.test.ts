@@ -9,6 +9,16 @@ import {
 
 const validSkill = (name: string) => `---\nname: ${name}\ndescription: Skill ${name}\n---\n\n# ${name}\n`;
 
+it('counts decoded hidden characters once alongside raw skill, companion and plugin text', () => {
+  const text = '---\nname: guide\ndescription: "Example\u200B"\nmetadata: {note: "\\U0000202E"}\nextra: "\\u200B"\n---\nBody';
+  const plugin = parsePlugin({ name: 'kit', files: [
+    { path: 'skills/guide/SKILL.md', text },
+    { path: 'skills/guide/notes.md', text: 'Note\u200B' },
+    { path: 'rules/style.md', text: 'Rule\u200B' },
+  ] });
+  expect(plugin.hiddenCharacters).toBe(4);
+});
+
 it('parses an Agent Plugins 1.0 package, classifies parts, computes deterministic treeHash, and counts hidden chars', () => {
   const result = parsePlugin({
     name: 'acme-release-kit',

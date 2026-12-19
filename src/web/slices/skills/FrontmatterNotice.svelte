@@ -3,7 +3,9 @@
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { hiddenCharactersLabel } from './api.js';
 
-  const { text, problems, strip }: { text: string; problems: string[]; strip: (pattern: RegExp) => void } = $props();
+  const { text, problems, strip, escapedHidden = 0 }: {
+    text: string; problems: string[]; strip: (pattern: RegExp) => void; escapedHidden?: number | undefined;
+  } = $props();
   const hidden = $derived.by(() => {
     const lines: number[] = [];
     let count = 0;
@@ -19,6 +21,9 @@
   <NoticeBanner title="Check frontmatter">
     {#each problems as problem}<p>{problem}</p>{/each}
   </NoticeBanner>
+{/if}
+{#if escapedHidden}
+  <NoticeBanner message={`${hiddenCharactersLabel(escapedHidden)} in YAML escapes.`} />
 {/if}
 {#if hidden.count}
   <NoticeBanner message={`${hiddenCharactersLabel(hidden.count)} on ${hidden.lines.length === 1 ? 'line' : 'lines'} ${hidden.lines.join(', ')}.`}

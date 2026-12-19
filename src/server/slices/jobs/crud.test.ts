@@ -383,7 +383,7 @@ describe('createJobCrudService', () => {
         requestId: 'req-cron',
         contract: { ...baseContract, cron: '99 99 * * *' },
       }),
-    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST', fields: [{ field: 'contract.cron', code: 'INVALID_CRON' }] });
 
     // Invalid timezone
     await expect(
@@ -392,7 +392,7 @@ describe('createJobCrudService', () => {
         requestId: 'req-tz',
         contract: { ...baseContract, timezone: 'Mars/Olympus' },
       }),
-    ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    ).rejects.toMatchObject({ code: 'INVALID_REQUEST', fields: [{ field: 'contract.timezone', code: 'INVALID_TIMEZONE' }] });
 
     // Non-BYOC runtime with skills/mcpServers rejected on createJob
     await expect(

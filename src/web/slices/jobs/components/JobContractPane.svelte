@@ -14,6 +14,7 @@
     healthMetaText,
     outputPolicyHints,
     outputPolicyLabels,
+    previewSchedule,
     repoBranchLabel,
     repoBranchTone,
     runNowTitle,
@@ -40,7 +41,7 @@
     initializableRepos = [],
     job = null,
     selectedJobRepo = null,
-    contract = null,
+    contract = $bindable(null),
     contractDirty = false,
     savedChanges = [],
     selectedTemplate = undefined,
@@ -48,7 +49,7 @@
     newJob = $bindable(),
     selectedJobBranchReady = false,
     selectedJobRunning = false,
-    nextUpcomingRun = undefined,
+    preview,
     confirmingDelete = $bindable(false),
     onKeepContract,
     onRevertContract,
@@ -84,7 +85,7 @@
     newJob?: NewJobFormState;
     selectedJobBranchReady?: boolean;
     selectedJobRunning?: boolean;
-    nextUpcomingRun?: string | undefined;
+    preview?: ReturnType<typeof previewSchedule>;
     confirmingDelete?: boolean;
     onKeepContract?: () => void;
     onRevertContract?: () => void;
@@ -101,7 +102,6 @@
     onOpenBlankJob?: () => void;
   } = $props();
 
-  const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
   const modelOptions = $derived.by(() => {
     const set = new Set(modelCatalog);
     if (contract?.model) set.add(contract.model);
@@ -123,7 +123,7 @@
   });
 </script>
 
-{#if mode === 'header' && job}
+{#if mode === 'header' && job && contract && preview}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
   <div class="inspector-head">
     <div class="title-block">
@@ -147,7 +147,7 @@
     </div>
   </div>
   <div class="health-header">
-    <span class="health-meta" data-numeric>{healthMetaText(job, nextUpcomingRun)}</span>
+    <span class="health-meta" data-numeric>{healthMetaText(job, preview, contract.timezone)}</span>
     {#if job.lastScheduleProblem}
       <p class="schedule-problem" role="status">
         {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
@@ -251,6 +251,7 @@
     </div>
   </div>
 {:else if mode === 'create' && newJob}
+  {@const newPreview = previewSchedule(newJob.cron, newJob.timezone, new Date())}
   <form class="create-form" onsubmit={onSubmitNewJob} oninput={() => onMarkNewJobEdited?.()}>
     <div class="inspector-head">
       <div>
@@ -298,7 +299,8 @@
         <div class="field">
           <label for={`${uid}-new-cron`}>Schedule (5-field cron) &amp; timezone</label>
           <input id={`${uid}-new-cron`} class="mono-input" type="text" bind:value={newJob.cron} />
-          <CronSchedulePresets creating bind:cron={newJob.cron} bind:timezone={newJob.timezone} onEdit={onMarkNewJobEdited} />
+          <CronSchedulePresets creating bind:cron={newJob.cron} bind:timezone={newJob.timezone}
+            preview={newPreview} onEdit={onMarkNewJobEdited} />
         </div>
         <div class="field">
           <label for={`${uid}-new-model`}>Model &amp; reasoning effort</label>
@@ -375,7 +377,8 @@
       </div>
     </div>
   </form>
-{:else if job && contract}
+{:else if job && contract && preview}
+  {@const schedule = describeCron(contract.cron)}
   <div class="contract-panel" class:split aria-label="Execution contract" use:studioSave>
     {#if savedChanges.length}
       <div class="notice field" role="alert">
@@ -390,10 +393,10 @@
     <div class="field">
       <div class="field-top">
         <label for={`${uid}-cron`}>Schedule &amp; timezone</label>
-        <span class="muted">{cronState.valid ? cronState.text : 'Invalid cron'}</span>
+        <span class="muted">{schedule.valid ? schedule.text : 'Invalid cron'}</span>
       </div>
       <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
-      <CronSchedulePresets bind:cron={contract.cron} bind:timezone={contract.timezone} />
+      <CronSchedulePresets {preview} bind:cron={contract.cron} bind:timezone={contract.timezone} />
     </div>
 
     <div class="field">
@@ -528,7 +531,7 @@
         <button
           type="button"
           class="primary"
-          disabled={!contractDirty || savedChanges.length > 0 || !cronState.valid || busy}
+          disabled={!contractDirty || savedChanges.length > 0 || !preview.valid || busy}
           data-save onclick={onSaveContract}
         >
           Save contract

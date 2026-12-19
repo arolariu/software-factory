@@ -1,15 +1,14 @@
 <script lang="ts">
-  import { availableTimezones, describeCron, nextScheduledRuns, schedulePresets } from '../model.js';
+  import { availableTimezones, describeCron, formatPreview, type previewSchedule, schedulePresets, validateTimezone } from '../model.js';
 
-  let { timezone = $bindable(), cron = $bindable(), creating = false, onEdit }: {
+  let { timezone = $bindable(), cron = $bindable(), preview, creating = false, onEdit }: {
+    preview: ReturnType<typeof previewSchedule>;
     timezone: string; cron: string; creating?: boolean; onEdit?: (() => void) | undefined;
   } = $props();
   let query = $state('');
   let local = $state(false);
-  const schedule = $derived(describeCron(cron));
   const clock = $derived(local ? Intl.DateTimeFormat().resolvedOptions().timeZone : timezone);
-  const start = $derived.by(() => { void cron; void timezone; return new Date(); });
-  const upcoming = $derived(schedule.valid ? nextScheduledRuns(cron, timezone, start, 3, clock) : []);
+  const upcoming = $derived(formatPreview(preview.instants, clock));
   const zones = [...new Set([...availableTimezones, ...Intl.supportedValuesOf('timeZone')])];
   const filtered = $derived([...new Set([timezone, ...zones])].filter((zone) =>
     zone === timezone || zone.toLowerCase().includes(query.trim().toLowerCase())));
@@ -27,14 +26,17 @@
       onclick={() => { cron = preset.cron; onEdit?.(); }}>{preset.label}</button>
   {/each}
 </div>
-{#if creating || !schedule.valid}<span class="muted" class:invalid={!schedule.valid}>{schedule.text}</span>{/if}
+<span class="muted">If you specify both a day of month and a weekday, either can match. Use +MON to require both.</span>
+{#if creating || !preview.valid}
+  <span class="muted" class:invalid={!preview.valid}>{validateTimezone(timezone) ? describeCron(cron).text : 'Choose a valid timezone.'}</span>
+{/if}
 {#if upcoming.length}
   <div class="next" data-numeric>
     <span>Next · {clock}</span>
     <button type="button" onclick={() => { local = !local; }}>{local ? 'Job timezone' : 'Local timezone'}</button>
     {#each upcoming as fire}<span class="chip">{fire}</span>{/each}
   </div>
-{:else if schedule.valid}<span class="muted">No scheduled times in the preview window.</span>{/if}
+{:else if preview.valid}<span class="muted">No scheduled times in the preview window.</span>{/if}
 
 <style>
   .zones { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-1); }

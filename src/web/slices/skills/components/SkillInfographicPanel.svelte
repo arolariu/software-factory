@@ -125,6 +125,7 @@
   {@const { uid, detail, version, shownSummary, bundle, anatomy, hiddenCount, comparison, busy, onOpenFile, onCompareCurrent, onHideComparison } = props}
 <div class="plate-body" role="tabpanel" id={`${uid}-panel-plate`} aria-labelledby={`${uid}-tab-plate`}>
   <div class="doc-col">
+    {#if version.frontmatter}
     <div class="yaml-card">
       <div class="yaml-bar">
         <h3>Frontmatter</h3>
@@ -142,6 +143,7 @@
         {/if}
       </dl>
     </div>
+    {/if}
 
     <div class="playbook-section">
       <div class="section-line">

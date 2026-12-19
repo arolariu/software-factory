@@ -4,7 +4,6 @@ import {
   dueSlotsInWindow,
   formatUtcSlotKey,
   nextScheduledRuns,
-  parseCron,
   validateTimezone,
 } from './cron.js';
 
@@ -20,26 +19,59 @@ describe('jobs slice cron evaluator', () => {
     expect(validateTimezone('+02:00')).toBe(false);
   });
 
-  it('parses valid 5-field cron expressions and rejects malformed ones', () => {
-    const parsed = parseCron('0,30 8-10/2 1-5 * 1-5');
-    expect(parsed).not.toBeNull();
-    expect([...parsed!.minutes]).toEqual([0, 30]);
-    expect([...parsed!.hours]).toEqual([8, 10]);
-    expect([...parsed!.doms]).toEqual([1, 2, 3, 4, 5]);
-    expect([...parsed!.dows]).toEqual([1, 2, 3, 4, 5]);
+  it('keeps legacy single, list, range and oversized steps within their original bounds', () => {
+    const from = new Date('2026-12-01T07:14Z');
+    expect(nextScheduledRuns('15/20 7 * * *', 'UTC', from)).toEqual([
+      'Tue Dec 1 07:15', 'Tue Dec 1 07:35', 'Tue Dec 1 07:55',
+    ]);
+    expect(nextScheduledRuns('15/90,40-59/75 7 * * *', 'UTC', from)).toEqual([
+      'Tue Dec 1 07:15', 'Tue Dec 1 07:40', 'Wed Dec 2 07:15',
+    ]);
+    expect(nextScheduledRuns('*/90 7/8 * * *', 'UTC', from)).toEqual([
+      'Tue Dec 1 15:00', 'Tue Dec 1 23:00', 'Wed Dec 2 07:00',
+    ]);
+    expect(nextScheduledRuns('0,30 8-10/2 1-5 * 1-5', 'UTC', from)).toEqual([
+      'Tue Dec 1 08:00', 'Tue Dec 1 08:30', 'Tue Dec 1 10:00',
+    ]);
+    expect(nextScheduledRuns('59/2 23/2 31/3 12/2 *', 'UTC', from)).toEqual(['Thu Dec 31 23:59']);
+    expect(nextScheduledRuns('0 0 * * 6/2', 'UTC', from, 2)).toEqual(['Sat Dec 5 00:00', 'Sat Dec 12 00:00']);
+  });
 
-    const steppedSingle = parseCron('15/20 7 * * *');
-    expect([...steppedSingle!.minutes]).toEqual([15, 35, 55]);
+  it.each([
+    'invalid cron', '70 8 * * *', '0 8/0 * * *', '0 10-8 * * *', ', 8 * * *', '30x 7 * * *',
+    '0 */2/3 * * *', '0 1-2-3 * * *', '58-60/5 9 * * *', '0 /2 * * *', '*/0 * * * *',
+    '0 9 32/2 * *', '0 9 1 13/1 *', '1-0/5 8 * * *', '0 8 * * 8', '0 9 * * * 2027',
+    '0 22-24/4 * * *', '0 9 30-32/3 * *', '0 9 * 11-13/3 *', '0 9 * * 6-8/3', '0 9 * * +6-8/3',
+    '0 9 * * MON-8/6', '0 9 * NOV-13/3 *', '0 9 1 * +MON-8/6',
+    '@weekly', '0 0 0 * * *', '0 0 0 * * * 2027', '2026-12-01T09:00:00Z', `${'0,'.repeat(64)}0 * * * *`,
+  ])('rejects a malformed or non-minute expression: %s', (expr) => {
+    expect(describeCron(expr).valid).toBe(false);
+  });
 
-    expect(parseCron('invalid cron')).toBeNull();
-    expect(parseCron('70 8 * * *')).toBeNull();
-    expect(parseCron('0 8/0 * * *')).toBeNull();
-    expect(parseCron('0 10-8 * * *')).toBeNull();
-    expect(parseCron(', 8 * * *')).toBeNull();
-    expect(parseCron('30x 7 * * *')).toBeNull();
-    expect(parseCron('0 */2/3 * * *')).toBeNull();
-    expect(parseCron('0 1-2-3 * * *')).toBeNull();
-    expect(parseCron('0 7 * * 7')).toBeNull();
+  it('uses either restricted day by default, counts a shared match once and accepts explicit intersection', () => {
+    const from = new Date('2026-12-01T08:59Z');
+    expect(nextScheduledRuns('0 9 1 * 1', 'UTC', from)).toEqual([
+      'Tue Dec 1 09:00', 'Mon Dec 7 09:00', 'Mon Dec 14 09:00',
+    ]);
+    expect(nextScheduledRuns('0 9 1 * +MON', 'UTC', from, 1)).toEqual(['Mon Feb 1 09:00']);
+    const monday = Date.parse('2027-02-01T09:00Z');
+    expect(dueSlotsInWindow('0 9 1 * MON', 'UTC', monday, monday)).toEqual([monday]);
+    expect(nextScheduledRuns('0 9 * DEC 7', 'UTC', from, 1)).toEqual(['Sun Dec 6 09:00']);
+    expect(nextScheduledRuns('0 9 * * 6-7/1', 'UTC', from, 2)).toEqual(['Sat Dec 5 09:00', 'Sun Dec 6 09:00']);
+    expect(nextScheduledRuns('0 9 * * MON-7/2', 'UTC', from, 2)).toEqual(['Wed Dec 2 09:00', 'Fri Dec 4 09:00']);
+    expect(nextScheduledRuns('0 9 L * *', 'UTC', from, 1)).toEqual(['Thu Dec 31 09:00']);
+    expect(nextScheduledRuns('0 9 5W * *', 'UTC', from, 1)).toEqual(['Fri Dec 4 09:00']);
+    expect(nextScheduledRuns('0 9 * * MON#2', 'UTC', from, 1)).toEqual(['Mon Dec 14 09:00']);
+  });
+
+  it('includes aligned due boundaries, not partial minutes or the preview anchor', () => {
+    const start = Date.parse('2026-12-01T08:00Z');
+    expect(dueSlotsInWindow('* * * * *', 'UTC', start + 1, start + 120_000)).toEqual([start + 60_000, start + 120_000]);
+    expect(dueSlotsInWindow('* * * * *', 'UTC', start + 1, start + 59_999)).toEqual([]);
+    expect(nextScheduledRuns('* * * * *', 'UTC', new Date(start), 1)).toEqual(['Tue Dec 1 08:01']);
+    expect(nextScheduledRuns('* * * * *', 'UTC', new Date(NaN))).toEqual([]);
+    expect(nextScheduledRuns('* * * * *', 'UTC', new Date(start), 1.5)).toEqual([]);
+    expect(nextScheduledRuns('0 9 31 2 *', 'UTC', new Date(start))).toEqual([]);
   });
 
   it('describes standard and custom cron expressions', () => {
@@ -83,7 +115,7 @@ describe('jobs slice cron evaluator', () => {
     expect(nextScheduledRuns('30 7 * * *', 'UTC', new Date('2026-12-10T05:00:00Z'), 0)).toEqual([]);
   });
 
-  it('skips non-existent spring-forward wall times cleanly on DST transition', () => {
+  it('shifts fixed spring-gap times to the first valid minute but skips missing interval slots', () => {
     expect(
       dueSlotsInWindow(
         '30 2 * * *',
@@ -91,7 +123,9 @@ describe('jobs slice cron evaluator', () => {
         Date.parse('2026-03-08T06:00:00Z'),
         Date.parse('2026-03-08T09:00:00Z'),
       ),
-    ).toEqual([]);
+    ).toEqual([Date.parse('2026-03-08T07:00:00Z')]);
+    expect(dueSlotsInWindow('*/30 2 * * *', 'America/New_York',
+      Date.parse('2026-03-08T06:00Z'), Date.parse('2026-03-08T09:00Z'))).toEqual([]);
 
     expect(
       dueSlotsInWindow(
@@ -118,7 +152,10 @@ describe('jobs slice cron evaluator', () => {
     ).toEqual([Date.parse('2026-09-26T14:05:00Z')]);
   });
 
-  it('deduplicates repeated fall-back wall times across both wide and narrow windows', () => {
+  it('includes both interval occurrences but only the first fixed time in a repeated hour', () => {
+    expect(dueSlotsInWindow('*/30 1 * * *', 'America/New_York',
+      Date.parse('2026-11-01T05:00Z'), Date.parse('2026-11-01T06:30Z')))
+      .toEqual(['05:00', '05:30', '06:00', '06:30'].map((time) => Date.parse(`2026-11-01T${time}Z`)));
     expect(
       dueSlotsInWindow(
         '30 1 * * *',
