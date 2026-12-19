@@ -129,7 +129,7 @@
     <StatusChip status={boardStatuses[board.state]} />
     <span class="round" data-numeric>{board.round ? `Round ${board.round}` : 'Preparing agents'}</span>
     {#if active}<span class="muted remaining">{`${board.remaining} automatic round${board.remaining === 1 ? '' : 's'} left`}</span>{/if}
-    <button type="button" class="usage" aria-label="Agent details" aria-expanded={details}
+    <button type="button" class="usage" aria-expanded={details}
       {@attach tooltip('Agent models, effort and measured usage')} onclick={() => details = !details}>
       <span data-numeric>{unknown === board.roster.length ? 'Usage not measured' : `${format.format(spent)} measured credits${partial ? ' (partial)' : ''}`}</span>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d={icons.chevron}/></svg>
