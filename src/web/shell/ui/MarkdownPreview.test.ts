@@ -34,6 +34,23 @@ it('keeps code copy exact, wraps wide blocks, and jumps to duplicate headings by
   expect(document.activeElement).toBe(target.querySelectorAll('h2')[1]);
 });
 
+it('tracks scrolling independently of the original outline entry and returns there by keyboard', async () => {
+  const url = location.href;
+  target.style.cssText = 'height:230px; overflow:auto';
+  const markdown = '# First\n\n## Repeated\n\n```\n# skipped\n```\n\n## Third\n\n## Repeated\n\n' +
+    'paragraph\n\n'.repeat(20) + '## Fifth\n\n' + 'more\n\n'.repeat(30);
+  instance = mount(MarkdownPreview, { target, props: { markdown, outline: true } });
+  await page.getByText('Jump to section').click();
+  const fourth = page.getByRole('button', { name: 'Repeated' }).last();
+  await fourth.click();
+  await expect.element(fourth).toHaveAttribute('aria-current', 'location');
+  target.querySelectorAll('h2')[3]!.scrollIntoView({ block: 'start' });
+  await expect.element(page.getByRole('button', { name: 'Fifth' })).toHaveAttribute('aria-current', 'location');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(fourth).toHaveFocus();
+  expect(location.href).toBe(url);
+});
+
 it('steps between mapped screenshots by keyboard, with an unscaled zoom option', async () => {
   const images = new Map(['a', 'b'].map((key) => [key, `/api/connections/c/attachments/${key}/preview`]));
   instance = mount(MarkdownPreview, { target, props: { markdown: '![Before](a) ![After](b)', images } });
