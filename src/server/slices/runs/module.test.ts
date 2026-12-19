@@ -21,6 +21,8 @@ import {
   type PutMetadataBatchInput,
 } from '../artifacts/module.js';
 import type { RunConnection } from './capabilities.js';
+import { checkedRun, pendingPiece } from './commands/checked-run.test-helper.js';
+import { ownerControlsNextFix } from './owner-cycle.test-helper.js';
 import { reconcileDelayMs } from './effects-runner.js';
 import { pollMs } from './engine/engine.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from './fake-ports.js';
@@ -183,12 +185,13 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   };
   const state = {
     settings,
+    connection: { ...connection },
     entitlement: 'verified' as CopilotAccountsDto['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
       catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as CopilotCatalogDto,
   };
   const identity = {
-    repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
+    repositoryContext: (connectionId: string) => connectionId === 'conn' ? state.connection : undefined,
     readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
     readTokens: () => Promise.reject(new Error('The fake ports need no tokens.')),
     readCopilotToken: () => Promise.reject(new Error('The fake ports need no tokens.')),
@@ -319,6 +322,156 @@ it('moves a factory-managed run straight to working on approval and stops cleanl
   expect((await runs.port.detail(alice, runId)).run.state).toBe('stopped');
   expect(supervisor.abortForRun).toHaveBeenCalledWith(runId);
   expect(cleanedPaths).toContain(join(workspacesRoot, runId));
+});
+
+it('checks the live planning head before approval, then rechecks the same hold through the runs port', async () => {
+  const world = fixture();
+  const { runs, db, ports, enqueued } = world;
+  const runId = await awaitingApproval(world);
+  const store = createRunStore(db);
+  const pull = ports.state.pulls[0]!;
+  const initial = pull.headSha;
+  ports.copilot.commit(pull.number, { 'src/late.ts': 'late' });
+  const approval = { requestId: 'approve', revision: 1, decision: 'approve' } as const;
+  await expect(runs.port.decide(alice, runId, approval)).rejects.toThrow('PLAN_REVISION_CHANGED');
+  expect(store.pieces(runId)).toEqual([]);
+  const hold = store.scopeHold(runId)!;
+  expect(hold.startSha).toBe(initial);
+  pull.headSha = initial;
+  await runs.port.act(alice, runId, { requestId: 'recheck', action: 'recheck_scope', holdId: hold.id });
+  expect(store.run(runId)?.state).toBe('awaiting_approval');
+  const approved = await runs.port.decide(alice, runId, approval);
+  expect(runs.operation(alice, approved.operationId)).toMatchObject({ kind: 'plan_decision', state: 'completed' });
+  expect(enqueued).toHaveLength(1);
+});
+
+it.each(['clean', 'accept'] as const)('owner controls the next fix on GitHub through the runs port (%s)', async (outcome) => {
+  const { runs, db, clock, access } = fixture();
+  const world = checkedRun(db);
+  const { store, runId, ports, pull } = world;
+  access.open = async () => ports;
+  ports.state.now = () => clock.now;
+  const tick = async () => {
+    clock.now = Math.max(clock.now, store.run(runId)!.nextPollAt);
+    await runs.runNext();
+  };
+  await ownerControlsNextFix(world, runs.port, tick, {
+    prompt: () => ports.state.comments.at(-1)!.body,
+    async finish(path, text) {
+      clock.now += 1_000;
+      const task = ports.copilot.newTask(pull.number, 'in_progress');
+      await tick();
+      ports.copilot.commit(pull.number, { [path]: text });
+      ports.copilot.task(task, 'completed');
+      await tick();
+    },
+  }, outcome);
+  expect(ports.calls.filter((call) => call === 'github.createComment')).toHaveLength(12);
+});
+
+it.each(['head', 'checks', 'connection', 'reviewer', 'stop'] as const)(
+  'revalidates a receipted fix against the %s before any comment', async (change) => {
+    const { runs, db, access, state } = fixture();
+    const { runId, store, ports, fix, head, reviewer, pull } = await pendingPiece(db);
+    access.open = async () => ports;
+    const receipt = await runs.port.act(alice, runId, fix);
+    if (change === 'head') ports.copilot.commit(pull.number, { 'src/p1.ts': 'changed' });
+    if (change === 'reviewer') store.updateSession(reviewer.id, { active: true });
+    const running = ports.tasks.tasksSince;
+    ports.tasks.tasksSince = async (...args) => {
+      if (change === 'checks') ports.state.statuses.set(head, [{ context: 'another-check', state: 'failure', url: null }]);
+      if (change === 'connection') state.connection.generation++;
+      if (change === 'stop') await runs.port.stop(alice, runId);
+      return running(...args);
+    };
+    await runs.runNext();
+    expect(ports.calls).not.toContain('github.createComment');
+    expect(store.activeSession(runId, 'implementer', 'p1')).toBeUndefined();
+    expect(store.reviewControl(runId, 'p1')?.ownerCycles).toBe(1);
+    if (change === 'head') {
+      expect(store.reviewControl(runId, 'p1')?.decision).toBeNull();
+      expect(store.rounds(runId, 'p1')[0]?.state).toBe('discarded');
+    }
+    if (change === 'checks') {
+      expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+      expect(store.reviewControl(runId, 'p1')?.decision?.id).not.toBe(fix.decisionId);
+    }
+    if (change === 'stop') expect(store.run(runId)?.state).toBe('stopping');
+    expect(await runs.port.act(alice, runId, fix)).toEqual(receipt);
+  },
+);
+
+it('replays a checked piece decision after a refresh, even after the repository becomes unavailable', async () => {
+  const { runs, db, access } = fixture();
+  const { runId, store, accept, ports } = await pendingPiece(db);
+  access.open = async () => ports;
+  const first = await runs.port.act(alice, runId, accept);
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'ready', openFindings: 2 });
+  await runs.port.refresh!(alice, runId);
+  access.open = async () => { throw new RunAccessLost('ACCESS_LOST'); };
+  const replay = await runs.port.act(alice, runId, accept);
+  expect(replay.operationId).toBe(first.operationId);
+  expect(store.pieceDecisions(runId)).toHaveLength(1);
+});
+
+it('replays a queued duplicate before reopening the repository after an outage', async () => {
+  const { runs, db, access } = fixture();
+  const { runId, store, ports, fix } = await pendingPiece(db);
+  let opens = 0;
+  access.open = async () => {
+    expect(db.inTransaction).toBe(false);
+    if (++opens > 1) throw new RunAccessLost('ACCESS_LOST');
+    return ports;
+  };
+  const [first, replay, changed] = await Promise.allSettled([
+    runs.port.act(alice, runId, fix),
+    runs.port.act(alice, runId, fix),
+    runs.port.act(alice, runId, { ...fix, guidance: 'Another instruction.' }),
+  ]);
+  expect(first).toMatchObject({ status: 'fulfilled', value: { operationId: expect.any(String) } });
+  expect(replay).toEqual(first);
+  expect(changed).toMatchObject({ status: 'rejected', reason: { code: 'REQUEST_ID_REUSED' } });
+  expect(opens).toBe(1);
+  expect(store.pieceDecisions(runId)).toHaveLength(1);
+});
+
+it('rejects a connection replacement during a piece decision and conceals generic retries under recovery', async () => {
+  const { runs, db, access, state } = fixture();
+  const { runId, store, ports, fix, pieceId } = await pendingPiece(db);
+  access.open = async () => ports;
+  vi.spyOn(ports.github, 'checkRuns').mockImplementationOnce(async () => {
+    state.connection.generation++;
+    return [];
+  });
+  await expect(runs.port.act(alice, runId, fix)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.pieceDecisions(runId)).toEqual([]);
+  store.block(runId, 'needs_auth', 'REAUTH_REQUIRED');
+  store.updatePiece(runId, pieceId, { blocker: 'reviewer_failed' });
+  const detail = await runs.port.detail(alice, runId);
+  expect(detail.pieces[0]?.actions).toMatchObject({
+    retryPiece: { available: false }, retryReview: { available: false }, skipPiece: { available: false },
+  });
+  expect(detail.pendingItems?.map(({ type }) => type)).toEqual(['reconnect']);
+  const overview = await runs.port.overview!(alice, {});
+  expect(overview.runs[0]?.pendingItems.map(({ type }) => type)).toEqual(['reconnect']);
+});
+
+it('permits only review recovery if the independent reassessment after drift fails', async () => {
+  const { runs, db, access } = fixture();
+  const { runId, store, ports, pull, accept, pieceId } = await pendingPiece(db);
+  access.open = async () => ports;
+  ports.copilot.commit(pull.number, { 'src/p1.ts': 'different code' });
+  await expect(runs.port.act(alice, runId, accept)).rejects.toThrow('ACTION_UNAVAILABLE');
+  store.updatePiece(runId, pieceId, { blocker: 'reviewer_failed' });
+  store.block(runId, 'needs_attention', 'PIECES_BLOCKED');
+  const detail = await runs.port.detail(alice, runId);
+  expect(detail.pieces[0]?.actions).toMatchObject({
+    retryPiece: { available: false }, retryReview: { available: true }, skipPiece: { available: false },
+  });
+  expect(detail.pendingItems?.map(({ type }) => type)).toEqual(['retry_review']);
+  expect(() => runs.port.act(alice, runId, { action: 'skip_piece', requestId: 'skip', pieceId })).toThrow('ACTION_UNAVAILABLE');
+  await runs.port.act(alice, runId, { action: 'retry_review', requestId: 'retry', pieceId });
+  expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', blocker: null, roundsUsed: 2 });
 });
 
 it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
@@ -2568,6 +2721,18 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
     pieceId: 'p1',
   });
 
+  const fix = store.addSession({
+    runId, pieceId: 'p2', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: pieceSha, pendingTurnId: 'fix_piece',
+  });
+  store.addLocalTurn({ sessionRowId: fix.id, runId, passKind: 'fix_piece', baseSha: pieceSha });
+  leasesById.set('lease-fix', { sessionRowId: fix.id });
+  const empty = { runId, leaseId: 'lease-fix', branch: 'factory/issue-42-abcd1234', headSha: pieceSha };
+  expect(() => bridge.reservePushBranch(empty)).toThrow(TokenBrokerError);
+  bridge.runPorts.confirmPush!({ ...empty, sessionRowId: fix.id, baseSha: pieceSha, changedFiles: [] });
+  expect(store.localTurn(fix.id)!.resultSha).toBeNull();
+  expect(effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)?.state).toBe('in_flight');
+
   // Unsettled ('uncertain' or 'failed') push_branch effects must throw TokenBrokerError instead of permitting blind retry
   const pieceEffect = effects.find(runId, 'push_branch', `push:factory/issue-42-abcd1234:${pieceSha}`)!;
   effects.uncertain(pieceEffect.id, 'PROVIDER_ERROR');
@@ -2994,6 +3159,18 @@ it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, 
     status: 'failed', errorCode: 'CONTAINER_OOM', failureCategory: 'process_exit', errorNote: 'Killed',
   });
   bridge.runPorts.onLeaseChanged!(makeLease('completed', { sessionRowId: 'missing-session' }));
+
+  // A partial heartbeat with a result is not the completed lease's proof of no change.
+  store.updateSession(pieceSess.id, { active: false });
+  const pendingFix = store.addSession({
+    runId, pieceId: 'p1', role: 'implementer', workMode: 'byoc', model: 'gpt-5',
+    reasoningEffort: null, sessionId: null, headSha: freshSha, pendingTurnId: 'fix_piece',
+  });
+  store.addLocalTurn({ sessionRowId: pendingFix.id, runId, passKind: 'fix_piece', baseSha: freshSha });
+  const fixLease = { sessionRowId: pendingFix.id, passKind: 'fix_piece' as const };
+  bridge.runPorts.onLeaseChanged!(makeLease('active', { ...fixLease, resultSha: freshSha }));
+  bridge.runPorts.onLeaseChanged!(makeLease('completed', fixLease));
+  expect(store.localTurn(pendingFix.id)).toMatchObject({ status: 'completed', resultSha: null });
 
   // onRunnerLost: missing run, live run -> needs_recovery, and terminal run (transitioned = false)
   bridge.runPorts.onRunnerLost!('missing', runnerAlt, ['l1']);

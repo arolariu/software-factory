@@ -4,22 +4,23 @@ import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
 import { bindScope } from '../../instructions/phase-contract.js';
-import { canEnterConflictStage, canStartPiece, holdHandoff, stillAtHead } from '../../phase-handoffs.js';
-import { pieceNotes, pieceOrder } from '../github-managed/pieces.js';
-import { gates, readChecks, type Checks } from '../../pull-checks.js';
-import { nextReviewStep } from '../../review-policy.js';
+import {
+  canEnterConflictStage, canStartPiece, classifyFixCompletion, holdHandoff, restorePieceDecision, stillAtHead,
+} from '../../phase-handoffs.js';
+import { pieceNotes } from '../github-managed/pieces.js';
+import { currentPiece, pieceOrder } from '../../review-policy.js';
+import { gates } from '../../pull-checks.js';
+import { actOnVerdict, canSettlePieceTurn, finishFix, recoverOwnerFix, type ReviewFix } from '../../review-tick.js';
 import {
   runLimits,
   type LocalPassKind,
   type PieceBlocker,
   type PieceRecord,
   type PullInfo,
-  type PullRef,
   type RoundRecord,
   type RunRecord,
   type SessionRecord,
   type SessionRole,
-  type Verdict,
 } from '../../types.js';
 import {
   BYOC_LEASE_TIMEOUT_SECS,
@@ -35,8 +36,6 @@ import { readReviewDocumentFromGitHub, validatePushedCompare, type PushedCompare
 import { renderByocInstruction } from './instructions.js';
 import { watchByocPull } from './watch.js';
 
-type Reviewed = RoundRecord & { verdict: Verdict };
-
 const moving = new Set<PieceBlocker | null>([null, 'agent_waiting', ...gates]);
 const cleared = { attentionCode: null, attentionNote: null } as const;
 const parked = ({ state, attentionCode }: RunRecord) =>
@@ -48,9 +47,6 @@ const interruptedImplementerNote = 'The BYOC implementation session was interrup
 const interruptedReviewerNote = 'The BYOC review session was interrupted before completion.';
 const missingBaseBranchNote = 'The repository default branch could not be read.';
 const priorReviewStates = new Set<RoundRecord['state']>(['posted', 'followed_up', 'concluded']);
-const maxCheckNameChars = 300;
-const maxCheckUrlChars = 2_000;
-const unnamedCheck = 'Unnamed check';
 
 const oneLine = (text: string): string => text.replace(/\s+/g, ' ').trim();
 
@@ -58,9 +54,6 @@ const isWorking = (ctx: ByocPhaseContext): boolean => {
   const current = ctx.store.run(ctx.run.id);
   return current !== undefined && (current.state === 'working' || parked(current));
 };
-
-const currentPiece = (ctx: ByocPhaseContext): PieceRecord | undefined =>
-  pieceOrder(ctx.store.pieces(ctx.run.id)).find(({ state }) => state !== 'ready' && state !== 'skipped');
 
 function holdIncompatiblePlan(ctx: ByocPhaseContext): void {
   const { run, store } = ctx;
@@ -148,24 +141,6 @@ function previousReviewPath(issueNumber: number, pieceId: string, rounds: readon
   return prior === undefined ? null : reviewPath(issueNumber, pieceId, prior.attempt);
 }
 
-function clipCodePoints(text: string, maxChars: number): string {
-  const codePoints = Array.from(text);
-  return codePoints.length <= maxChars
-    ? text
-    : `${codePoints.slice(0, maxChars - 1).join('')}…`;
-}
-
-function normalizeFailingChecks(checks: Checks['failing']) {
-  return checks.map(({ name, url }) => {
-    const trimmedName = name.trim();
-    const trimmedUrl = url?.trim() ?? '';
-    return {
-      name: trimmedName.length > 0 ? clipCodePoints(trimmedName, maxCheckNameChars) : unnamedCheck,
-      url: trimmedUrl.length > 0 && Array.from(trimmedUrl).length <= maxCheckUrlChars ? trimmedUrl : null,
-    };
-  });
-}
-
 function implementerCommitMessage(piece: PieceRecord, passKind: LocalPassKind): string {
   const title = oneLine(piece.title);
   return passKind === 'fix_piece'
@@ -222,11 +197,11 @@ function launchPieceLease(
     allowedWritePrefixes?: string[];
     piecePatch?: PiecePatch;
     addReviewRound?: boolean;
-    followUpRoundAttempt?: number;
+    fix?: ReviewFix;
   },
 ): void {
   const launched = ctx.store.atomic(() => {
-    if (!isWorking(ctx)) return null;
+    if (!isWorking(ctx) || input.fix?.isCurrent() === false) return null;
     const currentRun = ctx.store.run(ctx.run.id) as RunRecord;
     if (!currentRun.runnerId) return null;
     const choice = input.role === 'reviewer' ? currentRun.reviewer : currentRun.implementer;
@@ -259,10 +234,11 @@ function launchPieceLease(
         reviewerSession: created.id,
       });
     }
-    if (input.followUpRoundAttempt !== undefined) {
-      ctx.store.updateRound(currentRun.id, input.piece.pieceId, input.followUpRoundAttempt, {
+    if (input.fix) {
+      input.fix.claim?.(created);
+      ctx.store.updateRound(currentRun.id, input.piece.pieceId, input.fix.round.attempt, {
         state: 'followed_up',
-        counted: true,
+        counted: input.fix.intent.origin === 'automatic',
       });
     }
     if (input.piecePatch !== undefined) {
@@ -271,7 +247,7 @@ function launchPieceLease(
     return { session: created, run: currentRun, choice };
   });
 
-  if (launched === null) return;
+  if (launched === null || ctx.signal?.aborted || !isWorking(ctx)) return;
 
   ctx.byoc.enqueueLease({
     runId: launched.run.id,
@@ -380,6 +356,7 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
   const revisingRound = piece.state === 'revising'
     ? ctx.store.rounds(run.id, piece.pieceId).findLast((round) => round.state === 'followed_up')
     : undefined;
+  if (revisingRound && ctx.effects.hasUncertainWrite(run.id)) return;
 
   const failImplementer = (note?: string): void => {
     block(ctx, piece, { blocker: 'implementer_failed' }, {
@@ -389,13 +366,9 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
     });
   };
 
-  if (row === undefined) {
-    failImplementer();
-    return;
-  }
-
-  const turn = ctx.store.localTurn(row.id);
-  if (turn === undefined) {
+  const turn = row && ctx.store.localTurn(row.id);
+  if (!row || !turn) {
+    if (revisingRound && await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return;
     failImplementer();
     return;
   }
@@ -404,6 +377,7 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
 
   if (turn.status === 'queued' || turn.status === 'running') {
     if (activeLease !== null) return;
+    if (revisingRound && await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return;
     ctx.store.atomic(() => {
       ctx.store.updateLocalTurn(row.id, {
         status: 'failed',
@@ -422,6 +396,8 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
   }
 
   const pass = piece.state === 'revising' ? 'fix_piece' : 'implement_piece';
+  if (revisingRound && (turn.status !== 'completed' || turn.resultSha === null) &&
+      await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return;
   if (pull.headSha !== turn.baseSha && (turn.status !== 'completed' || turn.resultSha !== pull.headSha)) {
     return holdHandoff(effectiveByocPhaseCtx(ctx), { kind: 'incomplete' }, {
       pass, row, pull, startSha: turn.baseSha,
@@ -433,24 +409,32 @@ async function followImplementer(ctx: ByocPhaseContext, piece: PieceRecord, pull
   }
 
   const resultSha = turn.resultSha;
-  if (resultSha === null || resultSha === turn.baseSha) {
+  if (resultSha === null || (resultSha === turn.baseSha && !revisingRound)) {
     recordByocValidationFailure(ctx, row.id, { code: 'NO_CHANGES', summary: pieceNotes.noChanges });
     failImplementer(pieceNotes.noChanges);
     return;
   }
 
   const scope = bindScope({ pass, issueNumber: run.parentIssueNumber });
+  if (revisingRound && (activeLease || ctx.byoc.listOpenQuestions(run.id).some((q) => q.sessionRowId === row.id))) return;
   const valid = await validatePushedCompare(ctx.github, turn.baseSha, resultSha, [], { scope });
-  if (!valid.ok || turn.baseSha !== row.headSha || await ctx.github.compareAncestry(turn.baseSha, resultSha) !== 'ahead' ||
+  const expected = resultSha === turn.baseSha ? 'identical' : 'ahead';
+  if (!valid.ok || turn.baseSha !== row.headSha || await ctx.github.compareAncestry(turn.baseSha, resultSha) !== expected ||
       !await stillAtHead(ctx.github, run, pull, resultSha)) {
-    return rejectPush(ctx, row, pull, turn.baseSha, pass, valid);
+    return rejectPush(ctx, row, pull, turn.baseSha, pass, valid, revisingRound?.attempt);
   }
-  if (!valid.files.length) {
+  const completion = classifyFixCompletion({
+    completed: turn.status === 'completed' && turn.passKind === pass && !turn.errorCode,
+    startSha: turn.baseSha, resultSha, complete: true, files: valid.files,
+  });
+  if (completion === 'unverified') {
+    if (revisingRound && await recoverOwnerFix(ctx.phaseCtx, piece, pull)) return;
     recordByocValidationFailure(ctx, row.id, { code: 'NO_CHANGES', summary: pieceNotes.noChanges });
     failImplementer(pieceNotes.noChanges);
     return;
   }
   ctx.store.atomic(() => {
+    if (revisingRound && !finishFix(ctx.phaseCtx, piece, row, completion === 'unchanged' ? revisingRound.attempt : undefined)) return;
     retireByocSession(ctx, row);
     recordByocHead(ctx, pull);
     ctx.store.updatePiece(run.id, piece.pieceId, {
@@ -624,6 +608,7 @@ async function followReviewer(
   }
 
   ctx.store.atomic(() => {
+    if (!canSettlePieceTurn(ctx.phaseCtx, piece)) return;
     retireByocSession(ctx, row);
     recordByocHead(ctx, pull);
     ctx.store.updateRound(run.id, piece.pieceId, round.attempt, {
@@ -633,24 +618,12 @@ async function followReviewer(
   });
 }
 
-function discardRound(ctx: ByocPhaseContext, piece: PieceRecord, round: RoundRecord, pull: PullInfo): void {
-  const { run, store } = ctx;
-  store.atomic(() => {
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
-    store.updatePiece(run.id, piece.pieceId, { blocker: null, checksWaitStartedAt: null });
-    const fix = store.activeSession(run.id, 'implementer', piece.pieceId);
-    if (fix !== undefined) retireByocSession(ctx, fix);
-    recordByocHead(ctx, pull);
-  });
-}
-
 async function requestFix(
   ctx: ByocPhaseContext,
-  piece: PieceRecord,
-  round: Reviewed,
   pull: PullInfo,
-  failingChecks: Checks['failing'],
+  fix: ReviewFix,
 ): Promise<void> {
+  const { piece, round, failingChecks } = fix;
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const context = pieceInstructionContext(ctx, piece);
   if (context === null) {
@@ -659,7 +632,9 @@ async function requestFix(
   }
 
   const baseSha = await resolveBaseSha(ctx, run, pull);
+  if (fix.revalidate ? !await fix.revalidate() : !await stillAtHead(ctx.github, run, pull) || !fix.isCurrent()) return;
   if (baseSha === null) {
+    if (fix.intent.origin === 'owner' && await recoverOwnerFix(ctx.phaseCtx, piece, pull, missingBaseBranchNote)) return;
     block(
       ctx,
       piece,
@@ -681,11 +656,12 @@ async function requestFix(
     piece: context.piece,
     planContext: context.planContext,
     findings: round.verdict.findings,
-    failingChecks: normalizeFailingChecks(failingChecks),
-    retryGuidance: piece.retryGuidance,
+    failingChecks,
+    retryGuidance: fix.intent.origin === 'owner' ? fix.intent.guidance : piece.retryGuidance,
     customInstructions: run.customInstructions,
   }, pin, []);
   if (!rendered.ok) {
+    if (fix.intent.origin === 'owner' && await recoverOwnerFix(ctx.phaseCtx, piece, pull, pieceNotes.instructionTooLarge)) return;
     block(
       ctx,
       piece,
@@ -705,58 +681,14 @@ async function requestFix(
     headSha: pull.headSha,
     prompt: rendered.text,
     commitMessage: implementerCommitMessage(piece, 'fix_piece'),
-    followUpRoundAttempt: round.attempt,
+    fix,
     piecePatch: {
       state: 'revising',
-      roundsUsed: piece.roundsUsed + 1,
+      roundsUsed: piece.roundsUsed + Number(fix.intent.origin === 'automatic'),
       checksWaitStartedAt: null,
       blocker: null,
       retryGuidance: null,
     },
-  });
-}
-
-async function actOnVerdict(
-  ctx: ByocPhaseContext,
-  piece: PieceRecord,
-  round: Reviewed,
-  pull: PullInfo,
-): Promise<void> {
-  const { run, store } = ctx;
-  const currentRun = store.run(run.id) as RunRecord;
-  if (pull.headSha !== (currentRun.pull as PullRef).headSha) {
-    discardRound(ctx, piece, round, pull);
-    return;
-  }
-
-  const checks = await readChecks(effectiveByocPhaseCtx(ctx), piece, pull);
-  if (!await stillAtHead(ctx.github, run, pull) || !isWorking(ctx)) return;
-  const { verdict, findings } = round.verdict;
-  const step = nextReviewStep({
-    verdict,
-    checks: checks.state,
-    roundsUsed: piece.roundsUsed,
-    checksWaitStartedAt: piece.checksWaitStartedAt,
-    now: ctx.now(),
-  });
-
-  if (step === 'follow_up') {
-    await requestFix(ctx, piece, round, pull, checks.failing);
-    return;
-  }
-
-  if (step === 'wait_for_checks') {
-    const startedAt = checks.state === 'pending' ? piece.checksWaitStartedAt ?? ctx.now() : null;
-    if (startedAt !== piece.checksWaitStartedAt) {
-      store.updatePiece(run.id, piece.pieceId, { checksWaitStartedAt: startedAt });
-    }
-    return;
-  }
-
-  const openFindings = step === 'ready' ? 0 : findings.length + checks.failing.length;
-  store.atomic(() => {
-    store.updatePiece(run.id, piece.pieceId, { state: 'ready', openFindings, blocker: null });
-    store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'concluded' });
   });
 }
 
@@ -768,7 +700,8 @@ async function review(ctx: ByocPhaseContext, piece: PieceRecord, pull: PullInfo)
     return;
   }
   if (round?.state === 'posted') {
-    await actOnVerdict(ctx, piece, round as Reviewed, pull);
+    const fix = await actOnVerdict(effectiveByocPhaseCtx(ctx), piece, round, pull);
+    if (fix) await requestFix(ctx, pull, fix);
     return;
   }
   await requestReview(ctx, piece, pull, rounds);
@@ -808,7 +741,7 @@ export async function byocPieces(
   ctx: ByocPhaseContext,
   onAllPiecesReady: (ctx: ByocPhaseContext, pull: PullInfo) => Promise<void>,
 ): Promise<void> {
-  if (ctx.store.scopeHold(ctx.run.id)) return;
+  if (ctx.store.scopeHold(ctx.run.id) || restorePieceDecision(ctx.phaseCtx)) return;
   const watched = await watchByocPull(ctx);
   if (watched.status !== 'open' || !isWorking(ctx)) return;
   const pull = watched.pull;

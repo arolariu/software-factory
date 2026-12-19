@@ -6,7 +6,7 @@ import {
 import { proceed, refusal } from '../../effects-runner.js';
 import { documentPaths } from '../github-managed/documents.js';
 import { bindScope, checkPhaseDiff } from '../../instructions/phase-contract.js';
-import { checkPlanFiles, holdHandoff, publishCorrection, publishPlan } from '../../phase-handoffs.js';
+import { canStartPlanner, checkPlanFiles, holdHandoff, planBase, publishCorrection, publishPlan } from '../../phase-handoffs.js';
 import type { LocalPassKind, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { resolvePhaseAgent, type ResolvedPhaseAgent } from './agent-binding.js';
 import {
@@ -195,7 +195,8 @@ function launchPlannerTurn(
       modelSource: 'configured',
       reasoningEffort: current.planner.reasoningEffort,
       sessionId: null,
-      headSha: input.baseSha,
+      // A recovered run keeps the session, not the private workspace. The local turn pins the actual checkout.
+      headSha: input.passKind === 'planner_initial' && input.workspace ? input.workspace.baseSha : input.baseSha,
       pendingTurnId: input.passKind,
     });
     const promptSummary = plannerPromptSummary(input.passKind, current.parentIssueNumber);
@@ -236,6 +237,7 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   const run = ctx.store.run(ctx.run.id) as RunRecord;
   const branchName = runBranchName(run.parentIssueNumber, run.id);
   const existingWs = ctx.store.workspace(run.id);
+  const originalBase = planBase(effectivePhaseCtx(ctx));
 
   if (existingWs === undefined || existingWs.state === 'cleaned') {
     const reserved = ctx.store.atomic(() => {
@@ -266,15 +268,21 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
   });
 
   if (!isPlanning(ctx)) return;
+  if (!originalBase && ctx.store.sessions(run.id).some((row) => row.role === 'planner')) {
+    return holdHandoff(effectivePhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass: 'planner_initial', branchName, baseSha: null, startSha: null, headSha: ensured.headSha,
+    });
+  }
 
   const workspace: WorkspaceSnapshot = {
     branchName,
     relativePath: ensured.relativePath,
-    baseSha: existingWs?.baseSha ?? ensured.baseSha,
+    baseSha: originalBase ?? ensured.baseSha,
     headSha: ensured.headSha,
   };
 
-  if (ensured.diverged) {
+  const restoredHead = !existingWs ? run.pull?.headSha ?? originalBase : null;
+  if (ensured.diverged || (restoredHead && workspace.headSha !== restoredHead)) {
     holdStartFailure(ctx, workspace, 'WORKSPACE_DIVERGED', workspaceDivergedNote);
     return;
   }
@@ -390,13 +398,12 @@ async function startPlanningTurn(ctx: LocalPhaseContext): Promise<void> {
 export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
   const pending = ctx.store.scopeHold(ctx.run.id);
   if (pending) return publishCorrection(effectivePhaseCtx(ctx), pending, runBranchName(ctx.run.parentIssueNumber, ctx.run.id));
-  if (ctx.run.pull !== null) {
-    const watched = await watchLocalPull(ctx);
-    if (watched.status !== 'open') return;
-  }
+  const watched = await watchLocalPull(ctx);
+  if (watched.status === 'settled') return;
 
   const planner = ctx.store.activeSession(ctx.run.id, 'planner', null);
   if (planner === undefined) {
+    if (!canStartPlanner(effectivePhaseCtx(ctx), watched.status === 'open' ? watched.pull : null)) return;
     await startPlanningTurn(ctx);
     return;
   }
@@ -437,6 +444,13 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
   if (ws === undefined) {
     giveUp(ctx, planner, 'PLANNING_FAILED', missingWorkspaceNote);
     return;
+  }
+  const baseSha = planBase(effectivePhaseCtx(ctx));
+  if (!baseSha) {
+    return holdHandoff(effectivePhaseCtx(ctx), { kind: 'incomplete' }, {
+      pass: turn.passKind, row: planner, branchName: ws.branchName, baseSha, startSha: turn.baseSha,
+      headSha: turn.resultSha ?? turn.baseSha,
+    });
   }
 
   const wsPath = resolveWorkspacePath(ctx, ws.workspacePath);
@@ -548,7 +562,6 @@ export async function factoryPlanning(ctx: LocalPhaseContext): Promise<void> {
   }
 
   // A recovered result SHA must pass the same full-diff and document gates as a newly committed tree.
-  const baseSha = ws.baseSha ?? turn.baseSha;
   const proposal = checkPlanFiles(run.parentIssueNumber, {
     files: await ctx.workspace.diffFiles(wsPath, baseSha, resultSha, ctx.signal), complete: true,
   });

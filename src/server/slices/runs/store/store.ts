@@ -239,6 +239,8 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
   };
 
+  const { queueLocalChoice, ...pieces } = createPiecesAndReviewsQueries(ctx);
+  const handoffs = createHandoffQueries(ctx, queueLocalChoice);
   return {
     atomic<T>(work: () => T): T {
       return runInTx(work)();
@@ -249,9 +251,9 @@ export function createRunStore(db: SQLite.Database, now: () => number = Date.now
     },
     ...createDefaultsAndRequestQueries(ctx),
     ...createLifecycleQueries(ctx),
-    ...createPiecesAndReviewsQueries(ctx),
-    ...createHandoffQueries(ctx),
-    ...createConflictsAndTakeoverQueries(ctx),
+    ...pieces,
+    ...handoffs,
+    ...createConflictsAndTakeoverQueries(ctx, handoffs),
     ...createTelemetryAndCostsQueries(ctx, insertActivityEvent),
   };
 }

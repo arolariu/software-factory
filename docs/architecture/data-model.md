@@ -76,19 +76,53 @@ still checks for pending controls on existing tasks.
   adds three runs-owned tables without backfilling a starting commit or owner consent.
   `run_phase_holds` keeps one hold per run: the original pass, session and attempt,
   comparison endpoints, observed head, branch or PR, cause and up to 20 offending paths.
+- The initial planner's `run_sessions.head_sha` records the planning base. A
+  factory-managed workspace retains that base separately from the checkout
+  at `run_local_turns.base_sha`. A missing launch commit stays null on a
+  scope hold, even if the repository can supply today's target.
 - `run_piece_review_controls` records the starting SHA with the first implementation
   session, never from a later retry. A version check protects the current decision,
   claimed session, automatic-fix closure, owner cycle count and last unchanged fix.
   The `run_pieces.rounds_used` limit stays at two. Failed checks keep bounded evidence
   and comparison references; native reviews keep a provider reference and head, not a body.
+  A pending decision binds the ownership epoch, posted review attempt, code and
+  branch commits, and evidence digest. It closes automatic spending and counts
+  all open findings and failed checks, without recording an owner choice.
+  A fix request increments `owner_cycles` once and changes `pending` to
+  `requested`, without claiming a session. Dispatch changes it to `claimed`
+  by version check in the transaction inserting the implementer session row.
+  The row ID, not the provider task ID, links the claim. A GitHub fix uses
+  `mention:fix:<piece>:<attempt>:owner:<decision-id>` for both normal and
+  native feedback. A retry of the command cannot repeat that write.
+  The handoff clears the grant, not automatic closure or the cycle count.
+  `last_unchanged_fix_attempt` identifies the review whose completed fix
+  left the head unchanged. Acceptance retains `accepted` and the unresolved
+  evidence. Rechecking either clears the decision or gives remaining
+  blockers a fresh identity.
 - `run_review_rounds.verdict_json` retains the structured piece verdict when native
   feedback arrives. On completed reviews with feedback, `api_review_reason` stores
   `FEEDBACK_` plus the SHA-256 digest of the PR, head, provider reference and ordered
   feedback identities. If feedback exceeds the collection limits before it can
   be bound, the completed review keeps its head and provider reference with
-  `REVIEW_FEEDBACK_TOO_LARGE` and a null count, not zero. Skipped reviews keep
-  their skip reason. Older rows have no such digest. A count alone cannot
-  recover a missing review.
+  `REVIEW_FEEDBACK_TOO_LARGE` and a null count, not zero. An inline finding
+  missing from the feedback similarly records `NATIVE_REVIEW_INCOMPLETE`.
+  A verified review-only successor after an unchanged fix carries the
+  completed native reference. Its `follow_up_ref` binds the original API head
+  and the new review publication as `unchanged:<api-head>:<publication>`.
+  If only the assigned document changed but the reviewer failed or returned
+  a malformed verdict, the failed round keeps just this link. A discarded
+  review can also link a correction verified from its original start. A
+  verified empty commit between turns extends the link on the last round.
+  Starting at the native review, each link must end at the next review's
+  start or the saved PR head. A retry without output cannot establish a
+  different start. An older in-flight review with an unsaved start must
+  prove the intervening diff before its result or correction can advance.
+  A retry can use the original native record without accepting the discarded
+  verdict. A verified change to the implementation clears the unchanged-fix
+  pointer, not the prior review or the automatic spending limit.
+  The factory verifies the new document and rereads feedback on the original
+  API head. Skipped reviews keep their skip reason. Older rows have no such
+  digest. A count alone cannot recover a missing review.
 - `run_piece_decisions` is the append-only choice history. Both decision and request IDs
   are unique within a run. Each choice records the control version, ownership epoch,
   review attempt, reviewed code and branch commits, evidence digest, reason, action and
@@ -128,10 +162,28 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `jobs/` | Job YAML, immutable instruction versions and execution records. SQLite holds a local projection and outstanding operations. |
 | `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
 
+Run snapshots remain v1. Optional `phaseHold` and per-piece `reviewControl`
+preserve the original comparison endpoints, automatic closure, owner count,
+control version, decision identity and claimed session. Hosted `pieceDecisions`
+contains the recorded choices, never fix guidance or native feedback bodies.
+Older records without these fields grant no new consent. The 512 KiB limit
+applies to the encoded file. The [codec](../../src/server/slices/runs/snapshot-codec.ts)
+selects up to 200 reviews together with up to 500 sessions, retaining the
+first planner, each piece's highest attempt, current evidence and sessions
+needed for recovery or measured costs. Before trimming history it verifies
+the active native review chain and keeps every head-changing link with
+its reviewer. Repeated no-output attempts need not all stay on display.
+If required evidence cannot fit, publication fails rather than emptying a
+verdict. [Hydration](../../src/server/slices/runs/snapshot-hydrator.ts)
+validates the bindings and restores sessions before holds and claims.
+
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
-`history/<run-id>/{plans,decisions,reviews}/` records and their digests. The
+`history/<run-id>/{plans,decisions,reviews,piece-decisions}/` records and their digests.
+`piece-decisions/<piece-id>/<decision-id>.json` records one choice against
+the original review and its publication commit. Recovery verifies the
+archived documents even when the display window omits their rounds. The
 writer publishes a new checkpoint and its new records in one commit. Coalescing
 outbox rows does not coalesce decisions or review attempts. The code, plan
 documents and reviews live on the run branch, not in the tracker tree.

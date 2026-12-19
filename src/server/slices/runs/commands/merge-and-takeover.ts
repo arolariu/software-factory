@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import type { CopilotAccountsDto } from '../../../../shared/slices/identity/schemas.js';
 import type { TakeoverPreviewDto, TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
@@ -21,12 +22,16 @@ import type {
 import type { FactoryInstanceIdentity } from '../../settings/types.js';
 import type { AccessIdentity } from '../access.js';
 import type { RunConnection } from '../capabilities.js';
+import { ACCESS_LOSS_PROBLEM } from '../engine/constants.js';
+import { reviewPath } from '../instructions/document-contracts.js';
 import { neutralizeGitHubText } from '../instructions/shared-instructions.js';
+import { validateReviewDocument } from '../instructions/verdict-v2.js';
 import { compactRunBranchSnapshot } from '../snapshot-codec.js';
+import { transferredHoldId, validSnapshotHandoffs } from '../snapshot-handoffs.js';
 import { encodeCheckpoint } from '../local-checkpoint.js';
-import { isTerminal } from '../states.js';
+import { isTerminal, pieceDecisionAttention } from '../states.js';
 import type { RequestKind, RunStore, RunTakeoverIntent } from '../store/store.js';
-import type { RunRecord, RunState } from '../types.js';
+import { RunAccessLost, type GitHubPort, type RunRecord, type RunState } from '../types.js';
 import {
   LIVE_HEARTBEAT_WINDOW_MS,
   MAX_TAKEOVER_ACTIVITY_LABEL_CHARS,
@@ -51,6 +56,7 @@ export type RemoteRunSnapshot = {
 /** Port abstracting artifact-branch snapshot reads, provenance verification, and CAS commits during takeover. */
 export interface RunTakeoverPort {
   readRemoteSnapshot(requester: Requester, run: RunRecord): Promise<RemoteRunSnapshot | null>;
+  openRepository?: ((run: RunRecord) => Promise<Pick<GitHubPort, 'fileAt'>>) | undefined;
   inspectProvenance(
     requester: Requester,
     run: RunRecord,
@@ -83,6 +89,7 @@ export interface RunTakeoverPort {
 /** Dependencies required to build {@link createArtifactTakeoverPort}. */
 export interface ArtifactTakeoverPortDeps {
   readonly store: RunStore;
+  readonly openRepository: RunTakeoverPort['openRepository'];
   readonly artifacts: Pick<
     ArtifactGitHubService,
     | 'getBranchStatus'
@@ -113,6 +120,7 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
   const { store, artifacts, identity, metadata, metadataSync } = deps;
 
   return {
+    openRepository: deps.openRepository,
     async readRemoteSnapshot(requester, run) {
       const current = artifacts.getBranchStatus(requester, run.connectionId);
       if (!current || current.state !== 'ready') return null;
@@ -139,7 +147,7 @@ export function createArtifactTakeoverPort(deps: ArtifactTakeoverPortDeps): RunT
         repositoryId: run.providerRepoId,
         runId: run.id,
       });
-      if (!snapshot) return null;
+      if (!snapshot || !validSnapshotHandoffs(snapshot)) return null;
       return { snapshot, blobSha: entry.blobSha, headSha: delta.headSha };
     },
     async inspectProvenance(requester, run, commitSha) {
@@ -263,8 +271,30 @@ function encodeTakeoverSnapshot(
 ): { snapshot: RunBranchSnapshot; bytes: Buffer } {
   try {
     return compactRunBranchSnapshot(candidate, expected);
-  } catch {
+  } catch (error) {
+    if (error instanceof ApiFailure) throw error;
     throw new ApiFailure('INTERNAL_ERROR');
+  }
+}
+
+/** A fresh mirror has no previous disclosure to compare. Check the exact publication, not the latest PR head. */
+async function verifyAcceptedVerdicts(port: RunTakeoverPort, run: RunRecord, snapshot: RunBranchSnapshot) {
+  try {
+    const github = await port.openRepository?.(run);
+    if (!github) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+    for (const { pieceId, reviewControl, acceptanceChecks } of snapshot.pieces) {
+      const decision = reviewControl?.decision;
+      if (decision?.disposition !== 'accepted') continue;
+      const { reviewAttempt: round, reviewedSha: headSha, branchHeadSha } = decision;
+      const recorded = snapshot.reviewRounds.find((r) => r.pieceId === pieceId && r.attempt === round);
+      const text = await github.fileAt(reviewPath(run.parentIssueNumber, pieceId, round), branchHeadSha);
+      const published = validateReviewDocument({ text, expected: { pieceId, round, headSha,
+        acceptanceCheckCount: acceptanceChecks.length } }, 'history');
+      if (!published.ok || !isDeepStrictEqual(recorded?.verdict, published.verdict)) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+    }
+  } catch (error) {
+    if (error instanceof RunAccessLost) throw new ApiFailure(ACCESS_LOSS_PROBLEM[error.code]);
+    throw error;
   }
 }
 
@@ -528,6 +558,11 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         }
       }
       const remoteState = remote.snapshot.status.state as RunState;
+      const mirror = store.run(runId);
+      if (!mirror || mirror.syncMode !== 'mirrored' || mirror.ownershipEpoch > remote.snapshot.ownership.epoch ||
+          (mirror.ownershipEpoch === remote.snapshot.ownership.epoch && mirror.snapshotVersion > remote.snapshot.snapshotVersion)) {
+        throw new ApiFailure('RUN_STATE_CHANGED');
+      }
       if (
         isTerminal(remoteState) ||
         (remote.local && (input.local?.artifactHead !== remote.headSha ||
@@ -539,16 +574,32 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         takeoverPort.hydrateRemote(requester, initial, remote);
         throw new ApiFailure('RUN_STATE_CHANGED');
       }
+      if (intent === 'resume' && !remote.local &&
+          remote.snapshot.pieces.some((p) => p.reviewControl?.decision?.disposition === 'accepted')) {
+        await verifyAcceptedVerdicts(takeoverPort, mirror, remote.snapshot);
+        const fresh = await takeoverPort.validateAccount(requester, mirror, copilotAccountId, intent);
+        if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
+        if (fresh.connectionGeneration !== connectionGeneration || !isDeepStrictEqual(owned(requester, runId), mirror)) {
+          throw new ApiFailure('RUN_STATE_CHANGED');
+        }
+      }
+      // Even a legacy replacement must not roll back known progress or bypass a rejected hydration.
+      if (mirror.remoteBlobSha !== remote.blobSha) {
+        takeoverPort.hydrateRemote(requester, initial, remote);
+        if (store.run(runId)?.remoteBlobSha !== remote.blobSha) throw new ApiFailure('RUN_STATE_CHANGED');
+      }
 
       const at = now();
       const isoNow = new Date(at).toISOString();
       const nextEpoch = input.expectedEpoch + 1;
       const nextSnapshotVersion = remote.snapshot.snapshotVersion + 1;
       const factoryManagedTransfer = intent === 'resume' && remote.snapshot.config.workMode === 'factory_managed';
+      const hold = remote.snapshot.phaseHold;
       const nextStatus = {
         pendingFeedback: clearGuidance ? null : remote.snapshot.status.pendingFeedback,
         ...(intent === 'stop'
           ? { state: 'stopping' as const, resumeState: null }
+          : hold ? {}
           : factoryManagedTransfer
             ? {
                 state: 'needs_attention' as const,
@@ -558,7 +609,9 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
                   ? remoteState
                   : remote.snapshot.status.resumeState,
               }
-            : {}),
+            : remoteState === 'needs_attention' && remote.snapshot.status.attentionCode === pieceDecisionAttention
+              ? { state: 'working' as const, resumeState: null, attentionCode: null, attentionNote: null }
+              : {}),
       };
 
       const deactivatedImplementerPieces = new Set<string>();
@@ -595,7 +648,8 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
       const nextPieces = remote.snapshot.pieces.map((piece) => {
         let nextBlocker = piece.blocker;
         let blockerChanged = false;
-        if (factoryManagedTransfer && (piece.blocker === null || piece.blocker === 'agent_waiting')) {
+        if (factoryManagedTransfer && !hold && !piece.reviewControl?.decision &&
+            (piece.blocker === null || piece.blocker === 'agent_waiting')) {
           if (
             piece.state === 'in_review' &&
             (deactivatedReviewerPieces.has(piece.pieceId) || !remainingActiveReviewer.has(piece.pieceId))
@@ -647,6 +701,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         },
         snapshotVersion: nextSnapshotVersion,
         updatedAt: isoNow,
+        ...(hold && { phaseHold: { ...hold, id: transferredHoldId(runId, hold.id, nextEpoch) } }),
         pieces: nextPieces,
         sessions: nextSessions,
         conflictAttempts: clearGuidance
@@ -752,7 +807,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         takeoverPort.recordCommitted(initial, {
           commitSha: committed.commitSha,
           blobSha: committed.blobSha,
-          stateChanged: intent === 'stop' || factoryManagedTransfer,
+          stateChanged: encoded.snapshot.status.state !== remoteState || factoryManagedTransfer,
         });
       }
     },

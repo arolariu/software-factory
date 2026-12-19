@@ -11,6 +11,8 @@ import { createRunEffects, type RunEffects } from '../store/run-effects.js';
 import { createRunStore, type RunStore } from '../store/store.js';
 import type { RunCapabilities } from '../capabilities.js';
 import { createRunCommands } from '../commands/commands.js';
+import { checkedRun, pendingPiece } from '../commands/checked-run.test-helper.js';
+import { ownerControlsNextFix } from '../owner-cycle.test-helper.js';
 import { reconcileDelayMs } from '../effects-runner.js';
 import { createRunEngine, LOCAL_WORKSPACE_MAX_RETRIES, pollMs } from './engine.js';
 import { GitExecError } from '../runtimes/factory-managed/git-exec.js';
@@ -29,7 +31,7 @@ import type { Phase, WorkModeStrategy } from '../phase.js';
 import { toPullRequestHostPort } from '../runtimes/factory-managed/host-port.js';
 import type { LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import type { LocalSessionSupervisor } from '../runtimes/factory-managed/sessions/supervisor.js';
-import type { GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
+import { runBranchName, type GitWorkspacePort } from '../runtimes/factory-managed/workspace/workspace.js';
 import {
   RunAccessLost, type AgentTask, type EffectKind, type LocalRunAccessPorts, type PieceState, type Plan, type RunAccess,
   type RunRecord, type WorkMode,
@@ -166,6 +168,69 @@ it('advances one due run per call and never overlaps', async () => {
   await engine.runNext();
   expect(seen).toEqual([first.id, second.id]);
   expect(store.run(second.id)?.nextPollAt).toBe(clock.now + pollMs.active);
+});
+
+it('serializes checked commands behind ticks and reads the current repository without dispatching', async () => {
+  const { store, run, effects, ports } = fixture();
+  const entered = Promise.withResolvers<void>();
+  const resume = Promise.withResolvers<void>();
+  const openRepository = vi.fn(async () => ports.github);
+  const engine = createRunEngine({
+    store, effects, access: { open: async () => ports, openRepository },
+    phases: { githubPlanning: async () => {
+      entered.resolve();
+      await resume.promise;
+      store.transition(run.id, ['planning'], 'awaiting_approval');
+    } },
+  });
+  const advance = engine.runNext();
+  await entered.promise;
+  const checked = engine.withCurrentRun(run.id, async (ctx) => {
+    expect(ctx.signal?.aborted).toBe(false);
+    expect(ctx.ports.sessions).toBeUndefined();
+    return [ctx.run.state, (await ctx.ports.github.repository()).id];
+  });
+  expect(openRepository).not.toHaveBeenCalled();
+  resume.resolve();
+  await advance;
+  expect(await checked).toEqual(['awaiting_approval', '7']);
+  expect(openRepository).toHaveBeenCalledTimes(1);
+  expect(ports.calls).toEqual(['github.issue', 'github.repository']);
+});
+
+it('fails closed if ownership, the repository binding or the command scope is lost', async () => {
+  const { db, store, effects, run, ports } = fixture();
+  const verifyOwnershipBeforeWrite = vi.fn(async (): Promise<'owned' | 'stepped_down' | 'unverified'> => 'owned');
+  const openRepository = vi.fn(async () => ports.github);
+  const work = vi.fn(async () => 'ok');
+  const engine = createRunEngine({
+    store, effects, access: { open: unused, openRepository }, verifyOwnershipBeforeWrite,
+  });
+  await expect(engine.withCurrentRun('missing', work)).rejects.toThrow('ACTION_UNAVAILABLE');
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('unverified');
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('TEMPORARILY_UNAVAILABLE');
+  verifyOwnershipBeforeWrite.mockRejectedValueOnce(new ApiFailure('PROVIDER_ERROR'));
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('TEMPORARILY_UNAVAILABLE');
+  verifyOwnershipBeforeWrite.mockResolvedValueOnce('stepped_down');
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('RUN_MIRRORED');
+  expect(openRepository).not.toHaveBeenCalled();
+  openRepository.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.run(run.id)?.connectionGeneration).toBe(1);
+  openRepository.mockImplementationOnce(async () => {
+    engine.cancelRun(run.id);
+    return ports.github;
+  });
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('RUN_MIRRORED');
+  verifyOwnershipBeforeWrite.mockImplementationOnce(async () => {
+    db.prepare('UPDATE runs SET ownership_epoch=2 WHERE id=?').run(run.id);
+    return 'owned';
+  });
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(work).not.toHaveBeenCalled();
+  await expect(engine.withCurrentRun(run.id, work)).resolves.toBe('ok');
+  db.prepare("UPDATE runs SET sync_mode='mirrored' WHERE id=?").run(run.id);
+  await expect(engine.withCurrentRun(run.id, work)).rejects.toThrow('RUN_MIRRORED');
 });
 
 it('blocks needs_auth when the grant is revoked and resumes after reconnect', async () => {
@@ -744,6 +809,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
   const commands = createRunCommands({
     store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
+    withCurrentRun: engine.withCurrentRun,
   });
   const onePiece: Plan = {
     schemaVersion: 2,
@@ -792,7 +858,7 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   expect(store.run(gh.id)).toMatchObject({ state: 'awaiting_approval', pull: { number: pullNumber } });
 
   // 2. Requester approves revision 1.
-  commands.decide({ id: 'alice' }, gh.id, { requestId: 'approve-1', revision: 1, decision: 'approve' });
+  await commands.decide({ id: 'alice' }, gh.id, { requestId: 'approve-1', revision: 1, decision: 'approve' });
   expect(store.run(gh.id)?.state).toBe('working');
 
   // 3. Decision note and implement mention are posted; Copilot commits and finishes.
@@ -847,6 +913,363 @@ it('takes a GitHub-managed run from assignment to a merged pull request', async 
   expect(store.run(gh.id)?.state).toBe('completed');
 });
 
+function workspaceEngine(f: ReturnType<typeof checkedRun>) {
+  const { store, effects, runId, pull, ports, clock, deps: { now } } = f;
+  const mode = f.session.workMode;
+  ports.state.now = now;
+  pull.headRef = runBranchName(42, runId);
+  let prompt = '';
+  let change = { path: '', text: '' };
+  const files = () => [{ path: change.path, previousPath: null }];
+  const workspacesRoot = join(tmpdir(), 'owner-cycle');
+  let commits = 0;
+  const workspace: GitWorkspacePort = {
+    async ensureWorkspace() {
+      return {
+        workspacePath: join(workspacesRoot, runId), relativePath: runId, headSha: pull.headSha,
+        baseSha: fakeBaseMainSha, diverged: false,
+      };
+    },
+    resetToHead: async () => {},
+    validateChanges: async () => ({ ok: true, files: files() }),
+    diffFiles: async () => files(),
+    readFile: async (_ws, path) => path === change.path ? change.text : null,
+    async commitAll() {
+      const sha = (++commits).toString(16).padStart(40, 'a');
+      ports.state.files.set(sha, new Map(ports.state.files.get(pull.headSha)).set(change.path, change.text));
+      ports.state.ancestry.set(sha, new Set([pull.headSha]));
+      return { sha, files: files() };
+    },
+    async push({ branchName, expectedSha }) {
+      ports.state.branchHeads.set(branchName, expectedSha);
+      pull.headSha = expectedSha;
+      return { sha: expectedSha };
+    },
+    isAncestor: async () => true, scanConflictMarkers: unused, syncBaseAndTestMerge: unused,
+    startConflictMerge: unused, resolutionDiff: unused, abortMergeIfActive: unused, cleanup: unused,
+  };
+  let localAlive = true;
+  const dispatches: string[] = [];
+  const midTurnRetries: boolean[] = [];
+  const engine = createRunEngine({
+    store, effects, now, visualEvidenceEnabled: () => false,
+    access: {
+      open: unused, openRepository: async () => ports.github,
+      openLocal: async () => ({
+        github: ports.github, host: toPullRequestHostPort(ports.github), gitAuth: async () => ({ username: '', token: '' }),
+        copilotToken: unused, remoteUrl: null, author: { name: 'Test', email: 'test@example.test' },
+      }),
+    },
+    local: {
+      workspace, workspacesRoot,
+      supervisor: {
+        enqueue(input) {
+          prompt = input.prompt;
+          dispatches.push(input.passKind);
+          if (input.passKind === 'fix_piece') midTurnRetries.push(input.prepareRetry !== undefined);
+        },
+        isLive: () => localAlive, abortAll: unused, abortForRun: unused, recoverInterrupted: () => 0,
+      },
+    },
+    byoc: {
+      instructionPin: (_id, role) => ({ digest: `pin-${role}`, builtinTools: ['get_run_context'] }),
+      byoc: {
+        enqueueLease(input) {
+          expect(input.offer.expectedHeadSha).toBe(pull.headSha);
+          expect(input.offer.loadoutDigest).toBe(`pin-${input.role}`);
+          prompt = input.offer.prompt;
+          dispatches.push(input.passKind);
+          return {
+            ...input, id: `lease-${dispatches.length}`, state: 'queued', epoch: 1, resultSha: null, lastAckedSeq: 0,
+            errorCode: null, errorCategory: null, errorNote: null, consecutiveDeclines: 0,
+            offeredAt: null, acceptedAt: null, lapsedAt: null, lapseDeadlineAt: null, endedAt: null, createdAt: now(), updatedAt: now(),
+          };
+        },
+        getActiveLeaseForSession: () => null, listOpenQuestions: () => [], revokeRunLeases: unused,
+      },
+    },
+  });
+  const commands = createRunCommands({ ...f.deps, withCurrentRun: engine.withCurrentRun });
+  const tick = async () => {
+    clock.now = Math.max(now() + 1, store.run(runId)!.nextPollAt);
+    await engine.runNext();
+  };
+  const agent = {
+    prompt: () => prompt,
+    async finish(path: string, text: string) {
+      change = { path, text };
+      const session = store.sessions(runId).find((row) => row.active)!;
+      const resultSha = mode === 'byoc' ? ports.copilot.commit(pull.number, { [path]: text }) : null;
+      store.updateLocalTurn(session.id, { status: 'completed', resultSha, endedAt: now() });
+      await tick();
+    },
+  };
+  return { commands, tick, agent, dispatches, midTurnRetries, workspace, engine, interrupt: () => { localAlive = false; } };
+}
+
+it.each([
+  ['factory_managed', 'clean'], ['factory_managed', 'accept'], ['byoc', 'clean'], ['byoc', 'accept'],
+] as const)('owner controls the next fix through the %s engine (%s)', async (mode, outcome) => {
+  const db = openMigratedTestDb();
+  databases.push(db);
+  const f = checkedRun(db, 'alice', mode);
+  const { commands, tick, agent, dispatches, midTurnRetries } = workspaceEngine(f);
+  await ownerControlsNextFix(f, commands, tick, agent, outcome);
+  expect(dispatches).toEqual(['implement_piece', 'review_piece', ...Array(4).fill(['fix_piece', 'review_piece']).flat(), 'implement_piece']);
+  if (mode === 'factory_managed') expect(midTurnRetries).toEqual([true, true, false, false]);
+});
+
+async function requestedWorkspaceFix(mode: 'factory_managed' | 'byoc') {
+  const db = openMigratedTestDb();
+  databases.push(db);
+  const f = await pendingPiece(db, 'alice', true, mode);
+  const engine = workspaceEngine(f);
+  const receipt = await engine.commands.act({ id: 'alice' }, f.runId, f.fix);
+  return { ...f, ...engine, receipt };
+}
+
+it.each([
+  ['factory_managed', 'failed'], ['factory_managed', 'interrupted'], ['factory_managed', 'question'], ['factory_managed', 'not_live'],
+  ['byoc', 'failed'], ['byoc', 'runner_lost'], ['byoc', 'missing'], ['byoc', 'interrupted'], ['byoc', 'question'],
+] as const)('requires fresh intent for a %s owner fix at the original verified head (%s)', async (mode, reason) => {
+  const { tick, store, runId, pieceId, fix, commands, dispatches, receipt, head, interrupt } = await requestedWorkspaceFix(mode);
+  await tick();
+  const row = store.activeSession(runId, 'implementer', pieceId)!;
+  if (reason === 'runner_lost') {
+    store.block(runId, 'needs_recovery', 'RUNNER_LOST');
+    await commands.act({ id: 'alice' }, runId, { requestId: 'reconnect', action: 'recheck' });
+  } else if (reason === 'interrupted' && mode === 'factory_managed') {
+    store.updateLocalTurn(row.id, { status: 'failed', errorCode: 'LOCAL_SESSION_INTERRUPTED' });
+    store.updateSession(row.id, { active: false });
+  } else if (reason === 'not_live') {
+    interrupt();
+  } else if (reason === 'question' && mode === 'byoc') {
+    store.updateLocalTurn(row.id, { status: 'completed', resultSha: head, errorCode: 'AGENT_QUESTION' });
+  } else if (reason !== 'interrupted') {
+    store.updateLocalTurn(row.id, {
+      status: reason === 'missing' ? 'completed' : 'failed', errorCode: reason === 'question' ? 'AGENT_QUESTION' : null,
+    });
+  }
+  await tick();
+  expect(store.run(runId)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  expect(store.reviewControl(runId, pieceId)).toMatchObject({
+    automaticClosed: true, ownerCycles: 1, lastUnchangedFixAttempt: null,
+    decision: { disposition: 'pending', guidance: null, reviewAttempt: 1, branchHeadSha: head },
+  });
+  expect(store.reviewControl(runId, pieceId)?.decision?.id).not.toBe(fix.decisionId);
+  expect(store.pieces(runId)[0]).toMatchObject({ roundsUsed: 2, openFindings: 2, state: 'in_review', blocker: null });
+  expect(store.rounds(runId, pieceId)[0]?.state).toBe('posted');
+  expect(store.activeSession(runId, 'implementer', pieceId)).toBeUndefined();
+  expect(await commands.act({ id: 'alice' }, runId, fix)).toEqual(receipt);
+  await tick();
+  expect(dispatches).toEqual(['fix_piece']);
+});
+
+it.each(['factory_managed', 'byoc'] as const)(
+  'reconciles an uncertain %s owner publication and recovers only review after a failed turn', async (mode) => {
+    const { tick, store, runId, pieceId, ports, effects, pull, dispatches, commands } = await requestedWorkspaceFix(mode);
+    await tick();
+    const row = store.activeSession(runId, 'implementer', pieceId)!;
+    const head = ports.copilot.commit(pull.number, { 'src/p1.ts': 'new' });
+    ports.state.branchHeads.set(pull.headRef, head);
+    const subject = `push:${pull.headRef}:${head}`;
+    uncertain(effects, runId, pieceId, 'push_branch', subject);
+    store.updateLocalTurn(row.id, { status: 'failed', resultSha: head });
+    ports.fault('github.branch', 'refuse', 'PROVIDER_ERROR');
+    await tick();
+    expect(store.pieces(runId)[0]?.blocker).toBe('effect_uncertain');
+    expect(store.reviewControl(runId, pieceId)?.decision?.disposition).toBe('claimed');
+    expect(dispatches).toEqual(['fix_piece']);
+    await tick();
+    expect(effects.find(runId, 'push_branch', subject)?.state).toBe('confirmed');
+    expect(store.run(runId)?.pull?.headSha).toBe(head);
+    expect(store.reviewControl(runId, pieceId)).toMatchObject({ decision: null, ownerCycles: 1, automaticClosed: true });
+    expect(store.pieces(runId)[0]).toMatchObject({ state: 'in_review', roundsUsed: 2, blocker: null });
+    await tick();
+    expect(dispatches).toEqual(['fix_piece', 'review_piece']);
+    const reviewer = store.activeSession(runId, 'reviewer', pieceId)!;
+    store.updateLocalTurn(reviewer.id, { status: 'failed' });
+    await tick();
+    for (const action of ['skip_piece', 'retry_piece'] as const) {
+      expect(() => commands.act({ id: 'alice' }, runId, { action, requestId: action, pieceId })).toThrow('ACTION_UNAVAILABLE');
+    }
+    await commands.act({ id: 'alice' }, runId, { action: 'retry_review', requestId: 'review', pieceId });
+    await tick();
+    expect(dispatches).toEqual(['fix_piece', 'review_piece', 'review_piece']);
+    expect(store.rounds(runId, pieceId).at(-1)).toMatchObject({ attempt: 3, headSha: head });
+  },
+);
+
+it('never re-arms an owner grant after a rejected unpublished local fix', async () => {
+  const { workspace, runId, pieceId, tick, commands, store, dispatches, fix, pull } = await requestedWorkspaceFix('factory_managed');
+  await tick();
+  const row = store.activeSession(runId, 'implementer', pieceId)!;
+  store.updateLocalTurn(row.id, { status: 'completed' });
+  workspace.validateChanges = async () => ({ ok: true, files: [{ path: 'docs/plans/issue-42/plan.md', previousPath: null }] });
+  await tick();
+  const hold = store.scopeHold(runId)!;
+  expect(hold.pass).toBe('fix_piece');
+  expect(hold.branchName).toBe(pull.headRef);
+  await commands.act({ id: 'alice' }, runId, { action: 'recheck_scope', holdId: hold.id, requestId: 'scope' });
+  await tick();
+  expect(store.reviewControl(runId, pieceId)?.decision?.disposition).toBe('pending');
+  expect(store.reviewControl(runId, pieceId)?.decision?.id).not.toBe(fix.decisionId);
+  expect(store.pieces(runId)[0]?.roundsUsed).toBe(2);
+  expect(dispatches).toEqual(['fix_piece']);
+});
+
+it('invalidates check evidence changed during local preparation before starting any owner turn', async () => {
+  const { tick, runId, store, workspace, ports, head, dispatches } = await requestedWorkspaceFix('factory_managed');
+  workspace.resetToHead = async () => { ports.state.statuses.set(head, []); };
+  await tick();
+  expect(store.reviewControl(runId, 'p1')?.decision).toMatchObject({ disposition: 'pending', failingChecks: [] });
+  expect(store.pieces(runId)[0]?.roundsUsed).toBe(2);
+  expect(dispatches).toEqual([]);
+});
+
+it('withdraws the unspent grant when the branch moves during workspace preparation', async () => {
+  const { tick, runId, store, workspace, ports, pull, dispatches, head } = await requestedWorkspaceFix('factory_managed');
+  workspace.resetToHead = async () => { ports.copilot.commit(pull.number, { 'src/other.ts': 'revision' }); };
+  await tick();
+  expect(store.reviewControl(runId, 'p1')?.decision).toBeNull();
+  expect(store.rounds(runId, 'p1')[0]?.state).toBe('discarded');
+  expect(store.run(runId)?.pull?.headSha).toBe(head);
+  expect(dispatches).toEqual([]);
+});
+
+it.each(['factory_managed', 'byoc'] as const)(
+  'returns a fresh decision instead of stranding an owner authorization when %s preparation fails', async (mode) => {
+    const { tick, store, runId, workspace, pull, ports, dispatches, fix } = await requestedWorkspaceFix(mode);
+    if (mode === 'factory_managed') {
+      const ensure = workspace.ensureWorkspace;
+      workspace.ensureWorkspace = async (input) => ({ ...await ensure(input), diverged: true });
+    } else {
+      delete pull.baseSha;
+      ports.state.branchHeads.delete('main');
+    }
+    await tick();
+    expect(store.reviewControl(runId, 'p1')?.decision).toMatchObject({ disposition: 'pending', reviewAttempt: 1 });
+    expect(store.reviewControl(runId, 'p1')?.decision?.id).not.toBe(fix.decisionId);
+    expect(store.run(runId)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(dispatches).toEqual([]);
+  },
+);
+
+it.each(['failed', 'unchanged'] as const)('defers %s owner turn recovery until the original push is settled', async (result) => {
+  const { tick, runId, store, effects, ports, pull, engine, head, dispatches } = await requestedWorkspaceFix('byoc');
+  await tick();
+  const row = store.activeSession(runId, 'implementer', 'p1')!;
+  const subject = `push:${pull.headRef}:${'9'.repeat(40)}`;
+  uncertain(effects, runId, 'p1', 'push_branch', subject);
+  store.updateLocalTurn(row.id, { status: result === 'failed' ? 'failed' : 'completed', resultSha: head });
+  await engine.refreshRun(runId);
+  expect(store.reviewControl(runId, 'p1')?.decision?.disposition).toBe('claimed');
+  expect(store.activeSession(runId, 'implementer', 'p1')?.id).toBe(row.id);
+  expect(ports.calls).not.toContain('github.branch');
+  await tick();
+  expect(effects.find(runId, 'push_branch', subject)?.state).toBe('reserved');
+  const control = store.reviewControl(runId, 'p1')!;
+  if (result === 'failed') expect(control.decision?.disposition).toBe('pending');
+  else expect(control.lastUnchangedFixAttempt).toBe(1);
+  expect(dispatches).toEqual(['fix_piece']);
+});
+
+it('does not count or finish a local owner turn while the publication result is uncertain', async () => {
+  const { tick, runId, store, effects, workspace, agent, dispatches, engine } = await requestedWorkspaceFix('factory_managed');
+  const push = workspace.push;
+  let publishes = 0;
+  workspace.push = async (input) => {
+    ++publishes;
+    await push(input);
+    throw new ApiFailure('PROVIDER_ERROR');
+  };
+  await tick();
+  await agent.finish('src/p1.ts', 'fixed');
+  await engine.refreshRun(runId);
+  expect(store.reviewControl(runId, 'p1')?.decision?.disposition).toBe('claimed');
+  expect(effects.unsettled(runId).map((effect) => effect.state)).toEqual(['uncertain']);
+  await tick();
+  await tick();
+  expect(store.reviewControl(runId, 'p1')).toMatchObject({ decision: null, ownerCycles: 1 });
+  expect(publishes).toBe(1);
+  expect(dispatches).toEqual(['fix_piece', 'review_piece']);
+});
+
+it('a late failure cannot restore owner consent after Stop during evidence recovery', async () => {
+  const { tick, runId, store, commands, ports, dispatches } = await requestedWorkspaceFix('factory_managed');
+  await tick();
+  const row = store.activeSession(runId, 'implementer', 'p1')!;
+  store.updateLocalTurn(row.id, { status: 'failed' });
+  const checkRuns = ports.github.checkRuns;
+  ports.github.checkRuns = async (head) => {
+    commands.stop({ id: 'alice' }, runId);
+    return checkRuns(head);
+  };
+  await tick();
+  expect(store.run(runId)?.state).toBe('stopping');
+  expect(store.pieces(runId)[0]?.state).toBe('revising');
+  expect(store.reviewControl(runId, 'p1')?.decision?.disposition).not.toBe('pending');
+  expect(dispatches).toEqual(['fix_piece']);
+});
+
+it.each(['factory_managed', 'byoc'] as const)(
+  'does not request reassessment after Stop during the last %s empty comparison', async (mode) => {
+    const { tick, store, workspace, runId, ports, head, commands, dispatches } = await requestedWorkspaceFix(mode);
+    await tick();
+    const row = store.activeSession(runId, 'implementer', 'p1')!;
+    store.updateLocalTurn(row.id, { status: 'completed', resultSha: mode === 'byoc' ? head : null });
+    if (mode === 'byoc') {
+      const ancestry = ports.github.compareAncestry;
+      ports.github.compareAncestry = (...args) => {
+        commands.stop({ id: 'alice' }, runId);
+        return ancestry(...args);
+      };
+    } else {
+      workspace.validateChanges = async () => {
+        commands.stop({ id: 'alice' }, runId);
+        return { ok: true, headSha: head, files: [] };
+      };
+    }
+    await tick();
+    expect(store.run(runId)?.state).toBe('stopping');
+    expect(store.reviewControl(runId, 'p1')?.lastUnchangedFixAttempt).toBeNull();
+    expect(store.pieces(runId)[0]?.state).toBe('revising');
+    expect(dispatches).toEqual(['fix_piece']);
+  },
+);
+
+it('rolls back a lost unchanged-result CAS without a push or a replacement owner session', async () => {
+  const { tick, store, runId, head, dispatches } = await requestedWorkspaceFix('byoc');
+  await tick();
+  const row = store.activeSession(runId, 'implementer', 'p1')!;
+  store.updateLocalTurn(row.id, { status: 'completed', resultSha: head });
+  vi.spyOn(store, 'saveReviewControl').mockReturnValueOnce(false);
+  await tick();
+  expect(store.activeSession(runId, 'implementer', 'p1')?.id).toBe(row.id);
+  expect(store.reviewControl(runId, 'p1')?.decision?.claimedSessionId).toBe(row.id);
+  await tick();
+  expect(store.reviewControl(runId, 'p1')).toMatchObject({ lastUnchangedFixAttempt: 1, ownerCycles: 1, decision: null });
+  await tick();
+  expect(dispatches).toEqual(['fix_piece', 'review_piece']);
+});
+
+it.each(['factory_managed', 'byoc'] as const)(
+  'Stop between the %s claim commit and dispatch wins over the queued turn', async (mode) => {
+    const { tick, store, runId, dispatches, commands } = await requestedWorkspaceFix(mode);
+    store.setActivityBus({
+      publish() {
+        if (store.run(runId)?.state === 'working' && store.reviewControl(runId, 'p1')?.decision?.disposition === 'claimed') {
+          commands.stop({ id: 'alice' }, runId);
+        }
+      },
+      notifyFinalized() {},
+    });
+    await tick();
+    expect(store.run(runId)?.state).toBe('stopping');
+    expect(dispatches).toEqual([]);
+  },
+);
+
 function remediationFixture() {
   const f = fixture({ githubPieces });
   const { db, store, effects, ports, clock, engine, run: factory } = f;
@@ -882,7 +1305,15 @@ function remediationFixture() {
   });
   store.updateSession(reviewer.id, { active: false });
   const round = store.addRound({ runId: run.id, pieceId: 'p1', headSha: pull.headSha, reviewerSession: reviewer.id });
-  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict: { verdict: 'approve', findings: [] } });
+  const verdict = {
+    schemaVersion: 2 as const, pieceId: 'p1', round: 1, headSha: round.headSha, verdict: 'approve' as const, findings: [],
+    criteriaChecks: [{ index: 1, status: 'pass' as const, evidence: 'The paging test passed.' }],
+  };
+  const headSha = ports.copilot.commit(pullNumber, {
+    [reviewPath(42, 'p1', 1)]: `# Review\n\nChecked paging.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``,
+  });
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha });
+  store.updateRound(run.id, 'p1', round.attempt, { state: 'posted', verdict });
   const decision = effects.reserve({
     runId: run.id, pieceId: null, kind: 'post_comment', subject: 'comment:decision:1', generation: 1,
   });
@@ -890,6 +1321,7 @@ function remediationFixture() {
   const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
   const commands = createRunCommands({
     store, effects, capabilities, access: () => 'valid', requestKey: new Uint8Array(32), now: () => clock.now,
+    withCurrentRun: engine.withCurrentRun,
   });
   const request = ports.github.requestCopilotReview;
   vi.spyOn(ports.github, 'requestCopilotReview').mockImplementation(async (input) => {
@@ -907,6 +1339,540 @@ function remediationFixture() {
   };
   return { ...f, run, pullNumber, commands, tick };
 }
+
+async function ownerRemediation() {
+  const world = remediationFixture();
+  const { run, store, tick, commands } = world;
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  await tick();
+  const decision = store.reviewControl(run.id, 'p1')!.decision!;
+  const request = {
+    action: 'request_fix_review' as const, requestId: 'native', pieceId: 'p1', decisionId: decision.id,
+    expectedHeadSha: decision.branchHeadSha, reviewAttempt: decision.reviewAttempt, guidance: 'Handle the bounded case.',
+  };
+  const receipt = await commands.act({ id: 'alice' }, run.id, request);
+  return { ...world, decision, request, receipt };
+}
+
+it('reuses the native owner fix row through rate limits, uncertain delivery and restart, even after publication', async () => {
+  const { db, ports, store, run, decision, request, receipt, commands, tick, effects, clock, open, pullNumber } =
+    await ownerRemediation();
+  const original = ports.github.createComment;
+  const rows: string[] = [];
+  ports.github.createComment = async (number, body) => {
+    expect(db.inTransaction).toBe(false);
+    const id = store.activeSession(run.id, 'implementer', 'p1')!.id;
+    if (store.reviewControl(run.id, 'p1')?.decision?.claimedSessionId === id) rows.push(id);
+    return original(number, body);
+  };
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  const claimed = store.reviewControl(run.id, 'p1')!;
+  const row = store.activeSession(run.id, 'implementer', 'p1');
+  expect(row?.pendingTurnId).toContain(decision.id);
+  expect(claimed.decision).toMatchObject({ disposition: 'claimed', claimedSessionId: row!.id });
+  const subject = row!.pendingTurnId!;
+  expect(effects.find(run.id, 'post_comment', subject)).toMatchObject({ state: 'reserved', attempts: 0 });
+  ports.fault('github.createComment', 'lose');
+  await tick();
+  expect(effects.find(run.id, 'post_comment', subject)).toMatchObject({ state: 'uncertain', attempts: 1 });
+  expect(rows).toEqual([row!.id, row!.id]);
+  expect(ports.state.comments.length).toBe(1);
+  expect(ports.state.comments[0]!.body.includes('Handle the cursor.')).toBe(true);
+  expect(await commands.act({ id: 'alice' }, run.id, request)).toEqual(receipt);
+  const engine = createRunEngine({ store, effects, access: { open }, now: () => clock.now });
+  engine.recoverInterrupted();
+  clock.now += reconcileDelayMs;
+  ports.copilot.newTask(pullNumber, 'completed');
+  const result = ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'corrected' });
+  ports.fault('github.findCommentByMarker', 'refuse', 'PROVIDER_ERROR');
+  await engine.refreshRun(run.id);
+  expect(store.reviewControl(run.id, 'p1')).toEqual(claimed);
+  expect(store.pieces(run.id)[0]?.blocker).toBe('effect_uncertain');
+  await engine.refreshRun(run.id);
+  expect(effects.find(run.id, 'post_comment', subject)?.state).toBe('confirmed');
+  expect(store.pieces(run.id)[0]).toMatchObject({ state: 'revising', roundsUsed: 2 });
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.pull?.headSha).toBe(result);
+  expect(store.reviewControl(run.id, 'p1')).toMatchObject({ decision: null, automaticClosed: true, ownerCycles: 1 });
+  expect(store.sessions(run.id).filter((session) => session.role === 'implementer')).toHaveLength(1);
+  expect(ports.state.comments.length).toBe(1);
+});
+
+it('rolls back the owner fix row if its transactional claim loses the version check', async () => {
+  const { db, run, store, tick, ports } = await ownerRemediation();
+  let attempted = false;
+  const save = vi.spyOn(store, 'saveReviewControl').mockImplementationOnce((_run, _piece, _version, next) => {
+    attempted = db.inTransaction && next.decision?.claimedSessionId === store.activeSession(run.id, 'implementer', 'p1')?.id;
+    return false;
+  });
+  await tick();
+  expect(attempted).toBe(true);
+  expect(store.sessions(run.id).map((session) => session.role)).toEqual(['reviewer']);
+  expect(store.reviewControl(run.id, 'p1')?.decision?.disposition).toBe('requested');
+  expect(ports.calls).not.toContain('github.createComment');
+  save.mockRestore();
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')?.decision?.disposition).toBe('claimed');
+});
+
+it('withdraws a requested native fix when the same-count feedback changes before dispatch', async () => {
+  const { run, store, ports, tick } = await ownerRemediation();
+  ports.state.copilotReviews[0]!.findings[0]!.summary = 'Updated synthetic finding.';
+  await tick();
+  expect(ports.calls).not.toContain('github.createComment');
+  expect(store.reviewControl(run.id, 'p1')).toMatchObject({ decision: null, automaticClosed: true, ownerCycles: 1 });
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(store.pieces(run.id)[0]?.blocker).toBe('reviewer_failed');
+});
+
+it('reuses a deferred claim after a busy PR, then withdraws it without a write if evidence disappears', async () => {
+  const { ports, tick, clock, run, store, pullNumber } = await ownerRemediation();
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  const original = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now++;
+  const busy = ports.copilot.newTask(pullNumber, 'waiting_for_user');
+  await tick();
+  expect(store.activeSession(run.id, 'implementer', 'p1')?.id).toBe(original.id);
+  expect(store.reviewControl(run.id, 'p1')?.decision?.disposition).toBe('claimed');
+  ports.copilot.task(busy, 'completed');
+  ports.state.copilotReviews.length = 0;
+  await tick();
+  expect(store.pieces(run.id)[0]?.blocker).toBe('reviewer_failed');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('posted');
+  expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+  expect(ports.state.comments.length).toBe(0);
+});
+
+it('does not credit a completed task from before the authorized mention was actually sent', async () => {
+  const { ports, tick, clock, run, store, pullNumber } = await ownerRemediation();
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  const original = store.activeSession(run.id, 'implementer', 'p1')!;
+  clock.now++;
+  const intervening = ports.copilot.newTask(pullNumber, 'in_progress');
+  await tick();
+  ports.copilot.task(intervening, 'completed');
+  await tick();
+  expect(ports.state.comments.length).toBe(1);
+  expect(store.activeSession(run.id, 'implementer', 'p1')?.id).toBe(original.id);
+  store.schedule(run.id, clock.now + 601_000);
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')).toMatchObject({
+    ownerCycles: 1, lastUnchangedFixAttempt: null, decision: { disposition: 'pending', reviewAttempt: 1 },
+  });
+});
+
+it('does not count a late completion from the preceding reviewer as an unchanged owner fix', async () => {
+  const { ports, tick, clock, run, store } = await ownerRemediation();
+  const reviewer = store.sessions(run.id)[0]!;
+  await tick();
+  clock.now++;
+  ports.copilot.task(reviewer.sessionId!, 'completed');
+  store.schedule(run.id, clock.now + 601_000);
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')).toMatchObject({
+    lastUnchangedFixAttempt: null, decision: { disposition: 'pending', reviewAttempt: 1 },
+  });
+});
+
+it('settles an uncertain owner mention before withdrawing its binding on a changed target', async () => {
+  const { tick, ports, run, store, engine } = await ownerRemediation();
+  ports.fault('github.createComment', 'lose');
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  ports.state.pulls[0]!.baseRef = 'other';
+  await engine.refreshRun(run.id);
+  expect(store.scopeHold(run.id)).toBeNull();
+  expect(store.reviewControl(run.id, 'p1')?.decision?.claimedSessionId).toBe(row.id);
+  ports.state.pulls[0]!.baseRef = 'main';
+  await tick();
+  expect(store.activeSession(run.id, 'implementer', 'p1')?.id).toBe(row.id);
+  expect(store.pieces(run.id)[0]?.state).toBe('revising');
+  expect(ports.state.comments.length).toBe(1);
+});
+
+it('does not apply a late mention confirmation after Stop', async () => {
+  const { ports, tick, run, store, commands } = await ownerRemediation();
+  const send = ports.github.createComment;
+  ports.github.createComment = async (...args) => {
+    const result = await send(...args);
+    commands.stop({ id: 'alice' }, run.id);
+    return result;
+  };
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopping');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('posted');
+  expect(store.pieces(run.id)[0]).toMatchObject({ state: 'in_review', roundsUsed: 2 });
+  await tick();
+  expect(store.run(run.id)?.state).toBe('stopped');
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+});
+
+it.each(['protected', 'incomplete'] as const)('requires original scope proof for a failed native fix (%s)', async (mode) => {
+  const { ports, run, tick, store, clock, pullNumber, decision, commands } = await ownerRemediation();
+  await tick();
+  clock.now++;
+  ports.copilot.newTask(pullNumber, 'failed');
+  if (mode === 'protected') ports.copilot.commit(pullNumber, { 'docs/plans/issue-42/plan.md': 'edit' });
+  else vi.spyOn(ports.github, 'compare').mockResolvedValueOnce({ files: [], complete: false });
+  await tick();
+  const hold = store.scopeHold(run.id)!;
+  expect(hold).toMatchObject({ pass: 'fix_piece', startSha: decision.branchHeadSha });
+  expect(store.reviewControl(run.id, 'p1')?.decision).toBeNull();
+  if (mode === 'incomplete') {
+    await commands.act({ id: 'alice' }, run.id, { action: 'recheck_scope', requestId: 'verify', holdId: hold.id });
+    await tick();
+    expect(store.reviewControl(run.id, 'p1')?.decision).toMatchObject({ disposition: 'pending', reviewAttempt: 1 });
+    expect(store.sessions(run.id).map((session) => session.role)).toEqual(['reviewer', 'implementer']);
+  }
+});
+
+it('does not create a new decision at a stale head that moved on the final owner dispatch read', async () => {
+  const { tick, ports, store, run, pullNumber } = await ownerRemediation();
+  const tasks = ports.tasks.tasksSince;
+  const read = ports.github.pull;
+  ports.tasks.tasksSince = async (...args) => {
+    let reads = 0;
+    ports.github.pull = (number) => {
+      if (++reads === 3) ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'new head' });
+      return read(number);
+    };
+    return tasks(...args);
+  };
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')?.decision).toBeNull();
+  expect(store.rounds(run.id, 'p1')[0]?.state).toBe('discarded');
+  expect(ports.state.comments.length).toBe(0);
+});
+
+it('restores consent rather than sending a truncated owner fix with oversized native evidence', async () => {
+  const { ports, store, run, tick, commands, pullNumber } = remediationFixture();
+  const head = store.run(run.id)!.pull!.headSha;
+  const ref = 'RR_large';
+  ports.state.copilotReviews.push({
+    pullNumber, headSha: head, providerRef: ref, state: 'completed', findings: [],
+    feedback: Array.from({ length: 21 }, () => ({ source: 'review_body' as const, body: 'x'.repeat(4_000) })),
+  });
+  vi.mocked(ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'pending', providerRef: ref });
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  await tick();
+  const decision = store.reviewControl(run.id, 'p1')!.decision!;
+  await commands.act({ id: 'alice' }, run.id, {
+    action: 'request_fix_review', pieceId: 'p1', expectedHeadSha: head, decisionId: decision.id, reviewAttempt: 1, requestId: 'large',
+  });
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')?.decision?.disposition).toBe('pending');
+  expect(store.reviewControl(run.id, 'p1')?.decision?.id).not.toBe(decision.id);
+  expect(ports.calls).not.toContain('github.createComment');
+});
+
+it.each(['failed', 'refused', 'not_started', 'deferred_failure', 'idle', 'interrupted', 'refusal_with_lost_read'] as const)(
+  'a %s owner mention at the original head needs new consent and a distinct effect', async (outcome) => {
+    const { run, store, ports, tick, clock, pullNumber, commands, decision, request, receipt, effects } = await ownerRemediation();
+    if (outcome === 'refused' || outcome === 'refusal_with_lost_read') ports.fault('github.createComment', 'refuse');
+    if (outcome === 'refusal_with_lost_read') {
+      const send = ports.github.createComment;
+      ports.github.createComment = async (...args) => {
+        vi.spyOn(ports.github, 'pull').mockResolvedValueOnce(null);
+        return send(...args);
+      };
+    }
+    if (outcome === 'deferred_failure') ports.fault('github.createComment', 'rate_limit');
+    await tick();
+    if (outcome === 'deferred_failure') {
+      ports.fault('github.createComment', 'refuse');
+      await tick();
+    } else if (outcome === 'failed' || outcome === 'idle') {
+      clock.now++;
+      const task = ports.copilot.newTask(pullNumber, 'in_progress');
+      await tick();
+      ports.copilot.task(task, outcome);
+      await tick();
+    } else if (outcome === 'interrupted' || outcome === 'refusal_with_lost_read') {
+      if (outcome === 'interrupted') {
+        const row = store.activeSession(run.id, 'implementer', 'p1')!;
+        store.updateSession(row.id, { active: false });
+      }
+      await tick();
+    } else if (outcome === 'not_started') {
+      store.schedule(run.id, clock.now + 601_000);
+      await tick();
+    }
+    const next = store.reviewControl(run.id, 'p1')!;
+    expect(next).toMatchObject({ automaticClosed: true, ownerCycles: 1, decision: {
+      disposition: 'pending', reviewAttempt: 1, guidance: null, nativeReview: decision.nativeReview,
+    } });
+    expect(next.decision?.id).not.toBe(decision.id);
+    expect(store.run(run.id)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+    expect(await commands.act({ id: 'alice' }, run.id, request)).toEqual(receipt);
+    await commands.act({ id: 'alice' }, run.id, {
+      ...request, requestId: 'next', decisionId: next.decision!.id, guidance: 'This attempt only.',
+    });
+    await tick();
+    const subjects = effects.all(run.id).filter(({ subject }) => subject.startsWith('mention:fix:')).map(({ subject }) => subject);
+    expect(subjects).toHaveLength(2);
+    expect(subjects[0]).toContain(decision.id);
+    expect(subjects[1]).toContain(next.decision!.id);
+    expect(store.reviewControl(run.id, 'p1')?.ownerCycles).toBe(2);
+    expect(store.pieces(run.id)[0]?.roundsUsed).toBe(2);
+  },
+);
+
+it('revalidates the disclosure again after proving an uncertain owner comment absent', async () => {
+  const { tick, store, run, ports, engine, effects, decision } = await ownerRemediation();
+  ports.fault('github.createComment', 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  const row = store.activeSession(run.id, 'implementer', 'p1')!;
+  await engine.refreshRun(run.id);
+  expect(effects.find(run.id, 'post_comment', row.pendingTurnId!)?.state).toBe('uncertain');
+  ports.state.statuses.set(decision.branchHeadSha, [{ context: 'late-check', state: 'error', url: null }]);
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')?.decision).toMatchObject({
+    disposition: 'pending', failingChecks: [{ name: 'late-check' }],
+  });
+  expect(store.activeSession(run.id, 'implementer', 'p1')).toBeUndefined();
+  expect(ports.calls.filter((name) => name === 'github.createComment')).toHaveLength(1);
+  expect(ports.state.comments.length).toBe(0);
+});
+
+it('keeps an unspent authorization without opening provider access until ownership can be freshly verified', async () => {
+  const { store, effects, run, open, clock, ports } = await ownerRemediation();
+  const engine = createRunEngine({
+    store, effects, access: { open }, now: () => clock.now,
+    verifyOwnershipBeforeWrite: async (_run, _signal, fresh) => fresh ? 'unverified' : 'owned',
+  });
+  open.mockClear();
+  await expect(engine.refreshRun(run.id)).rejects.toThrow('TEMPORARILY_UNAVAILABLE');
+  expect(open).not.toHaveBeenCalled();
+  expect(store.reviewControl(run.id, 'p1')?.decision?.disposition).toBe('requested');
+  expect(ports.state.comments.length).toBe(0);
+});
+
+it('recovers a published failed owner mention with review only and ignores late completion after Stop', async () => {
+  for (const stop of [false, true]) {
+    const { run, store, ports, commands, tick, clock, pullNumber, decision } = await ownerRemediation();
+    await tick();
+    clock.now++;
+    const task = ports.copilot.newTask(pullNumber, 'in_progress');
+    await tick();
+    const head = ports.copilot.commit(pullNumber, { 'src/cursor.ts': 'edited' });
+    ports.copilot.task(task, stop ? 'completed' : 'failed');
+    if (stop) {
+      const compare = ports.github.compare;
+      ports.github.compare = async (...args) => {
+        ports.github.compare = compare;
+        commands.stop({ id: 'alice' }, run.id);
+        return compare(...args);
+      };
+    }
+    await tick();
+    if (stop) {
+      expect(store.run(run.id)).toMatchObject({ state: 'stopping', pull: { headSha: decision.branchHeadSha } });
+      await tick();
+      expect(store.run(run.id)?.state).toBe('stopped');
+      expect(ports.state.comments.length).toBe(1);
+    } else {
+      expect(store.run(run.id)).toMatchObject({ state: 'working', pull: { headSha: head } });
+      expect(store.reviewControl(run.id, 'p1')?.decision).toBeNull();
+      await tick();
+      expect(store.rounds(run.id, 'p1').at(-1)).toMatchObject({ attempt: 2, headSha: head, state: 'reviewing' });
+      expect(store.sessions(run.id).filter((row) => row.role === 'implementer')).toHaveLength(1);
+    }
+  }
+});
+
+it('never spends a rate-limited owner grant after a protected edit, even after a scope correction', async () => {
+  const { ports, store, run, tick, pullNumber, decision, commands } = await ownerRemediation();
+  ports.fault('github.createComment', 'rate_limit');
+  await tick();
+  const path = reviewPath(42, 'p1', 1);
+  ports.copilot.commit(pullNumber, { [path]: 'untrusted' });
+  await tick();
+  expect(store.scopeHold(run.id)?.startSha).toBe(decision.branchHeadSha);
+  expect(store.reviewControl(run.id, 'p1')?.decision).toBeNull();
+  ports.state.pulls[0]!.headSha = decision.branchHeadSha;
+  await commands.act({ id: 'alice' }, run.id, {
+    action: 'recheck_scope', requestId: 'scope', holdId: store.scopeHold(run.id)!.id,
+  });
+  await tick();
+  expect(store.rounds(run.id, 'p1').at(-1)?.state).toBe('reviewing');
+  expect(ports.state.comments.filter(({ body }) => body.includes('subject=mention:fix:')).length).toBe(0);
+});
+
+it('carries original native evidence through two verified unchanged owner cycles without another native request', async () => {
+  const { ports, run, store, commands, tick, clock, pullNumber, decision, request } = await ownerRemediation();
+  for (const cycle of [1, 2]) {
+    await tick();
+    const headSha = store.run(run.id)!.pull!.headSha;
+    clock.now++;
+    const task = ports.copilot.newTask(pullNumber, 'in_progress');
+    await tick();
+    ports.copilot.task(task, 'completed');
+    await tick();
+    expect(store.reviewControl(run.id, 'p1')?.decision).toBeNull();
+    await tick();
+    const round = cycle + 1;
+    const verdict = {
+      schemaVersion: 2, pieceId: 'p1', round, headSha, verdict: 'approve', findings: [],
+      criteriaChecks: [{ index: 1, status: 'pass', evidence: 'Checked offsets.' }],
+    };
+    clock.now++;
+    ports.copilot.newTask(pullNumber, 'completed');
+    const nextHead = ports.copilot.commit(pullNumber, {
+      [reviewPath(42, 'p1', round)]: `# Review\n\nVerified offsets.\n\n\`\`\`json\n${JSON.stringify(verdict)}\n\`\`\``,
+    });
+    await tick();
+    await tick();
+    const current = store.reviewControl(run.id, 'p1')!;
+    expect(current).toMatchObject({ ownerCycles: cycle, lastUnchangedFixAttempt: cycle, decision: {
+      disposition: 'pending', reviewAttempt: round, nativeReview: decision.nativeReview,
+      branchHeadSha: nextHead, reviewedSha: headSha,
+    } });
+    await commands.act({ id: 'alice' }, run.id, {
+      action: cycle === 1 ? 'request_fix_review' : 'accept_piece_risk', requestId: `native-${cycle}`, pieceId: request.pieceId,
+      reviewAttempt: round, expectedHeadSha: nextHead, decisionId: current.decision!.id,
+    });
+  }
+  expect(ports.calls.filter((name) => name === 'github.requestCopilotReview')).toHaveLength(1);
+  expect(store.pieces(run.id)[0]).toMatchObject({ state: 'ready', roundsUsed: 2, openFindings: 1 });
+});
+
+it('revalidates established native feedback without a request, including when checks go green', async () => {
+  const { run, store, ports, tick, commands } = remediationFixture();
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  await tick();
+  const pending = store.reviewControl(run.id, 'p1')!.decision!;
+  const action = {
+    action: 'accept_piece_risk', requestId: 'risk', pieceId: 'p1', decisionId: pending.id,
+    expectedHeadSha: pending.branchHeadSha, reviewAttempt: pending.reviewAttempt,
+  } as const;
+  const last = ports.state.copilotReviews.pop()!;
+  ports.calls.length = 0;
+  await expect(commands.act({ id: 'alice' }, run.id, action)).rejects.toThrow('ACTION_UNAVAILABLE');
+  expect(store.reviewControl(run.id, 'p1')?.decision).toEqual(pending);
+  expect(store.pieceDecisions(run.id)).toEqual([]);
+  ports.state.copilotReviews.push(last);
+  ports.state.statuses.set(pending.branchHeadSha, [{ context: 'build', state: 'success', url: null }]);
+  await commands.act({ id: 'alice' }, run.id, { ...action, action: 'recheck_piece' });
+  expect(store.run(run.id)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.pieces(run.id)[0]).toMatchObject({ state: 'in_review', openFindings: 1, checks: 'passed' });
+  expect(store.reviewControl(run.id, 'p1')?.decision?.nativeReview).toEqual(pending.nativeReview);
+  expect(ports.calls).not.toContain('github.requestCopilotReview');
+  expect(ports.calls).not.toContain('github.createComment');
+});
+
+it.each(['accept_piece_risk', 'request_fix_review', 'recheck_piece'] as const)(
+  'withdraws a decision after native feedback changes during %s and allows only a fresh review', async (action) => {
+    const { run, store, ports, tick, commands } = remediationFixture();
+    const owner = { id: 'alice' };
+    const pieceId = 'p1';
+    store.updatePiece(run.id, pieceId, { roundsUsed: 2 });
+    await tick();
+    const control = store.reviewControl(run.id, pieceId)!;
+    const pending = control.decision!;
+    const round = store.rounds(run.id, pieceId)[0]!;
+    const review = ports.state.copilotReviews[0]!;
+    if (action === 'recheck_piece') review.findings = [];
+    else review.findings[0]!.summary = 'Updated synthetic finding';
+    ports.calls.length = 0;
+
+    const requestId = 'stale';
+    await expect(commands.act(owner, run.id, {
+      action, requestId, pieceId, decisionId: pending.id, expectedHeadSha: pending.branchHeadSha,
+      reviewAttempt: pending.reviewAttempt,
+    })).rejects.toThrow('ACTION_UNAVAILABLE');
+    expect(store.reviewControl(run.id, pieceId)).toEqual({ ...control, version: control.version + 1, decision: null });
+    expect(store.pieceDecisions(run.id)).toEqual([]);
+    expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECES_BLOCKED', resumeState: 'working' });
+    expect(store.pieces(run.id)[0]).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', openFindings: 1, roundsUsed: 2 });
+    expect(store.rounds(run.id, pieceId)[0]).toMatchObject({
+      state: 'discarded', verdict: round.verdict, apiReviewProviderRef: round.apiReviewProviderRef,
+      apiReviewFindingCount: 1, apiReviewReason: round.apiReviewReason,
+    });
+    await tick();
+    expect(ports.calls).not.toContain('github.createComment');
+    for (const shortcut of ['retry_piece', 'skip_piece'] as const) {
+      expect(() => commands.act(owner, run.id, { action: shortcut, pieceId, requestId })).toThrow('ACTION_UNAVAILABLE');
+    }
+    await commands.act(owner, run.id, { action: 'retry_review', pieceId, requestId });
+    await tick();
+    expect(store.rounds(run.id, pieceId)).toMatchObject([
+      { attempt: 1, state: 'discarded' }, { attempt: 2, state: 'reviewing', headSha: pending.branchHeadSha },
+    ]);
+    expect(store.reviewControl(run.id, pieceId)).toMatchObject({ automaticClosed: true, ownerCycles: 0 });
+    expect(store.sessions(run.id).map(({ role }) => role)).toEqual(['reviewer', 'reviewer']);
+    expect(ports.calls).not.toContain('github.requestCopilotReview');
+  },
+);
+
+it('polls cannot release a decision, even after restart, grant recovery, and a refresh', async () => {
+  const { run, store, ports, tick, engine, clock, open, effects, offered, workModes, commands } = remediationFixture();
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  await tick();
+  const control = store.reviewControl(run.id, 'p1');
+  expect(control?.decision?.disposition).toBe('pending');
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  const sessionCount = store.sessions(run.id).length;
+  const commentCount = ports.state.comments.length;
+  const phases = { githubPieces: vi.fn<Phase>(githubPieces) };
+  const restarted = createRunEngine({ store, effects, access: { open }, offered, workModes, phases, now: () => clock.now });
+  restarted.recoverInterrupted();
+  clock.now += 3_600_000;
+  expect(store.nextDue(clock.now)).toBeUndefined();
+  await engine.runNext();
+  await restarted.refreshRun(run.id);
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  await restarted.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ state: 'needs_attention', attentionCode: 'PIECE_DECISION_REQUIRED' });
+  expect(store.reviewControl(run.id, 'p1')).toEqual(control);
+  expect(store.pieces(run.id).map(({ state }) => state)).toEqual(['in_review', 'pending']);
+  expect(phases.githubPieces).not.toHaveBeenCalled();
+  expect(store.sessions(run.id)).toHaveLength(sessionCount);
+  expect(ports.state.comments).toHaveLength(commentCount);
+  commands.stop({ id: 'alice' }, run.id);
+  await restarted.refreshRun(run.id);
+  expect(store.run(run.id)?.state).toBe('stopped');
+});
+
+it('preserves a native finding during check access loss and waits for a complete listing before holding', async () => {
+  const { run, store, ports, tick } = remediationFixture();
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  ports.fault('github.checkRuns', 'reauth');
+  await tick();
+  expect(store.run(run.id)?.state).toBe('needs_auth');
+  expect(store.rounds(run.id, 'p1')[0]).toMatchObject({ state: 'posted', apiReviewFindingCount: 1 });
+  ports.fault('github.statuses', 'refuse', 'PROVIDER_ERROR');
+  await tick();
+  expect(store.reviewControl(run.id, 'p1')).toBeNull();
+  expect(store.pieces(run.id)[0]?.state).toBe('in_review');
+  await tick();
+  expect(store.run(run.id)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.reviewControl(run.id, 'p1')?.decision?.nativeReview?.findingCount).toBe(1);
+  expect(ports.calls.filter((name) => name === 'github.requestCopilotReview')).toHaveLength(1);
+});
+
+it('can advance a restored grant generation without ever advertising a pending decision as working', async () => {
+  const { run, store, engine, open, offered, tick } = remediationFixture();
+  store.updatePiece(run.id, 'p1', { roundsUsed: 2 });
+  await tick();
+  const control = store.reviewControl(run.id, 'p1');
+  const before = store.activity(run.id, 1)[0]!.id;
+  open.mockRejectedValueOnce(new RunAccessLost('GENERATION_ADVANCED', 2));
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)).toMatchObject({ connectionGeneration: 2, attentionCode: 'PIECE_DECISION_REQUIRED' });
+  store.block(run.id, 'needs_auth', 'REAUTH_REQUIRED');
+  await engine.refreshRun(run.id);
+  offered.mockReturnValueOnce(false);
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.attentionCode).toBe('RUNS_DISABLED');
+  await engine.refreshRun(run.id);
+  expect(store.run(run.id)?.attentionCode).toBe('PIECE_DECISION_REQUIRED');
+  expect(store.reviewControl(run.id, 'p1')).toEqual(control);
+  const transitions = store.activity(run.id, 20).filter((row) => row.kind === 'state' && row.id > before);
+  expect(transitions.map(({ label }) => label)).not.toContain('Working');
+});
 
 it('does not post remediation when stop arrives during the native review read', async () => {
   const { run, store, ports, commands, tick, db } = remediationFixture();

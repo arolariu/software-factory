@@ -24,6 +24,14 @@ sequenceDiagram
     Engine->>GitHub: Reconcile effects with remote evidence
     alt Outcome verified
       Engine->>Store: Record result and resume eligible work
+      opt Failed owner fix
+        Engine->>GitHub: Verify the branch from the original fix head
+        alt Published a valid change
+          Engine->>Store: Recover review only
+        else Verified original head
+          Engine->>Store: Require fresh intent for remaining blockers
+        end
+      end
     else Outcome still unknown
       Engine->>Store: Hold affected work for recovery
     end

@@ -1,5 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
+import { ApiFailure } from '../../core/http/problems.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
@@ -18,7 +19,7 @@ import {
   requiredChecksPassed,
   visualEvidenceProblem,
 } from './pull-checks.js';
-import type { Plan, WorkflowRunInfo } from './types.js';
+import { RunAccessLost, type Plan, type WorkflowRunInfo } from './types.js';
 
 const unused = () => Promise.reject(new Error('pull-checks never calls workMode methods.'));
 const workMode: WorkModeStrategy = { conflictResolution: true, start: unused, observe: unused, followUp: unused, retry: unused };
@@ -111,6 +112,23 @@ it('leaves held runs pending without approving when the PR head moved on GitHub'
   ports.state.pulls[0]!.headSha = 'head-2';
   const result = await approveHeldRuns(ctx, null, { number: 50, headSha: 'head-1' }, [heldRun('901')], []);
   expect(result).toEqual({ pending: true, gate: null, refused: false });
+  expect(ports.calls).not.toContain('github.approveWorkflowRun');
+});
+
+it('does not approve with an incomplete file count, retargeted PR or lost access to the listing', async () => {
+  const { ctx, ports } = fixture();
+  const pull = ports.state.pulls[0]!;
+  const approve = () => approveHeldRuns(ctx, null, pull, [heldRun('901')], []);
+  pull.changedFiles = 2;
+  expect((await approve()).gate).toBe('workflow_approval');
+  pull.changedFiles = 1;
+  pull.baseRef = 'other';
+  expect((await approve()).pending).toBe(true);
+  pull.baseRef = 'main';
+  vi.spyOn(ports.github, 'pullFiles').mockRejectedValueOnce(new RunAccessLost('REAUTH_REQUIRED'));
+  await expect(approve()).rejects.toMatchObject({ code: 'REAUTH_REQUIRED' });
+  vi.spyOn(ports.github, 'pullFiles').mockRejectedValueOnce(new ApiFailure('ACCESS_UNVERIFIED'));
+  await expect(approve()).rejects.toMatchObject({ code: 'ACCESS_UNVERIFIED' });
   expect(ports.calls).not.toContain('github.approveWorkflowRun');
 });
 

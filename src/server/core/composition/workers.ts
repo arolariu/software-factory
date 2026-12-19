@@ -125,6 +125,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
   async function verifyOwnershipBeforeWrite(
     run: RunRecord,
     signal?: AbortSignal,
+    requireFresh = false,
   ): Promise<'owned' | 'stepped_down' | 'unverified'> {
     signal?.throwIfAborted();
     const requester: Requester = { id: run.requesterId };
@@ -133,7 +134,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
     try {
       const status = artifactGitHub.getBranchStatus(requester, run.connectionId);
       if (status?.state === 'drifted') return 'unverified';
-      if (!status || status.state !== 'ready') return 'owned';
+      if (!status || status.state !== 'ready') return requireFresh && run.remoteBlobSha ? 'unverified' : 'owned';
       const previousHead = artifactBranches.getForUser(run.connectionId, run.requesterId)?.lastFactoryCommitSha;
       const check = await runScoped(() => artifactGitHub.checkRefHead(requester, run.connectionId));
       const teamRuns = deps.getRuns();
@@ -178,10 +179,12 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
         ) return 'unverified';
         return 'owned';
       }
+      if (requireFresh) return 'unverified';
       logEvent('warn', 'ARTIFACT_BRANCH_OWNERSHIP_CHECK_FAILED_OPEN', { outcome: check.status });
       return 'owned';
     } catch (error) {
       if (signal?.aborted) throw error;
+      if (requireFresh) return 'unverified';
       logEvent('warn', 'ARTIFACT_BRANCH_OWNERSHIP_CHECK_FAILED_OPEN', {
         reasonCode: error instanceof ApiFailure ? error.code : 'UNAVAILABLE',
       });

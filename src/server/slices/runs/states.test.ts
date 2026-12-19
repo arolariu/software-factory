@@ -31,7 +31,7 @@ const failedPiece = piece('p1', { state: 'failed' });
 const failedReview = piece('p2', { state: 'in_review', prNumber: 61, blocker: 'reviewer_failed' });
 const uncertainPiece = piece('p3', { state: 'in_review', prNumber: 62, blocker: 'effect_uncertain' });
 
-it.each(['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE'])('does not offer a bypass of %s', (attentionCode) => {
+it.each(['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE', 'PIECE_DECISION_REQUIRED'])('does not offer a bypass of %s', (attentionCode) => {
   const held = run({ state: 'needs_attention', resumeState: 'working', attentionCode });
   const denied = { available: false, reasonCode: attentionCode };
   expect(runActions({ run: held, revisions: [revision(1)], pieces: [failedReview] })).toEqual({
@@ -43,6 +43,25 @@ it.each(['PHASE_SCOPE_INVALID', 'PHASE_DIFF_INCOMPLETE'])('does not offer a bypa
       retryPiece: denied, retryReview: denied, skipPiece: denied,
     });
   }
+});
+
+it('does not expose retry or skip when a durable phase hold is masked by recovery', () => {
+  const recovering = run({ state: 'needs_auth', resumeState: 'working', attentionCode: 'REAUTH_REQUIRED' });
+  for (const handoff of ['PIECE_DECISION_REQUIRED', 'PHASE_SCOPE_INVALID']) {
+    const denied = { available: false, reasonCode: handoff };
+    for (const item of [failedPiece, failedReview]) {
+      expect(pieceActions({ run: recovering, piece: item, handoff, ...idle })).toEqual({
+        retryPiece: denied, retryReview: denied, skipPiece: denied,
+      });
+    }
+  }
+});
+
+it('does not offer an already decided revision while awaiting an approval', () => {
+  const actions = runActions({
+    run: run({ state: 'awaiting_approval' }), revisions: [{ ...revision(1), decision: 'request_changes' }], pieces: [],
+  });
+  expect(actions.approve.available || actions.requestChanges.available || actions.reject.available).toBe(false);
 });
 
 it('treats only completed, rejected, stopped and failed runs as terminal', () => {

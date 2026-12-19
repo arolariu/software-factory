@@ -1,4 +1,5 @@
-import type { GitHubPort } from '../../types.js';
+import type { GitHubPort, RunRecord, ScopeHold, SessionRecord } from '../../types.js';
+import { runBranchName } from './workspace/git-ops.js';
 
 export type PullRequestHostPort = Pick<
   GitHubPort,
@@ -19,6 +20,20 @@ export type PullRequestHostPort = Pick<
   | 'markReadyForReview'
   | 'mergePull'
 >;
+
+/** A transferred private clone is never portable. Prove what the normal workspace provisioner will check out. */
+export async function canRebuildWorkspace(
+  host: Pick<GitHubPort, 'branch'>, run: RunRecord, hold: ScopeHold, session: SessionRecord | undefined,
+): Promise<boolean> {
+  const { startSha, branchName } = hold;
+  if (run.workMode !== 'factory_managed' || !startSha || !session || session.active ||
+      session.workMode !== run.workMode || session.pieceId !== hold.pieceId || session.headSha !== startSha ||
+      branchName !== runBranchName(run.parentIssueNumber, run.id)) return false;
+  if (run.pull) return run.pull.number === hold.pullNumber && run.pull.headSha === startSha;
+  if (session.role !== 'planner' || hold.baseSha !== startSha || hold.pullNumber !== null) return false;
+  const source = await host.branch(branchName) ?? await host.branch(run.defaultBranch);
+  return source?.sha === startSha;
+}
 
 /** Adapts a `GitHubPort` into the narrower `PullRequestHostPort` consumed by local phases. */
 export function toPullRequestHostPort(github: GitHubPort): PullRequestHostPort {

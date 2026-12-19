@@ -595,9 +595,13 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(await fixture.port.readFile(workspacePath, 'README.md')).toBe('# Sample Repo\n\nLine 1\nLine 2\n');
     expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 100;\n');
     expect(await fixture.port.validateChanges(workspacePath)).toEqual({ ok: true, files: [] });
+    expect(await fixture.port.validateChanges(workspacePath, undefined, { readHead: true }))
+      .toEqual({ ok: true, files: [], headSha: branchCommit!.sha });
 
     // Also reset back to initialSha works cleanly
     await fixture.port.resetToHead(workspacePath, headSha);
+    expect(await fixture.port.validateChanges(workspacePath, undefined, { readHead: true }))
+      .toEqual({ ok: true, files: [], headSha });
     expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 1;\n');
   });
 

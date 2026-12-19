@@ -11,12 +11,14 @@ sequenceDiagram
   participant Repo as Hosted or Classic Git repository
   Owner->>Engine: Start factory-managed run
   Engine->>Workspace: Prepare private branch and checkout
+  Engine->>Engine: Record the planning base separately from the checked-out turn head
   Engine->>SDK: Send checked Markdown with the generated planner package
   SDK->>Workspace: Write plan and ADR
   Engine->>Workspace: Check paths before commit, then verify the proposal and documents at the commit
   Engine->>Repo: Publish branch, create draft PR and verify the observed head
   Engine-->>Owner: Present plan
   Owner->>Engine: Approve revision
+  Engine->>Repo: Recheck the published plan, both documents and the complete diff before creating pieces
   loop Pieces in dependency order
     Engine->>SDK: Assign piece, evidence and scope check at prepared head
     SDK->>Workspace: Edit files and run commands
@@ -28,6 +30,19 @@ sequenceDiagram
     Engine->>Repo: Publish review document and observe complete checks on the published head
     Note over Engine,Repo: Evidence refresh verifies the review-only diff and the published verdict
     Note over Engine,Repo: Classic Git has no hosted checks
+    opt No further automatic fix or only proven unrelated failures
+      Engine->>Engine: Bind a pending piece decision without starting another local turn
+      Note over Engine,Repo: Flush Classic Git checkpoints after a committed choice or stale-decision refresh
+      opt Owner requests another fix
+        Engine->>Repo: Revalidate the evidence and head after preparing the workspace
+        Engine->>Engine: Claim decision with the turn and session
+        Engine->>SDK: Send one fix with scoped guidance and no mid-turn retry
+      end
+    end
+    opt Completed fix with no edits
+      Engine->>Workspace: Verify clean workspace and unchanged HEAD
+      Engine->>SDK: Request the next independent review without committing or pushing
+    end
   end
   Engine->>Repo: Verify the final PR target and reviewed head
   Engine->>Workspace: Test merge against base

@@ -47,6 +47,12 @@ export function touchesWorkflows(listing: { files: readonly PullFile[]; complete
     [path, previousPath ?? ''].some((name) => name.toLowerCase().startsWith(workflowsDirectory)));
 }
 
+// An unfinished workflow might not have created any check runs yet.
+export function hasPendingChecks(checkRuns: readonly CheckRun[], statuses: readonly CommitStatus[], runningRuns: number): boolean {
+  return runningRuns > 0 || checkRuns.some((run) => run.status !== 'completed') ||
+    statuses.some(({ state }) => state === 'pending');
+}
+
 /** Aggregates check runs, commit statuses, and held/gated/running workflows into `ChecksState`. */
 export function classifyChecks(input: {
   checkRuns: readonly CheckRun[]; statuses: readonly CommitStatus[]; heldRuns: number; runningRuns?: number; gatedRuns?: number;
@@ -59,9 +65,7 @@ export function classifyChecks(input: {
     ...statuses.filter(({ state }) => state === 'error' || state === 'failure')
       .map(({ context, url, state }) => ({ name: context, url, outcome: state })),
   ];
-  // A workflow run that hasn't concluded may not have created its check runs yet, so its checks are still to come.
-  const pending = runningRuns > 0 || checkRuns.some((run) => run.status !== 'completed') ||
-    statuses.some(({ state }) => state === 'pending');
+  const pending = hasPendingChecks(checkRuns, statuses, runningRuns);
   // Skipped and neutral checks don't block the piece, but neither is a success.
   const passed = checkRuns.filter(({ status, conclusion }) => status === 'completed' && conclusion === 'success').length +
     statuses.filter(({ state }) => state === 'success').length;

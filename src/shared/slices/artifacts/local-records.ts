@@ -2,7 +2,7 @@ import Type, { type Static } from 'typebox';
 import { at, id, names, nullable, strictObject } from '../../core/schemas.js';
 import { ISSUE_BODY_MAX_LENGTH, ISSUE_LABEL_MAX_LENGTH, ISSUE_LABELS_MAX_ITEMS, ISSUE_TITLE_MAX_LENGTH } from '../issues/constants.js';
 import { ARTIFACT_OWNER_ALIAS_PATTERN } from './constants.js';
-import { branchPlanSchema, branchVerdictSchema, RunBranchSnapshot } from './branch-metadata.js';
+import { branchPieceDecisionRecord, branchPlanSchema, branchVerdictSchema, RunBranchSnapshot } from './branch-metadata.js';
 
 export const LocalManifest = strictObject({
   kind: Type.Literal('software-factory-classic-git'),
@@ -50,6 +50,8 @@ export const LocalHistory = Type.Union([
     decidedAt: Type.Integer({ minimum: 0 }) }),
   strictObject({ ...commonHistory, kind: Type.Literal('review'), pieceId: id, attempt: counter,
     documentSha: sha, verdict: branchVerdictSchema }),
+  strictObject({ ...branchPieceDecisionRecord.properties, schemaVersion: Type.Literal(1), kind: Type.Literal('piece_decision'),
+    id: snapshot.runId, pieceId: snapshot.runId, reviewedSha: sha, branchHeadSha: sha }),
 ]);
 export type LocalHistory = Static<typeof LocalHistory>;
 
@@ -63,7 +65,7 @@ export const LocalCheckpoint = strictObject({
   config: strictObject({ ...snapshot.config.properties, workMode: Type.Literal('factory_managed') }),
   status: strictObject({ ...snapshot.status.properties,
     pull: nullable(strictObject({ number: counter, headSha: sha, draft: Type.Boolean() })) }),
-  pieces: snapshot.pieces, sessions: snapshot.sessions, reviewRounds: snapshot.reviewRounds,
+  pieces: snapshot.pieces, phaseHold: snapshot.phaseHold, sessions: snapshot.sessions, reviewRounds: snapshot.reviewRounds,
   costCheckpoints: snapshot.costCheckpoints, conflictStage: snapshot.conflictStage,
   conflictAttempts: snapshot.conflictAttempts, effects: snapshot.effects, activity: snapshot.activity,
   history: Type.Array(strictObject({ path: Type.String({ maxLength: 512 }), digest })), historyDigest: digest,
@@ -86,6 +88,7 @@ const recordPaths = [
   /^runs\/[a-zA-Z0-9_-]{1,128}\.json$/,
   /^history\/[a-zA-Z0-9_-]{1,128}\/(?:plans|decisions)\/[1-9]\d*\.json$/,
   /^history\/[a-zA-Z0-9_-]{1,128}\/reviews\/[a-zA-Z0-9_-]{1,128}\/[1-9]\d*(?:-[1-9]\d*)?\.json$/,
+  /^history\/[a-zA-Z0-9_-]{1,128}\/piece-decisions\/[a-zA-Z0-9_-]{1,128}\/[a-zA-Z0-9_-]{1,128}\.json$/,
   /^(?:attachments|jobs\/[a-zA-Z0-9_-]{1,128}\/visual-evidence)\/[a-zA-Z0-9_-]{1,128}\.(?:png|jpg|jpeg|webp|gif)$/,
 ];
 

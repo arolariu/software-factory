@@ -1,17 +1,21 @@
+import { isDeepStrictEqual } from 'node:util';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { buildLifecycleActivityEvent } from '../activity/lifecycle.js';
+import { transferredHoldId } from '../snapshot-handoffs.js';
+import { isPieceDecision } from '../states.js';
 import {
   terminalRunStates, type ConflictAttemptRecord, type ConflictStageRecord, type PieceRecord, type RunRecord, type RunState,
 } from '../types.js';
 import { MAX_ACTIVITY_LABEL_CHARS, RESUMABLE_RUN_STATES } from './constants.js';
+import type { createHandoffQueries } from './handoff-queries.js';
 import {
-  clip, stateLabel, toConflictAttempt, toConflictStage, type ClaimTakeoverPatch, type ConflictAttemptPatch,
+  clip, stateLabel, toConflictAttempt, toConflictStage, toRound, type ClaimTakeoverPatch, type ConflictAttemptPatch,
   type ConflictAttemptRow, type ConflictStageRow, type HydratedRunBundle, type HydrateRunResult, type NewConflictAttempt,
-  type PieceRow, type RunStoreContext, type SessionRow,
+  type PieceRow, type RoundRow, type RunStoreContext, type SessionRow,
 } from './row-mappers.js';
 
 /** Builds conflict-stage, conflict-attempt, cross-device mirror hydration, and takeover queries. */
-export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
+export function createConflictsAndTakeoverQueries(ctx: RunStoreContext, handoffs: ReturnType<typeof createHandoffQueries>) {
   const {
     db, now, runInTx, afterCommit, load, touchOwnedSnapshotVersion,
     insertActivityRow, persistProjectedActivity, insertRawActivityRow,
@@ -147,6 +151,15 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const pieceRows = db.prepare<[string], PieceRow>(
     'SELECT * FROM run_pieces WHERE run_id=? ORDER BY ordinal',
   );
+  const lastReview = db.prepare<[string, string], RoundRow>(
+    'SELECT * FROM run_review_rounds WHERE run_id=? AND piece_id=? ORDER BY attempt DESC LIMIT 1',
+  );
+  const fenceOwner = db.prepare(`UPDATE runs SET sync_mode='mirrored',owner_device_id=@ownerDeviceId,
+    owner_device_name=@ownerDeviceName,ownership_epoch=@ownershipEpoch,snapshot_version=@snapshotVersion,
+    synced_snapshot_version=0,remote_blob_sha=NULL,copilot_account_id='',state='needs_recovery',resume_state=NULL,
+    attention_code='ARTIFACT_BRANCH_NEEDS_RECOVERY',attention_note=@note,updated_at=@at
+    WHERE id=@id AND requester_id=@requesterId AND repo_id=@repoId AND provider_repo_id=@providerRepoId
+      AND sync_mode='owned' AND ownership_epoch<@ownershipEpoch`);
   const deleteTakeoverIntentStmt = db.prepare('DELETE FROM run_takeover_intents WHERE run_id=?');
 
   const startConflictStageTxn = db.transaction((runId: string, expectedHeadSha: string): ConflictStageRecord => {
@@ -291,6 +304,12 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
         round.apiReviewReason, round.apiReviewFindingCount, round.createdAt, round.updatedAt,
       );
     }
+    // Holds and claimed fixes reference session row IDs, not provider session IDs.
+    handoffs.setScopeHold(run.id, bundle.phaseHold ?? null);
+    for (const { pieceId, reviewControl } of bundle.pieces) {
+      if (reviewControl) handoffs.saveReviewControl(run.id, pieceId, null, reviewControl);
+    }
+    for (const choice of bundle.pieceDecisions ?? []) handoffs.recordPieceDecision(choice);
     for (const checkpoint of bundle.costCheckpoints) {
       insertHydratedCostCheckpoint.run(
         run.id, checkpoint.stage, checkpoint.runSessionId, checkpoint.source, checkpoint.sourceId,
@@ -350,6 +369,47 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     }
   }
 
+  // An authenticated higher epoch revokes local authority even when its projection is unusable.
+  const fenceSupersededRun = runInTx((remote: Pick<RunRecord, 'id' | 'requesterId' | 'repoId' | 'providerRepoId' |
+    'ownershipEpoch' | 'snapshotVersion' | 'ownerDeviceId' | 'ownerDeviceName'>): 'stepped_down' | 'invalid' => {
+    const note = 'Ownership changed. Restore the missing run evidence on the owning device, then sync again.';
+    const at = now();
+    if (!fenceOwner.run({ ...remote, at, note }).changes) return 'invalid';
+    markRunInFlightEffectsUncertain.run(at, remote.id);
+    insertActivityRow(remote.id, 'state', stateLabel('needs_recovery'));
+    insertActivityRow(remote.id, 'note', note);
+    return 'stepped_down';
+  });
+
+  function preservesProgress(input: HydratedRunBundle): boolean {
+    const runId = input.run.id;
+    for (const piece of pieceRows.all(runId)) {
+      const pieceId = piece.piece_id;
+      const replacement = input.pieces.find((p) => p.pieceId === pieceId);
+      if (!replacement || replacement.roundsUsed < piece.rounds_used || replacement.attempts < piece.attempts ||
+          (piece.state === 'ready' && !['ready', 'merged', 'closed'].includes(replacement.state)) ||
+          (['merged', 'closed', 'skipped'].includes(piece.state) && replacement.state !== piece.state)) return false;
+      const previous = handoffs.reviewControl(runId, pieceId);
+      const next = replacement.reviewControl;
+      const last = lastReview.get(runId, pieceId);
+      if (last) {
+        const rounds = input.reviewRounds.filter((r) => r.pieceId === pieceId);
+        if (!rounds.some((r) => r.attempt >= last.attempt)) return false;
+        const same = rounds.find((r) => r.attempt === last.attempt);
+        if (same && (same.headSha !== last.head_sha || same.reviewerSession !== last.reviewer_session ||
+            (next?.decision?.reviewAttempt === same.attempt && last.verdict_json &&
+              !isDeepStrictEqual(same.verdict, toRound(last).verdict)))) return false;
+      }
+      if (!previous) continue;
+      const decision = previous.decision && { ...previous.decision, guidance: null };
+      if (!next || next.pieceStartSha !== previous.pieceStartSha || next.version < previous.version ||
+          next.ownerCycles < previous.ownerCycles || (previous.automaticClosed && !next.automaticClosed) ||
+          (next.version === previous.version && !isDeepStrictEqual(next, { ...previous, decision }))) return false;
+    }
+    const choices = new Map(input.pieceDecisions?.map((row) => [row.id, row]));
+    return handoffs.pieceDecisions(runId).every((row) => isDeepStrictEqual(choices.get(row.id), row));
+  }
+
   function applyHydratedRun(input: HydratedRunBundle): HydrateRunResult {
     const local = load(input.run.id);
     if (!local) {
@@ -363,19 +423,17 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     ) {
       return 'invalid';
     }
-    if (local.syncMode === 'owned') {
-      if (input.run.ownershipEpoch > local.ownershipEpoch) {
-        writeHydratedBundle(input, true);
-        insertActivityRow(input.run.id, 'note', `Run taken over by ${input.run.ownerDeviceName ?? 'another device'}`);
-        return 'stepped_down';
-      }
-      return 'ignored';
-    }
+    const owned = local.syncMode === 'owned';
     const isNewer =
       input.run.ownershipEpoch > local.ownershipEpoch ||
-      (input.run.ownershipEpoch === local.ownershipEpoch && input.run.snapshotVersion > local.snapshotVersion);
+      (!owned && input.run.ownershipEpoch === local.ownershipEpoch && input.run.snapshotVersion > local.snapshotVersion);
     if (!isNewer) return 'ignored';
+    if (!preservesProgress(input)) return owned ? fenceSupersededRun(input.run) : 'invalid';
     writeHydratedBundle(input, true);
+    if (owned) {
+      insertActivityRow(input.run.id, 'note', `Run taken over by ${input.run.ownerDeviceName ?? 'another device'}`);
+      return 'stepped_down';
+    }
     return 'updated';
   }
 
@@ -393,9 +451,14 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const claimTakeoverTxn = runInTx((runId: string, patch: ClaimTakeoverPatch): RunRecord => {
     const current = load(runId);
     if (!current) throw new ApiFailure('NOT_FOUND');
+    if (current.remoteBlobSha === null && current.attentionCode === 'ARTIFACT_BRANCH_NEEDS_RECOVERY') {
+      throw new ApiFailure('RUN_STATE_CHANGED');
+    }
     const at = now();
     if (patch.reconciled) {
-      if (current.syncMode !== 'mirrored' || current.ownershipEpoch !== patch.ownershipEpoch) {
+      if (current.syncMode !== 'mirrored' || current.ownershipEpoch !== patch.ownershipEpoch ||
+          current.ownerDeviceId !== patch.ownerDeviceId || current.remoteBlobSha !== patch.remoteBlobSha ||
+          current.snapshotVersion !== patch.snapshotVersion) {
         throw new ApiFailure('RUN_STATE_CHANGED');
       }
       try {
@@ -423,6 +486,8 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     let nextResumeState: RunState | null = current.resumeState;
     let nextAttentionCode: string | null = current.attentionCode;
     let nextAttentionNote: string | null = current.attentionNote;
+    const hold = handoffs.scopeHold(runId);
+    if (hold) handoffs.setScopeHold(runId, { ...hold, id: transferredHoldId(runId, hold.id, patch.ownershipEpoch) });
 
     const deactivatedImplementerPieces = new Set<string>();
     const deactivatedReviewerPieces = new Set<string>();
@@ -441,11 +506,14 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     if (patch.intent === 'stop') {
       nextState = 'stopping';
       nextResumeState = null;
-    } else if (patch.factoryManagedTransfer) {
+    } else if (patch.factoryManagedTransfer && !hold) {
       nextState = 'needs_attention';
       nextAttentionCode = 'LOCAL_SESSION_TRANSFERRED';
       nextAttentionNote = null;
       nextResumeState = RESUMABLE_RUN_STATES.includes(current.state) ? current.state : current.resumeState;
+    } else if (!hold && isPieceDecision(current)) {
+      nextState = 'working';
+      nextResumeState = nextAttentionCode = nextAttentionNote = null;
     }
 
     const nextCustomInstructions = patch.clearGuidance ? null : current.customInstructions;
@@ -467,7 +535,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       throw error;
     }
 
-    if (patch.factoryManagedTransfer) {
+    if (patch.factoryManagedTransfer && !hold) {
       const remaining = sessionRows.all(runId);
       const remainingActiveImplementer = new Set(
         remaining.filter((s) => s.active === 1 && s.role === 'implementer' && s.piece_id !== null).map((s) => s.piece_id as string),
@@ -476,6 +544,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
         remaining.filter((s) => s.active === 1 && s.role === 'reviewer' && s.piece_id !== null).map((s) => s.piece_id as string),
       );
       for (const piece of pieceRows.all(runId)) {
+        if (handoffs.reviewControl(runId, piece.piece_id)?.decision) continue;
         if (piece.blocker !== null && piece.blocker !== 'agent_waiting') continue;
         let nextBlocker: PieceRecord['blocker'] = null;
         if (piece.state === 'in_review' && (deactivatedReviewerPieces.has(piece.piece_id) || !remainingActiveReviewer.has(piece.piece_id))) {
@@ -519,6 +588,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     updateConflictStage: updateConflictStage.immediate,
     resetConflictStage: resetConflictStage.immediate,
     hydrateMirroredRun: hydrateMirroredRunTxn,
+    fenceSupersededRun,
     stepDownToMirrored: stepDownToMirroredTxn,
     claimTakeover: claimTakeoverTxn,
   };

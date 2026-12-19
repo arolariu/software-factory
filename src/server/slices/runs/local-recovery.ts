@@ -65,6 +65,15 @@ export async function verifyLocalRecovery(
       (conflictStage.outcome !== 'skipped' && conflictStage.outcome !== 'resolved') ||
       snapshot.pieces.some((piece) => piece.state !== 'ready' && piece.state !== 'skipped'))) unavailable();
   } else if (runSha || revisions.length || pull) unavailable();
+  for (const { reviewControl } of snapshot.pieces) {
+    const start = reviewControl?.pieceStartSha;
+    if (start && (!finalSha || !await contains(finalSha, start))) unavailable();
+  }
+  const plannerBase = snapshot.sessions.find((s) => s.role === 'planner')?.headSha;
+  if (plannerBase && !await contains(finalSha ?? targetSha, plannerBase)) unavailable();
+  const hold = snapshot.phaseHold;
+  if (hold && ((hold.branchName && hold.branchName !== runRef) ||
+      (hold.baseSha && !await host.hasCommit(hold.baseSha)) || (hold.startSha && !await host.hasCommit(hold.startSha)))) unavailable();
   const paths = documentPaths(issueNumber);
   for (const revision of revisions) {
     const sha = revision.headSha;

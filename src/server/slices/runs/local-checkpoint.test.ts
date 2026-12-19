@@ -10,7 +10,7 @@ import { marker } from './instructions/shared-instructions.js';
 import { hydrateLocalRun } from './snapshot-hydrator.js';
 import { createRunStore } from './store/store.js';
 import type { LocalRunArchive } from '../../../shared/slices/artifacts/local-records.js';
-import type { Plan, Verdict } from './types.js';
+import type { PieceDecisionRecord, Plan, ReviewControl, Verdict } from './types.js';
 
 function fixture() {
   const db = new SQLite(':memory:');
@@ -139,6 +139,56 @@ it('keeps measured costs without exporting SDK handles or silently trimming reco
   expect(() => buildLocalCheckpoint({ ...input(), costCheckpoints: costs })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
 });
 
+it('archives every review independently of the display window and retains cost references and the latest attempt', () => {
+  const { store, input, runId, plan, headSha } = fixture();
+  store.appendRevision(runId, plan, { headSha, outsideFiles: 0 });
+  store.decideRevision(runId, 1, 'approve', null);
+  store.createPieces(runId, plan);
+  const session = { runId, workMode: 'factory_managed' as const, model: 'model', reasoningEffort: null,
+    sessionId: null, pendingTurnId: null, headSha, pieceId: 'guide' };
+  const first = store.addSession({ ...session, role: 'implementer', startsPiece: true });
+  store.updateSession(first.id, { active: false });
+  store.atomic(() => {
+    for (let i = 1; i <= 520; ++i) {
+      const row = store.addSession({ ...session, role: i <= 220 ? 'reviewer' : 'implementer' });
+      if (i <= 220) {
+        store.addRound({ runId, pieceId: 'guide', reviewerSession: row.id, headSha });
+        store.setPull(runId, { number: 1, url: `/runs/${runId}`, headSha: i.toString(16).padStart(40, '0') });
+        store.updateRound(runId, 'guide', i, { state: 'posted', verdict: {
+          verdict: 'approve', pieceId: 'guide', headSha, round: i, findings: [],
+        } });
+        store.updateRound(runId, 'guide', i, { state: i === 220 ? 'concluded' : 'discarded' });
+      }
+      store.updateSession(row.id, { active: false });
+    }
+  });
+  const cost = { runId, stage: 'implementation' as const, runSessionId: first.id, source: 'sdk' as const,
+    sourceId: 'private-sdk', usage: { aiCredits: 3.5, premiumRequests: null }, sourceCoverage: null,
+    observationMarker: 1, createdAt: 1, updatedAt: 2 };
+  const { summary, history } = buildLocalCheckpoint({ ...input(), costCheckpoints: [cost],
+    pieces: store.pieces(runId).map((p) => ({ ...p, reviewControl: store.reviewControl(runId, p.pieceId) })) });
+  expect(encodeCheckpoint(summary).length).toBeLessThanOrEqual(512 * 1024);
+  expect(summary.costCheckpoints).toMatchObject([{ runSessionId: first.id, sourceId: first.id, usage: cost.usage }]);
+  expect(summary.sessions.some((s) => s.id === first.id)).toBe(true);
+  expect(summary.reviewRounds.at(-1)?.attempt).toBe(220);
+  expect(summary.reviewRounds.length).toBeLessThanOrEqual(200);
+  expect(restoreLocalHistory(summary, history).reviews).toHaveLength(220);
+  const omitted = history.find((entry) => entry.path.endsWith('/guide/1.json'))!;
+  expect(() => restoreLocalHistory(summary, history.filter((h) => h !== omitted))).toThrow('LOCAL_GIT_DRIFT');
+  const fresh = fixture();
+  hydrateLocalRun({ snapshot: summary, history, pull: null, headSha: 'd'.repeat(40), blobSha: 'c'.repeat(40) }, {
+    id: 'conn', repoId: 'repo', generation: 1, grantId: null, provider: 'local_git',
+    identityId: 'identity', repositoryId: summary.repositoryId, scope: 'project', subject: '14',
+    target: { host: 'local', scope: 'org', project: null, name: 'repo' }, targetBranch: 'main', runModes: ['factory_managed'],
+  }, 'alice', 'second', fresh.store);
+  const rebuilt = buildLocalCheckpoint({ ...input(), run: fresh.store.run(runId)!, sessions: fresh.store.sessions(runId),
+    rounds: fresh.store.rounds(runId, 'guide'), history: fresh.store.localHistory(runId),
+    costCheckpoints: fresh.store.costCheckpoints(runId) });
+  expect(rebuilt.summary.historyDigest).toBe(summary.historyDigest);
+  expect(fresh.store.addRound({ runId, pieceId: 'guide', reviewerSession: summary.reviewRounds.at(-1)!.reviewerSession,
+    headSha }).attempt).toBe(221);
+});
+
 it('can recover a pre-plan checkpoint only before a run branch exists and never as approved work', async () => {
   const { input } = fixture();
   const { summary: snapshot, history } = buildLocalCheckpoint(input());
@@ -150,6 +200,47 @@ it('can recover a pre-plan checkpoint only before a run branch exists and never 
   await expect(verifyLocalRecovery({ ...host, branch: async () => null }, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
   snapshot.status.state = 'working';
   await expect(verifyLocalRecovery(original, archive)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+});
+
+it('keeps the original planner and scope hold through a verified reconnect without accepting a changed epoch or binding', async () => {
+  const { runId, store, input, headSha } = fixture();
+  const planner = store.addSession({ runId, role: 'planner', pieceId: null, workMode: 'factory_managed',
+    model: 'auto', reasoningEffort: null, headSha, pendingTurnId: null, sessionId: null });
+  store.updateSession(planner.id, { active: false });
+  const runRef = buildLocalCheckpoint(input()).summary.runRef;
+  const phaseHold = { id: 'held', pass: 'planner_initial' as const, attempt: null, pieceId: null, sessionRowId: planner.id,
+    baseSha: headSha, startSha: headSha, observedHeadSha: '9'.repeat(40), branchName: runRef, pullNumber: null,
+    cause: 'UNPUBLISHED', paths: ['src/extra.ts'] };
+  store.setScopeHold(runId, phaseHold);
+  store.block(runId, 'needs_attention', 'PHASE_SCOPE_INVALID');
+  const { summary: snapshot, history } = buildLocalCheckpoint({ ...input(), phaseHold });
+  const archive = { snapshot, history, pull: null, blobSha: 'c'.repeat(40), headSha: 'd'.repeat(40) };
+  const original = reviewFixture().host;
+  const host = { ...original, branch: async (ref: string) => ref === 'main' ? { sha: snapshot.baseSha } : null };
+  expect((await verifyLocalRecovery(host, archive)).runSha).toBeNull();
+  await expect(verifyLocalRecovery({ ...host, hasCommit: async (sha) => sha !== headSha }, archive))
+    .rejects.toThrow('TAKEOVER_UNAVAILABLE');
+  for (const patch of [{ branchName: 'different' }, { baseSha: '0'.repeat(40) }, { startSha: '0'.repeat(40) }]) {
+    await expect(verifyLocalRecovery({ ...host, hasCommit: async (sha) => sha !== '0'.repeat(40) }, {
+      ...archive, snapshot: { ...snapshot, phaseHold: { ...phaseHold, ...patch } },
+    })).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+  }
+  const connection = {
+    id: 'conn', repoId: 'repo', generation: 2, grantId: null, provider: 'local_git',
+    identityId: 'identity', repositoryId: snapshot.repositoryId, scope: 'project', subject: '14',
+    target: { host: 'local', scope: 'org', project: null, name: 'repo' }, targetBranch: 'main', runModes: ['factory_managed'],
+  } as const;
+  store.markSnapshotSynced(runId, archive.blobSha, snapshot.snapshotVersion);
+  for (const patch of [{ id: 'other' }, { identityId: 'other' }]) {
+    expect(() => hydrateLocalRun(archive, { ...connection, ...patch }, 'alice', 'origin', store)).toThrow('LOCAL_GIT_DRIFT');
+  }
+  expect(() => hydrateLocalRun({ ...archive, blobSha: 'e'.repeat(40) }, connection, 'alice', 'origin', store)).toThrow('LOCAL_GIT_DRIFT');
+  const ownership = { ...snapshot.ownership, epoch: 2 };
+  expect(() => hydrateLocalRun({ ...archive, snapshot: { ...snapshot, ownership } }, connection, 'alice', 'origin', store))
+    .toThrow('LOCAL_GIT_DRIFT');
+  hydrateLocalRun(archive, connection, 'alice', 'origin', store);
+  expect(store.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, connectionGeneration: 2 });
+  expect(store.scopeHold(runId)).toEqual(phaseHold);
 });
 
 it('refuses missing or contradictory history even when Git can store the bytes', () => {
@@ -221,8 +312,57 @@ function reviewFixture(review?: Pick<Verdict, 'verdict' | 'criteriaChecks' | 'fi
     async fileAt(path: string) { return files.get(path) ?? null; },
     async compare() { return { complete: true, files: [{ path: reviewPath, previousPath: null }] }; },
   };
-  return { archive, host, runId, files, reviewPath, headSha, documentSha };
+  return { archive, host, runId, files, reviewPath, headSha, documentSha, store, input };
 }
+
+it('checksums the original choice in its transaction, verifies its review, and never imports it as approval', async () => {
+  const { archive, host, runId, store, input, headSha, documentSha } = reviewFixture({
+    verdict: 'changes_requested',
+    criteriaChecks: [{ index: 1, status: 'fail', evidence: 'Memory grows.' }, { index: 2, status: 'pass', evidence: 'Empty.' }],
+    findings: [{ severity: 'high', path: 'src/parser.ts', criterionIndex: 1, summary: 'Buffers rows.', suggestion: 'Stream.' }],
+  });
+  const pieceId = 'stream-rows';
+  const binding = { id: 'risk-1', ownershipEpoch: 1, reviewAttempt: 1, reviewedSha: headSha,
+    branchHeadSha: documentSha, evidenceDigest: 'd'.repeat(64), reason: 'fix_limit' };
+  const choice: PieceDecisionRecord = { ...binding, runId, pieceId, action: 'accept', version: 2, decidedAt: 10, requestId: 'ack' };
+  const control: ReviewControl = { version: 3, pieceStartSha: '1'.repeat(40), automaticClosed: true, ownerCycles: 0,
+    lastUnchangedFixAttempt: null, decision: { ...binding, disposition: 'accepted', claimedSessionId: null, guidance: null,
+      nativeReview: null, failingChecks: [] } };
+  const path = `history/${runId}/piece-decisions/${pieceId}/${binding.id}.json`;
+  expect(() => store.atomic(() => {
+    store.recordPieceDecision(choice);
+    throw new Error('rollback');
+  })).toThrow('rollback');
+  expect(store.localHistory(runId).some((entry) => entry.path === path)).toBe(false);
+  store.updateRound(runId, pieceId, 1, { state: 'concluded' });
+  store.updatePiece(runId, pieceId, { state: 'ready', openFindings: 1, roundsUsed: 2 });
+  store.saveReviewControl(runId, pieceId, null, control);
+  store.recordPieceDecision(choice);
+  const entry = store.localHistory(runId).find((item) => item.path === path);
+  expect(entry).toBeDefined();
+  expect(JSON.parse(Buffer.from(entry!.bytes).toString())).toEqual({ schemaVersion: 1, kind: 'piece_decision', ...choice });
+  const source = { ...input(), rounds: store.rounds(runId, pieceId), pieceDecisions: store.pieceDecisions(runId),
+    pieces: store.pieces(runId).map((p) => ({ ...p, reviewControl: store.reviewControl(runId, p.pieceId) })) };
+  const { summary: snapshot, history } = buildLocalCheckpoint(source);
+  const imported = { ...archive, snapshot, history };
+  expect((await verifyLocalRecovery(host, imported)).runSha).toBe(documentSha);
+  await expect(verifyLocalRecovery({ ...host, hasCommit: async (sha) => sha !== control.pieceStartSha }, imported))
+    .rejects.toThrow('TAKEOVER_UNAVAILABLE');
+  const fresh = fixture();
+  hydrateLocalRun(imported, {
+    id: 'conn', repoId: 'repo', generation: 1, grantId: null, provider: 'local_git',
+    identityId: 'identity', repositoryId: snapshot.repositoryId, scope: 'project', subject: '14',
+    target: { host: 'local', scope: 'org', project: null, name: 'repo' }, targetBranch: 'main', runModes: ['factory_managed'],
+  }, 'alice', 'other', fresh.store);
+  expect(fresh.store.reviewControl(runId, pieceId)).toEqual(control);
+  expect(fresh.store.pieceDecisions(runId)).toEqual([choice]);
+  expect(fresh.store.rounds(runId, pieceId)[0]?.verdict?.verdict).toBe('changes_requested');
+  expect(() => restoreLocalHistory(snapshot, history.filter((h) => h.path !== path))).toThrow('LOCAL_GIT_DRIFT');
+  expect(() => buildLocalCheckpoint({ ...source, history: history.filter((h) => h.path !== path) })).toThrow('LOCAL_GIT_DRIFT');
+  const wrong = { ...choice, branchHeadSha: 'e'.repeat(40) };
+  const changed = history.map((h) => h.path === path ? historyEntry({ schemaVersion: 1, kind: 'piece_decision', ...wrong }) : h);
+  expect(() => buildLocalCheckpoint({ ...source, history: changed, pieceDecisions: [wrong] })).toThrow('LOCAL_GIT_DRIFT');
+});
 
 it('recovers a matching historical v2 review recorded before failed checks required linked findings', async () => {
   const { archive, host, documentSha } = reviewFixture({

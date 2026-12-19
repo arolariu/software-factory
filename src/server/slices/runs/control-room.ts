@@ -28,6 +28,7 @@ export interface RunMaterial {
   costs: readonly RunCostCheckpoint[];
   rounds: readonly RoundRecord[];
   activity: readonly ActivityRecord[];
+  unavailableRetries?: ReadonlySet<string>;
   conflictStage?: ConflictStageRecord;
 }
 
@@ -133,6 +134,7 @@ export function runPendingItems(
   revisions: readonly RevisionRecord[],
   pieces: readonly PieceRecord[],
   sessions: readonly SessionRecord[],
+  unavailableRetries?: ReadonlySet<string>,
 ): PendingItem[] {
   if (isTerminal(run.state) || run.state === 'stopping') return [];
   const items: PendingItem[] = [];
@@ -214,7 +216,7 @@ export function runPendingItems(
         actionLabel: 'Review deployment',
         externalUrl: pr ? `${pr.url}/checks` : pullUrl,
       });
-    } else if (piece.blocker === 'implementer_failed') {
+    } else if (piece.blocker === 'implementer_failed' && !unavailableRetries?.has(piece.pieceId)) {
       items.push({
         id: `piece-${piece.pieceId}-retry-piece`,
         kind: 'action',
@@ -227,7 +229,7 @@ export function runPendingItems(
         actionLabel: 'Retry piece',
         externalUrl: null,
       });
-    } else if (piece.blocker === 'reviewer_failed') {
+    } else if (piece.blocker === 'reviewer_failed' && !unavailableRetries?.has(piece.pieceId)) {
       items.push({
         id: `piece-${piece.pieceId}-retry-review`,
         kind: 'action',
@@ -459,7 +461,7 @@ function summarizeRunUsage(sessions: readonly SessionRecord[], costs: readonly R
 /** Projects a {@link RunMaterial} bundle into a wire {@link ControlRoomRun} card. */
 export function buildControlRoomRun(material: RunMaterial): ControlRoomRun {
   const { run, repoName, revisions, pieces, sessions, rounds, conflictStage } = material;
-  const pendingItems = runPendingItems(run, revisions, pieces, sessions);
+  const pendingItems = runPendingItems(run, revisions, pieces, sessions, material.unavailableRetries);
   const pieceViews = pieces.map((piece) => {
     const pieceRounds = rounds.filter((round) => round.pieceId === piece.pieceId);
     const reviewing = pieceRounds.some(({ state }) => openRounds.has(state));

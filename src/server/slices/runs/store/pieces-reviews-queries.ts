@@ -4,6 +4,7 @@ import type { LocalEntry } from '../../../../shared/slices/artifacts/local-recor
 import { historyEntry, parseHistoryEntry } from '../local-checkpoint.js';
 import {
   runLimits,
+  type PieceDecisionRecord,
   type PieceRecord,
   type PieceState,
   type Plan,
@@ -458,6 +459,11 @@ export function createPiecesAndReviewsQueries(ctx: RunStoreContext) {
   );
 
   return {
+    queueLocalChoice(choice: PieceDecisionRecord) {
+      if (localRun.get(choice.runId)) {
+        queueLocalHistory(choice.runId, historyEntry({ schemaVersion: 1, kind: 'piece_decision', ...choice }));
+      }
+    },
     queueLocalHistory,
     localHistory: (runId: string): LocalEntry[] => historyRows.all(runId),
     revisions(runId: string): RevisionRecord[] {

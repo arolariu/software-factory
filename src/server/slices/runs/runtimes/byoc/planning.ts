@@ -5,7 +5,7 @@ import {
 import { documentPaths } from '../github-managed/documents.js';
 import { bindScope, type DiffResult } from '../../instructions/phase-contract.js';
 import {
-  checkPlanFiles, comparePlanRevision, compareTurn, holdHandoff, planBase, publishCorrection, publishPlan, validPull,
+  canStartPlanner, checkPlanFiles, comparePlanRevision, compareTurn, holdHandoff, planBase, publishCorrection, publishPlan, validPull,
 } from '../../phase-handoffs.js';
 import type { LocalPassKind, LocalTurnRecord, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import {
@@ -206,7 +206,7 @@ async function startPlanningLease(ctx: ByocPhaseContext, pull: PullInfo | null):
   const prior = ctx.store.sessions(run.id).findLast((row) => row.role === 'planner');
   if (prior) {
     const phase = effectiveByocPhaseCtx(ctx);
-    const baseSha = planBase(phase, undefined);
+    const baseSha = planBase(phase);
     const turn = ctx.store.localTurn(prior.id);
     // An explicit recheck can publish a corrected PR without rewriting the rejected turn.
     const expected = run.pull?.headSha ?? (turn && expectedPlannerHead(prior, turn));
@@ -303,6 +303,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
 
   const planner = ctx.store.activeSession(ctx.run.id, 'planner', null);
   if (planner === undefined) {
+    if (!canStartPlanner(effectiveByocPhaseCtx(ctx), pull)) return;
     await startPlanningLease(ctx, pull);
     return;
   }
@@ -318,7 +319,7 @@ export async function byocPlanning(ctx: ByocPhaseContext): Promise<void> {
   const phaseCtx = effectiveByocPhaseCtx(ctx);
   const { run } = phaseCtx;
   const branchName = byocBranchName(run.parentIssueNumber, run.id);
-  const baseSha = planBase(phaseCtx, undefined);
+  const baseSha = planBase(phaseCtx);
   const resultSha = turn.resultSha;
   if (turn.status !== 'completed' || resultSha === null || resultSha === turn.baseSha) {
     const observed = await ctx.github.branch(branchName);

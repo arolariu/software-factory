@@ -2,7 +2,7 @@ import { planProblemNote } from '../../instructions/plan-v2.js';
 import { proceed, refusal } from '../../effects-runner.js';
 import { isCopilotLogin, linkEvidence } from '../../evidence.js';
 import type { Phase, PhaseContext } from '../../phase.js';
-import { comparePlanRevision, holdHandoff, planBase, verifyPlanDiff } from '../../phase-handoffs.js';
+import { canStartPlanner, comparePlanRevision, holdHandoff, planBase, verifyPlanDiff } from '../../phase-handoffs.js';
 import { verifiedSessionUrl } from '../../session-url.js';
 import type { EffectKind, Plan, PullInfo, RunRecord, RunState, SessionRecord } from '../../types.js';
 import { progressOf, requestEffect, takeUpMs } from './copilot-sessions.js';
@@ -211,7 +211,7 @@ async function checked(ctx: PhaseContext, pull: PullInfo, row: SessionRecord | u
   const subject = row?.pendingTurnId ?? '';
   const pass = subject.startsWith('assign:') ? 'planner_assignment' : subject.startsWith('mention:revise:')
     ? 'planner_revise' : subject.startsWith('mention:replan:') ? 'planner_replan' : 'planner_fix';
-  const baseSha = planBase(ctx, pull.baseSha);
+  const baseSha = planBase(ctx);
   const latest = store.revisions(run.id).at(-1);
   const revision = valid && latest ? await comparePlanRevision(github, run.parentIssueNumber, latest.headSha, pull.headSha) : null;
   const proposal = await verifyPlanDiff(github, run, pull, baseSha);
@@ -286,7 +286,10 @@ export const githubPlanning: Phase = async (ctx) => {
   if (watched.status === 'settled') return;
   const pull = watched.status === 'open' ? watched.pull : null;
   const row = ctx.store.activeSession(ctx.run.id, 'planner', null);
-  if (row === undefined) return pull === null ? assignment(ctx) : ask(ctx, pull, nextMention(ctx));
+  if (row === undefined) {
+    if (!canStartPlanner(ctx, pull)) return;
+    return pull === null ? assignment(ctx) : ask(ctx, pull, nextMention(ctx));
+  }
   const subject = row.pendingTurnId as string;
   const { kind } = requestEffect(subject);
   const requestedAt = ctx.effects.confirmedAt(ctx, kind, subject);

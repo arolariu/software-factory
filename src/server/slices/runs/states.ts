@@ -2,6 +2,7 @@ import {
   runLimits, terminalRunStates, type PieceBlocker, type PieceRecord, type PieceState, type RevisionRecord, type RunRecord,
   type RunState, type SessionRecord,
 } from './types.js';
+import type { RunStore } from './store/store.js';
 
 export type Availability = { available: true } | { available: false; reasonCode: string };
 /** Subject prefix (`mention:visual-evidence:`) for GitHub PR visual-evidence mentions. */
@@ -44,6 +45,30 @@ export function scopeReason(run: RunRecord): string | null {
     ? run.attentionCode : null;
 }
 
+export const pieceDecisionAttention = 'PIECE_DECISION_REQUIRED';
+export function isPieceDecision(run: RunRecord): boolean {
+  return run.state === 'needs_attention' && run.attentionCode === pieceDecisionAttention;
+}
+
+const handoffReason = (run: RunRecord) => isPieceDecision(run) ? pieceDecisionAttention : scopeReason(run);
+const reviewRequired = 'REVIEW_REQUIRED';
+
+/** A temporary access or recovery hold can mask the reason that originally stopped the piece. */
+export function pieceHandoff(store: RunStore, runId: string, pieceId: string): string | null {
+  const hold = store.scopeHold(runId);
+  if (hold) return hold.cause === 'PHASE_DIFF_INCOMPLETE' ? hold.cause : 'PHASE_SCOPE_INVALID';
+  const control = store.reviewControl(runId, pieceId);
+  switch (control?.decision?.disposition) {
+    case 'pending':
+    case 'requested':
+      return pieceDecisionAttention;
+    case 'accepted':
+      return null;
+    default:
+      return control?.automaticClosed ? reviewRequired : null;
+  }
+}
+
 /** Returns `true` when `state` is a terminal `RunState` (`completed`, `rejected`, `stopped`, `failed`). */
 export function isTerminal(state: RunState): boolean {
   return terminal.has(state);
@@ -74,15 +99,15 @@ export function runActions(input: {
   const ended = terminalReason(run.state);
   const halted = haltReason(run.state);
   const mirrored = mirroredReason(run);
-  const scope = scopeReason(run);
-  if (scope !== null) {
-    const held = availability(mirrored, scope);
+  const handoff = handoffReason(run);
+  if (handoff !== null) {
+    const held = availability(mirrored, handoff);
     return {
       approve: held, requestChanges: held, reject: held, retryPlanning: held, retryConflicts: held,
       retryVisualEvidence: held, recheck: held, merge: held, stop: availability(mirrored),
     };
   }
-  const awaiting = check(run.state === 'awaiting_approval', 'NOT_AWAITING_APPROVAL');
+  const awaiting = check(run.state === 'awaiting_approval' && revisions.at(-1)?.decision === null, 'NOT_AWAITING_APPROVAL');
   const latestRevision = Math.max(0, ...revisions.map(({ revision }) => revision));
   const uncertain = pieces.some(({ blocker }) => blocker === 'effect_uncertain');
   const conflictRecheck = run.attentionCode?.startsWith('CONFLICT_') === true ||
@@ -127,20 +152,22 @@ export function runActions(input: {
 }
 
 /** Computes availability and refusal reason codes for piece-level `retryPiece`, `retryReview`, and `skipPiece` actions. */
-export function pieceActions(input: { run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean }):
+export function pieceActions(input: {
+  run: RunRecord; piece: PieceRecord; implementerActive: boolean; reviewerActive: boolean; handoff?: string | null;
+}):
   Record<'retryPiece' | 'retryReview' | 'skipPiece', Availability> {
   const { run, piece, implementerActive, reviewerActive } = input;
   const halted = haltReason(run.state);
   const mirrored = mirroredReason(run);
-  const pullClosed = pullClosedReason(run) ?? scopeReason(run);
+  const guard = pullClosedReason(run) ?? handoffReason(run) ?? input.handoff ?? null;
   const retryable = piece.state === 'failed' || piece.state === 'closed' || piece.blocker === 'implementer_failed' ||
     piece.blocker === 'prerequisite_closed';
   const skippable = retryable || piece.blocker === 'reviewer_failed' || piece.blocker === 'effect_uncertain';
   return {
-    retryPiece: availability(halted, mirrored, pullClosed, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
-    retryReview: availability(halted, mirrored, pullClosed, check(!reviewerActive, 'SESSION_ACTIVE'),
+    retryPiece: availability(halted, mirrored, guard, check(!implementerActive, 'SESSION_ACTIVE'), check(retryable, 'NOT_NEEDED')),
+    retryReview: availability(halted, mirrored, guard === reviewRequired ? null : guard, check(!reviewerActive, 'SESSION_ACTIVE'),
       check(piece.blocker === 'reviewer_failed', 'NOT_NEEDED')),
-    skipPiece: availability(halted, mirrored, pullClosed, check(!implementerActive && !reviewerActive, 'SESSION_ACTIVE'),
+    skipPiece: availability(halted, mirrored, guard, check(!implementerActive && !reviewerActive, 'SESSION_ACTIVE'),
       check(skippable, 'NOT_NEEDED')),
   };
 }

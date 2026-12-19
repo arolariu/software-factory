@@ -116,6 +116,11 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   `retryGuidance` and conflict guidance so runs survive reinstalls and
   cross-device takeover, the UI warns on public repositories that those
   instructions and feedback are published to the repository's artifact branch.
+  Optional guidance for an owner-requested **fix** remains on the originating
+  installation. The [portable decision](data-model.md#artifact-branch) binds
+  the review, evidence digest, ownership epoch and consumed session, not an
+  instruction to dispatch. Neither a mirrored request nor a deferred claim
+  can authorize a new pass after takeover.
 - GitHub App `contents: write` remains optional on repository connect: a
   write-only `403` (missing permission or branch ruleset refusal) or `409`
   (0-commit empty repository) degrades only `artifact_branches` to
@@ -167,6 +172,10 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   `author.id === ownerGithubId`, and `committer.id === ownerGithubId` or
   `committer.login === 'web-flow'`) at the hydrated commit SHA—preserving local
   state and flagging `drifted` (`EXTERNAL_COMMITS_DETECTED`) if unverified.
+  A verified higher epoch revokes the previous writer even if the snapshot
+  contradicts known progress or lacks required evidence. In that case the
+  installation retains its last evidence in a read-only `needs_recovery`
+  mirror without a claimable blob until a valid newer snapshot arrives.
   Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
   free-text guidance during automatic historical backfill. Before an owned run
   makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or

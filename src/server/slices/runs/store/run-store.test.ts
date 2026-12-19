@@ -8,6 +8,8 @@ import {
   type ReviewControl, type ScopeHold, type Verdict, type WorkMode,
 } from '../types.js';
 import { captureCost, costObservationMarker } from '../costs.js';
+import { branchSync, pendingPiece } from '../commands/checked-run.test-helper.js';
+import { hydrateRunSnapshot } from '../snapshot-hydrator.js';
 import { migrate } from '../../../core/persistence/migrations.js';
 import { openMigratedFileTestDb, openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './run-effects.js';
@@ -166,6 +168,78 @@ it('round-trips null cost measurements as unknown rather than zero', () => {
   expect(store.costCheckpoints(runId)[0]).toMatchObject({
     usage: { aiCredits: null, premiumRequests: null }, sourceCoverage: null,
   });
+});
+
+it('retains the active review past display limits on restart and mirror hydration', async () => {
+  const filename = `.run-phase-restart-${randomUUID()}.sqlite`;
+  const { db } = fixture(filename);
+  let reopened: SQLite.Database | undefined;
+  try {
+    const f = await pendingPiece(db);
+    const { store, runId, pieceId, reviewer, verdict, head, session, initial, code } = f;
+    const planner = store.sessions(runId)[0]!;
+    await f.commands.act({ id: 'alice' }, runId, { ...f.fix, guidance: 'Private direction.' });
+    const ready = store.reviewControl(runId, pieceId)!;
+    const claimed = store.addSession({ ...session, role: 'implementer', pieceId, headSha: head,
+      pendingTurnId: `mention:fix:${pieceId}:1:owner:${f.fix.decisionId}` });
+    const control = {
+      ...ready, version: ready.version + 1,
+      decision: { ...ready.decision!, disposition: 'claimed' as const, claimedSessionId: claimed.id },
+    };
+    expect(store.saveReviewControl(runId, pieceId, ready.version, control)).toBe(true);
+    const choice = store.pieceDecisions(runId)[0]!;
+    store.upsertCostCheckpoint({
+      runId, stage: 'planning', runSessionId: planner.id, source: 'tasks_api', sourceId: 'plan',
+      usage: { aiCredits: 2, premiumRequests: null }, sourceCoverage: null, observationMarker: 1,
+    });
+    store.atomic(() => {
+      for (let i = 0; i < 520; ++i) {
+        ++f.clock.now;
+        const row = store.addSession({ ...session, pieceId: 'p2', role: i < 225 ? 'reviewer' : 'implementer', headSha: code });
+        store.updateSession(row.id, { active: false });
+        if (i >= 225) continue;
+        const round = store.addRound({ runId, pieceId: 'p2', reviewerSession: row.id, headSha: code });
+        store.updateRound(runId, 'p2', round.attempt, { state: 'discarded',
+          verdict: { ...verdict, pieceId: 'p2', round: round.attempt,
+            findings: Array(6).fill(verdict.findings[0]) } });
+      }
+    });
+    db.close();
+    reopened = new SQLite(filename);
+    reopened.pragma('foreign_keys = ON');
+    migrate(reopened);
+    const restarted = createRunStore(reopened);
+    expect(restarted.reviewControl(runId, pieceId)).toEqual(control);
+    expect(restarted.pieceDecisions(runId)).toEqual([choice]);
+    const { snapshot, bytes } = branchSync(reopened).serializeRunForBranch(runId)!;
+    expect(bytes.length).toBeLessThanOrEqual(512 * 1024);
+    expect(bytes.includes('Private direction.')).toBe(false);
+    expect(snapshot.sessions.length).toBeLessThanOrEqual(500);
+    expect(snapshot.reviewRounds.length).toBeLessThanOrEqual(200);
+    expect(snapshot.reviewRounds.find((r) => r.pieceId === pieceId)?.verdict).toEqual(verdict);
+    const target = fixture();
+    const load = () => hydrateRunSnapshot({
+      snapshot, store: target.store, requesterId: 'alice', localInstanceId: 'destination', blobSha: 'd'.repeat(40),
+      connection: { id: 'conn', repoId: 'repo', generation: 1, identityId: 'identity', grantId: 'grant',
+        provider: 'github', repositoryId: '7', scope: '5', target: { host: 'github.com', scope: 'org', name: 'repo', project: null } },
+    });
+    expect(load()).toBe('inserted');
+    snapshot.snapshotVersion++;
+    expect(load()).toBe('updated');
+    expect(target.store.pieceDecisions(runId)).toEqual([choice]);
+    expect(target.store.reviewControl(runId, pieceId)).toEqual({ ...control, pieceStartSha: initial, ownerCycles: 1,
+      decision: { ...control.decision, guidance: null } });
+    expect(target.store.sessions(runId).map((s) => s.id)).toEqual(expect.arrayContaining([planner.id, reviewer.id, claimed.id]));
+    expect(target.store.costCheckpoints(runId)[0]?.usage.aiCredits).toBe(2);
+    expect(target.store.addRound({ runId, pieceId, reviewerSession: reviewer.id, headSha: head }).attempt).toBe(2);
+    expect(target.store.addRound({ runId, pieceId: 'p2', reviewerSession: target.store.rounds(runId, 'p2').at(-1)!.reviewerSession,
+      headSha: head }).attempt).toBe(226);
+    expect(target.db.pragma('foreign_key_check')).toEqual([]);
+  } finally {
+    if (db.open) db.close();
+    reopened?.close();
+    rmSync(filename, { force: true });
+  }
 });
 
 it('reconstructs cost checkpoints from the same SQLite database', () => {
@@ -1772,13 +1846,28 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
   }));
   expect(stepped).toMatchObject({ id: owned2, syncMode: 'mirrored', ownershipEpoch: 2, ownerDeviceName: 'Work-Laptop' });
   // Idempotent on already-mirrored run: updates when strictly newer (higher epoch even with lower snapshotVersion), keeps when equal
-  const bumpedMirrored = store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+  expect(store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
     workItemKey: '51', ownerDeviceId: 'dev-third', ownerDeviceName: 'Third-Box', ownershipEpoch: 3, snapshotVersion: 1, includeChildren: false,
+  }))).toBeUndefined();
+  expect(store.pieces(owned2)[0]?.roundsUsed).toBe(1);
+  const bumpedMirrored = store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
+    workItemKey: '51', ownerDeviceId: 'dev-third', ownerDeviceName: 'Third-Box', ownershipEpoch: 3, snapshotVersion: 1,
   }));
   expect(bumpedMirrored).toMatchObject({ id: owned2, syncMode: 'mirrored', ownershipEpoch: 3, snapshotVersion: 1, ownerDeviceName: 'Third-Box' });
   expect(store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
     workItemKey: '51', ownerDeviceId: 'dev-third', ownerDeviceName: 'Third-Box', ownershipEpoch: 3, snapshotVersion: 1, includeChildren: false,
   }))).toMatchObject({ id: owned2, ownershipEpoch: 3, snapshotVersion: 1 });
+});
+
+it('won’t complete a lost takeover receipt against a replacement blob at the target epoch', () => {
+  const { store } = fixture();
+  store.hydrateMirroredRun(makeHydratedBundle('replaced', { ownershipEpoch: 2, snapshotVersion: 3, ownerDeviceId: 'local' }));
+  const patch = { ownerDeviceId: 'local', ownerDeviceName: 'Other', expectedEpoch: 1, ownershipEpoch: 2, snapshotVersion: 3,
+    copilotAccountId: 'copilot', connectionGeneration: 1, remoteBlobSha: remoteSha('b'), intent: 'resume' as const, reconciled: true };
+  for (const stale of [{ remoteBlobSha: remoteSha('e') }, { snapshotVersion: 2 }, { ownerDeviceId: 'other' }]) {
+    expect(() => store.claimTakeover('replaced', { ...patch, ...stale })).toThrow('RUN_STATE_CHANGED');
+  }
+  expect(store.run('replaced')?.syncMode).toBe('mirrored');
 });
 
 it('claimTakeover flips ownership, converts in_flight effects, and handles stop, clearGuidance, and factoryManagedTransfer', () => {

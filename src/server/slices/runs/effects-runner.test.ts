@@ -71,6 +71,30 @@ function fixture(mode: WorkMode = 'factory_managed') {
   return { clock, effects, ports, run, runner, ctx, store, find, createIssue, uncertain, settleLater, filePieces };
 }
 
+it('reconciles a missing owner fix acknowledgement by its own marker, never the prior request on the same review', async () => {
+  const { ctx, runner, ports, store, run, find, uncertain, settleLater } = fixture('github_managed');
+  const pull = draftPull(43);
+  ports.state.pulls.push(pull);
+  store.setPull(run.id, pull);
+  ctx.run = store.run(run.id)!;
+  const request = (decisionId: string) => ({
+    pieceId: 'p1', kind: 'post_comment' as const, subject: `mention:fix:p1:1:owner:${decisionId}`,
+  });
+  const previous = request('first');
+  const current = request('second');
+  const send = (input: Input) => async () => (await ports.github.createComment(pull.number, marker(run.id, input.subject))).id;
+  await runner.perform(ctx, previous, send(previous));
+  await uncertain('github.createComment', false, current, send(current));
+  await settleLater();
+  expect(find(current.kind, current.subject)?.state).toBe('reserved');
+  await uncertain('github.createComment', true, current, send(current));
+  await settleLater();
+  expect(find(current.kind, current.subject)).toMatchObject({ state: 'confirmed', providerRef: ports.state.comments[1]!.id });
+  expect(find(previous.kind, previous.subject)?.providerRef).toBe(ports.state.comments[0]!.id);
+  await runner.perform(ctx, current, send(current));
+  expect(ports.state.comments.length).toBe(2);
+});
+
 it('performs once and replays the confirmation', async () => {
   const { ctx, runner, ports, store, run, find, createIssue } = fixture();
   const act = vi.fn(createIssue());
@@ -364,6 +388,23 @@ it('reconciles one native Copilot review request by pull request and head SHA', 
     expect.objectContaining({ pullNumber: 50, headSha: 'abc', state: 'pending' }),
   ]);
   expect(copilotReviewSubject(50, 'def')).not.toBe(subject);
+});
+
+it('does not confirm a lost native review acknowledgement from a zero-finding completion on another head', async () => {
+  const { ctx, runner, ports, clock, uncertain, find } = fixture('github_managed');
+  ports.state.pulls.push(draftPull(50));
+  const subject = copilotReviewSubject(50, 'abc');
+  const input = { pieceId: 'p1', kind: 'request_copilot_review', subject } as const;
+  await uncertain('github.requestCopilotReview', true, input, async () => {
+    await ports.github.requestCopilotReview({ pullNumber: 50 });
+    return 'unused';
+  });
+  vi.spyOn(ports.github, 'observeCopilotReview').mockResolvedValueOnce({
+    status: 'completed', headSha: 'def', providerRef: 'RR_other', findings: [], feedback: [],
+  });
+  clock.now += reconcileDelayMs;
+  await expect(runner.settle(ctx)).resolves.toMatchObject([{ subject, state: 'uncertain' }]);
+  expect(find('request_copilot_review', subject)).toMatchObject({ state: 'uncertain', providerRef: null });
 });
 
 it('releases an uncertain native review request when no review exists for its head', async () => {

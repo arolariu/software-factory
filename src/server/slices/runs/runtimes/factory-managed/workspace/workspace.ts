@@ -30,7 +30,7 @@ export { assertValidRemoteUrl, runBranchName };
 
 /** Result of validating working-tree edits against protected paths and symlink escapes. */
 export type WorkspaceValidation =
-  | { ok: true; files: PullFile[] }
+  | { ok: true; files: PullFile[]; headSha?: string | null }
   | { ok: false; code: 'FORBIDDEN_PATH_MODIFIED' | 'WORKSPACE_ESCAPE'; paths: string[] };
 
 /** Result of `git merge-tree --write-tree` conflict inspection against the default branch. */
@@ -72,7 +72,7 @@ export interface GitWorkspacePort {
   validateChanges(
     workspacePath: string,
     signal?: AbortSignal,
-    options?: { allowInheritedFromMergeHead?: boolean },
+    options?: { allowInheritedFromMergeHead?: boolean; readHead?: boolean },
   ): Promise<WorkspaceValidation>;
   diffFiles(
     workspacePath: string,
@@ -451,7 +451,7 @@ export function createGitWorkspacePort(options: {
   async function validateChanges(
     workspacePath: string,
     signal?: AbortSignal,
-    validateOptions?: { allowInheritedFromMergeHead?: boolean },
+    validateOptions?: { allowInheritedFromMergeHead?: boolean; readHead?: boolean },
   ): Promise<WorkspaceValidation> {
     const wsCanonical = realpathSync(workspacePath);
     const forbiddenPaths: string[] = [];
@@ -534,6 +534,10 @@ export function createGitWorkspacePort(options: {
       return { ok: false, code: 'WORKSPACE_ESCAPE', paths: [...new Set(escapePaths)] };
     }
 
+    if (validateOptions?.readHead) {
+      const headSha = existsSync(join(wsCanonical, '.git', 'MERGE_HEAD')) ? null : await readGitObjectOid(workspacePath, 'HEAD', signal);
+      return { ok: true, files, headSha };
+    }
     return { ok: true, files };
   }
 

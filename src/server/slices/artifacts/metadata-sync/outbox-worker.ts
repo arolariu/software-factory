@@ -309,7 +309,8 @@ export function createMetadataOutboxWorker(deps: {
             continue;
           }
           bytes = serializeJsonBytes(snapshot);
-        } catch {
+          if (bytes.length > RUN_SNAPSHOT_MAX_BYTES) bytes = Buffer.from(`${JSON.stringify(snapshot)}\n`);
+        } catch (error) {
           logEvent('warn', 'ARTIFACT_METADATA_SERIALIZATION_FAILED', {
             'connection.id': group.connectionId,
             'run.id': item.entityKey,
@@ -318,7 +319,8 @@ export function createMetadataOutboxWorker(deps: {
           metadata.deferOutbox(
             group.connectionId,
             [{ entityKind: item.entityKind, entityKey: item.entityKey }],
-            'METADATA_SERIALIZATION_FAILED',
+            error instanceof ApiFailure && error.code === 'ARTIFACT_BRANCH_NEEDS_RECOVERY'
+              ? error.code : 'METADATA_SERIALIZATION_FAILED',
             now() + backoffMs(item.attempts),
           );
           continue;

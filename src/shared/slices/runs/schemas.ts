@@ -583,8 +583,21 @@ export const PlanDecisionRequest = Type.Union([
 ]);
 export type PlanDecisionDto = Static<typeof PlanDecisionRequest>;
 
+const pieceDecision = {
+  requestId: id, pieceId: id, decisionId: id,
+  expectedHeadSha: Type.String({ pattern: '^[0-9a-f]{40}(?:[0-9a-f]{24})?$' }),
+  reviewAttempt: Type.Integer({ minimum: 1, maximum: Number.MAX_SAFE_INTEGER }),
+};
+
 /** Request body schema for `POST /api/runs/:id/actions`. */
 export const RunActionRequest = Type.Union([
+  object({
+    ...pieceDecision, action: Type.Literal('request_fix_review'),
+    guidance: Type.Optional(Type.String({ minLength: 1, maxLength: RUN_GUIDANCE_MAX_LENGTH, pattern: '^[^\\u0000]+$' })),
+  }),
+  object({ ...pieceDecision, action: Type.Literal('accept_piece_risk') }),
+  object({ ...pieceDecision, action: Type.Literal('recheck_piece') }),
+  object({ requestId: id, action: Type.Literal('recheck_scope'), holdId: id }),
   object({ requestId: id, action: Type.Literal('recheck') }),
   object({
     requestId: id,
