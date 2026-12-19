@@ -685,6 +685,8 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
   mountPlugins();
   await expect.element(page.getByRole('button', { name: 'Show more plugins' })).toBeVisible();
   const query = page.getByLabelText('Filter plugins');
+  await query.fill('acme-kit');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
   await query.fill('beta-kit');
   await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: 'Show more plugins' }));

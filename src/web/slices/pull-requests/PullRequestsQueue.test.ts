@@ -155,6 +155,36 @@ it('explains a branch-only match, hidden filters and incompatible PR conditions;
   await expect.element(search).toHaveValue('');
 });
 
+it('removes collapsed facets individually without resetting a long branch match', async () => {
+  const name = `${'old-'.repeat(10)}restore-queue${'-fix'.repeat(10)}`;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [{ ...samplePull, sourceBranch: name, origin: 'other' }], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('restore-queue');
+  expect(target.querySelector('tbody mark')?.parentElement?.textContent).toMatch(/….*restore-queue.*…/);
+  const toggle = page.getByRole('button', { name: 'Filters', exact: true });
+  await toggle.click();
+  await page.getByLabelText('Origin', { exact: true }).selectOptions('other');
+  await page.getByLabelText('Repository', { exact: true }).selectOptions('c1');
+  await page.getByLabelText('Run association').selectOptions('none');
+  const checks = page.getByRole('combobox', { name: 'Recorded checks' });
+  await checks.selectOptions('Failed');
+  await toggle.click();
+  await page.getByRole('button', { name: 'Remove Checks: Failed' }).click();
+  await expect.element(page.getByRole('button', { name: samplePull.title })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove Origin: Others' }).click();
+  await page.getByRole('button', { name: /Remove Repository:/ }).click();
+  await page.getByRole('button', { name: 'Remove Run: No run' }).click();
+  await toggle.click();
+  await expect.element(page.getByLabelText('Run association')).toHaveValue('');
+  await expect.element(checks).toHaveValue('');
+  await expect.element(search).toHaveValue('restore-queue');
+});
+
 it('combines filters and closes a PR in place', async () => {
   await pullQueue();
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
@@ -255,6 +285,32 @@ it('retries only the association read once without closing the PR or losing sear
   expect([prReads, runReads]).toEqual([1, 2]);
 });
 
+it('ignores a failed lookup from a previous scope after loading the current association', async () => {
+  const stale = Promise.withResolvers<Response>();
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  let lookups = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: connections });
+    if (path.startsWith('/api/runs?')) return ++lookups === 1 ? stale.promise : Response.json({ runs: [{
+      runId: 'new', connectionId: 'c1', state: 'working', pull: { number: 84, url: samplePull.url },
+      createdAt: sampleIssue.createdAt, updatedAt: sampleIssue.createdAt,
+    }] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context });
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
+  scope.current = 'r1';
+  await page.getByRole('button', { name: samplePull.title }).click();
+  const open = page.getByRole('link', { name: 'Open run', exact: true });
+  await expect.element(open).toHaveAttribute('href', '/runs/new');
+  stale.reject(new TypeError('Superseded'));
+  await new Promise(requestAnimationFrame);
+  await expect.element(open).toHaveAttribute('href', '/runs/new');
+  expect(target.textContent).not.toContain('Retry run lookup');
+});
+
 it('loads an optional ten-year runs overview without blocking pull requests', async () => {
   const stalledRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
@@ -349,6 +405,60 @@ it('anchors the inspected pull through a poll but drops it immediately on access
     await expect.poll(() => action.isConnected).toBe(false);
     expect(target.textContent).not.toContain(samplePull.title);
   } finally { vi.useRealTimers(); }
+});
+
+it.each(['removed', 'partial', 'unavailable'])('distinguishes an inspected PR missing from a %s snapshot', async (state) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'other' };
+  const adjacent = { ...samplePull, key: '88', title: 'Adjacent review' };
+  let refreshed = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (url.includes('/c2/')) return Response.json({ items: [adjacent], freshness: 'syncing', nextCursor: null });
+    if (refreshed && state === 'unavailable') return new Response(null, { status: 503 });
+    return Response.json({ items: refreshed ? [] : [samplePull], freshness: 'current', nextCursor: refreshed && state === 'partial' ? 'next' : null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+    const pull = page.getByRole('button', { name: samplePull.title });
+    await pull.click();
+    refreshed = true;
+    await vi.advanceTimersByTimeAsync(4100);
+    if (state === 'partial') {
+      await expect.element(page.getByText(/Showing the previous snapshot/)).toBeVisible();
+      await expect.element(pull).toHaveAttribute('aria-expanded', 'true');
+    } else {
+      await expect.element(page.getByText(state === 'removed' ? /no longer in this queue/ : /inspected item could not be refreshed/)).toBeVisible();
+      await expect.element(pull).not.toBeInTheDocument();
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it('stops a reviewed retry if the scope changes during its CSRF read', async () => {
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  const held = Promise.withResolvers<Response>();
+  let reads = 0, writes = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return ++reads === 1 ? Response.json({ csrfToken: 'fixture' }) : held.promise;
+    if (init?.method === 'POST') { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+  await expect.poll(() => reads).toBe(2);
+  scope.current = 'r1';
+  await new Promise(requestAnimationFrame);
+  held.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(sync).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(target.textContent).not.toContain('Retry failed syncs');
 });
 
 it('retries a refused sync but never an active, ambiguous or successful PR sync', async () => {

@@ -4,6 +4,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
+import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { createNavigation } from '../../shell/routing/navigation.svelte.js';
@@ -34,6 +35,8 @@ afterEach(async () => {
   history.replaceState(null, '', originalUrl);
   preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
   preferences.setMergeMethod('r1', 'squash');
+  localStorage.removeItem(DISPLAY_KEYS.files);
+  localStorage.removeItem(DISPLAY_KEYS.merge);
   target.remove();
 });
 
@@ -156,6 +159,12 @@ it('steps through active runs separately from decisions and wraps to the oldest 
     pulse.recordOverview({ runs: [item('43', 'decision')] });
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
+    pulse.recordOverview({ runs: [item('43', 'action'), item('41', 'decision')] });
+    await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toBeVisible();
+    expect(target.textContent).not.toContain('Run 1 of 1 with decisions');
+    pulse.recordOverview({ runs: [{ ...first, runId: 'run-43' }] });
+    await expect.element(page.getByText('Run 1 of 1 with decisions')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
   } finally { pulse.dispose(); }
 });
 
@@ -197,7 +206,7 @@ it('links the current pull request beside the unchanged issue action only when a
   await expect.element(page.getByRole('link', { name: 'Open issue' })).toHaveAttribute('href', sampleDetail.run.issueUrl);
 });
 
-it('does not send pending conflict guidance to an attempt that replaced it during CSRF', async () => {
+it.each(['new attempt', 'unverified access'])('does not send pending conflict guidance during CSRF after %s', async (change) => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const csrf = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
@@ -207,6 +216,7 @@ it('does not send pending conflict guidance to an attempt that replaced it durin
     if (url.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
     if (url.endsWith('/pull')) return Response.json({});
     if (init?.method === 'POST') { writes.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
+    if (attempt > 1 && change === 'unverified access') return new Response(null, { status: 503 });
     return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
       attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Checks failed.' }, pendingItems: [],
       actions: { ...sampleDetail.actions, retryConflicts: ok }, conflictAttempts: [
@@ -221,12 +231,41 @@ it('does not send pending conflict guidance to an attempt that replaced it durin
   await started.promise;
   attempt++;
   await vi.advanceTimersByTimeAsync(8_500);
-  await expect.element(page.getByText(/Attempt 2 · Owner re-launch/)).toBeVisible();
+  if (change === 'new attempt') await expect.element(page.getByText(/Attempt 2 · Owner re-launch/)).toBeVisible();
   csrf.resolve(Response.json({ csrfToken: 'fixture' }));
   await expect.element(page.getByRole('button', { name: 'Check GitHub status' })).toBeEnabled();
   expect(writes).toEqual([]);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/conflict.*not sent/i);
-  await expect.element(field).toHaveValue('');
+  await expect.element(field).toHaveValue(change === 'new attempt' ? '' : 'For the first attempt');
+  if (change === 'unverified access') {
+    expect(target.textContent).not.toContain('The re-launch was not confirmed');
+    await expect.element(page.getByRole('button', { name: 'Re-launch conflict resolution' })).toBeDisabled();
+  }
+});
+
+it('does not announce a late accepted retry as belonging to a newer attempt', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const response = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let attempt = 1;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/pull')) return Response.json({});
+    if (init?.method === 'POST') { started.resolve(); return response.promise; }
+    return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, state: 'needs_attention' },
+      attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, actions: { ...sampleDetail.actions, retryConflicts: ok },
+      conflictAttempts: [{ attempt, trigger: 'automatic', state: 'completed', outcome: 'failed', mergerModel: 'test' }] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
+  await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
+  await started.promise;
+  attempt++;
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByText(/Attempt 2 · Automatic/)).toBeVisible();
+  response.resolve(Response.json({ operationId: 'prior' }, { status: 202 }));
+  await expect.element(page.getByText(/conflict attempt changed/i)).toBeVisible();
+  expect(target.textContent).not.toContain('Re-launching conflict resolution.');
 });
 
 it('submits guided conflict re-launches and disables the form while the request is pending', async () => {
@@ -371,6 +410,7 @@ it('restores unsent conflict instructions for the same attempt only and protects
   await expect.element(field).toHaveValue('Keep the import');
   await retry.click();
   await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
+  expect(unsafe()).toMatch(/unconfirmed conflict request/);
   discard!();
   await unmount(instance);
   instance = show();
@@ -1430,6 +1470,9 @@ it('follows line 801 between views and keeps explicit marks only within the same
   await expect.element(panel.getByText('+Located')).toHaveFocus();
   await expect.element(mark).not.toBeChecked();
   await mark.click();
+  await mark.click();
+  expect(panel.element().textContent).toContain('0 viewed');
+  await mark.click();
   await page.getByRole('tab', { name: 'Plan', exact: false }).click();
   await filesTab.click();
   await expect.element(mark).toBeChecked();
@@ -1492,7 +1535,78 @@ it('navigates patch sections and literal matches across 500-line pages without f
   await action('Source').click();
   await expect.element(action('Next change')).not.toBeInTheDocument();
   await expect.element(preview).toMatchTextContent('Source text');
+  await find.fill('text');
+  await expect.element(panel.getByText('Match 1 of 1 in loaded source')).toBeVisible();
+  await action('Source').click();
+  await expect.element(find).toHaveValue('text');
+  await find.fill('absent');
+  await expect.element(panel.getByText(/No matches in the loaded source/)).toBeVisible();
   expect(reads).toBe(1);
+});
+
+it('jumps only to proven finding coordinates and retires a mark when the file loses its proof', async () => {
+  const headSha = 'a'.repeat(40), fileId = 'b'.repeat(64), fileProof = 'c'.repeat(64);
+  const detail = structuredClone(sampleDetail);
+  const piece = detail.pieces[0]!;
+  piece.pr = { number: 84, url: sampleDetail.pull!.url, headSha };
+  const finding = piece.review!.findings[0]!;
+  piece.review!.findings.push({ severity: 'low', path: finding.path, summary: 'Review the file' },
+    { ...finding, line: 61 }, { ...finding, path: 'hidden.ts' });
+  let authorized = true;
+  const reads: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot: 'd'.repeat(64),
+      files: [{ path: finding.path, fileId, fileProof: authorized ? fileProof : null }, { path: 'hidden.ts' }],
+      filesComplete: false, headRef: 'change', baseRef: 'main', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) {
+      reads.push(url);
+      return Response.json({ headSha, fileId, source: { state: 'binary' }, diff: { state: 'text', text: '@@ -0,0 +12 @@\n+Target' } });
+    }
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  const pieces = page.getByRole('tab', { name: 'Pieces' });
+  const action = (name: string) => page.getByRole('button', { name, exact: true });
+  await pieces.click();
+  await action('Stable retry scheduling').click();
+  await expect.element(page.getByText('A verified preview is unavailable.')).toBeVisible();
+  await action('Open src/retry.ts:12').click();
+  await expect.element(page.getByText('+Target')).toHaveFocus();
+  await expect.element(action('Next change')).toBeDisabled();
+  await expect.element(page.getByText('Change 1 of 1', { exact: true })).toBeVisible();
+  await pieces.click();
+  await action('Open src/retry.ts:61').click();
+  await expect.element(page.getByText(/Line 61 is not available/)).toBeVisible();
+  await pieces.click();
+  await action('Open src/retry.ts').click();
+  await expect.element(page.getByText('+Target')).toBeVisible();
+  expect(target.textContent).not.toContain('Line 61');
+  await page.getByLabelText('Viewed this revision').click();
+  authorized = false;
+  await action('Check GitHub status').click();
+  await expect.element(page.getByText('Preview unavailable at this revision.')).toBeVisible();
+  expect(target.textContent).toContain('0 viewed');
+  expect(reads).toHaveLength(3);
+});
+
+it('offers current-file inspection instead of linking an earlier finding to a different head', async () => {
+  const detail = structuredClone(sampleDetail);
+  detail.pieces[0]!.pr = { number: 84, url: sampleDetail.pull!.url, headSha: 'a'.repeat(40) };
+  const headSha = 'b'.repeat(40), fileId = 'c'.repeat(64);
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, headSha, baseSnapshot: 'd'.repeat(64),
+      files: [{ path: 'src/retry.ts', fileId, fileProof: 'e'.repeat(64) }], filesComplete: true, baseRef: 'main',
+      headRef: 'change', checks: { items: [], total: 0 }, documents: {} } });
+    if (url.includes('/pull/file?')) return Response.json({ headSha, fileId, source: { state: 'text', text: 'Current source' }, diff: { state: 'unavailable' } });
+    return Response.json(detail);
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Pieces' }).click();
+  await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
+  await expect.element(page.getByText(/head does not match this comparison/)).toBeVisible();
+  await page.getByRole('button', { name: 'Inspect current file' }).click();
+  await expect.element(page.getByText('Current source')).toBeVisible();
+  expect(target.textContent).not.toContain('Line 12');
 });
 
 it('locates a verified finding in source when the patch is partial without sending a path or saving a preference', async () => {
@@ -1765,11 +1879,12 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   };
   const posts: object[] = [];
   const renewed = Promise.withResolvers<void>();
+  let comparedBase = baseSha;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
     if (url.endsWith('/pull') && detail.ownership.epoch === 4) await renewed.promise;
     if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
-      baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
+      baseRef: 'main', baseSha: comparedBase, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
       filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
       additions: null, deletions: null, documents: { plan: null, adr: null } } });
     if (url.endsWith('/merge')) {
@@ -1800,6 +1915,10 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
     expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 4 }]));
   await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
+  comparedBase = 'd'.repeat(40);
+  await page.getByRole('button', { name: 'Refresh run' }).click();
+  await expect.element(page.getByText(/Base changed from bbbbbbbb to dddddddd/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
   detail.localGit.checkpointPending = true;
   detail.pull.draft = false;
   await page.getByRole('button', { name: 'Refresh run' }).click();
@@ -3137,6 +3256,29 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
   expect(target.querySelector('#pending-review-p1 textarea')).toBeNull();
 });
 
+it('refuses to send a queued quick reply to a replaced runner lease', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const csrf = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  let lease = 'first';
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.endsWith('/csrf')) return csrf.promise;
+    if (init?.method === 'POST') writes.push(url);
+    return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' },
+      byocQuestions: [{ id: 'q', leaseId: lease, sessionRowId: 's2', question: `Question from ${lease}`, choices: ['Proceed'],
+        state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null }] });
+  });
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Send: Proceed' }).click();
+  lease = 'second';
+  await vi.advanceTimersByTimeAsync(8_500);
+  await expect.element(page.getByText('Question from second')).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Send: Proceed' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toBeVisible();
+});
+
 it('sends only an explicitly named quick reply and retires a pending choice when the question expires', async () => {
   const question = { id: 'q', leaseId: 'test', sessionRowId: 's2', question: 'Which option?',
     choices: ['First'], state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null };
@@ -3148,7 +3290,14 @@ it('sends only an explicitly named quick reply and retires a pending choice when
     return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' }, byocQuestions: open ? [question] : [] });
   });
   instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
-  await page.getByLabelText('Your answer').fill('Existing');
+  const answer = page.getByLabelText('Your answer');
+  await expect.element(answer).toBeVisible();
+  await answer.fill('x'.repeat((answer.element() as HTMLTextAreaElement).maxLength));
+  await page.getByRole('button', { name: 'First', exact: true }).click();
+  await expect.element(page.getByRole('button', { name: 'Insert', exact: true })).toBeDisabled();
+  await expect.element(page.getByText(/Inserting would exceed/)).toBeVisible();
+  await page.getByRole('group', { name: 'Use suggested answer' }).getByRole('button', { name: 'Cancel' }).click();
+  await answer.fill('Existing');
   await page.getByRole('button', { name: 'First', exact: true }).click();
   const group = page.getByRole('group', { name: 'Use suggested answer' });
   await expect.element(group).toBeVisible();

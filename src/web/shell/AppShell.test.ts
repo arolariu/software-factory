@@ -1498,6 +1498,33 @@ it('opens legacy shortcut links without requiring a settings account', async () 
   await expect.element(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
 });
 
+it('cancels pending chord destinations on shortcut policy, dialog and route changes', async () => {
+  show('/information', undefined, connected());
+  await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+  const guide = page.getByRole('status').getByText('Go to a page', { exact: true });
+  await userEvent.keyboard('g');
+  await expect.element(guide).toBeVisible();
+  shortcuts.set('modifier');
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('{Alt>}i{/Alt}');
+  expect(where()).toBe('/information');
+  shortcuts.set('on');
+  await userEvent.keyboard('g');
+  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(shortcutsDialog).toBeVisible();
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(shortcutsDialog).not.toBeInTheDocument();
+  await userEvent.keyboard('i');
+  expect(where()).toBe('/information');
+  await userEvent.keyboard('g');
+  await railLink('Overview').click();
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('i');
+  expect(where()).toBe('/overview');
+});
+
 it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
   show('/settings/skills', undefined, connected());
   await expect.poll(scopeLabel).toBe('All repositories');

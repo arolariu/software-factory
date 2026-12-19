@@ -81,12 +81,13 @@ it('orders by oldest pending wait and discloses external and reconnect requests 
     { ...pending, id: 'auth', type: 'reconnect', label: 'Access', actionLabel: 'Reconnect' },
   ] };
   const unknown = { ...first, runId: 'unknown', workItemKey: '10', pendingItems: [{ ...pending, since: '' }] };
-  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [unknown, first, older] }));
+  const tied = { ...first, runId: 'a-tied', workItemKey: '11' };
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [unknown, first, tied, older] }));
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   history.replaceState(null, '', '/runs?sort=waiting');
   instance = mount(RunsPage, { target, context: shellContext({}) });
   await expect.element(page.getByLabelText('Sort')).toHaveValue('waiting');
-  expect([...target.querySelectorAll('a[data-row-primary] .mono')].map((el) => el.textContent)).toEqual(['#19', '#42', '#10']);
+  expect([...target.querySelectorAll('a[data-row-primary] .mono')].map((el) => el.textContent)).toEqual(['#19', '#11', '#42', '#10']);
   expect(target.querySelector('tbody tr')?.textContent).toContain('Waiting');
   await page.getByLabelText('Select run #19').click();
   const more = page.getByRole('button', { name: '+2 more' });

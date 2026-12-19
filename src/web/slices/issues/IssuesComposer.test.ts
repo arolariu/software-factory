@@ -431,6 +431,11 @@ it('recovers a single named screenshot among duplicate filenames and reuses only
   await button('Recheck screenshot').click();
   await expect.poll(() => row.getAttribute('data-upload-state')).toBe('uploaded');
   expect(row.textContent).toContain('In description');
+  await button('View screenshots (3)').click();
+  await button('Compare').click();
+  await expect.element(page.getByRole('region', { name: 'Screenshot comparison' })).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(button('View screenshots (3)')).toHaveFocus();
   const body = page.getByLabelText('Description (Markdown)');
   await body.fill('A B');
   (body.element() as HTMLTextAreaElement).setSelectionRange(2, 2);
@@ -443,6 +448,83 @@ it('recovers a single named screenshot among duplicate filenames and reuses only
   expect(calls).toHaveLength(3);
 });
 
+it('rechecks file picker limits independently of paste review and rejects unsupported files before any upload', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const picker = target.querySelector<HTMLInputElement>('input[type=file]')!;
+  const selection = new DataTransfer();
+  selection.items.add(new File(['plain text'], 'not-an-image.txt', { type: 'text/plain' }));
+  picker.files = selection.files;
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/PNG|image/i);
+  picker.dispatchEvent(new Event('change', { bubbles: true }));
+  expect(writes).toEqual([]);
+  expect(target.querySelector('[data-upload-state]')).toBeNull();
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+});
+
+it('protects a full description before upload and keeps the receipt if its final link cannot fit', async () => {
+  const writes: string[] = [];
+  const url = `https://example.test/${'a'.repeat(120)}.png`;
+  await openDraft(shellContext({}), writes, Promise.resolve(Response.json({
+    id: 'receipt', url, previewUrl: '/api/connections/c1/attachments/receipt/preview',
+    displayName: 'screen.png', mimeType: 'image/png', sizeBytes: 68,
+  })));
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('x'.repeat(65_536));
+  await uploadScreenshot();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/shorten.*before attaching/i);
+  expect(writes).toEqual([]);
+  const almostFull = 'y'.repeat(65_450);
+  await body.fill(almostFull);
+  await uploadScreenshot();
+  await expect.element(button('Insert screenshot')).toBeEnabled();
+  await expect.element(body).toHaveValue(almostFull);
+  await button('Insert screenshot').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/link does not fit/i);
+  await body.fill('');
+  await button('Insert screenshot').click();
+  expect((body.element() as HTMLTextAreaElement).value).toContain(`](${url})`);
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['upload', 'recheck', 'cancel', 'receipt', 'result', 'failed recovery'] as const)('does not continue screenshot recovery after leaving during %s', async (phase) => {
+  const drafts = createDrafts();
+  await openDraft(shellContext({ drafts }), []);
+  const held = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const seen: string[] = [];
+  let delay = phase === 'upload';
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) {
+      if (!delay) return Response.json({ csrfToken: 'fixture' });
+      started.resolve();
+      return held.promise;
+    }
+    const action = url.split('/').at(-1)!;
+    seen.push(action);
+    if (phase === 'result' || action === 'cancel' || action === 'recheck') { started.resolve(); return held.promise; }
+    return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+  });
+  await uploadScreenshot();
+  if (phase !== 'upload' && phase !== 'result') {
+    delay = phase === 'recheck';
+    await button(phase === 'cancel' ? 'Cancel screenshot upload' : 'Recheck screenshot').click();
+  }
+  await started.promise;
+  const prior = [...seen];
+  await unmount(instance!);
+  instance = undefined;
+  if (phase === 'receipt') held.resolve(Response.json({ code: 'ATTACHMENT_RETRYABLE' }, { status: 409 }));
+  else if (phase === 'failed recovery') held.reject(new TypeError('Lost response'));
+  else if (phase === 'result') held.resolve(Response.json({ id: 'late', url: 'https://example.test/late.png', displayName: 'late.png',
+    previewUrl: '/api/connections/c1/attachments/late/preview', mimeType: 'image/png', sizeBytes: 68 }));
+  else held.resolve(Response.json({ csrfToken: 'test' }));
+  await new Promise(requestAnimationFrame);
+  expect(seen).toEqual(prior);
+  expect(drafts.hasAny()).toBe(false);
+});
+
 it('keeps pasted and dropped images local until confirmation, restores selection and frees previews', async () => {
   const writes: string[] = [];
   await openDraft(shellContext({}), writes);
@@ -453,6 +535,12 @@ it('keeps pasted and dropped images local until confirmation, restores selection
   const transfer = new DataTransfer();
   transfer.items.add(screenshot());
   transfer.items.add(screenshot());
+  input.dispatchEvent(new CompositionEvent('compositionstart', { bubbles: true }));
+  input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await tick();
+  expect(target.querySelector('dialog[open]')).toBeNull();
+  input.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true }));
   const revoke = vi.spyOn(URL, 'revokeObjectURL');
   try {
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -488,6 +576,12 @@ it('blocks unreadable images, supports removal and rejects a review if the draft
   await expect.element(page.getByText(/cannot preview/i)).toBeVisible();
   await expect.element(button('Upload screenshots')).toBeDisabled();
   await page.getByRole('button', { name: /Remove.*broken.png/ }).click();
+  await expect.element(button('Upload screenshots')).toBeEnabled();
+  await page.getByRole('button', { name: /Remove.*screen.png/ }).click();
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  transfer.items.remove(0);
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
   await expect.element(button('Upload screenshots')).toBeEnabled();
   input.value = 'Newer';
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -681,6 +775,27 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
     attachmentReceiptIds: ['receipt-uuid'],
     attachmentBatchId: expect.any(String),
   }));
+});
+
+it('keeps a recovery visible when the provider cannot verify a recheck or a cancellation', async () => {
+  await openDraft(shellContext({}), []);
+  const attempts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    attempts.push(url.split('/').at(-1)!);
+    if (url.endsWith('/attachments')) return Response.json({ code: 'ATTACHMENT_UNCERTAIN', existingId: 'effect' }, { status: 409 });
+    if (url.endsWith('/cancel')) return new Response(null, { status: 204 });
+    return new Response(null, { status: 503 });
+  });
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('Keep this text');
+  await uploadScreenshot();
+  await button('Recheck screenshot').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/still uncertain/);
+  await button('Cancel screenshot upload').click();
+  await expect.element(button('Recheck screenshot')).toBeEnabled();
+  expect(attempts).toEqual(['attachments', 'recheck', 'cancel', 'recheck']);
+  await expect.element(body).toHaveValue('Keep this text');
 });
 
 it('recovers a lost upload response using the original command and can cancel a known effect', async () => {
@@ -1003,6 +1118,13 @@ it('sends only complete characters and reviews the retained suffix for both comp
   await expect.element(body).toHaveValue(`Field${suffix}`);
   await button('Undo description AI edit').click();
   await expect.element(body).toHaveValue(prefix + suffix);
+  await button('Enhance with AI').click();
+  await page.getByLabelText('Apply title', { exact: true }).click();
+  await page.getByLabelText('Apply description', { exact: true }).click();
+  await apply.click();
+  await expect.element(body).toHaveValue(prefix + suffix);
+  await expect.element(title).toHaveValue('Revised');
+  await expect.element(page.getByRole('checkbox', { name: 'enhanced' })).not.toBeChecked();
   await button('Enhance with AI').click();
   await apply.click();
   await expect.element(body).toHaveValue(`Proposal${suffix}`);

@@ -178,6 +178,48 @@ it('expires a Classic Git review and ignores a late inspection until a new regis
   await expect.poll(() => writes).toBe(1);
 });
 
+it.each(['before confirmation', 'during CSRF'])('uses the selected deadline even between clock ticks: %s', async (when) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const now = Date.now();
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let checked = false, connects = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: false, items: [
+      { id: 'long', label: 'Newer', expiresAt: now + 120_000 }, { id: 'short', label: 'Older', expiresAt: now + 10_000 },
+    ] });
+    if (path.endsWith('/local/inspect')) {
+      checked = true;
+      return json({ label: 'Older', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40),
+        bare: false, artifactBranch: null, artifactHead: null });
+    }
+    if (checked && path.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (path.endsWith('/local/connect')) connects++;
+    return other(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  const repo = page.getByRole('combobox', { name: 'Registered repository' });
+  await repo.selectOptions('short');
+  const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
+  await expect.element(confirm).toBeEnabled();
+  if (when === 'before confirmation') vi.setSystemTime(now + 10_000);
+  await confirm.click();
+  if (when === 'during CSRF') {
+    await started.promise;
+    vi.setSystemTime(now + 10_000);
+    csrf.resolve(json({ csrfToken: 'fixture' }));
+  }
+  await expect.element(page.getByText(/expired.*(register|choose)/i).first()).toBeVisible();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(confirm).not.toBeInTheDocument();
+  expect((repo.element() as HTMLSelectElement).selectedOptions[0]?.disabled).toBe(true);
+  expect(connects).toBe(0);
+});
+
 it('inspects a host selection before confirming Classic Git, then reconnects without sending a path or opening OAuth', async () => {
   const wire = signedInOwner();
   const other = wire.getMockImplementation()!;
@@ -245,6 +287,35 @@ it('treats native picker cancellation as a no-op and explains an invalid selecti
   expect(wire.mock.calls.some(([url]) => String(url).endsWith('/local/connect'))).toBe(false);
   await pick.click();
   await expect.element(page.getByText(/Choose the root folder/)).toBeVisible();
+});
+
+it.each(['listing', 'inspection'])('requires a fresh folder selection when the native registration expires during %s', async (phase) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const wire = signedInOwner(), other = wire.getMockImplementation()!;
+  const deadline = Date.now() + 1_000;
+  let picked = false, inspected = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/pick')) { picked = true; return json({ selectionId: 'local' }); }
+    if (path.endsWith('/local/selections')) {
+      if (picked && phase === 'listing') vi.setSystemTime(deadline);
+      return json({ native: true, items: picked ? [{ id: 'local', label: 'Catalog', expiresAt: deadline }] : [] });
+    }
+    if (path.endsWith('/local/inspect')) {
+      inspected++;
+      vi.setSystemTime(deadline);
+      return json({ label: 'Catalog', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40), bare: false });
+    }
+    return other(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(page.getByText(/Registration expired.*Choose the folder again/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Connect Classic Git' })).not.toBeInTheDocument();
+  expect(inspected).toBe(phase === 'inspection' ? 1 : 0);
 });
 
 it('inspects a native Classic Git selection and reuses the same confirmation after a lost response', async () => {
@@ -554,6 +625,32 @@ it.each(['missing confirmation', 'access loss', 'remount'])('never disconnects a
   await tick();
   if (change === 'access loss') await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
   expect(writes).toEqual([]);
+});
+
+it.each(['owner', 'connections', 'retired', 'malformed'])('requires current evidence throughout disconnect revalidation: %s', async (phase) => {
+  const drafts = createDrafts();
+  const wire = signedInOwner(), other = wire.getMockImplementation()!;
+  const started = Promise.withResolvers<void>(), held = Promise.withResolvers<Response>();
+  let confirmed = false;
+  wire.mockImplementation(async (path, init) => {
+    if (confirmed && path === (phase === 'owner' ? '/api/me' : '/api/connections')) {
+      started.resolve();
+      return held.promise;
+    }
+    if (path === '/api/connections') return json({ items: [hosted] });
+    return other(path, init);
+  });
+  mountConnections(shellContext({ drafts, confirm: async () => { confirmed = true; return true; } }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await started.promise;
+  if (phase === 'owner' || phase === 'connections') {
+    await cleanup!();
+    cleanup = undefined;
+  } else if (phase === 'retired') drafts.retireConnection(hosted.id);
+  held.resolve(phase === 'owner' ? ownerResponse() : json(phase === 'malformed' ? {} : { items: [hosted] }));
+  if (cleanup) await expect.element(page.getByRole('alert')).toBeVisible();
+  else await new Promise(requestAnimationFrame);
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
 });
 
 it('does not disconnect when access retires while waiting for CSRF', async () => {
@@ -965,6 +1062,31 @@ it('reviews only the changed phase defaults, resets, then saves a runtime withou
   expect(changes()[0]).toMatch(/GitHub-managed.*Factory-managed/);
   await page.getByRole('button', { name: 'Save defaults' }).click();
   await expect.poll(changes).toEqual([]);
+  expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
+});
+
+it('saves a previously unset runtime without resetting or sending the staged loadout', async () => {
+  const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : {
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  }));
+  const other = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => url === '/api/settings/skills'
+    ? json({ items: [{ id: 's', name: 'check-style', origin: 'owner', latestVersion: 1, hiddenCharacters: 0 }], nextCursor: null })
+    : other(url, init));
+  mountSetup();
+  await openTab('Agentic Runs');
+  const skill = page.getByRole('checkbox', { name: /check-style/ });
+  await skill.click();
+  const mode = page.getByRole('combobox', { name: 'Work mode' });
+  await mode.selectOptions('factory_managed');
+  await expect.element(page.getByText('Save loadout changes separately.')).toBeVisible();
+  await expect.element(page.getByRole('list', { name: 'Changes to run defaults' })).toMatchTextContent(/No default.*Factory-managed/);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  await expect.element(skill).toBeChecked();
+  await mode.selectOptions('factory_managed');
+  await page.getByRole('button', { name: 'Save defaults' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save defaults' })).not.toBeInTheDocument();
+  await expect.element(skill).toBeChecked();
   expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
 });
 

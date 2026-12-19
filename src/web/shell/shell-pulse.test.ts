@@ -89,6 +89,38 @@ it('compares the last trusted departure to the latest hidden poll without inferr
   } finally { pulse.dispose(); await unmount(banners); root.remove(); }
 });
 
+it('summarizes only checked overlapping runs and expires the summary on the next departure', async () => {
+  const pulse = createShellPulse(() => false);
+  const root = document.createElement('div');
+  document.body.append(root);
+  const banners = mount(ShellBanners, { target: root, props: { pulse, refresh: vi.fn(), reload: vi.fn() } });
+  const repo = { id: 'r1', connectionId: 'c1', name: 'app', provider: 'github' as const };
+  const other = { ...repo, id: 'r2', connectionId: 'c2' };
+  const run = { runId: 'changing', repoName: 'app', workItemKey: '20', title: 'Review', state: 'working', pendingItems: [] };
+  const data = { repositories: [repo, other], runs: [
+    { ...run, repoId: 'r1', connectionId: 'c1', stage: 'plan' as const },
+    { ...run, runId: 'replacement', repoId: 'r2', connectionId: 'c2', stage: 'plan' as const },
+  ] };
+  const hidden = vi.spyOn(document, 'hidden', 'get');
+  const hide = (value: boolean) => { hidden.mockReturnValue(value); document.dispatchEvent(new Event('visibilitychange')); };
+  try {
+    pulse.recordOverview(data);
+    hide(true);
+    pulse.recordOverview({ repositories: [repo, { ...other, connectionId: 'new' }], runs: [] });
+    pulse.recordOverview({ ...data, unchecked: [{ ...repo, id: 'r3', connectionId: 'c3' }],
+      runs: data.runs.map((item) => ({ ...item, stage: 'build' as const })) });
+    hide(false);
+    await tick();
+    expect(pulse.awayChanges.map(({ run }) => run.runId)).toEqual(['changing']);
+    expect(root.textContent).toContain('partial coverage');
+    hide(true);
+    expect(pulse.awayChanges).toEqual([]);
+    hide(false);
+    pulse.recordOverview({ ...data, runs: [] });
+    expect(pulse.awayChanges).toEqual([]);
+  } finally { pulse.dispose(); await unmount(banners); root.remove(); }
+});
+
 it('reports checked zeroes and excludes withheld or reconnected repositories from waiting work', () => {
   const pulse = createShellPulse(() => false);
   const repo = { id: 'r1', connectionId: 'c1', name: 'org/shop', provider: 'github' as const };
@@ -126,6 +158,27 @@ it('does not revive work from a summary read superseded by loss of access', asyn
     await pending;
     expect(pulse.otherScopeNeedsYou('r1').count).toBe(0);
     expect(pulse.repoCounts.size).toBe(0);
+  } finally { pulse.dispose(); }
+});
+
+it('does not report a stale error or probe offline when a summary is lost', async () => {
+  const pulse = createShellPulse(() => false);
+  const session = new AbortController(), late = Promise.withResolvers<Response>();
+  const read = vi.fn().mockReturnValueOnce(late.promise).mockRejectedValue(new TypeError('Offline'));
+  vi.stubGlobal('fetch', read);
+  const repo = { id: 'r1', connectionId: 'c1', name: 'app', provider: 'github' as const };
+  try {
+    const pending = pulse.loadSummary(session.signal);
+    pulse.recordOverview({ repositories: [repo], runs: [] });
+    late.reject(new TypeError('Older request'));
+    await pending;
+    expect(pulse.repoCounts.has(repo.id)).toBe(true);
+    pulse.recordOverview({ repositories: [repo], unchecked: [repo], runs: [] });
+    expect(pulse.repoCounts.has(repo.id)).toBe(false);
+    window.dispatchEvent(new Event('offline'));
+    await pulse.loadSummary(session.signal);
+    expect(pulse.otherScopeNeedsYou('elsewhere').stale).toBe(true);
+    expect(read.mock.calls.map(([url]) => url)).toEqual(['/api/runs?range=7d', '/api/runs?range=7d']);
   } finally { pulse.dispose(); }
 });
 

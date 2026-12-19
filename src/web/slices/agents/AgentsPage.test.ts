@@ -425,7 +425,42 @@ it('completes only the active reference token and never grants or invokes a tool
   await expect.element(tools).toHaveValue('get_issue');
   await skills.click();
   expect(wire.mock.calls.filter(([url]) => url === '/api/settings/skills')).toHaveLength(1);
+  await skills.fill('manual');
+  await userEvent.keyboard('{End}{ArrowDown}{Escape}');
+  await expect.element(skills).toHaveValue('manual');
+  await skills.fill('manual, ');
+  await userEvent.keyboard('{ArrowUp}{ArrowUp}');
+  await expect.element(page.getByRole('option', { name: 'first' })).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(skills).toHaveValue('manual, first');
   expect(wire.mock.calls.some(([, init]) => init?.method && init.method !== 'GET')).toBe(false);
+});
+
+it('inspects invisible characters in structured fields without rewriting comma spacing or inactive model input', async () => {
+  serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => json({ items: [], nextCursor: null }),
+    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {} }),
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const tools = page.getByLabelText('Tools (comma-separated)');
+  const description = page.getByLabelText('Description', { exact: true });
+  await description.fill('Test\u200B');
+  await skills.fill('one,   two\u200D');
+  await tools.fill('check\u202E');
+  await page.getByRole('button', { name: /Go to U\+200D/ }).click();
+  await expect.element(skills).toHaveFocus();
+  expect((skills.element() as HTMLInputElement).selectionStart).toBe(10);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(skills).toHaveValue('one,   two');
+  await expect.element(tools).toHaveValue('check');
+  await expect.element(description).toHaveValue('Test');
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(skills).toHaveValue('one,   two\u200D');
+  await expect.element(tools).toHaveValue('check\u202E');
 });
 
 it('supports manual references through failed reads and cancels an outstanding lookup on editor retirement', async () => {
@@ -660,6 +695,8 @@ it('covers inspector version switching, duplicate, delete cancel/confirm, export
 
     // Back in catalog: load next page & test brief fetch error fallback.
     const query = page.getByLabelText('Filter custom agents by name or skill');
+    await query.fill('pinned-reviewer');
+    await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
     await query.fill('extra-agent');
     await expect.element(page.getByText(/in loaded items/)).toBeVisible();
     await page.getByRole('button', { name: 'Show more agents' }).click();

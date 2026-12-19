@@ -34,6 +34,7 @@ it('pages through skills and lists only archived ones when asked', async () => {
   });
   const root = mountSkills();
   const query = page.getByLabelText('Search skills');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
   await query.fill('repo-conventions');
   await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more skills' }).click();
@@ -107,11 +108,14 @@ it('requires a fresh, exact bundle comparison after a failed or mismatched read'
     'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: conventions.id }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
     'GET /api/settings/skills/repo-conventions-id/versions/2': () => ++reads === 1 ? problem(503, 'UNAVAILABLE') :
-      json(versionOf(reads === 2 ? 1 : 2, [{ path: 'SKILL.md', text: tabs.replaceAll('\n', '\r\n') }], 'Use tabs.')),
+      json(versionOf(reads === 2 ? 1 : 2, [
+        { path: 'SKILL.md', text: tabs.replaceAll('\n', '\r\n') },
+        { path: 'icon.bin', base64: 'AAE=' }, { path: 'large.txt', text: 'x'.repeat(65_537) },
+      ], 'Use tabs.')),
   });
   const root = mountSkills();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
-  const choose = () => chooseFolder({ 'repo/SKILL.md': tabs, 'repo/guide.md': 'Use examples.' });
+  const choose = () => chooseFolder({ 'repo/SKILL.md': tabs, 'repo/guide.md': 'Use examples.', 'repo/icon.bin': new Uint8Array([0, 1]) });
   for (const count of [1, 2]) {
     choose();
     await vi.waitFor(() => {
@@ -123,6 +127,8 @@ it('requires a fresh, exact bundle comparison after a failed or mismatched read'
   choose();
   await vi.waitFor(() => expect(change(root, 'guide.md')?.textContent).toContain('Added'));
   expect(change(root, 'SKILL.md')?.textContent).toContain('Line endings changed.');
+  expect(change(root, 'icon.bin')).toBeUndefined();
+  expect(change(root, 'large.txt')?.textContent).toContain('Too large to compare');
   await page.getByRole('button', { name: 'Cancel' }).click();
 });
 

@@ -143,6 +143,18 @@ it('shows notices when run options fail, runs are unavailable, defaults are miss
   }
 });
 
+it('points to the appropriate setting and refuses a custom start when the account is unavailable', async () => {
+  const onConfirm = vi.fn();
+  vi.stubGlobal('fetch', async () => Response.json({ ...options, start: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' } }));
+  app = mount(CustomRunDialog, { target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm } });
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
+  const confirm = page.getByRole('button', { name: 'Create work item and start run' });
+  await expect.element(confirm).toHaveAttribute('aria-disabled', 'true');
+  (confirm.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}');
+  expect(onConfirm).not.toHaveBeenCalled();
+});
+
 it('ignores late option responses and errors after the dialog is cancelled', async () => {
   const onConfirm = vi.fn();
   const lateOk = Promise.withResolvers<Response>();

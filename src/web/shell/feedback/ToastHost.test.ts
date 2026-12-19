@@ -63,6 +63,27 @@ it('keeps three visible during a burst without losing focused or concealed actio
   expect(more.isConnected).toBe(false);
 });
 
+it('releases a concealed hover and preserves the destination focus of a notification action', async () => {
+  vi.useFakeTimers();
+  const destination = document.createElement('button');
+  target.append(destination);
+  toasts.show('Older');
+  await tick();
+  target.querySelector('[data-toast]')!.dispatchEvent(new MouseEvent('mouseenter'));
+  toasts.show('Second');
+  toasts.show('Third');
+  toasts.show('Open work', () => destination.focus());
+  await tick();
+  expect(toasts.entries[0]!.paused).toBe(false);
+  const activate = page.getByRole('button', { name: 'Open work' }).element() as HTMLButtonElement;
+  activate.focus();
+  activate.click();
+  await tick();
+  expect(document.activeElement).toBe(destination);
+  await vi.advanceTimersByTimeAsync(toastDurationMs);
+  expect(toasts.entries).toHaveLength(0);
+});
+
 it('an Undo survives nested pauses', async ({ onTestFinished }) => {
   const previous = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
   const motion = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });

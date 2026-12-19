@@ -147,6 +147,11 @@ it('reconciles unordered choices and separates competing changes from withdrawn 
   expect(result.conflicts).toEqual([]);
   expect(result.unavailable).toEqual(['description']);
   expect(reconcileEdit(base, mine, { ...host, title: 'Remote' }, ['title']).conflicts).toEqual(['title']);
+  const local = { ...base, labels: ['feature', 'bug'], assignees: ['b'] };
+  const matching = { ...base, labels: ['bug', 'feature'] };
+  expect(reconcileEdit(base, local, matching, ['labels', 'assignees'])).toEqual({
+    proposed: { ...matching, assignees: ['b'] }, conflicts: [], unavailable: [],
+  });
 });
 
 it('does not silently convert a changed description format or submit an invalid label', async () => {
@@ -166,8 +171,38 @@ it('does not silently convert a changed description format or submit an invalid 
   await btn('Compare with latest').click();
   await expect.element(btn('Use reviewed values')).toBeDisabled();
   await expect.element(btn('Copy my edits')).toBeVisible();
+  const drop = page.getByLabelText('Drop my description change');
+  await drop.click();
+  await page.getByLabelText('Drop my labels change').click();
+  await expect.element(btn('Use reviewed values')).toBeEnabled();
+  await drop.click();
+  await expect.element(btn('Use reviewed values')).toBeDisabled();
   await btn('Back to my edits').click();
   await expect.element(page.getByLabelText('Description (markdown)')).toHaveValue('**Local**');
+});
+
+it('lets the owner keep a conflicting label set but take the latest title without writing', async () => {
+  let saves = 0;
+  start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'test' });
+    if (init?.method === 'PATCH') { saves++; return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 }); }
+    if (!saves) return json(detail);
+    return json({ ...detail, edit: { ...detail.edit, revision: 'r2', fields: detail.edit.fields.map((field) =>
+      field.name === 'title' ? { ...field, value: 'New title' } :
+      field.name === 'labels' ? { ...field, value: [] } : field) } });
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('My title');
+  await page.getByRole('checkbox', { name: 'feature' }).click();
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await page.getByRole('group', { name: 'Labels', exact: true }).getByLabelText('Keep mine').click();
+  await expect.element(btn('Use reviewed values')).toBeDisabled();
+  await page.getByRole('group', { name: 'Title', exact: true }).getByLabelText('Use latest').click();
+  await btn('Use reviewed values').click();
+  await expect.element(title).toHaveValue('New title');
+  await expect.element(page.getByRole('checkbox', { name: 'feature' })).toBeChecked();
+  expect(saves).toBe(1);
 });
 
 it('compares without discarding edits, carries host labels and saves only a reviewed title against the new revision', async () => {
@@ -226,6 +261,33 @@ it('keeps local work through a failed comparison and permits only rescue for a c
   await expect.element(btn('Copy my edits')).toBeVisible();
   await expect.element(btn('Use reviewed values')).not.toBeInTheDocument();
   await expect.element(btn('Save changes')).toBeDisabled();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(title).toHaveValue('Local');
+  expect(target.querySelector('[aria-label="Compare issue edits"]')).toBeNull();
+});
+
+it('keeps edits after cancelling a stalled comparison or receiving the wrong work item', async () => {
+  const stalled = Promise.withResolvers<Response>();
+  let reads = 0;
+  const { onClose } = start(async (input, init) => {
+    if (String(input).endsWith('/csrf')) return json({ csrfToken: 'fixture' });
+    if (init?.method === 'PATCH') return Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 });
+    if (++reads === 1) return json(detail);
+    if (reads === 2) return stalled.promise;
+    return json({ ...detail, issue: { ...detail.issue, key: 'another' } });
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Keep locally');
+  await btn('Save changes').click();
+  await btn('Compare with latest').click();
+  await expect.element(page.getByText('Loading latest issue…')).toBeVisible();
+  await userEvent.keyboard('{Escape}');
+  stalled.reject(new DOMException('Cancelled', 'AbortError'));
+  await expect.element(title).toHaveValue('Keep locally');
+  await btn('Compare with latest').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not load the latest/i);
+  expect(target.querySelector('[aria-label="Compare issue edits"]')).toBeNull();
+  expect(onClose).not.toHaveBeenCalled();
 });
 
 it('does not apply a deferred comparison to a replacement subject and clears work on confirmed access loss', async () => {

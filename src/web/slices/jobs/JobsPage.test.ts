@@ -689,6 +689,51 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   await expect.element(instructions).toHaveValue('Uncommitted instructions');
 });
 
+it.each([
+  ['', 'Output unavailable'],
+  ['row\n'.repeat(2_001), 'Output too large'],
+  ['x'.repeat(65_537), 'Output too large'],
+])('explains unavailable or oversized evidence without changing the job pin (%#)', async (output, reason) => {
+  const job = makeSeededJobs()[0]!;
+  job.executions = [makeExecution({ number: 1, summary: 'Previous check' }),
+    makeExecution({ number: 2, runKey: 'second', summary: '', output: { reportMarkdown: output, truncated: false } })];
+  const { writes } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await page.getByRole('tab', { name: 'Last job runs' }).click();
+  await page.getByRole('button', { name: /Execution #1,/ }).click();
+  await page.getByRole('button', { name: 'Compare with latest' }).click();
+  const compare = page.getByRole('region', { name: 'Execution comparison' });
+  await expect.element(compare).toMatchTextContent(reason);
+  await page.getByRole('button', { name: 'Close comparison' }).click();
+  await expect.element(compare).not.toBeInTheDocument();
+  await expect.element(page.getByText('Pinned #1')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('does not overlap polls or retain compared output when the job repository becomes unavailable', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const job = makeSeededJobs()[0]!;
+  job.executions[1]!.outcome = 'running';
+  const state: MockServerState = { jobs: [job], repositories: [makeRepo()] };
+  const { calls } = installMockApi(state);
+  app = mount(JobsPage, { target });
+  await page.getByRole('tab', { name: 'Last job runs' }).click();
+  await page.getByRole('button', { name: /Execution #1,/ }).click();
+  await page.getByRole('button', { name: 'Compare with latest' }).click();
+  const delayed = Promise.withResolvers<Response>();
+  state.nextList = delayed.promise;
+  const reads = () => calls.filter(({ url }) => url === '/api/jobs').length;
+  const initial = reads();
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(reads()).toBe(initial + 1);
+  delayed.resolve(new Response(null, { status: 503 }));
+  await expect.element(page.getByRole('region', { name: 'Execution comparison' })).not.toBeInTheDocument();
+  state.repositories = [];
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.element(page.getByRole('button', { name: 'Compare with latest' })).not.toBeInTheDocument();
+  await expect.element(page.getByText('Pinned #1')).toBeVisible();
+});
+
 it('keeps output controls on refresh but resets them for the same job and execution number in another repository', async () => {
   const job = makeSeededJobs()[1]!;
   job.executions = [makeExecution({ summary: 'Initial report.' })];
@@ -716,6 +761,29 @@ it('keeps output controls on refresh but resets them for the same job and execut
   await expect.element(search).toHaveValue('');
   await expect.element(follow).toHaveAttribute('aria-pressed', 'false');
   await expect.element(pinned.getByText('Separate result.')).toBeVisible();
+});
+
+it('rechecks a staged discard when the selected draft changes during CSRF', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const jobs = makeSeededJobs();
+  jobs[1]!.executions.push(makeExecution({ outcome: 'running' }));
+  const state: MockServerState = { jobs, repositories: [makeRepo()] };
+  const { calls, writes } = installMockApi(state);
+  app = mount(JobsPage, { target, context: shellContext({ confirm: async () => true }) });
+  const discard = page.getByRole('button', { name: 'Discard', exact: true }).first();
+  await expect.element(discard).toBeEnabled();
+  const csrf = Promise.withResolvers<void>();
+  state.pendingCsrf = csrf.promise;
+  const baseline = calls.length;
+  await discard.click();
+  await vi.waitFor(() => expect(calls.slice(baseline).some(({ url }) => url === '/api/auth/csrf')).toBe(true));
+  jobs[0]!.executions[1]!.drafts[0]!.title = 'Changed draft';
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.element(page.getByText('Changed draft', { exact: true })).toBeVisible();
+  csrf.resolve();
+  await expect.element(discard).toBeEnabled();
+  expect(writes).toEqual([]);
+  expect(target.textContent).not.toContain('Draft discarded.');
 });
 
 it('rejects delayed discard across identical jobs but retains the reviewed pinned execution on refresh', async () => {
@@ -2394,6 +2462,21 @@ it('explains unsupported outputs without replacing a saved or new job choice', a
   await page.getByRole('button', { name: 'Draft PR' }).click();
   await expect.element(page.getByText(/Factory-managed.*choose Report only/i)).toBeVisible();
   expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(0);
+});
+
+it('keeps an unknown skipped-slot reason inspectable without inventing a time for an invalid zone', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.contract.timezone = 'Mars/Olympus';
+  job.lastScheduleProblem = { code: 'OTHER_SCHEDULE_PROBLEM', at: '2026-12-10T07:30:00Z' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText(/Choose a valid timezone/)).toBeVisible();
+  await expect.element(page.getByRole('list', { name: 'Next scheduled times' })).not.toBeInTheDocument();
+  await page.getByText('Schedule details').click();
+  await expect.element(page.getByText('OTHER_SCHEDULE_PROBLEM')).toBeVisible();
+  await page.getByLabelText('Timezone', { exact: true }).selectOptions('UTC');
+  await page.getByLabelText('Schedule & timezone').fill('0 8 31 2 *');
+  await expect.element(page.getByText(/No scheduled times/)).toBeVisible();
 });
 
 it('displays lastScheduleProblem inline inside the health header and safely handles empty versions', async () => {

@@ -442,6 +442,15 @@ it('qualifies empty headlines and separates live work from period totals with in
   expect([...target.querySelectorAll('.metric-value, .stage-count')].some((el) => el.textContent?.trim() === '0')).toBe(false);
 });
 
+it('never substitutes checked global totals when the selected repository is unchecked', async () => {
+  const [checked, withheld] = sampleOverview.repositories;
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, repositories: [checked], unchecked: [withheld] }));
+  instance = mount(OverviewPage, { target, context: shellContext({ scope: 'repo-2', scopeName: 'web-portal' }) });
+  await expect.element(page.getByRole('region', { name: 'Factory summary' })).toMatchTextContent(/Unknown until access is checked/);
+  expect(target.querySelector('.stage-count')).toBeNull();
+  expect(target.textContent).not.toContain('Fix pagination on large imports');
+});
+
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
   instance = mount(OverviewPage, { target, context: shellContext({}) });

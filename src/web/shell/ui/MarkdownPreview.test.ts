@@ -46,10 +46,16 @@ it('tracks scrolling independently of the original outline entry and returns the
   const fourth = page.getByRole('button', { name: 'Repeated' }).last();
   await fourth.click();
   await expect.element(fourth).toHaveAttribute('aria-current', 'location');
+  await userEvent.keyboard('{ArrowDown}');
+  expect(document.activeElement).toBe(target.querySelectorAll('h2')[2]);
   target.querySelectorAll('h2')[3]!.scrollIntoView({ block: 'start' });
   await expect.element(page.getByRole('button', { name: 'Fifth' })).toHaveAttribute('aria-current', 'location');
   await userEvent.keyboard('{Escape}');
   await expect.element(fourth).toHaveFocus();
+  const fifth = page.getByRole('button', { name: 'Fifth' });
+  await fifth.click();
+  await page.getByRole('button', { name: /Return to outline/ }).click();
+  await expect.element(fifth).toHaveFocus();
   expect(location.href).toBe(url);
 });
 
@@ -106,16 +112,24 @@ it('synchronizes actual-size scrolling as a proportion of each image overflow', 
   expect(mappedScroll(50, 0, 400)).toBe(0);
   expect(mappedScroll(105, 100, 400)).toBe(400);
   const images = [1600, 2800].map((width) => ({
-    alt: `Example ${width}`,
+    alt: width === 1600 ? '' : `Example ${width}`,
     url: URL.createObjectURL(new Blob([`<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="900"/>`], { type: 'image/svg+xml' })),
   }));
   onTestFinished(() => images.forEach(({ url }) => URL.revokeObjectURL(url)));
-  instance = mount(ImageLightbox, { target, props: { images, index: 0 } });
+  instance = mount(ImageLightbox, { target, props: { images, index: 1 } });
   await page.getByRole('button', { name: 'Compare' }).click();
+  await expect.element(page.getByText('After · Screenshot 1')).toBeVisible();
+  const pane = (side: string) => page.getByRole('region', { name: `${side} preview` }).element() as HTMLElement;
+  const left = pane('Before');
+  const pointer = (type: string, clientX: number) =>
+    left.dispatchEvent(new PointerEvent(type, { pointerId: 1, clientX, pointerType: 'mouse', bubbles: true }));
+  const capture = vi.spyOn(left, 'setPointerCapture').mockImplementation(() => {});
+  const captured = vi.spyOn(left, 'hasPointerCapture').mockReturnValue(true);
+  pointer('pointerdown', 90);
+  expect(capture).not.toHaveBeenCalled();
   await page.getByRole('button', { name: '100%' }).click();
   await expect.element(page.getByRole('region', { name: 'After preview' })).toBeVisible();
-  const pane = (side: string) => page.getByRole('region', { name: `${side} preview` }).element() as HTMLElement;
-  const left = pane('Before'), right = pane('After');
+  const right = pane('After');
   const ratio = (node: HTMLElement) => node.scrollLeft / (node.scrollWidth - node.clientWidth);
   await vi.waitFor(() => expect(left.scrollWidth).toBeGreaterThan(left.clientWidth));
   left.focus();
@@ -126,6 +140,15 @@ it('synchronizes actual-size scrolling as a proportion of each image overflow', 
   });
   right.scrollLeft = (right.scrollWidth - right.clientWidth) / 2;
   await vi.waitFor(() => expect(ratio(left)).toBeCloseTo(0.5, 2));
+  const position = left.scrollLeft;
+  pointer('pointerdown', 90);
+  pointer('pointermove', 10);
+  captured.mockReturnValue(false);
+  pointer('pointermove', 60);
+  await vi.waitFor(() => {
+    expect(left.scrollLeft - position).toBeCloseTo(80, 0);
+    expect(ratio(right)).toBeCloseTo(ratio(left), 2);
+  });
   await page.getByRole('button', { name: 'Fit' }).click();
   await vi.waitFor(() => expect(left.scrollLeft + right.scrollLeft).toBe(0));
 });

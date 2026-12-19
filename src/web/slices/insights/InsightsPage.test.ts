@@ -85,6 +85,9 @@ it('compares two loaded runs across pages and clears both selections on a new qu
   await pin('Third').click();
   expect(comparison.element().textContent).toContain('+4');
   expect(comparison.element().textContent).not.toContain('Not comparable');
+  await pin('Second').click();
+  await pin('Second').click();
+  expect(comparison.element().textContent).toContain('-4');
   await comparison.getByRole('button', { name: 'Clear comparison' }).click();
   await expect.element(pin('Second')).not.toBeChecked();
   await pin('Second').click();
@@ -92,6 +95,22 @@ it('compares two loaded runs across pages and clears both selections on a new qu
   await page.getByRole('button', { name: 'Exclude Unknown' }).click();
   await expect.element(comparison).not.toBeInTheDocument();
   await expect.element(pin('Fix pagination')).not.toBeChecked();
+});
+
+it('marks missing contribution coverage unavailable rather than comparing it to recorded zero', async () => {
+  const { wholeRun: _whole, selection: _selection, ...withoutBreakdown } = run;
+  vi.stubGlobal('fetch', async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [withoutBreakdown, { ...run, runId: 'zero', title: 'Zero', credits: 0,
+      selection: { credits: 0, sessions: 1, unmeasuredSessions: 0, byModelStage: [] } }], nextCursor: null })
+    : Response.json(summary));
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Fix pagination' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Zero' }).click();
+  const comparison = page.getByRole('region', { name: 'Run comparison' });
+  expect(comparison.element().textContent).toMatch(/Selected.*Unavailable.*0.*Not comparable.*Session count unavailable/s);
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await expect.element(comparison).not.toBeInTheDocument();
 });
 
 it('retires a comparison when the next page loses access', async () => {

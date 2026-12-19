@@ -145,6 +145,18 @@ it('disables Start run with the reason runs cannot start', async () => {
   await expect.element(startButton()).toBeDisabled();
 });
 
+it.each(['BYOC_NO_RUNNER', 'BYOC_RUNNER_OFFLINE', 'BYOC_RUNNER_NEEDS_COPILOT', 'BYOC_ENGINE_UNAVAILABLE'])(
+  'directs an unavailable default runner to the Runners page without switching mode: %s', async (reasonCode) => {
+    const { fetcher } = launch(runOptions({
+      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(reasonCode) },
+      defaults: { ...runOptions().defaults!, workMode: 'byoc' },
+    }));
+    await expect.element(startButton()).toBeDisabled();
+    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/runners');
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  },
+);
+
 it('asks for models in Configure run when there are no defaults', async () => {
   launch(runOptions({ models: { availability: unavailable('MODELS_UNAVAILABLE'), items: [] }, defaults: null }));
   await expect.element(startButton()).toBeDisabled();
@@ -379,6 +391,25 @@ it('retries an option read without starting work and links the unmet prerequisit
   expect(onAccessLost).toHaveBeenCalledOnce();
 });
 
+it('keeps a delayed option retry single-flight and discards its result after the launcher is closed', async () => {
+  const { fetcher, onStarted, onAccessLost } = launch(new Response(null, { status: 503 }));
+  const retry = page.getByRole('button', { name: 'Retry loading options' });
+  await expect.element(retry).toBeVisible();
+  const held = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(held.promise);
+  const trigger = retry.element() as HTMLButtonElement;
+  trigger.click();
+  trigger.click();
+  await expect.poll(() => fetcher.mock.calls.length).toBe(2);
+  await unmount(app!);
+  app = undefined;
+  held.resolve(Response.json(runOptions()));
+  await new Promise(requestAnimationFrame);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(onAccessLost).toHaveBeenCalledOnce();
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
 it('does not report a start that finishes after the launcher closes', async () => {
   const receipt = Promise.withResolvers<Response>();
   const posted = Promise.withResolvers<void>();
@@ -530,7 +561,7 @@ it('selects BYOC mode, defaults to the default online ready runner showing linkP
     ],
     models: { availability: available, items: byocModels },
     defaults: {
-      workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      workMode: 'byoc', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
       reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
     },
   }), (init) => {
@@ -538,7 +569,9 @@ it('selects BYOC mode, defaults to the default online ready runner showing linkP
     return Response.json({ runId: 'run-byoc-1', state: 'planning' }, { status: 202 });
   });
 
+  await expect.element(startButton()).toHaveAccessibleDescription(/Runner: dev-box/);
   await configureButton().click();
+  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
   const byocRadio = page.getByRole('radio', { name: 'BYOC (paired runner)' });
   await expect.element(byocRadio).toBeEnabled();
   await byocRadio.click();

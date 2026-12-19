@@ -155,6 +155,31 @@ describe('RunnersPage', () => {
     } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
   });
 
+  it('selects a runner code for manual copy on failure and drops the fallback when the runner disappears', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const flow: FlowStart = { flowId: FLOW_1, expiresAt: Date.now() + 60_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' } };
+    const runner = makeRunner({ state: 'needs_copilot', linkPath: null, copilotGrantState: null, activeCopilotFlow: flow });
+    let listed = true;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Copy denied'); } }, configurable: true });
+    vi.stubGlobal('fetch', async (url: string) => url === '/api/runners'
+      ? Response.json(makePayload({ runners: listed ? [runner] : [] })) : Response.json({ state: 'pending' }));
+    try {
+      mountPage();
+      await page.getByRole('button', { name: 'Copy runner code' }).click();
+      const manual = page.getByText(/Select the runner code/);
+      await expect.element(manual).toBeVisible();
+      expect(window.getSelection()?.containsNode(target.querySelector('.device-code')!, true)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).toBeVisible();
+      listed = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).not.toBeInTheDocument();
+      expect(target.querySelector('.device-code')).toBeNull();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
+  });
+
   it('shows a reachable recovery when the gateway is missing', async () => {
     vi.stubGlobal('fetch', async () => Response.json(makePayload({
       gateway: { state: 'unavailable', reason: 'GATEWAY_BINARY_MISSING', endpointId: null, directAddresses: [], relayUrl: null },

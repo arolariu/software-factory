@@ -140,6 +140,31 @@ it('retries only the current discussion, reveals loaded comments first and appen
   expect([lists, reads, pages]).toEqual([1, 2, 2]);
 });
 
+it('rejects a mismatched issue and stops a repeated comment cursor without losing existing discussion', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ items: [sampleIssue], freshness: 'current', nextCursor: null });
+    if (!url.includes('/issues/42')) return Response.json({ runs: [] });
+    reads++;
+    if (reads === 1) return Response.json({ issue: { ...sampleIssue, key: 'wrong' }, description: { content: 'Wrong issue' } });
+    if (reads === 2) return new Response(null, { status: 503 });
+    return Response.json({ issue: sampleIssue, description: { format: 'text', content: 'Current discussion' },
+      comments: { items: [{ id: 'first', createdAt: sampleIssue.createdAt, author: null, body: { content: 'Saved comment' } }], nextCursor: 'repeat' } });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  const retry = page.getByRole('button', { name: 'Retry details' });
+  await retry.click();
+  await retry.click();
+  await page.getByRole('button', { name: 'Show earlier comments' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/provider repeated a page/i);
+  expect(target.querySelectorAll('.comments-list li')).toHaveLength(1);
+  expect(target.textContent).not.toContain('Wrong issue');
+  await page.getByRole('button', { name: 'Retry details' }).click();
+  await expect.element(page.getByRole('button', { name: 'Show earlier comments' })).toBeVisible();
+});
+
 it('rejects a late page after switching discussions and retires the open detail on sign-out', async () => {
   const later = Promise.withResolvers<Response>();
   const second = { ...sampleIssue, key: '43', title: 'Another issue' };
@@ -167,6 +192,23 @@ it('rejects a late page after switching discussions and retires the open detail 
   await earlier.click();
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   expect(target.textContent).not.toContain('Reading 43');
+});
+
+it('retires a discussion and reloads checked scope after a denied earlier page', async () => {
+  let lost = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: lost ? [] : connections });
+    if (url.includes('/issues?')) return Response.json({ items: [sampleIssue], freshness: 'current', nextCursor: null });
+    if (url.includes('commentCursor')) { lost = true; return new Response(null, { status: 403 }); }
+    if (url.endsWith('/issues/42')) return Response.json({ issue: sampleIssue, description: { format: 'text', content: 'Before loss' },
+      comments: { items: [], nextCursor: 'older' } });
+    return Response.json({ runs: [] });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  await page.getByRole('button', { name: 'Show earlier comments' }).click();
+  await expect.element(page.getByText('No repositories connected')).toBeVisible();
+  expect(target.textContent).not.toContain('Before loss');
 });
 
 it('retains an unsent local comment across an unrelated access check, but clears it on loss of its own binding', async () => {
@@ -207,6 +249,29 @@ it('retains an unsent local comment across an unrelated access check, but clears
   version++; notify();
   await expect.element(page.getByRole('button', { name: sampleIssue.title })).toBeVisible();
   await expect.element(comment).not.toBeInTheDocument();
+});
+
+it('retains the comment and exact request identity after a lost Classic Git reply', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '3', run: undefined };
+  const posted: unknown[] = [];
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/connections') return Response.json({ items: [local] });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (path.includes('/issues?')) return Response.json({ freshness: 'current', items: [item], nextCursor: null });
+    if (path.endsWith('/comments')) { posted.push(JSON.parse(String(init?.body))); throw new TypeError('No response'); }
+    return Response.json({ issue: item, description: { format: 'text', content: 'Issue' }, comments: { items: [], nextCursor: null } });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: item.title }).click();
+  const post = page.getByRole('button', { name: 'Post comment' });
+  await page.getByLabelText('Add a comment').fill('Pending');
+  await post.click();
+  await expect.element(page.getByText(/update was not confirmed/)).toBeVisible();
+  await expect.element(page.getByLabelText('Add a comment')).toHaveValue('Pending');
+  await post.click();
+  expect(posted).toHaveLength(2);
+  expect(posted[1]).toEqual(posted[0]);
 });
 
 it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {

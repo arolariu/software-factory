@@ -4,6 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
 import type { RunDetail } from '../control-room-client.js';
 import RunActivityTab from './RunActivityTab.svelte';
+import { createActivityWindow } from '../activity-window.svelte.js';
 import '../../../portal.css';
 
 let target: HTMLDivElement;
@@ -264,6 +265,10 @@ it('exports only 18 matches from 200 loaded events even when the context include
   const data = makeBlob.mock.calls[0]![0];
   if (!(data instanceof Blob)) throw new Error('Expected a JSONL download');
   expect((await data.text()).trim().split('\n').map((row) => JSON.parse(row).seq)).toEqual(events.slice(9, 27).map((event) => event.seq));
+  await page.getByRole('button', { name: 'Hide surrounding events' }).click();
+  await expect.element(context).not.toBeInTheDocument();
+  await search.fill('Match 17');
+  await expect.element(page.getByRole('button', { name: 'Export 1 matching event', exact: true })).toBeEnabled();
   await search.fill('unknown');
   await expect.element(context).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Export 0 matching events' })).toBeDisabled();
@@ -417,6 +422,19 @@ it('keeps activity scope when collapsed, and resets the entire intersection with
   await vi.waitFor(() => expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1));
 });
 
+it('does not count replayed events or admit history after a freeze at the loaded sequence boundary', () => {
+  const window = createActivityWindow(2);
+  const row = (seq: number) => makeEvent({ seq, eventId: `test:${seq}`, title: `Event ${seq}` });
+  window.reset([row(7), row(10)]);
+  window.freeze();
+  window.append(row(10), true, true);
+  window.append(row(15), true, true);
+  window.append(row(12), true, true);
+  expect(window.prepend([row(1)])).toBe(false);
+  expect(window.events.map((event) => event.seq)).toEqual([7, 10]);
+  expect(window.unread).toBe(1);
+});
+
 it('freezes a reading position across deferred history and 2001 unique live events then resumes one tail', async () => {
   const earlier = Promise.withResolvers<Response>();
   let reads = 0;
@@ -449,6 +467,18 @@ it('freezes a reading position across deferred history and 2001 unique live even
   expect(reads).toBe(2);
   expect(stream.closed).toBe(true);
   expect(FakeEventSource.instances.filter((s) => !s.closed)).toHaveLength(1);
+});
+
+it('drops previously loaded activity and retires the subscription when a history read loses access', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async () => ++reads === 1 ? Response.json(makeActivityResponse({
+    events: [makeEvent({ seq: 42, eventId: 'row:42', title: 'Visible before denial' })], hasEarlier: true,
+  })) : new Response(null, { status: 403 }));
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: 'Load earlier' }).click();
+  await expect.element(page.getByText('Could not load run activity.')).toBeVisible();
+  expect(target.textContent).not.toContain('Visible before denial');
+  expect(FakeEventSource.instances.filter((stream) => !stream.closed)).toHaveLength(0);
 });
 
 it('replays earlier events within the filter intersection and ignores history from the previous selection', async () => {
@@ -1281,6 +1311,7 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
   // Duplicate seq <= 5 count frame is ignored; seq 6 increments cleanly
   es.emit('count', { seq: 5, level: 'debug' });
   es.emit('count', { seq: 6, level: 'trace' });
+  es.emit('counts', { seq: 4, levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 } });
   await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Trace\s+2/ })).toBeVisible();
 

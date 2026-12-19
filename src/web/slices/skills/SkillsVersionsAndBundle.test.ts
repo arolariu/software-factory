@@ -52,6 +52,32 @@ it.each(['Bundle files', 'Edit'])('keeps each file’s original line endings thr
   ] }]);
 });
 
+it('restores the original CRLF source on hidden-character Undo while protecting a replaced binary companion', async () => {
+  const text = crlf(conventionsMd('Use\u200B spaces.\n'));
+  const files = [{ path: 'SKILL.md', text }, { path: 'example.bin', base64: 'AAE=' }];
+  const posts: unknown[] = [];
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, files, 'Use\u200B spaces.\n')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => { posts.push(body); return problem(422, 'INVALID_SKILL'); },
+  });
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  await open(mountSkills(), conventions.name);
+  await page.getByRole('tab', { name: 'Edit', exact: true }).click();
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  const editor = page.getByLabelText('SKILL.md', { exact: true }).element() as HTMLTextAreaElement;
+  expect(editor.selectionStart).toBe(editor.value.indexOf('\u200B'));
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  expect(mayUnload()).toBe(true);
+  await page.getByLabelText('Add files…').upload(new File([new Uint8Array([0, 2])], 'example.bin'));
+  await expect.poll(mayUnload).toBe(false);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await vi.waitFor(() => expect(posts).toEqual([{ baseVersion: 2, files: [files[0], { path: 'example.bin', base64: 'AAI=' }] }]));
+});
+
 it('keeps CRLF line endings through an edit and compares only the changed line', async () => {
   const stored = new Map([[1, crlf(spaces)]]);
   const posts: unknown[] = [];

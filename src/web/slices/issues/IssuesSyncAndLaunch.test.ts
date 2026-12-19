@@ -198,6 +198,32 @@ it('does not post Sync while a repository reports an existing background Sync', 
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
 });
 
+it('revalidates the failed issue sync target if access changes before retry dispatch', async () => {
+  const access = new SvelteMap([['revision', 0]]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.get('revision') });
+  let writes = 0, csrfReads = 0;
+  const csrf = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return ++csrfReads === 1 ? Response.json({ csrfToken: 'fixture' }) : csrf.promise;
+    if (url.endsWith('/sync')) { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    return Response.json({ items: [], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  const retry = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await retry.click();
+  await expect.poll(() => csrfReads).toBe(2);
+  access.set('revision', 1);
+  await new Promise(requestAnimationFrame);
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(sync).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(retry.query()).toBeNull();
+});
+
 it('retries only terminal failures of the last manual issue sync without replaying uncertain requests', async () => {
   const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
   const writes: string[] = [];
@@ -1123,6 +1149,19 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
   await expect.poll(() => issues.mock.calls.length).toBeGreaterThan(loadsBeforeLocalStop);
 });
 
+it('distinguishes long duplicate attempts even when their shortened prefixes would be identical', async () => {
+  const { first, second, writes } = issueCollision();
+  const shared = 'same-attempt-prefix-'.repeat(2);
+  first.runId = `${shared}one`;
+  second.runId = `${shared}two-longer-attempt`;
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  await page.getByRole('button', { name: 'Stop local run', exact: true }).click();
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/….*one.*Home-PC/);
+  expect(ask.mock.calls[0]?.[0].detail).toMatch(/….*two.*….*Work-Laptop/);
+  expect(writes).toEqual([]);
+});
+
 it('stop only the reviewed duplicate', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const { first, writes, csrf } = issueCollision();
@@ -1254,6 +1293,24 @@ it.each(['sign-out', 'remount', 'lost repository', 'ambiguous pair'] as const)(
     expect(writes).toEqual([]);
   },
 );
+
+it('hides duplicate actions if the overview loses the session before the issue list does', async () => {
+  const { writes, overview } = issueCollision();
+  overview.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  expect(target.textContent).not.toContain('Stop remote run');
+  expect(writes).toEqual([]);
+});
+
+it('keeps the duplicate stop result unconfirmed when transport fails and never resends on its own', async () => {
+  const { writes, submit } = issueCollision();
+  submit.mockRejectedValueOnce(new TypeError('Disconnected'));
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
+  expect(writes).toEqual(['POST /api/runs/run-local-2/stop']);
+});
 
 it('retires issue collision controls on a signed-out CSRF read', async () => {
   const { writes, csrf } = issueCollision();

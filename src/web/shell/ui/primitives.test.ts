@@ -107,6 +107,24 @@ it('discloses the available run links without widening scope or claiming a compl
   expect(onShowAll).toHaveBeenCalledOnce();
 });
 
+it('distinguishes a stale Elsewhere count from an incomplete set of available actions', async () => {
+  document.body.append(target);
+  const onShowAll = vi.fn();
+  apps.push(mount(CrossScopeNotice, { target, props: { count: 2, hasDecision: false, more: true, stale: true, onShowAll } }));
+  expect(target.textContent).toMatch(/2 more runs need you.*could not be refreshed/);
+  expect(target.querySelector('a')).toBeNull();
+  apps.push(mount(CrossScopeNotice, { target, props: {
+    count: 1, hasDecision: false, incomplete: true, onShowAll, items: [{
+      runId: 'action', repoId: 'other', repoName: 'team/app', workItemKey: '8', title: 'Repair build',
+      state: 'needs_attention', decisionLabel: null, href: '/runs/action',
+    }],
+  } }));
+  await page.getByRole('button', { name: 'Elsewhere' }).click();
+  await expect.element(page.getByText('Some runs may be missing.')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /Repair build.*Action needed/ })).toHaveAttribute('href', '/runs/action');
+  expect(onShowAll).not.toHaveBeenCalled();
+});
+
 it('keeps a dirty file distinguishable without backgrounds in forced colors', async () => {
   const previous = matchMedia('(forced-colors: active)').matches;
   document.body.append(target);

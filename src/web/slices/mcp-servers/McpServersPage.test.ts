@@ -201,11 +201,14 @@ it('pages through servers and lists only archived ones when asked', async () => 
   });
   const root = mountServers();
   const query = page.getByLabelText('Filter MCP servers');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
   await query.fill('sentry');
   await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more servers' }).click();
   await expect.element(query).toHaveValue('sentry');
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
+  await query.fill('unknown target');
+  await expect.element(page.getByText('No servers match this filter.')).toBeVisible();
   await query.fill('');
   expect(rowOf(root, 'docs')).toBeDefined();
   expect(root.textContent).not.toContain('Show more servers');
@@ -831,6 +834,25 @@ it('remove and clear confirm only reference metadata', async () => {
   expect(writes).toEqual([`DELETE ${base}/sentry-id/secrets/TOKEN`]);
 });
 
+it('uses neutral target and reference guidance for incomplete server metadata', async () => {
+  const ask = vi.fn().mockResolvedValue(false);
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf({ ...sentry, target: 'unavailable', latestVersion: 2 }, [sentryVersion], {
+      secrets: [secret('TOKEN', 'set')],
+    })),
+  }, writes);
+  const root = mountServers(shellContext({ confirm: ask }));
+  await open(root, 'sentry');
+  await page.getByRole('tab', { name: 'Secrets' }).click();
+  await page.getByRole('button', { name: 'Remove TOKEN' }).click();
+  expect(ask.mock.calls[0]?.[0]).toMatchObject({
+    message: expect.stringContaining('remote target unavailable'), detail: 'Setting references unavailable.',
+  });
+  expect(writes).toEqual([]);
+});
+
 it('flags additional unavailable references when a secret is shared by displayable and unsafe keys', async () => {
   const version = remoteVersion(1, `${sentry.target}/mcp`, { Authorization: '${TOKEN}', 'X-Extra!': '${TOKEN}' });
   const writes: string[] = [];
@@ -1129,6 +1151,22 @@ it('filters listing changes, links removals to accepted definitions and accepts 
   expect(writes).toEqual([]);
   await page.getByRole('button', { name: 'Accept entire listing' }).click();
   await vi.waitFor(() => expect(writes).toEqual([`POST ${base}/sentry-id/tool-listings/l-2/accept`]));
+});
+
+it('identifies hidden characters in a removed tool and labels an unavailable prior definition', async () => {
+  const accepted = toolListing('old', [tool('known', 'Old tool', { hiddenCharacters: 1 })], {}, at);
+  const pending = toolListing('current', [], { removed: ['known', 'unavailable'] });
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: accepted, pendingListing: pending })),
+  });
+  const root = mountServers();
+  await open(root, 'sentry');
+  await page.getByRole('checkbox', { name: 'Changes only' }).click();
+  await page.getByRole('button', { name: 'Review removed tool known' }).click();
+  expect(document.activeElement?.textContent).toMatch(/1 hidden character.*Old tool/);
+  await page.getByRole('button', { name: 'Review removed tool unavailable' }).click();
+  expect(document.activeElement?.textContent).toContain('Definition unavailable.');
 });
 
 it('shows each listed tool\'s input schema as text, and its read-only hint, in both listings', async () => {
