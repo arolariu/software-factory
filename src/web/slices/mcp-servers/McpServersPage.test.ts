@@ -1098,6 +1098,39 @@ it('does not list tools on selection, and separates the proposed listing from ac
   expect(writes).toEqual([['list', undefined], ['accept', undefined]]);
 });
 
+it('filters listing changes, links removals to accepted definitions and accepts the entire proposal', async () => {
+  const accepted = toolListing('l-1', [
+    tool('same', 'Unchanged'), tool('edit', 'Old'), tool('gone', 'Prior tool', { inputSchema: { title: '<b>Old</b>' } }),
+  ], {}, at);
+  const pending = toolListing('l-2', [
+    tool('same', 'Unchanged'), tool('edit', 'Revised'), tool('new', 'Added', { hiddenCharacters: 1 }),
+  ], { added: ['new'], changed: ['edit'], removed: ['gone'] });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(sentry),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: accepted, pendingListing: pending })),
+    [`POST ${base}/sentry-id/tool-listings/l-2/accept`]: () => json(detailOf(sentry, [sentryVersion], { acceptedListing: pending })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  const review = listingBlock(root, 'Listing to review')!;
+  const filter = page.getByRole('checkbox', { name: 'Changes only' });
+  expect(toolRow(review, 'same')).toBeDefined();
+  await filter.click();
+  expect(review.querySelectorAll('[data-change]')).toHaveLength(3);
+  expect(toolRow(review, 'same')).toBeUndefined();
+  expect(chips(toolRow(review, 'new')!)).toContain('1 hidden character');
+  await page.getByRole('button', { name: 'Review removed tool gone' }).click();
+  expect(document.activeElement?.textContent).toContain('<b>Old</b>');
+  expect(review.querySelector('b')).toBeNull();
+  await filter.click();
+  expect(toolRow(review, 'same')).toBeDefined();
+  await filter.click();
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Accept entire listing' }).click();
+  await vi.waitFor(() => expect(writes).toEqual([`POST ${base}/sentry-id/tool-listings/l-2/accept`]));
+});
+
 it('shows each listed tool\'s input schema as text, and its read-only hint, in both listings', async () => {
   const schema = { type: 'object', properties: { id: { type: 'string', description: '<b>Issue</b> ID' } }, required: ['id'] };
   const accepted = toolListing('l-1', [
@@ -1250,8 +1283,11 @@ it('reloads a listing that a newer one replaced, and says when the tools match t
   });
   const root = mountServers();
   await open(root, 'sentry');
-  await page.getByRole('button', { name: 'Accept listing' }).click();
+  const changes = page.getByRole('checkbox', { name: 'Changes only' });
+  await changes.click();
+  await page.getByRole('button', { name: 'Accept entire listing' }).click();
   await vi.waitFor(() => expect(alertText(root)).toBe('A newer listing replaced this one. Review it, then accept it.'));
+  await expect.element(changes).not.toBeChecked();
   const review = listingBlock(root, 'Listing to review')!;
   expect(field(review, 'Added')?.textContent).toBe('None');
   expect(field(review, 'Removed')?.textContent).toBe('get_issue');
