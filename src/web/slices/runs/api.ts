@@ -5,6 +5,7 @@ import type { OperationAcceptedDto } from '../../../shared/slices/repositories/s
 import type { ByocQuestionDto, MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
+import { workModeLabel } from './labels.js';
 
 export type { RunLaunch };
 
@@ -17,9 +18,11 @@ async function post<T>(
   body: unknown,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  beforeDispatch?.();
   return readPortal<T>(
     url,
     signal,
@@ -67,7 +70,7 @@ export function confirmedRunId(receipt: RunAcceptedDto): string {
 }
 
 type WorkMode = keyof RunOptionsDto['workModes'];
-const isWorkMode = (mode: string | undefined): mode is WorkMode =>
+export const isWorkMode = (mode: string | undefined): mode is WorkMode =>
   mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc';
 
 /** Selects the default online and engine-ready BYOC runner ID from `runners`. */
@@ -176,6 +179,29 @@ export function customRunLaunch(
   };
 }
 
+export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly { label: string; value: string }[] {
+  const describe = (choice: RunLaunch['planner']) => choice
+    ? choice.model + (choice.reasoningEffort ? ` (${choice.reasoningEffort} effort)` : '') : 'Not specified';
+  const facts = [
+    { label: 'Runtime', value: isWorkMode(input.workMode) ? workModeLabel[input.workMode] : input.workMode },
+    { label: 'Planner', value: describe(input.planner) },
+  ];
+  const runner = options.byocRunners?.find((item) => item.id === input.runnerId);
+  if (runner) facts.push({ label: 'Runner', value: runner.name });
+  for (const [role, label] of [['implementer', 'Implementer'], ['reviewer', 'Reviewer'], ['merger', 'Conflict resolution']] as const) {
+    const choice = input[role];
+    const saved = options.defaults?.[role];
+    if (!choice || choice.model === 'auto') {
+      facts.push({ label, value: input.implementer ? `${input.implementer.model} (implementer fallback)` : 'GitHub Auto (provider-controlled)' });
+    } else {
+      const fallback = saved && !options.models.items.some((model) => model.id === saved.model && model.workModes.includes(input.workMode));
+      const source = choice.model === saved?.model ? 'default' : fallback && choice.model === input.planner?.model ? 'planner fallback' : 'configured';
+      facts.push({ label, value: `${describe(choice)} · ${source}` });
+    }
+  }
+  return facts;
+}
+
 /** Lists active runs for `connectionId` (`GET /api/connections/:id/runs?state=active`). */
 export function readRuns(
   connectionId: string,
@@ -241,8 +267,9 @@ export function mergeRun(
   input: MergeRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunDetailDto> {
-  return post(`${runPath(runId)}/merge`, input, signal, traceContext);
+  return post(`${runPath(runId)}/merge`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Submits a plan decision (`approve`, `request_changes`, or `reject`) (`POST /api/runs/:id/plan-decisions`). */
@@ -251,8 +278,9 @@ export function decidePlan(
   input: PlanDecisionDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/plan-decisions`, input, signal, traceContext);
+  return post(`${runPath(runId)}/plan-decisions`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Submits a run or piece recovery action (`POST /api/runs/:id/actions`). */
@@ -261,17 +289,19 @@ export function runAction(
   input: RunActionDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/actions`, input, signal, traceContext);
+  return post(`${runPath(runId)}/actions`, input, signal, traceContext, beforeDispatch);
 }
 
-/** Requests stopping an active run (`POST /api/runs/:id/stop`). */
+/** Requests a stop, allowing a reviewed batch to reject stale consent after the CSRF read. */
 export function stopRun(
   runId: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
-  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext);
+  return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext, beforeDispatch);
 }
 
 /** Sends an owner answer to an open BYOC runner question (`POST /api/runs/:id/questions/:questionId/answer`). */
@@ -281,12 +311,14 @@ export function answerRunQuestion(
   answer: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<ByocQuestionDto> {
   return post(
     `${runPath(runId)}/questions/${encodeURIComponent(questionId)}/answer`,
     { answer },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -315,8 +347,9 @@ export function takeoverRun(
   input: TakeoverRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunDetailDto> {
-  return post(`${runPath(runId)}/takeover`, input, signal, traceContext);
+  return post(`${runPath(runId)}/takeover`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Stops a mirrored remote run via `takeover` with `intent: 'stop'`. */
@@ -324,12 +357,14 @@ export async function stopRemoteRun(
   remoteRunId: string,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: (preview: TakeoverPreviewDto) => void,
 ): Promise<RunDetailDto> {
   const parentCtx = traceContext ?? context.active();
   const [preview, accounts] = await Promise.all([
     readTakeoverPreview(remoteRunId, signal, parentCtx),
     readCopilotAccounts(signal, parentCtx),
   ]);
+  beforeDispatch?.(preview);
   const connected = accounts.items.filter((item) => item.state === 'connected');
   const copilotAccountId =
     connected.find((item) => item.id === accounts.defaultAccountId)?.id ?? connected[0]?.id;
@@ -344,5 +379,6 @@ export async function stopRemoteRun(
     },
     signal,
     parentCtx,
+    () => beforeDispatch?.(preview),
   );
 }

@@ -78,6 +78,12 @@ it('compares all three live GitHub.com runtimes accurately', async () => {
   for (const row of [github, factory]) {
     expect(row).toContain('not the saved factory loadout');
   }
+  expect(target.querySelector('.comparison-heading')?.textContent).toMatch(/Classic Git.*Factory-managed only/i);
+  expect(github).not.toContain('Classic Git');
+  expect(byoc).not.toContain('Classic Git');
+  expect(factory).toMatch(/Classic Git.*separate clone/i);
+  expect(factory).toMatch(/trusted repositories.*host/i);
+  expect(factory).toMatch(/local pull request.*no hosted checks/i);
   expect(github).toContain('@copilot and the GitHub API.');
   expect(factory).toContain('not a container sandbox');
   expect(factory).toContain('file and shell access');

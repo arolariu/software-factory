@@ -2,7 +2,7 @@ import { expect, it } from 'vitest';
 import type { RunDetail } from './control-room-client.js';
 import {
   activePieceProgress, buildStations, checkBadgeFamily, costTableRows, groupPullChecks, pendingCopy, pieceChecksText, pieceCreditsText,
-  revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, sortSessionsForRun, type Piece, type Revision,
+  revisionDiff, revisionsOf, roleCostBreakdown, runDestination, runTabUrl, skipImpact, sortSessionsForRun, type Piece, type Revision,
 } from './model.js';
 
 const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
@@ -20,6 +20,16 @@ const basePiece = (patch: Partial<Piece> = {}): Piece => ({
   review: null, blockerNote: null, note: null, previousPrs: [],
   actions: { retryPiece: off, retryReview: off },
   ...patch,
+});
+
+it('separates direct and transitive skip impact across a cyclic diamond and ignores missing or duplicate IDs', () => {
+  const first = basePiece({ dependsOn: ['last'] });
+  const second = basePiece({ id: 'p2', ordinal: 2, dependsOn: ['p1', 'p1'] });
+  const third = basePiece({ id: 'p3', ordinal: 3, dependsOn: ['missing', 'p1'] });
+  const last = basePiece({ id: 'last', ordinal: 4, dependsOn: ['p3', 'p2'] });
+  const rows = [last, first, third, second, third];
+  expect(skipImpact(rows, 'p1')).toEqual({ direct: [second, third], indirect: [last] });
+  expect(skipImpact(rows, 'missing')).toEqual({ direct: [], indirect: [] });
 });
 
 it('uses durable pass costs for the cost table, role cards and pieces', () => {
@@ -137,7 +147,7 @@ it('builds stations across planning, planner waiting, awaiting approval, buildin
     startedAt: '2026-12-03T10:00:00.000Z', deadlineAt: '2026-12-03T10:30:00.000Z', problemCode: null,
   }, pull: { ...d3.pull!, draft: true } });
   expect(buildStations(d5, [approved], []).map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'skipped', 'active']);
-  expect(buildStations(d5, [approved], []).find(({ id }) => id === 'merge')?.fact).toBe('PR #9 · draft');
+  expect(buildStations(d5, [approved], []).find(({ id }) => id === 'merge')?.fact).toBe('PR #9 · Review required');
   const d6 = baseDetail({ ...d3, run: { ...d3.run, state: 'completed' }, pieces: [{ ...readyPiece, state: 'merged' }] });
   const completedStations = buildStations(d6, [approved], []);
   expect(completedStations.map((s) => s.state)).toEqual(['done', 'done', 'done', 'done', 'future', 'done']);
@@ -282,22 +292,38 @@ it('includes resolver usage in the role breakdown', () => {
   });
 });
 
-it('describes live PR mergeability and reflects live checks on the Merge station', async () => {
-  const { availableDocs, livePullDocText, mergeabilityText, mergeHeadSha, mergeSummaryText, pullDiffStats } = await import('./model.js');
-  expect(mergeabilityText({ draft: true, merged: false, mergeable: true, mergeableState: 'draft' })).toBe('Draft PR');
-  expect(mergeabilityText({ draft: false, merged: true, mergeable: null, mergeableState: null })).toBe('Merged');
-  expect(mergeabilityText({ draft: false, merged: false, mergeable: false, mergeableState: 'dirty' })).toBe('Merge conflicts');
-  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'clean' })).toBe('Ready to merge');
-  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'blocked' })).toBe('Blocked by repo rules');
-  expect(mergeabilityText({ draft: false, merged: false, mergeable: true, mergeableState: 'unstable' })).toBe('Checks failing');
-  expect(mergeabilityText({ draft: false, merged: false, mergeable: null, mergeableState: 'unknown' })).toBe('Checking mergeability…');
+const samplePull = {
+  number: 33, url: 'https://github.com/contoso/catalog-api/pull/33', title: 'Add plan', state: 'open' as const,
+  draft: false, merged: false, mergeable: true, mergeableState: 'clean', headRef: 'copilot/issue-32',
+  baseRef: 'main', headSha: 'abc1234', additions: 10, deletions: 2, changedFiles: 2, files: [], filesComplete: true,
+  checks: { passed: 4, failed: 0, pending: 0, total: 4, items: [] }, documents: { plan: 'P', adr: 'A' },
+};
 
-  const samplePull = {
-    number: 33, url: 'https://github.com/contoso/catalog-api/pull/33', title: 'Add plan', state: 'open' as const,
-    draft: false, merged: false, mergeable: true, mergeableState: 'clean', headRef: 'copilot/issue-32',
-    baseRef: 'main', headSha: 'abc1234', additions: 10, deletions: 2, changedFiles: 2, files: [], filesComplete: true,
-    checks: { passed: 4, failed: 0, pending: 0, total: 4, items: [] }, documents: { plan: 'P', adr: 'A' },
-  };
+it('a known head does not certify readiness', async () => {
+  const { liveMergeLabel } = await import('./model.js');
+  expect(liveMergeLabel({ ...samplePull, mergeableState: 'blocked' })).toBe('Blocked by repo rules');
+  const pending = { ...samplePull.checks, passed: 3, pending: 1 };
+  const failed = { ...pending, passed: 2, failed: 1 };
+  expect(liveMergeLabel({ ...samplePull, state: 'closed', merged: true })).toBe('Merged');
+  expect(liveMergeLabel({ ...samplePull, state: 'closed', mergeable: false })).toBe('Closed');
+  expect(liveMergeLabel({ ...samplePull, mergeable: false, draft: true })).toBe('Merge conflicts');
+  expect(liveMergeLabel({ ...samplePull, mergeableState: 'dirty', checks: failed })).toBe('Merge conflicts');
+  expect(liveMergeLabel({ ...samplePull, mergeableState: 'blocked', checks: failed })).toBe('Blocked by repo rules');
+  expect(liveMergeLabel({ ...samplePull, mergeableState: 'unstable' })).toBe('Checks failing');
+  expect(liveMergeLabel({ ...samplePull, checks: failed })).toBe('Checks failing');
+  expect(liveMergeLabel({ ...samplePull, checks: pending, draft: true })).toBe('Checks pending');
+  expect(liveMergeLabel({ ...samplePull, mergeable: null, draft: true })).toBe('Checking mergeability…');
+  for (const mergeableState of ['unknown', null, 'unrecognized']) {
+    expect(liveMergeLabel({ ...samplePull, mergeableState })).toBe('Checking mergeability…');
+  }
+  expect(liveMergeLabel(null)).toBe('Review required');
+  expect(liveMergeLabel({ ...samplePull, draft: true, mergeableState: 'draft' })).toBe('Draft PR');
+  expect(liveMergeLabel({ ...samplePull, draft: true })).toBe('Draft PR');
+  expect(liveMergeLabel(samplePull)).toBe('Ready to merge');
+});
+
+it('describes live PR mergeability and reflects live checks on the Merge station', async () => {
+  const { availableDocs, livePullDocText, mergeHeadSha, mergeSummaryText, pullDiffStats } = await import('./model.js');
   expect(mergeSummaryText(samplePull)).toBe('Ready to merge · 4/4 checks passed.');
   const mixedPull = { ...samplePull, checks: { passed: 2, failed: 0, pending: 0, total: 4, items: [
     { name: 'optional', status: 'completed', conclusion: 'skipped', url: null },
@@ -306,7 +332,7 @@ it('describes live PR mergeability and reflects live checks on the Merge station
   ] } };
   expect(mergeSummaryText(mixedPull)).toContain('2/4 checks passed · 2 skipped or neutral');
   expect(mergeSummaryText({ ...samplePull, draft: true, checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] } }))
-    .toBe('Draft PR · No checks reported · Will mark ready for review before merging.');
+    .toBe('Draft PR · No checks reported. A merge attempt marks the draft ready for review first.');
   expect(livePullDocText(samplePull, 'plan')).toBe('P');
   expect(livePullDocText(samplePull, 'adr')).toBe('A');
   expect(availableDocs(samplePull)).toEqual(['plan', 'adr']);
@@ -335,6 +361,7 @@ it('describes live PR mergeability and reflects live checks on the Merge station
   }
   expect(mergeHeadSha({ ...local, localGit: { targetRef: 'main', checkpointPending: true } }, reviewed)).toBe('');
   expect(mergeHeadSha({ ...ready, plan: { revision: 1, summary: 'S', pieces: [], decision: null, feedback: null, documents: { headSha: 'def5678', plan: 'https://example.com/p', adr: 'https://example.com/a' }, outsideFiles: 0 } }, null)).toBe('');
-  expect(buildStations(ready, [], [], mixedPull).at(-1)?.fact).toBe('PR #33 · 2/4 checks passed · 2 skipped or neutral');
-  expect(buildStations(ready, [], [], samplePull).at(-1)?.fact).toBe('PR #33 · 4/4 checks passed');
+  expect(buildStations(ready, [], [], mixedPull).at(-1)?.fact).toBe('PR #33 · Ready to merge · 2/4 checks passed · 2 skipped or neutral');
+  expect(buildStations(ready, [], [], samplePull).at(-1)?.fact).toBe('PR #33 · Ready to merge · 4/4 checks passed');
+  expect(buildStations(local, [], [], { ...reviewed, filesComplete: false }).at(-1)?.fact).toContain('Review required');
 });

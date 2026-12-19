@@ -28,7 +28,8 @@
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { readFrontmatter } from '../skills/frontmatter.js';
   import FrontmatterNotice from '../skills/FrontmatterNotice.svelte';
-  import { fieldMessage, generateAgent } from './api.js';
+  import { fieldMessage, generateAgent, referenceNames, type ReferenceKind } from './api.js';
+  import NameCompletion from './NameCompletion.svelte';
   import { AGENT_PHASE_EDITOR_LABELS, AGENT_STARTER_BODY } from './constants.js';
 
   const {
@@ -100,6 +101,9 @@
   let generationFields = $state<string[]>([]);
   let previousDraft = $state<AgentFields>();
   let destroyed = false;
+  const references = new AbortController();
+  const names: Partial<Record<ReferenceKind, Promise<string[]>>> = {};
+  const lookup = (kind: ReferenceKind) => names[kind] ??= referenceNames(kind, references.signal);
 
   const generationProblems: Record<string, string> = {
     AUTH_REQUIRED: 'Sign in again, then try generating. Your description and draft are unchanged.',
@@ -114,6 +118,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    references.abort();
     generationController?.abort();
     onleave?.(new AgentBuffer({
       mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,
@@ -136,17 +141,18 @@
 
   $effect(() => { ondirty?.(dirty); });
 
-  function strip(pattern: RegExp) {
-    if (mode === 'raw') rawMd = rawMd.replace(pattern, '');
-    else {
-      name = name.replace(pattern, '');
-      description = description.replace(pattern, '');
-      customModel = customModel.replace(pattern, '');
-      skillsText = skillsText.replace(pattern, '');
-      toolsText = toolsText.replace(pattern, '');
-      body = body.replace(pattern, '');
-    }
-  }
+  const inspectedFields = $derived(mode === 'raw' ? [
+    { id: `${uid}-raw`, label: 'Source', text: rawMd, update: (value: string) => rawMd = value },
+  ] : [
+    { id: `${uid}-name`, label: 'Name', text: name, update: (value: string) => name = value },
+    { id: `${uid}-description`, label: 'Description', text: description, update: (value: string) => description = value },
+    ...modelMode === 'custom' ? [
+      { id: `${uid}-model`, label: 'Model', text: customModel, update: (value: string) => customModel = value },
+    ] : [],
+    { id: `${uid}-skills`, label: 'Skills', text: skillsText, update: (value: string) => skillsText = value },
+    { id: `${uid}-tools`, label: 'Tools', text: toolsText, update: (value: string) => toolsText = value },
+    { id: `${uid}-body`, label: 'Instructions', text: body, update: (value: string) => body = value },
+  ]);
 
   function buildFromStructured(): string {
     return serializeAgentMd({
@@ -379,6 +385,7 @@
         </select>
         {#if modelMode === 'custom'}
           <input
+            id={`${uid}-model`}
             class="mono"
             aria-label="Pinned model ID"
             bind:value={customModel}
@@ -394,23 +401,9 @@
 
       <div class="field">
         <label for={`${uid}-skills`}>Attached skills (comma-separated)</label>
-        <input
-          id={`${uid}-skills`}
-          class="mono"
-          bind:value={skillsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="threat-model, vault-audit"
-        />
+        <NameCompletion id={`${uid}-skills`} kind="skills" {lookup} bind:value={skillsText} disabled={saving} />
         <label class="sub-label" for={`${uid}-tools`}>Tools (comma-separated)</label>
-        <input
-          id={`${uid}-tools`}
-          class="mono"
-          bind:value={toolsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="get_run_context, submit_review"
-        />
+        <NameCompletion id={`${uid}-tools`} kind="tools" {lookup} bind:value={toolsText} disabled={saving} />
       </div>
 
       <div class="field full">
@@ -435,7 +428,7 @@
     </div>
   {/if}
 
-  <FrontmatterNotice text={source} {problems} {strip} />
+  <FrontmatterNotice fields={inspectedFields} {problems} {saving} />
   {#if previewing}
     <section class="preview" aria-label="Markdown preview">{@html safeMarkdown(currentPreviewBody())}</section>
   {/if}

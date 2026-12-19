@@ -13,6 +13,11 @@ it('wraps prose without changing code whitespace and opts in to extra row space'
     expect(style('h2').textWrapStyle).toBe('balance');
     expect(style('p').textWrapStyle).toBe('pretty');
     expect(style('pre').whiteSpace).toBe('pre');
+    const scroller = shell.querySelector('pre')!;
+    scroller.style.cssText = 'max-width: 120px; overflow: auto';
+    scroller.textContent = 'column'.repeat(50);
+    expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
+    expect(style('pre').scrollbarWidth).toBe('auto');
     expect(style('li').fontVariantNumeric).toBe('tabular-nums');
     const compact = shell.querySelector('li')!.clientHeight;
     shell.dataset['density'] = 'comfortable';
@@ -40,6 +45,11 @@ function contrast(a: string, b: string) {
 it('uses the recorded Production Proof values instead of the shipped drift', () => {
   expect(['--action', '--canvas', '--ink', '--line', '--stroke'].map(token))
     .toEqual(['#413a9d', '#f7f8fd', '#242949', '#d4d7e8', '#8387a8']);
+});
+
+it('raw status and keyboard focus remain legible', () => {
+  expect(contrast(token('--log-muted'), token('--log-bg'))).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(token('--log-focus'), token('--log-bg'))).toBeGreaterThanOrEqual(3);
 });
 
 it.each([

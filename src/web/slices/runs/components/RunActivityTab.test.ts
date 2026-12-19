@@ -1,9 +1,11 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import type { RunActivityDto, RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
 import type { RunDetail } from '../control-room-client.js';
 import RunActivityTab from './RunActivityTab.svelte';
+import { createActivityWindow } from '../activity-window.svelte.js';
+import '../../../portal.css';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -170,6 +172,132 @@ function makeActivityResponse(
   };
 }
 
+function themeColor(token: string) {
+  const { style } = document.createElement('span');
+  style.color = getComputedStyle(document.documentElement).getPropertyValue(token);
+  return style.color;
+}
+
+it('uses the raw status and focus palette without recoloring light controls or Timeline', async () => {
+  const snapshot = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', () => snapshot.promise);
+  instance = mount(RunActivityTab, {
+    target,
+    props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions, viewMode: 'raw', maxEvents: 1 },
+  });
+  const log = page.getByRole('log').element();
+  const muted = themeColor('--log-muted');
+  const tabTo = async (element: Element, ring = '--log-focus') => {
+    await userEvent.keyboard('{Tab}');
+    expect(document.activeElement).toBe(element);
+    const style = getComputedStyle(element);
+    expect(style.outlineStyle).toBe('solid');
+    expect(style.outlineWidth).toBe('2px');
+    expect(style.outlineOffset).toBe(element === log ? '-2px' : '2px');
+    expect(style.outlineColor).toBe(themeColor(ring));
+  };
+
+  const loading = page.getByText('Loading run activity…');
+  await expect.element(loading).toBeVisible();
+  expect(getComputedStyle(log).backgroundColor).toBe('rgb(16, 20, 27)');
+  expect(getComputedStyle(loading.element()).color).toBe(muted);
+  snapshot.resolve(Response.json(makeActivityResponse({ levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 } })));
+  const empty = page.getByText('Waiting for run activity…');
+  await expect.element(empty).toBeVisible();
+  expect(getComputedStyle(empty.element()).color).toBe(muted);
+  await page.getByRole('searchbox').click();
+  await tabTo(log);
+
+  const stream = FakeEventSource.instances[0]!;
+  stream.emit('activity', makeEvent({ seq: 1, eventId: 'a', title: 'First check' }));
+  stream.emit('activity', makeEvent({ seq: 2, eventId: 'b', title: 'Next check', payload: { detail: 'row\n'.repeat(16) } }));
+  const trimmed = page.getByText(/Earlier events trimmed/);
+  await expect.element(trimmed).toBeVisible();
+  expect(getComputedStyle(trimmed.element()).color).toBe(muted);
+  await tabTo(page.getByRole('button', { name: 'Load earlier' }).element());
+  const time = log.querySelector('time')!;
+  await tabTo(time);
+  expect(getComputedStyle(time).color).toBe(muted);
+  const expand = page.getByRole('button', { name: 'Show full details' });
+  await tabTo(expand.element());
+  await expand.hover();
+  const toggle = getComputedStyle(expand.element());
+  expect(toggle.borderColor).toBe(toggle.color);
+  expect(toggle.outlineColor).toBe(themeColor('--log-focus'));
+  await userEvent.keyboard('{Enter}');
+  await expect.element(page.getByRole('button', { name: 'Collapse details' })).toBeVisible();
+  const selection = getComputedStyle(log.querySelector('pre')!, '::selection');
+  expect([selection.color, selection.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--selection')]);
+  const copy = page.getByRole('button', { name: 'Copy payload' });
+  await tabTo(copy.element());
+  await copy.hover();
+  const button = getComputedStyle(copy.element());
+  expect([button.color, button.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--quiet')]);
+
+  await page.getByRole('button', { name: 'Timeline' }).click();
+  expect(getComputedStyle(log).backgroundColor).toBe(themeColor('--surface'));
+  expect(getComputedStyle(trimmed.element()).color).toBe(themeColor('--muted'));
+  (page.getByRole('button', { name: /^Export .* matching/ }).element() as HTMLElement).focus();
+  await tabTo(log, '--link');
+});
+
+it('keeps surrounding events live until the query changes or the inspected event leaves the window', async () => {
+  const events = [makeEvent({ seq: 1, eventId: 'a', title: 'Inspect step' }), makeEvent({ seq: 2, eventId: 'b', title: 'Later' })];
+  vi.stubGlobal('fetch', async () => Response.json(makeActivityResponse({ events })));
+  instance = mount(RunActivityTab, {
+    target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions, maxEvents: 3 },
+  });
+  const search = page.getByLabelText('Search loaded activity');
+  const show = page.getByRole('button', { name: 'Show surrounding events' });
+  const context = page.getByRole('region', { name: 'Surrounding events' });
+  await search.fill('Inspect');
+  await show.click();
+  await expect.element(context).toMatchTextContent('Later');
+  const stream = FakeEventSource.instances[0]!;
+  stream.emit('activity', makeEvent({ seq: 3, eventId: 'c', title: 'New neighbor' }));
+  await expect.element(context).toMatchTextContent('New neighbor');
+  await search.fill('Inspect step');
+  await expect.element(context).not.toBeInTheDocument();
+  await show.click();
+  await expect.element(context).toBeVisible();
+  stream.emit('activity', makeEvent({ seq: 4, eventId: 'd', title: 'Last event' }));
+  await expect.element(context).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Export 0 matching events' })).toBeDisabled();
+});
+
+it('exports only 18 matches from 200 loaded events even when the context includes a distant parent', async () => {
+  const events = Array.from({ length: 200 }, (_, index) => makeEvent({
+    seq: index + 1, eventId: `event:${index}`, parentEventId: index === 9 ? 'event:1' : null,
+    title: index >= 9 && index < 27 ? `Match ${index}` : `Other ${index}`,
+    occurredAt: new Date(Date.UTC(2026, 10, 10, 0, 0, index)).toISOString(),
+  }));
+  vi.stubGlobal('fetch', async () => Response.json(makeActivityResponse({ events })));
+  const makeBlob = vi.spyOn(URL, 'createObjectURL');
+  let filename = '';
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(function (this: HTMLAnchorElement) { filename = this.download; });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await expect.element(page.getByText('Other 1', { exact: true })).toBeVisible();
+  const search = page.getByLabelText('Search loaded activity');
+  await search.fill('Match');
+  await page.getByRole('button', { name: 'Show surrounding events' }).first().click();
+  const context = page.getByRole('region', { name: 'Surrounding events' });
+  await expect.element(context).toMatchTextContent(/Other 1.*Other 7.*Other 8.*Match 9/);
+  await page.getByRole('button', { name: 'Raw log' }).click();
+  await expect.element(context).toBeVisible();
+  await page.getByRole('button', { name: 'Export 18 matching events' }).click();
+  expect(filename).toMatch(/^run-activity-\d{8}T\d{6}Z\.jsonl$/);
+  const data = makeBlob.mock.calls[0]![0];
+  if (!(data instanceof Blob)) throw new Error('Expected a JSONL download');
+  expect((await data.text()).trim().split('\n').map((row) => JSON.parse(row).seq)).toEqual(events.slice(9, 27).map((event) => event.seq));
+  await page.getByRole('button', { name: 'Hide surrounding events' }).click();
+  await expect.element(context).not.toBeInTheDocument();
+  await search.fill('Match 17');
+  await expect.element(page.getByRole('button', { name: 'Export 1 matching event', exact: true })).toBeEnabled();
+  await search.fill('unknown');
+  await expect.element(context).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Export 0 matching events' })).toBeDisabled();
+});
+
 it('searches loaded titles and keys, copies one payload and exports just matching events', async () => {
   const events = [
     makeEvent({ seq: 1, eventId: 'a', title: 'Preparing files', payload: { fileCount: 2 } }),
@@ -187,7 +315,7 @@ it('searches loaded titles and keys, copies one payload and exports just matchin
   expect(target.textContent).not.toContain('Final check');
   await page.getByRole('button', { name: 'Copy payload' }).click();
   expect(JSON.parse(write.mock.calls[0]![0])).toEqual({ fileCount: 2 });
-  await page.getByRole('button', { name: 'Export .jsonl' }).click();
+  await page.getByRole('button', { name: 'Export 1 matching event' }).click();
   const blob = makeBlob.mock.calls[0]![0];
   expect(blob instanceof Blob && JSON.parse(await blob.text())).toMatchObject({ seq: 1 });
   await search.fill('Final');
@@ -318,6 +446,65 @@ it('keeps activity scope when collapsed, and resets the entire intersection with
   await vi.waitFor(() => expect(FakeEventSource.instances.filter((source) => !source.closed)).toHaveLength(1));
 });
 
+it('does not count replayed events or admit history after a freeze at the loaded sequence boundary', () => {
+  const window = createActivityWindow(2);
+  const row = (seq: number) => makeEvent({ seq, eventId: `test:${seq}`, title: `Event ${seq}` });
+  window.reset([row(7), row(10)]);
+  window.freeze();
+  window.append(row(10), true, true);
+  window.append(row(15), true, true);
+  window.append(row(12), true, true);
+  expect(window.prepend([row(1)])).toBe(false);
+  expect(window.events.map((event) => event.seq)).toEqual([7, 10]);
+  expect(window.unread).toBe(1);
+});
+
+it('freezes a reading position across deferred history and 2001 unique live events then resumes one tail', async () => {
+  const earlier = Promise.withResolvers<Response>();
+  let reads = 0;
+  const event = (seq: number) => makeEvent({ seq, eventId: `row:${seq}`, title: `Record ${seq}` });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.includes('beforeSeq')) return earlier.promise;
+    const events = ++reads === 1 ? [{ ...event(2), payload: { detail: 'line\n'.repeat(20) } }] : [event(2003)];
+    return Response.json(makeActivityResponse({ events, hasEarlier: true }));
+  });
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: 'Show full details' }).click();
+  const expanded = page.getByRole('button', { name: 'Collapse details' }).element();
+  await page.getByRole('button', { name: 'Load earlier' }).click();
+  await page.getByRole('button', { name: 'Freeze view' }).click();
+  const stream = FakeEventSource.instances[0]!;
+  for (let seq = 3; seq <= 2003; seq++) stream.emit('activity', event(seq));
+  stream.emit('activity', event(2003));
+  earlier.resolve(Response.json(makeActivityResponse({ events: [event(1)] })));
+  await expect.element(page.getByText(/2001 new/)).toBeVisible();
+  expect(page.getByRole('button', { name: 'Collapse details' }).element()).toBe(expanded);
+  expect(target.textContent).not.toMatch(/Record 1\b|Record 2003/);
+  const search = page.getByRole('searchbox', { name: 'Search loaded activity' });
+  await search.fill('2003');
+  expect(target.textContent).not.toContain('2001 new');
+  stream.emit('activity', event(2004));
+  stream.emit('activity', { ...event(2005), title: 'Another 2003' });
+  await expect.element(page.getByText(/1 new/)).toBeVisible();
+  await page.getByRole('button', { name: 'Resume live view' }).click();
+  await expect.element(page.getByText('Record 2003')).toBeVisible();
+  expect(reads).toBe(2);
+  expect(stream.closed).toBe(true);
+  expect(FakeEventSource.instances.filter((s) => !s.closed)).toHaveLength(1);
+});
+
+it('drops previously loaded activity and retires the subscription when a history read loses access', async () => {
+  let reads = 0;
+  vi.stubGlobal('fetch', async () => ++reads === 1 ? Response.json(makeActivityResponse({
+    events: [makeEvent({ seq: 42, eventId: 'row:42', title: 'Visible before denial' })], hasEarlier: true,
+  })) : new Response(null, { status: 403 }));
+  instance = mount(RunActivityTab, { target, props: { runId: 'run-137', runState: 'working', workMode: 'factory_managed', pieces, sessions } });
+  await page.getByRole('button', { name: 'Load earlier' }).click();
+  await expect.element(page.getByText('Could not load run activity.')).toBeVisible();
+  expect(target.textContent).not.toContain('Visible before denial');
+  expect(FakeEventSource.instances.filter((stream) => !stream.closed)).toHaveLength(0);
+});
+
 it('replays earlier events within the filter intersection and ignores history from the previous selection', async () => {
   const pending = Promise.withResolvers<Response>();
   let historyReads = 0;
@@ -443,6 +630,7 @@ it('folds paired start/complete events, nests sub-agent trees with collapse togg
   // Orphan renders safely at root with a parent badge
   await expect.element(page.getByText('view normalize.ts')).toBeVisible();
   await expect.element(page.getByText('Parent: subagent:sa-late')).toBeVisible();
+  expect(getComputedStyle(page.getByText('Parent: subagent:sa-late').element()).backgroundColor).toBe('rgb(238, 240, 245)');
 
   // When late parent arrives over SSE, orphan re-parents automatically and orphan badge disappears
   await vi.waitFor(() => expect(FakeEventSource.instances).toHaveLength(1));
@@ -757,6 +945,7 @@ it('displays Mirrored, Polling fallback, Reconnecting, Finalizing, and Complete 
   const activeEs = FakeEventSource.instances[0]!;
   activeEs.onerror?.();
   await expect.element(page.getByText('Reconnecting…')).toBeVisible();
+  expect(getComputedStyle(page.getByText('Reconnecting…').element()).backgroundColor).not.toBe('rgb(255, 240, 215)');
   activeEs.onerror?.();
   activeEs.onerror?.();
   await expect.element(page.getByText('Polling fallback')).toBeVisible();
@@ -995,11 +1184,15 @@ it('renders object-shaped payload.error, string error, and inputSummary/reason f
   await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
   await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
   await expect.element(page.getByText('Upstream connection reset')).toBeVisible();
+  const warning = target.querySelector('.activity-row[data-level="warn"]')!;
+  expect(getComputedStyle(warning).backgroundColor).not.toBe('rgb(255, 240, 215)');
+  expect(getComputedStyle(warning.querySelector('.level-tag')!).color).toBe('rgb(75, 83, 112)');
 
   // Raw log mode: unfolded tool.execution_complete also renders formatted object error + fallbacks
   await page.getByRole('button', { name: 'Raw log', exact: true }).click();
   await expect.element(page.getByText('ENOENT: File not found')).toBeVisible();
   await expect.element(page.getByText('path=missing.ts')).toBeVisible();
+  expect(getComputedStyle(target.querySelector('.raw-row[data-level="warn"]')!).borderInlineStartColor).toBe('rgb(183, 195, 213)');
   await expect.element(page.getByText('Patch did not match')).toBeVisible();
   await expect.element(page.getByText('tool=shell cmd=npm test')).toBeVisible();
   await expect.element(page.getByText('Blocked by workspace policy')).toBeVisible();
@@ -1052,10 +1245,16 @@ it('hides trivial lifecycle label-only payloads, deduplicates live SSE events, s
   await expect.element(page.getByText('Duplicate ignored')).not.toBeInTheDocument();
 
   // Trigger 3 SSE errors -> fallback poll hits 401 -> onError sets streamError notice
+  await page.getByRole('button', { name: 'Freeze view' }).click();
   es.onerror?.();
   es.onerror?.();
   es.onerror?.();
   await expect.element(page.getByText(/Live activity updates stopped/)).toBeVisible();
+  await expect.element(page.getByText('Session started')).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Raw log', exact: true }).click();
+  expect(getComputedStyle(page.getByText(/Live activity updates stopped/).element()).color).toBe(themeColor('--log-muted'));
+  const retry = getComputedStyle(page.getByRole('button', { name: 'Retry' }).element());
+  expect([retry.color, retry.backgroundColor]).toEqual([themeColor('--ink'), themeColor('--surface')]);
 });
 
 it('updates live scoped levelCounts via SSE count events and renders structured-only payload JSON details', async () => {
@@ -1136,6 +1335,7 @@ it('updates live scoped levelCounts via SSE count events and renders structured-
   // Duplicate seq <= 5 count frame is ignored; seq 6 increments cleanly
   es.emit('count', { seq: 5, level: 'debug' });
   es.emit('count', { seq: 6, level: 'trace' });
+  es.emit('counts', { seq: 4, levelCounts: { error: 0, warn: 0, info: 0, debug: 0, trace: 0 } });
   await expect.element(page.getByRole('button', { name: /Debug\s+3/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Trace\s+2/ })).toBeVisible();
 

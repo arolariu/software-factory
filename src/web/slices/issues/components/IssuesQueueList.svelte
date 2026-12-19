@@ -1,8 +1,15 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
+  import { reasonText } from '../../runs/labels.js';
+  import { CollisionReviewError, REVIEW_DUPLICATES, collisionReview, type CollisionGuard } from '../../runs/stop-review.js';
+  import { useShell } from '../../../shell/context.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { icons } from '../../../shell/ui/icons.js';
   import HighlightText from '../../../shell/ui/HighlightText.svelte';
+  import { hiddenMatch } from '../../workbench/queue-filters.svelte.js';
+  import { createQueueInspection } from '../../workbench/queue-inspection.svelte.js';
   import { listKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -21,22 +28,23 @@
     ScopedIssue,
   } from '../types.js';
   import IssueDetailPane from './IssueDetailPane.svelte';
+  import type { createDiscussion } from '../discussion.svelte.js';
 
   let {
     uid,
     scope,
     stateFilter,
     rows,
-    filtered,
+    filtered: matches,
+    checked,
     query = $bindable(),
     sort = $bindable(),
     factoryOnly = $bindable(),
     hasRunOnly = $bindable(),
     unassignedOnly = $bindable(),
     expandedKey,
-    detail,
-    detailLoading,
-    detailError,
+    discussion,
+    currentAccess,
     startedRunId,
     pendingStarts,
     automaticSyncError,
@@ -48,14 +56,13 @@
     notSyncedRepos,
     syncingRepos,
     manualSyncDisabled,
-    collisionNotice,
-    collisionError,
-    collisionBusy,
     duplicateCollisions,
+    onSignedOut,
     lifetime,
     remember,
     onToggleIssue,
     onEditIssue,
+    onClearFilters,
     onLocalChange,
     onRunStarted,
     onLoadMore,
@@ -67,15 +74,15 @@
     stateFilter: IssueStateFilter;
     rows: readonly ScopedIssue[];
     filtered: readonly ScopedIssue[];
+    checked: readonly Connection[];
     query: string;
     sort: IssueSortKey;
     factoryOnly: boolean;
     hasRunOnly: boolean;
     unassignedOnly: boolean;
     expandedKey: string | null;
-    detail: IssueDetailDto | null;
-    detailLoading: boolean;
-    detailError: string;
+    discussion: ReturnType<typeof createDiscussion>;
+    currentAccess: boolean;
     startedRunId: string | null;
     pendingStarts: ReadonlyMap<string, PendingRunStart>;
     automaticSyncError: string;
@@ -87,20 +94,57 @@
     notSyncedRepos: readonly Connection[];
     syncingRepos: readonly Connection[];
     manualSyncDisabled: boolean;
-    collisionNotice: string;
-    collisionError: string;
-    collisionBusy: boolean;
     duplicateCollisions: readonly DuplicateRunCollision[];
+    onSignedOut: () => void;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onToggleIssue: (entry: ScopedIssue) => void;
     onEditIssue: (entry: ScopedIssue) => void;
+    onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
     onRunStarted: (runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
-    onResolveCollision: (kind: 'local' | 'remote', localRunId: string, remoteRunId: string) => void;
+    onResolveCollision: (kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) => Promise<string>;
   } = $props();
+
+  const shell = useShell();
+  const inspection = createQueueInspection(() => matches, (r) => issueRowId(r.connection.id, r.item.key),
+    () => JSON.stringify([scope, stateFilter, query, sort, factoryOnly, hasRunOnly, unassignedOnly]), {
+      expanded: () => expandedKey, close: (row) => onToggleIssue(row), checked: () => checked,
+      partial: () => truncatedRepos, unavailable: () => [...failedRepos, ...notSyncedRepos, ...syncingRepos],
+    });
+  const filtered = $derived(inspection.rows);
+  let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
+  let searchInput = $state<HTMLInputElement>();
+  let pending = $state.raw<ReturnType<typeof collisionReview>>();
+  $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
+  onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function reviewCollision(key: string, stopId: string) {
+    if (pending || collisionBusy) return;
+    const review = collisionReview(shell, () => duplicateCollisions.find((pair) => pair.key === key), stopId);
+    if (!review) return;
+    pending = review;
+    try {
+      if (!await shell.confirm?.(review.prompt) || !pending) return;
+      collisionNotice = ''; collisionError = '';
+      if (!review.current()) { collisionError = REVIEW_DUPLICATES; return; }
+      collisionBusy = true;
+      collisionNotice = await onResolveCollision(review.remote ? 'remote' : 'local', stopId, review.beforeDispatch);
+    } catch (error) {
+      if (!pending || lifetime.aborted) return;
+      if (accessProblem(error) === 'AUTH_REQUIRED') return onSignedOut();
+      const code = problemCode(error);
+      collisionError = error instanceof CollisionReviewError ? error.message
+        : code ? reasonText(code) : "The request wasn't confirmed. Refresh and check the run before retrying.";
+    } finally {
+      pending = undefined;
+      collisionBusy = false;
+      await tick();
+      if (!lifetime.aborted && document.activeElement === document.body) searchInput?.focus();
+    }
+  }
 </script>
 
 {#if automaticSyncError}
@@ -140,26 +184,32 @@
 
 {#if collisionNotice}<p class="sheet notice" role="status">{collisionNotice}</p>{/if}
 {#if collisionError}<p class="sheet notice" role="alert">{collisionError}</p>{/if}
-{#each duplicateCollisions as collision (collision.key)}
+{#each duplicateCollisions as { key, first, second } (key)}
+  {@const bothMirrored = first.ownership?.syncMode === 'mirrored'}
   <div class="sheet notice collision-banner" role="alert">
     <p>
-      <strong>{`Duplicate active runs on #${collision.localRun.workItemKey}`}</strong>
-      {` (${collision.localRun.title}): local run `}
-      <a href={`/runs/${encodeURIComponent(collision.localRun.runId)}`}>{collision.localRun.runId}</a>
-      {` and remote run `}
-      <a href={`/runs/${encodeURIComponent(collision.remoteRun.runId)}`}>{collision.remoteRun.runId}</a>
-      {` (${mirroredDeviceLabel(collision.remoteRun.ownership)}).`}
+      <strong>{`Duplicate active runs on #${first.workItemKey}`}</strong>
+      {` (${first.title}): ${bothMirrored ? 'remote run 1' : 'local run'} `}
+      <a href={`/runs/${encodeURIComponent(first.runId)}`}>{first.runId}</a>
+      {#if bothMirrored}{` (${mirroredDeviceLabel(first.ownership)})`}{/if}
+      {` and ${bothMirrored ? 'remote run 2' : 'remote run'} `}
+      <a href={`/runs/${encodeURIComponent(second.runId)}`}>{second.runId}</a>
+      {` (${mirroredDeviceLabel(second.ownership)}).`}
     </p>
     <div class="inline-actions">
-      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => onResolveCollision('local', collision.localRun.runId, collision.remoteRun.runId)}>Stop local run</button>
-      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => onResolveCollision('remote', collision.localRun.runId, collision.remoteRun.runId)}>Stop remote run</button>
+      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => void reviewCollision(key, first.runId)}>
+        {bothMirrored ? 'Stop remote run 1' : 'Stop local run'}
+      </button>
+      <button type="button" class="danger-action" disabled={collisionBusy} onclick={() => void reviewCollision(key, second.runId)}>
+        {bothMirrored ? 'Stop remote run 2' : 'Stop remote run'}
+      </button>
     </div>
   </div>
 {/each}
 
 <div class="sheet controls-bar">
   <label class="sr-only" for={`${uid}-search`}>Search issues</label>
-  <input id={`${uid}-search`} class="search-input" type="search" bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
+  <input id={`${uid}-search`} class="search-input" type="search" bind:this={searchInput} bind:value={query} placeholder="Filter by #number, title, author, or repository…" />
   <select aria-label="Sort issues" bind:value={sort}>
     <option value="newest">Newest</option><option value="oldest">Oldest</option>
     <option value="active_run">Active run first</option><option value="title">Title A–Z</option>
@@ -178,15 +228,19 @@
   <span class="muted count-meta" data-numeric>{plural(filtered.length, 'issue', 'issues')}</span>
 </div>
 
+{#if inspection.notice}<p class="notice" role="status">{inspection.notice}</p>{/if}
 {#if filtered.length === 0}
   <div class="sheet state-panel">
     <p class="state-heading">{`No ${stateFilter} issues match`}</p>
     <p class="muted">{query || factoryOnly || hasRunOnly || unassignedOnly ? 'Clear or adjust the filters to see more issues.' : `No ${stateFilter} issues found in the synced snapshots.`}</p>
+    {#if query || factoryOnly || hasRunOnly || unassignedOnly}
+      <button type="button" onclick={() => { onClearFilters(); searchInput?.focus(); }}>Clear filters</button>
+    {/if}
   </div>
 {:else}
   <section class="sheet" aria-label="Issues list">
     <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-    <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table">
+    <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Issues table" {@attach inspection.track}>
       <table class="work-table" data-numeric>
         <thead>
           <tr>
@@ -201,6 +255,7 @@
         <tbody use:listKeys>
           {#each filtered as entry (issueRowId(entry.connection.id, entry.item.key))}
             {@const issue = entry.item}
+            {@const reason = hiddenMatch(query, [`#${issue.key}`, issue.title, entry.connection.name], { Author: issue.author?.displayName })}
             {@const rowKey = issueRowId(entry.connection.id, issue.key)}
             {@const isOpen = expandedKey === rowKey}
             <tr class:open-row={isOpen}>
@@ -217,6 +272,7 @@
                 {#if issue.state === 'open'}
                   <button type="button" class="quiet-action edit" aria-label={`Edit work item #${issue.key}`} onclick={() => onEditIssue(entry)}>Edit</button>
                 {/if}
+                {#if reason}<div class="muted">{reason.label}: <HighlightText text={reason.text} {query} /></div>{/if}
               </td>
               {#if scope === null}
                 <td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>
@@ -244,9 +300,11 @@
                     {uid}
                     {rowKey}
                     {entry}
-                    {detail}
-                    {detailLoading}
-                    {detailError}
+                    detail={discussion.detail}
+                    detailLoading={discussion.loading || !currentAccess}
+                    detailError={discussion.error}
+                    pageFailed={discussion.pageFailed}
+                    onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
                     hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
                     {lifetime}

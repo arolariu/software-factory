@@ -2,11 +2,13 @@
   import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
   type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
   type PullSortKey = 'default' | 'active_run' | 'ready_first' | 'title';
   const usePullQueue = defineQueue<{
     sort: PullSortKey;
+    elsewhere: ElsewhereBookmark;
     stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
   }>();
@@ -26,15 +28,16 @@
   import { listKeys, queueKeys } from '../../shell/ui/keys.js';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
   import CopyButton from '../../shell/ui/CopyButton.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
+  import { createFilterReset, hiddenMatch } from '../workbench/queue-filters.svelte.js';
+  import { createQueueInspection } from '../workbench/queue-inspection.svelte.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
     loadMoreSnapshotPages, loadScopedSnapshots, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
-    type Connection, type TruncatedSnapshot,
+    failedSyncTargets, mergeSync, type Connection, type SyncConnectionsResult, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
     ACTIVE_PULL_REQUEST_STATUS_FILTERS,
@@ -62,12 +65,12 @@
   const origins = PULL_REQUEST_ORIGIN_LABELS;
 
   const { saved, remember } = usePullQueue(() => ({
-    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey, sort,
+    stateFilter, query, originFilter, draftOnly, filtersOpen, repository, runFilter, checkFilter, prFilter, expandedKey, sort, elsewhere,
   }));
   let stateFilter = $state<'active' | 'closed'>(saved?.stateFilter ?? 'active');
   let query = $state(saved?.query ?? '');
   let sort = $state<PullSortKey>(saved?.sort ?? 'default');
-  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
   let draftOnly = $state(saved?.draftOnly ?? false);
   let filtersOpen = $state(saved?.filtersOpen ?? false);
@@ -79,32 +82,39 @@
   const filtering = $derived(!!(repository || runFilter || checkFilter || prFilter || query || draftOnly || originFilter !== 'all'));
   let syncing = $state(false);
   let syncNote = $state('');
-  let syncFailures = $state('');
-  let syncScopeId = $state<string | null>(null);
+  const syncView = $derived({ scope: shell.scope, stateFilter, version: shell.accessVersion });
+  let lastView = $state.raw<typeof syncView>();
+  let lastSync = $state.raw<SyncConnectionsResult>();
   let loadingMore = $state(false);
   let rowsOverride = $state<ScopedPull[] | null>(null);
   let remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
   let runs = $state<ControlRoomRun[]>([]);
   let runsRead: Promise<void> | null = null;
+  let lookup: AbortController | undefined;
   const pages = requestVersion();
 
   let expandedKey = $state<string | null>(null);
   let reopen = saved?.expandedKey;
 
   function loadRuns(signal: AbortSignal) {
-    if (runsRead !== null) return;
+    if (runsRead !== null || signal.aborted) return;
     const ticket = runReads.next();
-    runs.length = 0;
-    runRead = 'Loading';
-    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, signal).then((overview) => {
-      if (runReads.current(ticket) && !signal.aborted) {
-        runs.splice(0, runs.length, ...overview.runs);
-        runRead = 'No run';
-      }
+    const owner = shell.drafts, version = shell.accessVersion;
+    lookup = new AbortController();
+    const request = AbortSignal.any([signal, lookup.signal]);
+    const current = () => runReads.current(ticket) && !request.aborted && owner === shell.drafts && version === shell.accessVersion;
+    if (runRead === 'Unavailable') runRead = 'Loading';
+    runsRead = readRunsOverview(PULL_REQUEST_RUNS_OVERVIEW_RANGE, request).then((overview) => {
+      if (!current()) return;
+      if (!Array.isArray(overview?.runs)) throw new Error('Invalid run overview');
+      runs.splice(0, runs.length, ...overview.runs);
+      runRead = 'No run';
     }).catch(() => {
-      if (runReads.current(ticket) && !signal.aborted) runRead = 'Unavailable';
+      if (!current()) return;
+      runs.length = 0;
+      runRead = 'Unavailable';
     }).finally(() => {
-      runsRead = null;
+      if (runReads.current(ticket)) runsRead = null;
     });
   }
 
@@ -132,11 +142,18 @@
       watchScope: true,
       pollMs: PULL_REQUESTS_POLL_MS,
       pollWhile: (d) => (d.unsynced.length > 0 || d.syncing.length > 0 || d.failed.length > 0) && !syncing,
-      onBeforeLoad: () => {
-        expandedKey = reopen ?? null;
-        reopen = null;
+      onBeforeLoad: (cause) => {
         pages.next();
         loadingMore = false;
+        if (cause === 'poll') return;
+        if (cause === 'scope' || cause === 'access') {
+          lookup?.abort();
+          runsRead = null;
+        }
+        runs.length = 0;
+        runRead = 'Loading';
+        expandedKey = reopen ?? null;
+        reopen = null;
         rowsOverride = null;
         remainingTruncated = null;
       },
@@ -144,6 +161,7 @@
   );
 
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
+  const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   const rowId = (connectionId: string, key: string) => `${connectionId}::${key}`;
   const rows = $derived(rowsOverride ?? loader.data?.rows ?? []);
@@ -170,11 +188,18 @@
   function priority(run: ControlRoomRun | null | undefined) {
     return !run || isRunTerminal(run.state) ? 0 : run.pendingItems?.length ? 2 : 1;
   }
-  const filtered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {
+  const ordered = $derived(sort === 'default' ? matching : matching.toSorted((a, b) => {
     if (sort === 'title') return a.item.title.localeCompare(b.item.title);
     if (sort === 'ready_first') return Number(a.item.draft) - Number(b.item.draft);
     return priority(b.run) - priority(a.run);
   }));
+  const inspection = createQueueInspection(() => ordered, (r) => rowId(r.connection.id, r.item.key),
+    () => JSON.stringify([shell.scope, stateFilter, query, sort, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter]), {
+      expanded: () => expandedKey, close: () => { expandedKey = null; }, checked: () => scopeParts.checked,
+      partial: () => remainingTruncated ?? loader.data?.truncated ?? [],
+      unavailable: () => loader.data ? [...loader.data.failed, ...loader.data.unsynced, ...loader.data.syncing] : [],
+    });
+  const filtered = $derived(inspection.rows);
   $effect(() => {
     if (loader.data && repository && !scopeParts.checked.some((connection) => connection.id === repository)) repository = '';
   });
@@ -196,11 +221,18 @@
     }
   }
 
-  function clearFilters() {
-    repository = runFilter = checkFilter = prFilter = query = '';
-    draftOnly = false;
-    originFilter = 'all';
-  }
+  let searchInput = $state<HTMLInputElement>();
+  const clearFilters = createFilterReset(() => stateFilter,
+    () => ({ query, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter }),
+    (values) => { ({ query, originFilter, draftOnly, repository, runFilter, checkFilter, prFilter } = values); },
+    { query: '', originFilter: 'all', draftOnly: false, repository: '', runFilter: '', checkFilter: '', prFilter: '' });
+  const extras = $derived([
+    { label: 'Origin', value: originFilter === 'other' || originFilter === 'unknown' ? origins[originFilter] : '', remove: () => { originFilter = 'all'; } },
+    { label: 'Repository', value: scopeParts.checked.find((c) => c.id === repository)?.name, remove: () => { repository = ''; } },
+    { label: 'PR status', value: prFilter, remove: () => { prFilter = ''; } },
+    { label: 'Run', value: runFilter === 'pending' ? 'Needs you' : runFilter === 'none' ? 'No run' : runFilter ? 'Linked' : '', remove: () => { runFilter = ''; } },
+    { label: 'Checks', value: checkFilter, remove: () => { checkFilter = ''; } },
+  ].filter(({ value }) => value));
 
   function prChip(pull: PullRow): Status {
     if (pull.state === 'merged') return { family: 'done', label: 'Merged' };
@@ -213,23 +245,33 @@
     expandedKey = expandedKey === id ? null : id;
   }
 
-  async function syncScope() {
-    if (syncing || scopeParts.checked.length === 0) return;
+  const idle = $derived(scopeParts.checked.filter((c) => !loader.data?.syncing.some((s) => s.id === c.id)));
+  const retryTargets = $derived(lastSync && lastView === syncView && loader.currentAccess ? failedSyncTargets(lastSync, idle) : []);
+  async function syncScope(onlyFailed = false) {
+    const targets = onlyFailed ? retryTargets : idle;
+    if (syncing || !targets.length) return;
+    const view = syncView, previous = onlyFailed ? lastSync : undefined;
     syncing = true;
     syncNote = '';
-    syncFailures = '';
-    syncScopeId = shell.scope;
+    lastSync = undefined;
+    lastView = view;
     try {
-      const targets = scopeParts.checked;
       const result = await trackAction('ui.action.work.repo_sync', {
         'ui.component': 'PullRequestsPage',
         count: targets.length,
         ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
       }, () => syncConnections(targets, loader.signal, true, {
-        onProgress: (current, total, name) => { syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`; },
+        onProgress: (current, total, name) => {
+          const target = targets[current - 1]!;
+          if (view !== syncView || !loader.currentAccess || !idle.some((c) => c.id === target.id && c.repoId === target.repoId)) {
+            throw new DOMException('Sync view changed', 'AbortError');
+          }
+          syncNote = `Syncing ${current} of ${plural(total, 'repository', 'repositories')} (${name})…`;
+        },
       }));
-      syncNote = result.message;
-      syncFailures = syncDetails(targets, result);
+      if (view !== syncView || loader.signal.aborted) return;
+      lastSync = mergeSync(previous, result);
+      syncNote = lastSync.message;
       await loader.load();
     } catch {
       syncNote = 'Sync could not be started. Try again.';
@@ -259,7 +301,7 @@
         <button type="button" aria-pressed={stateFilter === 'closed'} onclick={() => switchState('closed')}>Closed</button>
       </div>
       {#if loader.data?.connections.length}
-        <input class="search-input" aria-label="Search pull requests" type="search" bind:value={query} placeholder="Filter by #number, title, branch, or repository…" />
+        <input class="search-input" aria-label="Search pull requests" type="search" bind:this={searchInput} bind:value={query} placeholder="Filter by #number, title, branch, or repository…" />
         <div class="facets" role="group" aria-label="Pull request filters">
           <button type="button" class="facet" aria-pressed={originFilter === 'factory'}
             onclick={() => { originFilter = originFilter === 'factory' ? 'all' : 'factory'; }}>Factory</button>
@@ -268,13 +310,13 @@
           <button type="button" class="facet" aria-pressed={draftOnly} onclick={() => { draftOnly = !draftOnly; }}>Draft</button>
           <button type="button" class="facet" aria-expanded={filtersOpen} aria-controls={`${uid}-filters`}
             onclick={() => { filtersOpen = !filtersOpen; }}>
-            Filters
+            Filters{!filtersOpen && extras.length ? ` (${extras.length})` : ''}
             <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><path d={icons.chevron}/></svg>
           </button>
         </div>
       {/if}
       {#if !loader.signedOut && scopeParts.checked.length > 0}
-        <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing}>
+        <button type="button" data-sync onclick={() => void syncScope()} disabled={syncing || !idle.length}>
           {syncing ? 'Syncing…' : 'Sync'}
         </button>
       {/if}
@@ -304,12 +346,21 @@
     {@const syncingRepos = loader.data.syncing}
     {@const failedRepos = loader.data.failed}
     {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
-    {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
-    {#if syncNote && syncScopeId === shell.scope}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if syncNote && lastView === syncView}
       <p class="sheet notice" role="status">{syncNote}</p>
-      {#if syncFailures}<details class="notice"><summary>Sync details</summary>{syncFailures}</details>{/if}
+      {#if lastSync && !lastSync.successful}
+        <details class="notice"><summary>Sync details</summary>{syncDetails(scopeParts.checked, lastSync)}</details>
+        {#if retryTargets.length}<button type="button" onclick={() => void syncScope(true)}>Retry failed syncs ({retryTargets.length})</button>{/if}
+      {/if}
     {/if}
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
+    {#if runRead === 'Unavailable' && scopeParts.checked.length}
+      <div class="notice sync-banner">
+        Run associations are unavailable.
+        <button type="button" onclick={() => loadRuns(loader.signal)}>Retry run lookup</button>
+      </div>
+    {/if}
 
     {#if failedRepos.length > 0}
       <p class="sheet notice" role="alert">
@@ -344,50 +395,53 @@
         <option value="default">Default order</option><option value="active_run">Needs you / Active run first</option>
         <option value="ready_first">Ready before Draft</option><option value="title">Title A–Z</option>
       </select>
-      {#if filtersOpen || originFilter === 'other' || originFilter === 'unknown'}
+      {#if filtersOpen}
         <select aria-label="Origin" bind:value={originFilter}>
           <option value="all">Any origin</option>
           {#each Object.entries(origins) as [key, name]}<option value={key}>{name}</option>{/each}
         </select>
-      {/if}
-      {#if filtersOpen || repository}
         <select aria-label="Repository" bind:value={repository}>
           <option value="">All repositories</option>
           {#each scopeParts.checked as connection (connection.id)}<option value={connection.id}>{connection.name}</option>{/each}
         </select>
-      {/if}
-      {#if filtersOpen || prFilter}
         <select aria-label="PR status" bind:value={prFilter}>
           <option value="">Any PR status</option>
           {#each stateFilter === 'active' ? ACTIVE_PULL_REQUEST_STATUS_FILTERS : CLOSED_PULL_REQUEST_STATUS_FILTERS as status}
             <option>{status}</option>
           {/each}
         </select>
-      {/if}
-      {#if filtersOpen || runFilter}
         <select aria-label="Run association" bind:value={runFilter}>
           <option value="">Any run</option><option value="linked">Linked</option>
           <option value="pending">Needs you</option><option value="none">No run</option>
         </select>
-      {/if}
-      {#if filtersOpen || checkFilter}
         <select aria-label="Recorded checks" bind:value={checkFilter}>
           <option value="">Any checks</option>
           {#each PULL_REQUEST_CHECK_FILTERS as check}<option>{check}</option>{/each}
         </select>
+      {:else}
+        {#each extras as extra (extra.label)}
+          <button type="button" class="quiet-action" onclick={extra.remove}>Remove {extra.label}: {extra.value}</button>
+        {/each}
       {/if}
-      {#if filtering}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}
+      {#if filtering && filtered.length}<button class="quiet-action" type="button" onclick={clearFilters}>Clear filters</button>{/if}
     </div>
+    {#if draftOnly && prFilter && prFilter !== 'Draft'}
+      <div class="notice">A draft cannot have the status {prFilter}.
+        <button type="button" onclick={() => { prFilter = ''; }}>Clear PR status</button>
+      </div>
+    {/if}
 
+    {#if inspection.notice}<p class="notice" role="status">{inspection.notice}</p>{/if}
     {#if filtered.length === 0}
       <div class="sheet state-panel">
         <p class="state-heading">{`No ${stateFilter} pull requests match`}</p>
         <p class="muted">{filtering ? 'Adjust or clear the filters to see more pull requests.' : `No ${stateFilter} pull requests found in the synced snapshots.`}</p>
+        {#if filtering}<button type="button" onclick={() => { clearFilters(); searchInput?.focus(); }}>Clear filters</button>{/if}
       </div>
     {:else}
       <section class="sheet" aria-label="Pull requests list">
         <!-- svelte-ignore a11y_no_noninteractive_tabindex -->
-        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Pull requests table">
+        <div class="table-wrap compact-list" tabindex="0" role="region" aria-label="Pull requests table" {@attach inspection.track}>
           <table class="work-table" data-numeric>
             <thead>
               <tr>
@@ -409,9 +463,11 @@
                 {@const local = entry.connection.provider === 'local_git'}
                 {@const key = rowId(entry.connection.id, pull.key)}
                 {@const isOpen = expandedKey === key}
+                {@const reason = hiddenMatch(query, [`#${pull.key}`, pull.title, entry.connection.name],
+                  { 'Source branch': pull.sourceBranch, 'Target branch': pull.targetBranch })}
                 {@const { run, checks, pieces } = entry}
                 {@const missing = runRead === 'No run' ? 'No Software Factory run is associated with this pull request'
-                  : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Refresh to try again'}
+                  : runRead === 'Loading' ? 'Looking for an associated run' : 'Run lookup unavailable. Use Retry run lookup above the list'}
                 {@const runLabel = `Open run for PR ${entry.connection.name}#${pull.key}`}
                 <tr class:open-row={isOpen}>
                   <td class="mono"><a href={pull.url} target={local ? undefined : '_blank'} rel="noreferrer" {@attach tooltip('Review PR')}><HighlightText text={`#${pull.key}`} {query} /></a></td>
@@ -421,6 +477,7 @@
                       <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
                       <HighlightText text={pull.title} {query} />
                     </button>
+                    {#if reason && !isOpen}<div class="muted">{reason.label}: <HighlightText text={reason.text} {query} /></div>{/if}
                   </td>
                   {#if shell.scope === null}<td class="muted repo-cell"><HighlightText text={entry.connection.name} {query} /></td>{/if}
                   <td class="muted">{origins[pull.origin]}</td>
@@ -434,8 +491,7 @@
                         <span class="chip mirrored-badge">{mirroredDeviceLabel(run.ownership)}</span>
                       {/if}
                     {:else}
-                      <button type="button" class="run-unavailable" disabled aria-label={runLabel} aria-describedby={`${uid}-no-run-${key}`} title={missing}>{runRead}</button>
-                      <span class="sr-only" id={`${uid}-no-run-${key}`}>{missing}.</span>
+                      <span class="muted" {@attach tooltip(missing)}>{runRead}</span>
                     {/if}
                   </td>
                   <td data-label="Pieces">{pieces.length ? `${pieces.filter((p) => p.state === 'ready' || p.state === 'merged').length}/${pieces.length}` : '—'}</td>
@@ -485,7 +541,6 @@
 <style>
   .work-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); overflow-wrap: anywhere; }
   h1 { margin: 0; font-size: var(--text-title); line-height: 1.25; letter-spacing: -.02em; }
-  .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .seg-toggle { display: inline-flex; }
   .seg-toggle button { border-radius: 0; border-color: var(--line); }
   .seg-toggle button:first-child { border-radius: var(--radius) 0 0 var(--radius); }
@@ -526,7 +581,6 @@
   .row-toggle:hover { background: transparent; color: var(--link); text-decoration: underline; }
   .repo-cell { overflow-wrap: anywhere; }
   .ext-icon { inline-size: 13px; block-size: 13px; }
-  .run-unavailable { border: 0; padding: 0; background: transparent; color: var(--muted); font: inherit; }
   @container (min-width: 796px) and (max-width: 980px) {
     .work-table th, .work-table td { padding-inline: 4px; }
     .number { width: 40px; }

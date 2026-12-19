@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import * as jobsModel from './model.js';
+import { jobGuidance, scheduleProblem } from './contract-guidance.js';
 import {
   averageCredits,
   buildTemplateCreateInput,
@@ -122,6 +123,17 @@ function makeRepo(overrides: Partial<JobRepositoryStatus> = {}): JobRepositorySt
 }
 
 describe('jobs-model', () => {
+  it('only offers executable output pairs and exposes unknown schedule codes without provider text', () => {
+    for (const policy of ['draft_pr', 'draft_issues', 'report_only'] as const) {
+      expect(jobGuidance('byoc', policy)).toMatch(/definition only/i);
+      expect(jobGuidance('factory_managed', policy) === null).toBe(policy !== 'draft_pr');
+      expect(jobGuidance('github_managed', policy) === null).toBe(policy === 'draft_pr');
+    }
+    expect(jobGuidance('github_managed', 'report_only')).toContain('Draft PR');
+    expect(scheduleProblem('NEW_REASON').detail).toBe('NEW_REASON');
+    expect(scheduleProblem('untrusted text').detail).toBeUndefined();
+    expect(scheduleProblem('constructor').message).toContain('Check');
+  });
   it('removes legacy localStorage helpers and FACTORY_WIDE_REPO completely', () => {
     expect('FACTORY_WIDE_REPO' in jobsModel).toBe(false);
     expect('JOBS_STORAGE_KEY' in jobsModel).toBe(false);

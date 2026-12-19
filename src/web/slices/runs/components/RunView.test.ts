@@ -709,7 +709,7 @@ it('retries planning that needs attention', async () => {
 });
 
 it.each([
-  ['RUNS_DISABLED', 'Team runs are turned off.', '/settings/factory'], ['PLAN_INVALID', 'Planning needs a retry.', undefined],
+  ['RUNS_DISABLED', 'Team runs are turned off.', '/settings#runtimes'], ['PLAN_INVALID', 'Planning needs a retry.', undefined],
 ] as const)('links Settings only when team runs are off (%s)', async (code, words, href) => {
   show([runDetail({ attention: { code, note: null } }, { state: 'needs_attention' })]);
   await expect.element(page.getByText(words, { exact: true })).toBeVisible();

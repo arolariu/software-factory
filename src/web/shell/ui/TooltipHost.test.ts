@@ -64,6 +64,29 @@ it('explains a blocked action without letting Enter or a click execute it', asyn
   button.removeEventListener('click', save);
 });
 
+it('hides help when the anchor is fully clipped by a nested scroller', async () => {
+  const viewport = document.createElement('div');
+  viewport.style.cssText = 'height:60px;overflow:auto';
+  const space = document.createElement('div');
+  space.style.height = '160px';
+  dialog.append(viewport);
+  viewport.append(button, space);
+  try {
+    detach = tooltip('Context')(button);
+    button.focus();
+    await tick();
+    viewport.scrollTop = 10;
+    await new Promise<void>((resolve) => requestAnimationFrame(() => requestAnimationFrame(() => resolve())));
+    expect(tip()?.textContent).toContain('Context');
+    viewport.scrollTop = 100;
+    await vi.waitFor(() => expect(tip()).toBeNull());
+    expect(dialog.open).toBe(true);
+  } finally {
+    dialog.append(button);
+    viewport.remove();
+  }
+});
+
 it('only describes clipped labels', async () => {
   detach = overflowTooltip()(button);
   button.focus();

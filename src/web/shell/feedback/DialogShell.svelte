@@ -2,8 +2,8 @@
   import { onDestroy, type Snippet } from 'svelte';
 
   let { open = $bindable(false), title, subtitle, width = '480px', busy = false, closeLabel = 'Close',
-    onClose, headerActions, footer, children }: {
-    open?: boolean; title: string; subtitle?: string; width?: string; busy?: boolean;
+    describedBy, onClose, headerActions, footer, children }: {
+    open?: boolean; title: string; subtitle?: string; width?: string; busy?: boolean; describedBy?: string;
     closeLabel?: string | null; onClose?: () => void; headerActions?: Snippet; footer?: Snippet; children: Snippet;
   } = $props();
   const uid = $props.id();
@@ -29,7 +29,7 @@
   onDestroy(restore);
 </script>
 
-<dialog bind:this={dialog} aria-labelledby={uid} style:inline-size={width} aria-busy={busy}
+<dialog bind:this={dialog} aria-labelledby={uid} aria-describedby={describedBy} style:inline-size={width} aria-busy={busy}
   oncancel={(event) => { event.preventDefault(); close(); }}
   onclick={(event) => { if (event.target === dialog) close(); }}>
   <div class="frame">

@@ -1,15 +1,19 @@
 <script lang="ts">
-  import { availableTimezones, describeCron, nextScheduledRuns, schedulePresets } from '../model.js';
+  import { availableTimezones, describeCron, nextScheduledInstants, schedulePresets, validateTimezone } from '../model.js';
 
   let { timezone = $bindable(), cron = $bindable(), creating = false, onEdit }: {
     timezone: string; cron: string; creating?: boolean; onEdit?: (() => void) | undefined;
   } = $props();
   let query = $state('');
-  let local = $state(false);
   const schedule = $derived(describeCron(cron));
-  const clock = $derived(local ? Intl.DateTimeFormat().resolvedOptions().timeZone : timezone);
-  const start = $derived.by(() => { void cron; void timezone; return new Date(); });
-  const upcoming = $derived(schedule.valid ? nextScheduledRuns(cron, timezone, start, 3, clock) : []);
+  const format = (timeZone?: string) => new Intl.DateTimeFormat('en-GB', {
+    timeZone, weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', timeZoneName: 'shortOffset',
+  });
+  const local = format();
+  const localZone = local.resolvedOptions().timeZone;
+  const job = $derived(validateTimezone(timezone) ? format(timezone) : null);
+  const same = $derived(job?.resolvedOptions().timeZone === localZone);
+  const upcoming = $derived(schedule.valid && job ? nextScheduledInstants(cron, timezone) : []);
   const zones = [...new Set([...availableTimezones, ...Intl.supportedValuesOf('timeZone')])];
   const filtered = $derived([...new Set([timezone, ...zones])].filter((zone) =>
     zone === timezone || zone.toLowerCase().includes(query.trim().toLowerCase())));
@@ -28,18 +32,36 @@
   {/each}
 </div>
 {#if creating || !schedule.valid}<span class="muted" class:invalid={!schedule.valid}>{schedule.text}</span>{/if}
-{#if upcoming.length}
-  <div class="next" data-numeric>
-    <span>Next · {clock}</span>
-    <button type="button" onclick={() => { local = !local; }}>{local ? 'Job timezone' : 'Local timezone'}</button>
-    {#each upcoming as fire}<span class="chip">{fire}</span>{/each}
-  </div>
+{#if !job}
+  <span class="invalid">Choose a valid timezone to preview this schedule.</span>
+{:else if upcoming.length}
+  <ol class="next" aria-label="Next scheduled times" data-numeric>
+    {#each upcoming as fire, index (fire)}
+      {@const instant = new Date(fire).toISOString()}
+      <li>
+        <div>
+          {#if !index}<strong>{same ? 'Job and local' : 'Job'} · {timezone}</strong>{/if}
+          <time datetime={instant}>{job.format(fire)}</time>
+        </div>
+        {#if !same}
+          <div>
+            {#if !index}<strong>Local · {localZone}</strong>{/if}
+            <time datetime={instant}>{local.format(fire)}</time>
+          </div>
+        {/if}
+      </li>
+    {/each}
+  </ol>
 {:else if schedule.valid}<span class="muted">No scheduled times in the preview window.</span>{/if}
 
 <style>
   .zones { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: var(--space-1); }
   input, select { min-inline-size: 0; }
-  .presets, .next { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); font-size: var(--text-label); }
+  .presets { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-1); font-size: var(--text-label); }
+  .next { list-style: none; padding: 0; margin: 0; font-size: var(--text-label); overflow-wrap: anywhere; }
+  li { display: flex; gap: var(--space-2); padding-block: var(--space-1); border-block-start: 1px solid var(--line); }
+  li div { flex: 1; min-inline-size: 0; }
+  strong, time { display: block; }
   button { min-height: var(--target); padding: 0 var(--space-2); border-color: var(--line); }
   [aria-pressed=true] { background: var(--selection); border-color: var(--action); color: var(--action-hover); }
   .invalid { color: var(--danger); }

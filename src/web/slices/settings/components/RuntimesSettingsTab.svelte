@@ -5,6 +5,7 @@
   import { tabKeys } from '../../../shell/ui/keys.js';
   import type { LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
   import RelaySettings from '../../runners/RelaySettings.svelte';
+  import { runnerReadiness } from '../../runners/model.js';
   import {
     GATEWAY_FAMILIES,
     MANAGEMENT_TELEMETRY_COMPONENT,
@@ -192,6 +193,7 @@
         {#if runnersData && runnersData.runners.length > 0}
           <ul class="runner-list">
             {#each runnersData.runners as runner (runner.id)}
+              {@const readiness = runnerReadiness(runner)}
               <li class="runner-item">
                 <span class="runner-name">
                   <strong>{runner.name}</strong>
@@ -199,6 +201,7 @@
                   <span class="muted provenance">{`${runner.platform}/${runner.arch}`}</span>
                 </span>
                 <span class="runner-state">
+                  <span class="muted">{readiness.label}: {readiness.next}</span>
                   <span class="muted" data-numeric>{`${runner.runningSessions}/${runner.capacity} sessions`}</span>
                   <span class="status" data-family={runner.online ? 'ready' : runner.state === 'needs_copilot' ? 'action' : 'waiting'}>
                     {runner.online ? 'Online' : runner.state === 'needs_copilot' ? 'Needs Copilot' : 'Offline'}

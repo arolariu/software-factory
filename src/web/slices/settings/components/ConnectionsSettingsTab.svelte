@@ -1,7 +1,30 @@
+<script module lang="ts">
+  import type { ConnectionItemDto, ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
+  import type { ConfirmRequest } from '../../../shell/feedback/confirm.svelte.js';
+
+  export function disconnectBinding(connection: ConnectionItemDto | undefined) {
+    if (!connection) return;
+    const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
+    return JSON.stringify([id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access,
+      'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
+  }
+
+  export function disconnectRequest(connection: ConnectionItemDto): ConfirmRequest {
+    const detail = connection.provider === 'local_git'
+      ? ['Classic Git', 'targetBranch' in connection && connection.targetBranch, 'repositoryId' in connection && connection.repositoryId]
+        .filter(Boolean).join(' · ')
+      : `${connection.accountLabel} · ${connection.repositoryUrl}`;
+    return {
+      title: 'Disconnect repository?',
+      message: `The factory will lose access to ${connection.name}. You may lose unsaved drafts for this repository.`,
+      detail, cancelLabel: 'Keep connected', confirmLabel: 'Disconnect', tone: 'danger',
+    };
+  }
+</script>
+
 <script lang="ts">
   import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../../shared/slices/identity/schemas.js';
-  import type { ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/slices/artifacts/manifest.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
@@ -61,6 +84,13 @@
     onAssignCatalogModelToPhases: (model: CatalogModel) => void;
   } = $props();
   let localGit: ReturnType<typeof LocalGitConnect>;
+  let repositoryHeading: HTMLHeadingElement;
+
+  export function returnDisconnectFocus(trigger: Element | null) {
+    if (!active || document.activeElement !== document.body) return;
+    if (trigger instanceof HTMLButtonElement && trigger.isConnected && !trigger.disabled) trigger.focus();
+    else repositoryHeading.focus();
+  }
 
   function ownerInitials(name: string): string {
     const parts = name.trim().split(/[\s-]+/).filter(Boolean);
@@ -136,7 +166,7 @@
   <div class="band">
     <div class="band-head">
       <div>
-        <h2>Repository connections</h2>
+        <h2 tabindex="-1" bind:this={repositoryHeading}>Repository connections</h2>
         <p class="muted desc">For GitHub repositories, install the GitHub App before connecting.</p>
       </div>
     </div>
@@ -160,7 +190,8 @@
                 <button type="button" disabled={busy || (connection.provider !== 'local_git' && !settings.repositoryEnabled)}
                   onclick={() => connection.provider === 'local_git' ? void localGit.show(connection)
                     : onStartFlow({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
-                <button class="danger-action" type="button" disabled={busy}
+                <button class="danger-action" type="button" aria-haspopup="dialog"
+                  disabled={busy || connection.state !== 'connected' || connection.access === 'denied'}
                   onclick={() => onDisconnectConnection(connection.id)}>{`Disconnect ${connection.name}`}</button>
               </div>
             </div>
@@ -340,6 +371,7 @@
   .band:first-child { border-top: 0; }
   .band-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2, h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
+  h2:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .empty-note { margin: 0; font-size: var(--text-label); }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

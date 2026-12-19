@@ -33,8 +33,14 @@ it('pages through skills and lists only archived ones when asked', async () => {
     'GET /api/settings/skills?archived=true': () => listing(notes),
   });
   const root = mountSkills();
+  const query = page.getByLabelText('Search skills');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
+  await query.fill('repo-conventions');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await page.getByRole('button', { name: 'Show more skills' }).click();
+  await expect.element(query).toHaveValue('repo-conventions');
   await vi.waitFor(() => expect(chips(rowOf(root, 'repo-conventions')!)).toEqual(['v2', '2 hidden characters']));
+  await query.fill('');
   expect(rowOf(root, 'factory-planner')).toBeDefined();
   expect(root.textContent).not.toContain('Show more skills');
   await page.getByLabelText('Archived').click();
@@ -67,6 +73,9 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
       return problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' });
     },
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(holder)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [
+      { path: 'SKILL.md', text: tabs }, { path: 'old.bin', base64: 'AAE=' },
+    ], 'Use tabs.')),
     'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
       versions.push(body);
       return saved(holder, 3);
@@ -77,7 +86,12 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
   const choose = () => page.getByLabelText('Upload SKILL.md').upload(new File([text], 'SKILL.md', { type: 'text/markdown' }));
   await choose();
   await expect.element(page.getByText('A skill named repo-conventions already exists.')).toBeVisible();
+  expect(change(root, 'SKILL.md')?.textContent).toContain('Modified');
+  expect(texts(change(root, 'SKILL.md'), 'del')).toEqual(['Use tabs.']);
+  expect(change(root, 'old.bin')?.textContent).toContain('Removed');
+  expect(change(root, 'old.bin')?.textContent).toContain('Binary file changed.');
   await page.getByRole('button', { name: 'Cancel' }).click();
+  expect(versions).toEqual([]);
   await expect.element(page.getByRole('button', { name: 'Add as version 3' })).not.toBeInTheDocument();
   await choose();
   await page.getByRole('button', { name: 'Add as version 3' }).click();
@@ -87,16 +101,49 @@ it('uploads a SKILL.md, then adds it as a new version when the name is taken', a
   expect(root.textContent).not.toContain('Add as version');
 });
 
+it('requires a fresh, exact bundle comparison after a failed or mismatched read', async () => {
+  let reads = 0;
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: conventions.id }),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => ++reads === 1 ? problem(503, 'UNAVAILABLE') :
+      json(versionOf(reads === 2 ? 1 : 2, [
+        { path: 'SKILL.md', text: tabs.replaceAll('\n', '\r\n') },
+        { path: 'icon.bin', base64: 'AAE=' }, { path: 'large.txt', text: 'x'.repeat(65_537) },
+      ], 'Use tabs.')),
+  });
+  const root = mountSkills();
+  await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
+  const choose = () => chooseFolder({ 'repo/SKILL.md': tabs, 'repo/guide.md': 'Use examples.', 'repo/icon.bin': new Uint8Array([0, 1]) });
+  for (const count of [1, 2]) {
+    choose();
+    await vi.waitFor(() => {
+      expect(reads).toBe(count);
+      expect(alertText(root)).not.toBe('');
+    });
+    expect(root.textContent).not.toContain('Add as version');
+  }
+  choose();
+  await vi.waitFor(() => expect(change(root, 'guide.md')?.textContent).toContain('Added'));
+  expect(change(root, 'SKILL.md')?.textContent).toContain('Line endings changed.');
+  expect(change(root, 'icon.bin')).toBeUndefined();
+  expect(change(root, 'large.txt')?.textContent).toContain('Too large to compare');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+});
+
 it('says when an uploaded skill matches its latest version', async () => {
   serve({
     'GET /api/settings/skills?archived=false': () => listing(conventions),
     'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.')),
     'POST /api/settings/skills/repo-conventions-id/versions': () => saved(conventions, 2, false),
   });
   const root = mountSkills();
   await vi.waitFor(() => expect(rowOf(root, 'repo-conventions')).toBeDefined());
   await page.getByLabelText('Upload SKILL.md').upload(new File([tabs], 'SKILL.md'));
+  await expect.element(page.getByText('No file changes.')).toBeVisible();
   await page.getByRole('button', { name: 'Add as version 3' }).click();
   await vi.waitFor(() => expect(root.textContent).toContain('Nothing changed: repo-conventions v2 already has these files.'));
 });
@@ -106,6 +153,7 @@ it('asks for a new upload when the skill changed before the version was added', 
     'GET /api/settings/skills?archived=false': () => listing(conventions),
     'POST /api/settings/skills': () => problem(409, 'SKILL_NAME_TAKEN', { existingId: 'repo-conventions-id' }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: spaces }], 'Use spaces.')),
     'POST /api/settings/skills/repo-conventions-id/versions': () => problem(409, 'SKILL_CHANGED'),
   });
   const root = mountSkills();
@@ -251,13 +299,43 @@ it('diagnoses skill frontmatter before shortcut save and removes only hidden cha
   await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
   expect(save()).toBe(false);
   expect(bodies).toHaveLength(0);
-  await field.fill(conventionsMd('Use\u200B tabs.\u202E\n'));
+  const original = conventionsMd('Use\u200B tabs.\u202E\n');
+  await field.fill(original);
   await expect.element(page.getByText(/2 hidden characters.*line 5/i)).toBeVisible();
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(field).toHaveFocus();
+  expect((field.element() as HTMLTextAreaElement).selectionStart).toBe(original.indexOf('\u200B'));
+  const preview = page.getByRole('button', { name: 'Preview removal' });
+  await preview.click();
+  await expect.element(page.getByText('Use[U+200B] tabs.[U+202E]')).toBeVisible();
+  await expect.element(field).toHaveValue(original);
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(field).toHaveValue(tabs);
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(field).toHaveValue(original);
+  await preview.click();
   await page.getByRole('button', { name: 'Strip hidden characters' }).click();
   await expect.element(field).toHaveValue(tabs);
   expect(save()).toBe(false);
   await vi.waitFor(() => expect(root.textContent).toContain('Saved repo-conventions v1.'));
   expect(bodies).toEqual([{ files: [{ path: 'SKILL.md', text: tabs }] }]);
+});
+
+it('pages through separate flagged locations and cancels a strip without editing', async () => {
+  serve({ 'GET /api/settings/skills?archived=false': () => listing(planner) });
+  mountSkills();
+  await page.getByRole('button', { name: 'New skill' }).click();
+  const field = page.getByLabelText('SKILL.md');
+  const original = conventionsMd(`${'Y\u200B\n'.repeat(6)}Last\u{E0100}`);
+  await field.fill(original);
+  await page.getByRole('button', { name: 'More locations' }).click();
+  await page.getByRole('button', { name: /Go to U\+E0100/ }).click();
+  expect((field.element() as HTMLTextAreaElement).selectionStart).toBe(original.length - 2);
+  await page.getByRole('button', { name: 'Previous locations' }).click();
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('status').getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(field).toHaveValue(original);
+  await expect.element(page.getByRole('button', { name: 'Strip hidden characters' })).not.toBeInTheDocument();
 });
 
 it('saves plain boolean-like and numeric skill fields as written with Ctrl+S', async () => {

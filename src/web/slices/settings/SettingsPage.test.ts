@@ -1,10 +1,10 @@
-import { mount, unmount } from 'svelte';
+import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import AppShell from '../../shell/AppShell.svelte';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { checkDeviceFlowAction } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
@@ -133,6 +133,93 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
   return wire;
 }
 
+it('expires a Classic Git review and ignores a late inspection until a new registration is inspected', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const held = Promise.withResolvers<Response>();
+  const result = () => json({ label: 'catalog', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40),
+    bare: false, artifactBranch: null, artifactHead: null });
+  let generation = 0, inspections = 0, writes = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: false,
+      items: [{ id: `ticket-${++generation}`, label: 'catalog', expiresAt: Date.now() + 600_000 }] });
+    if (path.endsWith('/local/inspect')) return ++inspections === 2 ? held.promise : result();
+    if (path.endsWith('/local/connect')) { writes++; return json({ connectionId: 'local' }); }
+    return other(input, init);
+  });
+  const root = mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  const repo = page.getByRole('combobox', { name: 'Registered repository' });
+  const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
+  const refresh = page.getByRole('button', { name: 'Refresh list' });
+  await repo.selectOptions('ticket-1');
+  await expect.element(confirm).toBeVisible();
+  vi.setSystemTime(Date.now() + 598_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(root.textContent).toContain('1s remaining');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(confirm.query()).toBeNull();
+  await expect.element(page.getByText(/registration expired/i)).toBeVisible();
+  await refresh.click();
+  await repo.selectOptions('ticket-2');
+  await expect.poll(() => inspections).toBe(2);
+  vi.setSystemTime(Date.now() + 599_000);
+  await vi.advanceTimersByTimeAsync(1_000);
+  held.resolve(result());
+  await expect.element(refresh).toBeEnabled();
+  expect(confirm.query()).toBeNull();
+  expect(writes).toBe(0);
+  await refresh.click();
+  await repo.selectOptions('ticket-3');
+  await confirm.click();
+  expect(inspections).toBe(3);
+  await expect.poll(() => writes).toBe(1);
+});
+
+it.each(['before confirmation', 'during CSRF'])('uses the selected deadline even between clock ticks: %s', async (when) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const now = Date.now();
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const csrf = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let checked = false, connects = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: false, items: [
+      { id: 'long', label: 'Newer', expiresAt: now + 120_000 }, { id: 'short', label: 'Older', expiresAt: now + 10_000 },
+    ] });
+    if (path.endsWith('/local/inspect')) {
+      checked = true;
+      return json({ label: 'Older', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40),
+        bare: false, artifactBranch: null, artifactHead: null });
+    }
+    if (checked && path.endsWith('/csrf')) { started.resolve(); return csrf.promise; }
+    if (path.endsWith('/local/connect')) connects++;
+    return other(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  const repo = page.getByRole('combobox', { name: 'Registered repository' });
+  await repo.selectOptions('short');
+  const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
+  await expect.element(confirm).toBeEnabled();
+  if (when === 'before confirmation') vi.setSystemTime(now + 10_000);
+  await confirm.click();
+  if (when === 'during CSRF') {
+    await started.promise;
+    vi.setSystemTime(now + 10_000);
+    csrf.resolve(json({ csrfToken: 'fixture' }));
+  }
+  await expect.element(page.getByText(/expired.*(register|choose)/i).first()).toBeVisible();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(confirm).not.toBeInTheDocument();
+  expect((repo.element() as HTMLSelectElement).selectedOptions[0]?.disabled).toBe(true);
+  expect(connects).toBe(0);
+});
+
 it('inspects a host selection before confirming Classic Git, then reconnects without sending a path or opening OAuth', async () => {
   const wire = signedInOwner();
   const other = wire.getMockImplementation()!;
@@ -200,6 +287,35 @@ it('treats native picker cancellation as a no-op and explains an invalid selecti
   expect(wire.mock.calls.some(([url]) => String(url).endsWith('/local/connect'))).toBe(false);
   await pick.click();
   await expect.element(page.getByText(/Choose the root folder/)).toBeVisible();
+});
+
+it.each(['listing', 'inspection'])('requires a fresh folder selection when the native registration expires during %s', async (phase) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const wire = signedInOwner(), other = wire.getMockImplementation()!;
+  const deadline = Date.now() + 1_000;
+  let picked = false, inspected = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/pick')) { picked = true; return json({ selectionId: 'local' }); }
+    if (path.endsWith('/local/selections')) {
+      if (picked && phase === 'listing') vi.setSystemTime(deadline);
+      return json({ native: true, items: picked ? [{ id: 'local', label: 'Catalog', expiresAt: deadline }] : [] });
+    }
+    if (path.endsWith('/local/inspect')) {
+      inspected++;
+      vi.setSystemTime(deadline);
+      return json({ label: 'Catalog', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40), bare: false });
+    }
+    return other(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  await vi.advanceTimersByTimeAsync(1_000);
+  await expect.element(page.getByText(/Registration expired.*Choose the folder again/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Connect Classic Git' })).not.toBeInTheDocument();
+  expect(inspected).toBe(phase === 'inspection' ? 1 : 0);
 });
 
 it('inspects a native Classic Git selection and reuses the same confirmation after a lost response', async () => {
@@ -411,6 +527,207 @@ it('says how long ago a quota reset passed, and gives a reset still ahead its da
   expect([...root.querySelectorAll('time')].map((time) => time.textContent)).toEqual(before);
 });
 
+const hosted = {
+  id: 'c1', repoId: 'r1', name: 'Catalog', provider: 'github', host: 'github.com',
+  repositoryUrl: 'https://github.com/org/catalog', accountLabel: 'Team', state: 'connected', access: 'checked',
+} as const;
+const local = {
+  ...hosted, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1',
+  accountLabel: 'Classic Git', repositoryId: 'catalog', targetBranch: 'main',
+} as const;
+
+function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Response, readCsrf?: () => Promise<Response>) {
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  const writes: string[] = [];
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/me' && readOwner) return readOwner();
+    if (url === '/api/connections' || url === '/api/access-checks') return json({ items });
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url === '/api/auth/csrf' && readCsrf) return readCsrf();
+    if (url === '/api/connections/c1/authorization' && init?.method === 'DELETE') {
+      items.splice(items.findIndex((item) => item.id === 'c1'), 1);
+      return noContent();
+    }
+    return base(url, init);
+  });
+  return writes;
+}
+
+function mountConnections(context: ReturnType<typeof shellContext>) {
+  const root = document.createElement('div');
+  document.body.append(root);
+  const app = mount(SettingsPage, { target: root, context, props: { initialHash: '#connections', onSignOut: async () => {} } });
+  cleanup = async () => { await unmount(app); root.remove(); };
+}
+
+it('disconnect checks the reviewed binding', async () => {
+  const items: ConnectionsDto['items'] = [hosted];
+  const writes = disconnectFixture(items);
+  const answer = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockResolvedValueOnce(false).mockReturnValueOnce(answer.promise).mockResolvedValue(true);
+  mountConnections(shellContext({ confirm: ask }));
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  expect(writes).toEqual([]);
+  await trigger.click();
+  expect(ask).toHaveBeenCalledTimes(2);
+  items[0] = { ...hosted, accountLabel: 'Replacement' };
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+  expect(writes).toEqual([]);
+
+  await trigger.click();
+  await expect.element(page.getByText('No repositories connected yet.')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+});
+
+it('rejects a Classic Git binding that changed and came back during review', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  const watcher = {
+    ...hosted, id: 'c2', repoId: 'r2', name: 'Reports',
+    artifactBranch: {
+      connectionId: 'c2', branchName: 'tracker', ownerAlias: 'team', state: 'provisioning', reasonCode: null,
+      rootCommitSha: null, lastFactoryCommitSha: null, observedHeadSha: null, lastVerifiedAt: null,
+    },
+  } as const;
+  const items: ConnectionsDto['items'] = [local, watcher];
+  const writes = disconnectFixture(items);
+  const answer = Promise.withResolvers<boolean>();
+  mountConnections(shellContext({ confirm: () => answer.promise }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  items[0] = { ...local, repositoryId: 'replacement' };
+  await vi.advanceTimersByTimeAsync(1_500);
+  items[0] = local;
+  items.pop();
+  await vi.advanceTimersByTimeAsync(1_500);
+  await expect.element(page.getByRole('button', { name: 'Disconnect Reports' })).not.toBeInTheDocument();
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
+  expect(writes).toEqual([]);
+});
+
+it.each(['missing confirmation', 'access loss', 'remount'])('never disconnects after %s', async (change) => {
+  const writes = disconnectFixture([local]);
+  const drafts = createDrafts();
+  const answer = Promise.withResolvers<boolean>();
+  const context = shellContext({ drafts, ...(change !== 'missing confirmation' && { confirm: () => answer.promise }) });
+  mountConnections(context);
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  if (change === 'access loss') drafts.retireConnection('c1');
+  if (change === 'remount') {
+    await cleanup?.();
+    mountConnections(context);
+    await expect.element(trigger).toBeEnabled();
+  }
+  answer.resolve(true);
+  await tick();
+  if (change === 'access loss') await expect.element(page.getByRole('alert')).toMatchTextContent(/review/i);
+  expect(writes).toEqual([]);
+});
+
+it.each(['owner', 'connections', 'retired', 'malformed'])('requires current evidence throughout disconnect revalidation: %s', async (phase) => {
+  const drafts = createDrafts();
+  const wire = signedInOwner(), other = wire.getMockImplementation()!;
+  const started = Promise.withResolvers<void>(), held = Promise.withResolvers<Response>();
+  let confirmed = false;
+  wire.mockImplementation(async (path, init) => {
+    if (confirmed && path === (phase === 'owner' ? '/api/me' : '/api/connections')) {
+      started.resolve();
+      return held.promise;
+    }
+    if (path === '/api/connections') return json({ items: [hosted] });
+    return other(path, init);
+  });
+  mountConnections(shellContext({ drafts, confirm: async () => { confirmed = true; return true; } }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await started.promise;
+  if (phase === 'owner' || phase === 'connections') {
+    await cleanup!();
+    cleanup = undefined;
+  } else if (phase === 'retired') drafts.retireConnection(hosted.id);
+  held.resolve(phase === 'owner' ? ownerResponse() : json(phase === 'malformed' ? {} : { items: [hosted] }));
+  if (cleanup) await expect.element(page.getByRole('alert')).toBeVisible();
+  else await new Promise(requestAnimationFrame);
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'DELETE')).toBe(false);
+});
+
+it('does not disconnect when access retires while waiting for CSRF', async () => {
+  const drafts = createDrafts();
+  const csrf = Promise.withResolvers<Response>();
+  const readCsrf = vi.fn(() => csrf.promise);
+  const writes = disconnectFixture([hosted], undefined, readCsrf);
+  mountConnections(shellContext({ drafts, confirm: async () => true }));
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  await vi.waitFor(() => expect(readCsrf).toHaveBeenCalledOnce());
+  drafts.retireConnection('c1');
+  csrf.resolve(json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Disable repository authorization' })).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/changed.*review/i);
+});
+
+it('retires the old owner view instead of disconnecting under a replacement session', async () => {
+  let owner = 'Original';
+  const writes = disconnectFixture([hosted], () => json({ user: { id: owner, displayName: owner, avatarUrl: null }, accounts: [] }));
+  mountSetup();
+  await page.getByRole('button', { name: 'Disconnect Catalog' }).click();
+  owner = 'Replacement';
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await expect.element(page.getByRole('main').getByText('Signed in as Replacement')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('retires only the disconnected repository drafts even when the post-revoke read fails', async () => {
+  const drafts = createDrafts();
+  drafts.forConnection('c1').put('edit', true);
+  drafts.forConnection('c2').put('edit', true);
+  const writes = disconnectFixture([local], (): Response => writes.length ? new Response(null, { status: 503 }) : ownerResponse());
+  mountConnections(shellContext({ drafts, confirm: async () => true }));
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  await trigger.click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+  expect(drafts.forConnection('c1').hasAny()).toBe(false);
+  expect(drafts.forConnection('c2').hasAny()).toBe(true);
+});
+
+it('keeps disconnect cancel-first and restores focus without sharing consent with another repository', async () => {
+  const writes = disconnectFixture([local, { ...hosted, id: 'c2', repoId: 'r2', name: 'Reports' }]);
+  mountSetup();
+  const trigger = page.getByRole('button', { name: 'Disconnect Catalog' });
+  const other = page.getByRole('button', { name: 'Disconnect Reports' });
+  const dialog = page.getByRole('dialog', { name: 'Disconnect repository?' });
+  const keep = dialog.getByRole('button', { name: 'Keep connected' });
+  const disconnect = dialog.getByRole('button', { name: 'Disconnect', exact: true });
+  await trigger.click();
+  await expect.element(keep).toHaveFocus();
+  await expect.element(dialog).toMatchTextContent(/access.*Catalog.*unsaved drafts/i);
+  await expect.element(disconnect).toHaveClass('danger-solid');
+  const viewport = [innerWidth, innerHeight] as const;
+  try {
+    for (const [width, height] of [[1440, 900], [1080, 720], [616, 720], [390, 720], [320, 720], [540, 360]] as const) {
+      await page.viewport(width, height);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+      expect(disconnect.element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+    }
+  } finally { await page.viewport(...viewport); }
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await keep.click();
+  await expect.element(trigger).toHaveFocus();
+  expect(writes).toEqual([]);
+  const competing = other.element() as HTMLButtonElement;
+  await trigger.click();
+  competing.click();
+  await disconnect.click();
+  await expect.element(page.getByRole('heading', { name: 'Repository connections' })).toHaveFocus();
+  await expect.element(other).toBeEnabled();
+  expect(writes).toEqual(['DELETE /api/connections/c1/authorization']);
+});
+
 it('pairs, completes GitHub sign-in, toggles settings and manages repository authorization', async () => {
   let signed = false;
   let claimed = false;
@@ -443,7 +760,8 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
         visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
       });
     }
-    if (path === '/api/connections') return json({ items: [{ id: 'connection', name: 'Sample', state: connection }] });
+    if (path === '/api/connections') return json({ items: [{ ...hosted, id: 'connection', name: 'Sample',
+      state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
     if (path in loadoutReads) return json(loadoutReads[path]);
@@ -468,6 +786,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   await click(root, 'Reconnect Sample');
   await click(root, 'Check approval');
   await click(root, 'Disconnect Sample');
+  await click(root, 'Disconnect');
   await vi.waitFor(() => expect(root.textContent).toContain('needs_auth'));
   await click(root, 'Sign out');
   await vi.waitFor(() => expect(root.textContent).toContain('Sign in with GitHub'));
@@ -565,6 +884,7 @@ it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the
   await openTab('Connections');
   expect(guarded()).toBe(true);
   await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
   if (status === 'incomplete owner') {
     await expect.element(page.getByRole('alert')).toBeVisible();
     await openTab('Managed Runtimes');
@@ -721,6 +1041,53 @@ it('saves the team runs mode and visual evidence toggle without a repository lis
   await expect.element(factoryLane).toBeChecked();
   await expect.element(visualEvidence).toBeChecked();
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
+});
+
+it('reviews only the changed phase defaults, resets, then saves a runtime without saving loadouts', async () => {
+  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'gpt-5', reviewerModel: null, mergerModel: 'unavailable' };
+  const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : saved), {
+    accounts: { items: [copilotAccount('work')], defaultAccountId: 'work' },
+    catalog: () => json({ models: [catalogModel('gpt-5', 'GPT-5')], quota: [] }),
+  });
+  const root = mountSetup();
+  await click(root, 'Check Copilot catalog for work');
+  await page.getByRole('button', { name: 'Use for all phases' }).click();
+  const changes = () => [...root.querySelectorAll('[data-default-change]')].map((row) => row.textContent);
+  expect(changes()).toHaveLength(2);
+  expect(changes().join(' ')).toMatch(/Reviewer.*No default.*GPT-5.*Merger.*unavailable.*GPT-5/);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  expect(changes()).toEqual([]);
+  await page.getByRole('combobox', { name: 'Work mode' }).selectOptions('factory_managed');
+  expect(changes()).toHaveLength(1);
+  expect(changes()[0]).toMatch(/GitHub-managed.*Factory-managed/);
+  await page.getByRole('button', { name: 'Save defaults' }).click();
+  await expect.poll(changes).toEqual([]);
+  expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
+});
+
+it('saves a previously unset runtime without resetting or sending the staged loadout', async () => {
+  const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : {
+    workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
+  }));
+  const other = wire.getMockImplementation()!;
+  wire.mockImplementation(async (url, init) => url === '/api/settings/skills'
+    ? json({ items: [{ id: 's', name: 'check-style', origin: 'owner', latestVersion: 1, hiddenCharacters: 0 }], nextCursor: null })
+    : other(url, init));
+  mountSetup();
+  await openTab('Agentic Runs');
+  const skill = page.getByRole('checkbox', { name: /check-style/ });
+  await skill.click();
+  const mode = page.getByRole('combobox', { name: 'Work mode' });
+  await mode.selectOptions('factory_managed');
+  await expect.element(page.getByText('Save loadout changes separately.')).toBeVisible();
+  await expect.element(page.getByRole('list', { name: 'Changes to run defaults' })).toMatchTextContent(/No default.*Factory-managed/);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  await expect.element(skill).toBeChecked();
+  await mode.selectOptions('factory_managed');
+  await page.getByRole('button', { name: 'Save defaults' }).click();
+  await expect.element(page.getByRole('button', { name: 'Save defaults' })).not.toBeInTheDocument();
+  await expect.element(skill).toBeChecked();
+  expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
 });
 
 it("lists enabled models in run defaults and saves each role independently", async () => {
@@ -1632,6 +1999,7 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   const account = page.getByLabelText('Account session limit');
   await account.fill('9');
   await expect.element(page.getByText('devbox-runner')).toBeVisible();
+  expect(page.getByText('devbox-runner').element().closest('li')!.textContent).toContain('Engine not reported');
   await expect.element(page.getByText('1/4 sessions')).toBeVisible();
   await expect.element(page.getByText('Needs Copilot')).toBeVisible();
   await expect.element(page.getByText('Offline')).toBeVisible();

@@ -85,7 +85,7 @@
   }
   .detail-toggle.raw-mode {
     background: #21262d;
-    border-color: #30363d;
     color: #79c0ff;
   }
+  .detail-toggle.raw-mode:hover { border-color: currentColor; }
 </style>

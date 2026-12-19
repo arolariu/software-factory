@@ -6,7 +6,7 @@
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import type { PendingItem, RunDetail } from '../control-room-client.js';
-  import { mergeHeadSha, mergeSummaryText, pendingCopy, type LivePull } from '../model.js';
+  import { mergeHeadSha, mergeSummaryText, pendingCopy, runMergeLabel, type LivePull } from '../model.js';
   import type { MergeMethod } from '../types.js';
 
   let {
@@ -46,7 +46,7 @@
       <StatusChip
         status={{
           family: 'decision',
-          label: `${mergeSha ? 'Ready to merge' : 'Review required'} · PR #${pull.number}`,
+          label: `${runMergeLabel(detail, livePull)} · PR #${pull.number}`,
         }}
       />
       <p class="plan-summary">{livePull ? livePull.title : `Pull request #${pull.number}`}</p>
@@ -68,7 +68,7 @@
     {/if}
   </p>
   {#if !mirrored && detail.actions.merge?.available && mergeSha}
-    {#if confirming === 'merge' && confirmMergeSha}
+    {#if confirming === 'merge' && confirmMergeSha === mergeSha}
       <div class="inline-confirm">
         <p {@attach tooltip(confirmMergeSha)}>{local
           ? `Merge ${confirmMergeSha.slice(0, 8)} into ${local.targetRef} at ${livePull?.baseSha?.slice(0, 8)}? The issue stays open.`

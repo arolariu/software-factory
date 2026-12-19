@@ -52,6 +52,7 @@
   let comparison = $state<{ before: AgentVersionContent; after: AgentVersionContent }>();
   type AgentDraft = { baseVersion: number; buffer: AgentBuffer };
   let editing = $state<{ baseVersion: number; buffer?: AgentBuffer }>();
+  let dirty = false;
   let conflict = $state<Conflict>();
   let confirmingDelete = $state(false);
   let deleteButton = $state<HTMLButtonElement>();
@@ -103,7 +104,8 @@
 
   onMount(() => {
     void perform(() => load(true));
-    return () => lifetime.abort();
+    const stop = drafts.watch('Agents', () => !!editing && dirty);
+    return () => { stop(); lifetime.abort(); };
   });
 
   function diffLines(before: string, after: string): DiffLine[] | null {
@@ -281,11 +283,15 @@
           <AgentEditor
             agentMd={version.agentMd}
             buffer={editing.buffer}
-            {ondirty}
+            ondirty={(next) => {
+              dirty = next;
+              if (!dirty) drafts.drop(draftKey);
+              ondirty?.(next);
+            }}
             onleave={(buffer) => {
               if (!editing) return;
               editing.buffer = buffer;
-              drafts.put(draftKey, { baseVersion: base, buffer });
+              drafts.put(draftKey, { baseVersion: base, buffer }, dirty ? 'Agents' : undefined);
             }}
             saving={busy}
             lockName
