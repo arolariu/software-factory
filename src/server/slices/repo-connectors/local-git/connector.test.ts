@@ -1,10 +1,24 @@
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import * as commands from './git.js';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
 import { connectedFixture, localFixture } from './fixtures.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
+
+it('verifies both bound tips together and reports tracker drift before a bad target', async () => {
+  const { git, binding, connectionId, connector, owner } = await connectedFixture();
+  const spy = vi.spyOn(commands, 'gitText');
+  try {
+    expect((await connector.verify(connectionId, owner)).head).toBe(binding.head);
+    expect(spy.mock.calls.filter(([, args]) => args[0] === 'for-each-ref')).toHaveLength(1);
+    git('branch', 'other');
+    git('branch', '-f', binding.artifactBranch, 'other');
+    git('symbolic-ref', 'refs/heads/main', 'refs/heads/other');
+    await expect(connector.verify(connectionId, owner)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  } finally { spy.mockRestore(); }
+}, 30_000);
 
 it('keeps stable identity and alias across a move, and does not replace its pinned lineage with a different copy', async () => {
   const { db, connector, owner, connectionId, initial, base, binding, git, root } = await connectedFixture();

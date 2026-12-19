@@ -1,11 +1,36 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { LocalCounters } from '../../../../shared/slices/artifacts/local-records.js';
 import { connectedFixture, localFixture } from './fixtures.js';
-import { assertUnoccupied, branchRef, commitRefs, isAncestor } from './refs.js';
+import * as commands from './git.js';
+import { assertUnoccupied, branchHead, branchRef, commitRefs, isAncestor, observeHeads } from './refs.js';
 import { createLocalGitStore } from './store.js';
 import { createTracker, initialRecords, jsonEntry, readRecord, trackerPaths } from './tracker.js';
+
+it('reads only exact direct refs and never reuses a prior observation', async () => {
+  const { repo, initial, git } = await localFixture();
+  git('branch', 'topic/child');
+  const spy = vi.spyOn(commands, 'gitText');
+  try {
+    const first = await observeHeads(repo, ['main', 'topic']);
+    expect([first('main'), first('topic')]).toEqual([initial, null]);
+    expect(spy.mock.calls.filter(([, args]) => args[0] === 'for-each-ref')).toHaveLength(1);
+    expect(() => first('unrequested')).toThrow('INVALID_REQUEST');
+    expect(await branchHead(repo, 'later')).toBeNull();
+    git('branch', 'later', initial);
+    expect(await branchHead(repo, 'later')).toBe(initial);
+    const next = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'advance');
+    git('branch', '-f', 'later', next);
+    expect((await observeHeads(repo, ['later', 'later']))('later')).toBe(next);
+    git('symbolic-ref', 'refs/heads/alias', 'refs/heads/main');
+    const pair = await observeHeads(repo, ['main', 'alias']);
+    expect(pair('main')).toBe(initial);
+    expect(() => pair('alias')).toThrow('LOCAL_GIT_UNSAFE');
+    unlinkSync(join(repo.gitDir, 'HEAD'));
+    await expect(observeHeads(repo, ['main'])).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
+  } finally { spy.mockRestore(); }
+});
 
 it('creates an orphan, reconciles a lost response and never changes the checkout', async () => {
   const { db, git, root, repo, initial } = await localFixture();

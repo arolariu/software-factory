@@ -7,7 +7,7 @@ import { sha256Hex } from '../../../core/security/digest.js';
 import { runBranchName } from '../../runs/module.js';
 import type { GitHubPort, IssueInfo, PullInfo, RunRecord } from '../../runs/types.js';
 import { createLocalMerger, mergeTree } from './merge.js';
-import { branchHead } from './refs.js';
+import { observeHeads } from './refs.js';
 import { createLocalSource } from './source.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
@@ -37,7 +37,9 @@ export function createLocalRunHost(
   }
   async function pull(number: number): Promise<PullInfo> {
     const pr = await record(number, await tracker.currentHead());
-    const [base, head] = await Promise.all([branchHead(binding, pr.baseRef), branchHead(binding, pr.headRef)]);
+    const heads = await observeHeads(binding, [pr.baseRef, pr.headRef]);
+    const base = heads(pr.baseRef);
+    const head = heads(pr.headRef);
     if (!base || (!head && pr.state === 'open')) throw new ApiFailure('LOCAL_GIT_CHANGED');
     if (pr.state === 'open' && head !== pr.headSha) throw new ApiFailure('PULL_HEAD_CHANGED');
     const mergeable = pr.state === 'open' && (await mergeTree(binding, base, pr.headSha)) !== null;
@@ -135,8 +137,9 @@ export function createLocalRunHost(
       }
       const result = await tracker.write(`pull:${current.id}`, input, async (head) => {
         const { counters } = await tracker.readTracker(head);
-        const headSha = await branchHead(binding, input.head);
-        const baseSha = await branchHead(binding, input.base);
+        const heads = await observeHeads(binding, [input.head, input.base]);
+        const headSha = heads(input.head);
+        const baseSha = heads(input.base);
         if (!headSha || !baseSha || await findPullByHead(input)) throw new ApiFailure('LOCAL_GIT_CHANGED');
         const published = await readRecord(binding, head, `local/branches/${current.id}.json`, LocalBranch);
         if (published.epoch !== current.ownershipEpoch || published.ref !== input.head || published.head !== headSha) {
