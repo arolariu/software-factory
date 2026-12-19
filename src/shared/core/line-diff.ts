@@ -5,6 +5,7 @@ import {
   DEFAULT_DIFF_MAX_LINES,
   DIFF_HUNK_SEPARATOR,
   DIFF_TRUNCATION_SUFFIX,
+  MAX_DIFF_EDIT_LENGTH,
 } from './constants.js';
 
 /** Single line entry produced by {@link lineDiff}. */
@@ -45,7 +46,7 @@ function groupUnmatched(lines: string[], other: string[]): (string | string[])[]
 }
 
 /**
- * Compares lines after normalizing CRLF and LF endings. Returns `null` above the per-side limit.
+ * Compares normalized lines. Returns `null` if either the line or edit limit is exceeded.
  */
 export function lineDiff(
   before: string,
@@ -55,7 +56,10 @@ export function lineDiff(
   const old = linesOf(before);
   const next = linesOf(after);
   if (old.length > maxLines || next.length > maxLines) return null;
-  const changes = diffArrays(groupUnmatched(old, next), groupUnmatched(next, old));
+  const changes = diffArrays(groupUnmatched(old, next), groupUnmatched(next, old), {
+    maxEditLength: MAX_DIFF_EDIT_LENGTH,
+  });
+  if (changes === undefined) return null;
   return changes.flatMap(({ added, removed, value }) => {
     const kind: DiffLine['kind'] = removed ? 'removed' : added ? 'added' : 'same';
     return value.flat().map((text) => ({ kind, text }));
@@ -66,7 +70,7 @@ const prefixOf = (kind: DiffLine['kind']): string => (kind === 'added' ? '+' : k
 
 /**
  * Formats a compact unified-style diff with bounded surrounding context and character truncation.
- * Returns `''` when inputs are line-identical, or `null` when either input exceeds `options.maxLines`.
+ * Returns `''` for identical lines, or `null` when the comparison exceeds its line or edit limit.
  */
 export function formatLineDiff(
   before: string,

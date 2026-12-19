@@ -183,7 +183,8 @@ pending or running Sync per connection generation. A fresh pull-request snapshot
 not renew access to a different source. Issues and Pull requests share a
 [four-repository read limit](diagrams/s2-connect-a-repository-and-sync.md)
 within each portal tab. A slot covers one repository's sequential snapshot pages,
-not Sync writes or operation polling.
+including **Load more**. Reloading a view cancels its previous reads, including
+queued ones, without cancelling another view's reads, Sync writes or operation polling.
 
 [Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
 not the URL inspector. The desktop picker or operator registers an exact repository
@@ -231,9 +232,10 @@ never spliced. A change to a description with omitted text requires a fresh
 suggestion or keeping the manual description. A definitive save conflict can be compared against a new host
 revision without writing. A format change requires review even if the text matches.
 An uncertain save still requires the original request.
-The [shared line comparison](../../src/shared/core/line-diff.ts) uses `diff` on
-normalized lines. More than 2,000 lines on either side makes the default
-comparison unavailable, not unchanged.
+The [shared line comparison](../../src/shared/core/line-diff.ts) groups consecutive
+lines absent from the other side before calling `diff`. More than 2,000 lines
+per side by default, or more than 256 insertions and deletions of grouped tokens,
+makes a comparison unavailable, not unchanged.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Retrying an unconfirmed start reuses the resolved inputs, not
 new defaults. Custom instructions belong only to the current issue draft.
@@ -363,8 +365,10 @@ An owned attempt uses **Stop local run**. A mirrored attempt uses the
 previewed epoch, never a local stop or an implicit resume. Both attempts can be mirrors.
 
 The [skill reader](../../src/shared/slices/skills/frontmatter.ts) uses YAML 1.2
-text fields and flat metadata, without aliases, anchors or explicit tags. An
-owner can inspect intact, hash-verified files that no longer parse and save a
+text fields and flat metadata, without aliases, anchors or explicit tags.
+Hidden-character warnings include escapes decoded in metadata keys and values,
+without counting literal controls twice.
+An owner can inspect intact, hash-verified files that no longer parse and save a
 new version. [Defaults](../../src/server/slices/loadouts/default-store.ts)
 reject new selections of those skills or plugins. Retained selections block
 BYOC starts until corrected or removed. [Pinning](diagrams/l5-plugin-install-to-session.md)

@@ -344,6 +344,34 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   expect(runsReads).toBe(2);
 });
 
+it('cancels active and queued snapshots on a state switch without cancelling the shared run lookup', async () => {
+  const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}` }));
+  const active: AbortSignal[] = [];
+  const full = Promise.withResolvers<void>();
+  const runs = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string, init: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: repos });
+    if (url === '/api/runs?range=10y') return runs.promise;
+    if (url.includes('state=active')) {
+      const signal = init.signal!;
+      active.push(signal);
+      if (active.length === 4) full.resolve();
+      return new Promise<Response>((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    }
+    const items = url.includes('/c1/') ? [{ ...samplePull, state: 'closed' }] : [];
+    return Response.json({ freshness: 'current', fetchedAt: null, items, nextCursor: null });
+  });
+
+  instance = mount(PullRequestsPage, { target, context: shellContext({}) });
+  await full.promise;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  expect(active.map((signal) => signal.aborted)).toEqual([true, true, true, true]);
+  runs.resolve(Response.json({ runs: [] }));
+  await expect.element(page.getByRole('button', { name: samplePull.title })).toBeVisible();
+  await expect.element(page.getByText('No run', { exact: true })).toBeVisible();
+  expect(active).toHaveLength(4);
+});
+
 it('updates the run action when the overview arrives and explains a failed refresh', async () => {
   const delayedRuns = Promise.withResolvers<Response>();
   let runsReads = 0;

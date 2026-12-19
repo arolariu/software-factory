@@ -90,8 +90,9 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   if (forbidden !== undefined) return unsupported(forbidden);
 
   let escapedHidden = 0;
-  const scalar = (node: unknown) => {
-    if (!isScalar(node) || typeof node.value !== 'string' || (node.type === 'PLAIN' && !node.value)) return undefined;
+  const scalar = (node: unknown, part: 'key' | 'value' = 'value') => {
+    if (!isScalar(node) || typeof node.value !== 'string') return undefined;
+    if (part === 'value' && node.type === 'PLAIN' && !node.value) return undefined;
     if (node.type === 'QUOTE_DOUBLE' && node.range) {
       escapedHidden += countHidden(node.value) - countHidden(header.slice(node.range[0], node.range[1]));
     }
@@ -125,12 +126,13 @@ export function readSkillFrontmatter(text: string): SkillHeaderResult {
   if (isMap(metadata)) {
     for (const { key, value } of metadata.items) {
       if (isSeq(value)) return unsupported(value.range?.[0]);
+      const field = scalar(key, 'key');
       const item = scalar(value);
-      if (!isScalar(key) || typeof key.value !== 'string' || item === undefined) {
+      if (field === undefined || item === undefined) {
         report('metadata', 'METADATA_INVALID');
         break;
       }
-      fields.set(key.value, item);
+      fields.set(field, item);
     }
   } else if (entry('metadata')) report('metadata', 'METADATA_INVALID');
   if (entry('allowed-tools') && allowedTools === undefined) report('allowed-tools', 'ALLOWED_TOOLS_INVALID');

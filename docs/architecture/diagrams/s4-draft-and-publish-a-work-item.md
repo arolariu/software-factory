@@ -34,6 +34,7 @@ sequenceDiagram
     end
     opt Whole-draft or single-field suggestion applied
       Portal->>Portal: Keep original and applied values for changed fields
+      Portal-->>Owner: Show changes or ask for full-text review if a line or edit limit is exceeded
     end
     Owner->>Portal: Review and edit
     opt Undo suggestion

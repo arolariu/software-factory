@@ -42,6 +42,21 @@ describe('line-diff', () => {
     expect(formatLineDiff(oversized, oversized)).toBeNull();
   });
 
+  it('reports costly reorders as unavailable but still compares a full rewrite at the line limit', () => {
+    const lines = Array.from({ length: 2000 }, (_, i) => `line ${i}`);
+    const before = lines.join('\n');
+    expect(lineDiff(before, lines.map((line) => `new ${line}`).join('\n'))).toHaveLength(4000);
+    expect(formatLineDiff(before, lines.toReversed().join('\n'), { maxChars: 40 })).toBeNull();
+  });
+
+  it('allows a 256-edit alignment but gives up at the next edit', () => {
+    const lines = Array.from({ length: 129 }, (_, i) => String(i));
+    const before = lines.join('\n');
+    const reversed = lines.toReversed().join('\n');
+    expect(lineDiff(before, reversed)?.filter((line) => line.kind !== 'same')).toHaveLength(256);
+    expect(lineDiff(before, `${reversed}\nextra`)).toBeNull();
+  });
+
   it('keeps matching delimiters exactly once around a completely replaced middle', () => {
     expect(formatLineDiff('---\r\nold\r\n---\r\n', '---\nnew\n\nmore\n---\n'))
       .toBe(' ---\n-old\n+new\n+\n+more\n ---');

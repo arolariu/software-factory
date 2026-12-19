@@ -341,6 +341,14 @@ it('rolls a save back when its audit row fails', () => {
   expect(count('default_loadout_tools')).toBe(12);
 });
 
+it('carries an escaped metadata-key warning from a saved skill into its loadout preview', () => {
+  const text = '---\nname: guide\ndescription: Guide\nmetadata: {"\\u202Eowner": yes}\n---\nBody';
+  const { skill } = skillStore.create(owner, { files: [{ path: 'SKILL.md', text }] }).detail;
+  loadouts.update(owner, adding(loadouts.read(owner), 'implementer', { skills: [skill.id] }));
+  const selected = loadouts.preview(owner).roles.implementer.skills.find((entry) => entry.skillId === skill.id);
+  expect([skill.hiddenCharacters, selected?.hiddenCharacters]).toEqual([1, 1]);
+});
+
 it('resolves listed tools by hash, declared tools by name, and names every blocking problem', () => {
   const sentryHeaders = { Authorization: 'Bearer ${SENTRY_TOKEN}' };
   const sentry = serverStore.create(owner, { name: 'sentry', ...remote('https://mcp.sentry.dev/mcp', sentryHeaders) }).detail.server.id;
