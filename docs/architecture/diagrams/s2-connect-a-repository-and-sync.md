@@ -14,6 +14,9 @@ sequenceDiagram
     Portal->>Factory: Inspect expiring selection ID and target
     Factory->>Repo: Verify root and committed refs
     Factory-->>Portal: Label, branches and tips
+    opt Selection expired
+      Portal-->>Owner: Register or select again and reinspect refs before confirmation
+    end
     Owner->>Portal: Confirm creation or adoption
     Portal->>Factory: Send request ID and reviewed tips
     Factory->>Repo: Create orphan tracker or validate existing records
@@ -38,7 +41,41 @@ sequenceDiagram
   end
   Portal->>Factory: Read a source
   Factory-->>Portal: Source state and available results
+  opt Owner chooses Retry failed syncs
+    Portal->>Portal: Select confirmed failures, including partial syncs
+    Portal->>Portal: Match checked idle connections by connection and repository IDs
+    Portal->>Factory: Request Sync only for those bindings
+  end
+  opt Owner chooses Check remaining repositories
+    Portal->>Portal: Snapshot distinct unchecked connections not already being checked
+    loop One connection at a time while signed in
+      Portal->>Portal: Capture current binding and access revisions
+      Portal->>Portal: Recheck the live binding and eligibility after CSRF
+      opt Still eligible
+        Portal->>Factory: Check access for this connection
+        Factory-->>Portal: Current connections or error
+        Portal->>Portal: Collapse duplicate rows and honor revocations
+        Portal->>Portal: Compare revisions to preserve intervening changes per binding
+        Portal-->>Owner: Show progress, confirmed access and remaining fixes
+      end
+    end
+  end
+  opt Owner chooses Disconnect in Settings
+    Portal-->>Owner: Name the repository and warn about access and unsaved drafts
+    opt Owner confirms
+      Portal->>Factory: Recheck owner and connections
+      alt Reviewed binding still current
+        Portal->>Factory: Revoke authorization for that connection
+        Portal->>Portal: Retire its drafts and refresh Settings
+      else Binding changed or unverified
+        Portal-->>Owner: Stop and request a fresh review
+      end
+    end
+  end
 ```
+
+Keeping the connection sends no revoke. Access lost independently of the
+owner's choice does not wait for this dialog.
 
 An unavailable source can trigger a bounded recovery through the existing queue.
 That is not a synchronous provider fetch inside the read. Manual and automatic

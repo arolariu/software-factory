@@ -3,12 +3,21 @@ import {
   describeCron,
   dueSlotsInWindow,
   formatUtcSlotKey,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,
 } from './cron.js';
 
 describe('jobs slice cron evaluator', () => {
+  it('pairs the same instants across DST gaps without repeating a fall-back wall time', () => {
+    expect(nextScheduledInstants('30 1 * * *', 'America/New_York', new Date('2026-11-01T00:00:00Z'), 2))
+      .toEqual([Date.parse('2026-11-01T05:30:00Z'), Date.parse('2026-11-02T06:30:00Z')]);
+    expect(nextScheduledInstants('30 2 * * *', 'America/New_York', new Date('2026-03-07T00:00:00Z')))
+      .toEqual([Date.parse('2026-03-07T07:30:00Z'), Date.parse('2026-03-09T06:30:00Z'), Date.parse('2026-03-10T06:30:00Z')]);
+    expect(nextScheduledInstants('0 0 * * *', 'Mars/Olympus')).toEqual([]);
+  });
+
   it('validates IANA timezones and rejects unknown or malformed values', () => {
     expect(validateTimezone('UTC')).toBe(true);
     expect(validateTimezone('Europe/Bucharest')).toBe(true);

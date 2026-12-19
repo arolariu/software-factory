@@ -2,9 +2,10 @@
   import type { PulseRunItem } from '../../shell/shell-pulse.svelte.js';
 
   const { queue, currentRunId }: {
-    queue: readonly Pick<PulseRunItem, 'decisionLabel' | 'runId' | 'workItemKey' | 'repoName' | 'href'>[];
+    queue: readonly Pick<PulseRunItem, 'decisionLabel' | 'decisionCount' | 'runId' | 'workItemKey' | 'repoName' | 'href'>[];
     currentRunId?: string | null | undefined;
   } = $props();
+  const count = $derived(queue.reduce((sum, entry) => sum + (entry.decisionCount ?? Number(!!entry.decisionLabel)), 0));
   const decisions = $derived.by(() => {
     const seen = new Set<string>();
     return queue.filter((entry) => {
@@ -17,10 +18,11 @@
   const next = $derived(decisions[position + 1] ?? decisions[0]);
 </script>
 
-{#if next && next.runId !== currentRunId}
+{#if next && (count > 1 || next.runId !== currentRunId)}
   <div class="triage" data-numeric>
-    {#if position >= 0}<span>Decision {position + 1} of {decisions.length}</span>{/if}
-    <a href={next.href}>Next decision: {next.repoName} #{next.workItemKey}</a>
+    {#if count > 1}<span>{count} decisions</span>{/if}
+    {#if position >= 0}<span>Run {position + 1} of {decisions.length} with decisions</span>{/if}
+    {#if next.runId !== currentRunId}<a href={next.href}>Next decision: {next.repoName} #{next.workItemKey}</a>{/if}
   </div>
 {/if}
 

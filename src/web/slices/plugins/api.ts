@@ -348,21 +348,7 @@ export async function setPluginServerSecret(
   );
 }
 
-/** Deletes a secret on a plugin-owned MCP server (`DELETE /api/settings/mcp-servers/:id/secrets/:name`). */
-export async function deletePluginServerSecret(
-  serverId: string,
-  name: string,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<void> {
-  await sendPluginJson(
-    `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`,
-    'DELETE',
-    undefined,
-    signal,
-    traceContext ?? context.active(),
-  );
-}
+export { deleteServerSecret as deletePluginServerSecret } from '../mcp-servers/api.js';
 
 /** Confirms an existing secret for a moved plugin-owned MCP server target. */
 export async function confirmPluginServerSecret(

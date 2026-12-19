@@ -16,11 +16,13 @@
     detail,
     revisions,
     livePull,
+    comparison = $bindable(),
     activeDoc = $bindable<'plan' | 'adr'>('plan'),
   }: {
     detail: RunDetail;
     revisions: readonly Revision[];
     livePull: LivePull | null;
+    comparison?: number | undefined;
     activeDoc?: 'plan' | 'adr';
   } = $props();
 
@@ -88,7 +90,7 @@
             </div>
           {/if}
         {/if}
-        {#if older}<PlanRevisionDiff {older} current={rev} />{/if}
+        {#if older}<PlanRevisionDiff {older} current={rev} bind:comparison />{/if}
         <ol class="plan-pieces">
           {#each rev.pieces as piece (piece.id)}
             <li>
@@ -153,7 +155,8 @@
   .revision-block:first-child { border-block-start: 0; }
   .rev-head { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-2); }
   .rev-meta { margin: 2px 0 0; font-size: var(--text-label); }
-  .feedback-quote { margin: 0; padding: var(--space-2) var(--space-3); background: var(--quiet); border: 1px solid var(--line); border-radius: var(--radius); }
+  .feedback-quote { margin: 0; padding: var(--space-2) var(--space-3); background: var(--quiet); border: 1px solid var(--line);
+    border-radius: var(--radius); white-space: pre-wrap; word-break: normal; overflow-wrap: anywhere; }
   .diff-summary { display: flex; flex-wrap: wrap; gap: var(--space-2); padding: var(--space-2) var(--space-3); background: var(--selection); border-radius: var(--radius); font-size: var(--text-label); }
   .plan-pieces { display: grid; gap: var(--space-3); margin: 0; padding-inline-start: 1.35rem; }
   .plan-pieces p { margin: 2px 0 0; }

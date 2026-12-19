@@ -25,7 +25,7 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  import LoadoutBudgetBar from './LoadoutBudgetBar.svelte';
+  import LoadoutBudgetBar, { type ToolBudget } from './LoadoutBudgetBar.svelte';
   import type {
     LoadoutPreview,
     RoleLoadout,
@@ -146,7 +146,7 @@
     }
     const roleSummary = (role: Role): RoleLoadoutSummary => ({
       skills: chosen![role].skills.length,
-      tools: chosen![role].tools.length,
+      tools: new Set(chosen![role].tools.map(toolKey)).size,
       ready: preview!.roles[role].ready,
     });
     const planner = roleSummary('planner');
@@ -270,7 +270,11 @@
     }));
     for (const tool of resolved.tools) {
       const group = groups.find((entry) => entry.id === tool.serverId);
-      if (group?.choices.some((choice) => choice.name === tool.name)) continue;
+      const choice = group?.choices.find((entry) => entry.name === tool.name);
+      if (choice) {
+        choice.source = tool.source;
+        continue;
+      }
       const kept: ToolChoice = {
         name: tool.name,
         source: tool.source,
@@ -283,6 +287,24 @@
       else groups.push({ id: tool.serverId, name: tool.serverName, choices: [kept] });
     }
     return groups.filter((group) => group.local || group.choices.length > 0);
+  }
+
+  function toolBudget(tools: Tool[], groups: ToolGroup[]): ToolBudget {
+    const choices = new Map(groups.flatMap((group) => group.choices.map((choice) =>
+      [toolKey({ serverId: group.id, name: choice.name }), choice] as const)));
+    const names = new Map(groups.map((group) => [group.id, group.name]));
+    const totals = new Map<string, number>();
+    const budget: ToolBudget = { required: 0, optional: 0, unresolved: 0, servers: [] };
+    for (const [key, tool] of new Map(tools.map((tool) => [toolKey(tool), tool]))) {
+      const choice = choices.get(key);
+      if (previewStale || !choice || choice.source === 'missing') budget.unresolved++;
+      else if (choice.required) budget.required++;
+      else budget.optional++;
+      totals.set(tool.serverId, (totals.get(tool.serverId) ?? 0) + 1);
+    }
+    budget.servers = [...totals].map(([id, count]) => ({ name: names.get(id) ?? id, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 3);
+    return budget;
   }
 
   function namesOf(
@@ -541,10 +563,12 @@
         {@const resolved = resolution.roles[role]}
         {@const skillOptions = skillChoices(resolved)}
         {@const pluginOptions = pluginChoices(resolved)}
+        {@const groups = toolGroups(role, held[role].tools, resolved)}
         <fieldset class="role" disabled={busy} hidden={activeRole !== role}>
           <legend>{label}</legend>
 
-          <LoadoutBudgetBar count={selection[role].tools.length} />
+          <LoadoutBudgetBar budget={toolBudget(selection[role].tools, groups)}
+            unsaved={JSON.stringify(selection[role].tools) !== JSON.stringify(held[role].tools)} />
 
           <div class="matrix">
             <fieldset class="part matrix-row">
@@ -595,7 +619,7 @@
             <fieldset class="part tools-part">
               <legend>Tools</legend>
               <div class="server-list">
-                {#each toolGroups(role, held[role].tools, resolved) as group, g (group.id)}
+                {#each groups as group, g (group.id)}
                   <fieldset class="server matrix-row">
                     <legend>{group.name}</legend>
                     {#if group.local}

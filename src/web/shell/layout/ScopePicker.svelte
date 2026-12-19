@@ -23,12 +23,15 @@
   let popover: HTMLDivElement;
   let filter = $state<HTMLInputElement>();
   let query = $state('');
+  let needsOnly = $state(false);
   const searchable = $derived((connections?.length ?? 0) >= 6);
   const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
-  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)));
+  const counts = (repo: Connection) => repo.state === 'connected' && repo.access === 'checked' ? repoCounts?.get(repo.repoId) : undefined;
+  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)
+    && (!needsOnly || counts(repo)?.needsYou)));
 
   $effect(() => {
-    if (!open) { query = ''; return; }
+    if (!open) { query = ''; needsOnly = false; return; }
     const release = pinPanel(popover, trigger);
     (filter ?? popover.querySelector<HTMLElement>('[aria-current="true"]'))?.focus();
     return release;
@@ -72,9 +75,11 @@
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
 {#snippet option(connection: Connection | null)}
-  {@const count = connection && repoCounts?.get(connection.repoId)}
+  {@const count = connection ? counts(connection) : undefined}
+  {@const workload = count ? `${count.needsYou} ${count.needsYou === 1 ? 'needs' : 'need'} you / ${count.inFlight} in flight`
+    : connection?.access === 'unchecked' ? 'Unchecked' : connection?.state === 'connected' && repoCounts ? 'Counts unavailable' : null}
   <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
-    aria-describedby={count?.inFlight && connection ? `${uid}-${connection.id}` : undefined}
+    aria-describedby={workload && connection ? `${uid}-${connection.id}` : undefined}
     onclick={() => choose(connection?.repoId ?? null)}>
     <span class="check">
       {#if connection === current}
@@ -83,13 +88,13 @@
     </span>
     {#if connection}
       <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
-      <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
-      {#if count?.inFlight}
-        <span class="badge" aria-hidden="true" data-attention={count.needsYou > 0} data-decision={count.hasDecision}>
-          {count.needsYou || count.inFlight}
-        </span>
-        <span hidden id={`${uid}-${connection.id}`}>{count.needsYou ? `${count.needsYou} needing you` : `${count.inFlight} in flight`}</span>
-      {/if}
+      <span class="repository">
+        <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+        {#if workload}
+          <span class="badge" id={`${uid}-${connection.id}`} aria-hidden="true"
+            data-attention={!!count?.needsYou} data-decision={count?.hasDecision}>{workload}</span>
+        {/if}
+      </span>
     {:else}
       <span class="name">All repositories</span>
     {/if}
@@ -109,9 +114,15 @@
       {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
     </div>
     {#if searchable}<input bind:this={filter} type="search" aria-label="Filter repositories" placeholder="Filter repositories" bind:value={query} />{/if}
-    {#if term && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
+    {#if connections?.length && repoCounts}
+      <label class="attention"><input type="checkbox" bind:checked={needsOnly} /> Only repositories needing me</label>
+      {#if needsOnly && connections.some((repo) => !counts(repo))}
+        <p class="muted">Counts unavailable for some repositories. Only checked matches are shown.</p>
+      {/if}
+    {/if}
+    {#if (term || needsOnly) && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
     <ul>
-      {#if !term}<li>{@render option(null)}</li>{/if}
+      {#if !term && !needsOnly}<li>{@render option(null)}</li>{/if}
       {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
@@ -139,8 +150,10 @@
 
 <style>
   .picker { min-inline-size: 0; max-inline-size: 240px; }
-  input { inline-size: 100%; margin-block: var(--space-1); }
-  .badge { margin-inline-start: auto; padding-inline: var(--space-2); border-radius: var(--radius); color: var(--muted); }
+  input[type=search] { inline-size: 100%; margin-block: var(--space-1); }
+  .attention { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--control); font-size: var(--text-label); }
+  .repository { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px var(--space-2); min-inline-size: 0; }
+  .badge { padding-inline: var(--space-1); border-radius: var(--radius); font-size: var(--text-label); color: var(--muted); overflow-wrap: anywhere; }
   .badge[data-attention=true] { border: 1px solid var(--stroke); color: var(--ink); }
   .badge[data-decision=true] { background: var(--amber-fill); border-color: transparent; color: var(--amber-ink); }
   .trigger { display: flex; align-items: center; gap: var(--space-2); max-inline-size: 100%; transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
@@ -153,7 +166,8 @@
     z-index: 3;
     inset-inline: var(--space-3);
     max-inline-size: 340px;
-    max-block-size: 70vh;
+    max-block-size: 70%;
+    position-try-fallbacks: --scope-edge;
     margin-block-start: var(--space-1);
     overflow-y: auto;
     padding: var(--space-2);
@@ -162,6 +176,7 @@
     border-radius: var(--radius);
     box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent);
   }
+  @position-try --scope-edge { inset-inline: auto var(--space-3); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-3); }
   .heading { margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   .hint { padding: 1px var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font: var(--text-label)/1.2 var(--mono); }

@@ -4,8 +4,11 @@ import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
-import { shellContext } from '../../shell/context.js';
+import AppShell from '../../shell/AppShell.svelte';
+import { createDrafts, shellContext } from '../../shell/context.js';
+import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
+import type { ControlRoomRun } from '../runs/control-room-client.js';
 import { launchPendingIssueRun } from './api.js';
 import IssuesPage from './IssuesPage.svelte';
 import { connections, labelChoices, sampleIssue, runOptions } from './work-pages.test-helper.js';
@@ -193,6 +196,63 @@ it('does not post Sync while a repository reports an existing background Sync', 
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
   expect(fetcher.mock.calls.some(([url, init]) =>
     String(url).endsWith('/sync') && (init as RequestInit | undefined)?.method === 'POST')).toBe(false);
+});
+
+it('revalidates the failed issue sync target if access changes before retry dispatch', async () => {
+  const access = new SvelteMap([['revision', 0]]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.get('revision') });
+  let writes = 0, csrfReads = 0;
+  const csrf = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return ++csrfReads === 1 ? Response.json({ csrfToken: 'fixture' }) : csrf.promise;
+    if (url.endsWith('/sync')) { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    return Response.json({ items: [], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  const retry = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await retry.click();
+  await expect.poll(() => csrfReads).toBe(2);
+  access.set('revision', 1);
+  await new Promise(requestAnimationFrame);
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(sync).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(retry.query()).toBeNull();
+});
+
+it.each(['failed', 'partial'])('retries only the %s repository from the last manual issue sync without replaying uncertain requests', async (state) => {
+  const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
+  const writes: string[] = [];
+  let retry = false;
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/connections') return Response.json({ items: repos });
+    if (path.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (path.endsWith('/sync') && init?.method === 'POST') {
+      writes.push(`POST ${path}`);
+      if (path.includes('c5')) throw new TypeError('No reply');
+      return Response.json(path.includes('c4') ? {} : { operationId: path.split('/')[3] });
+    }
+    if (path.includes('/operations/')) return Response.json({ state: !retry && path.endsWith('c3') ? state : 'completed', problemCode: null });
+    return Response.json({ items: [], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  const again = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await expect.element(again).toBeVisible();
+  expect(writes).toHaveLength(5);
+  writes.length = 0;
+  retry = true;
+  await again.click();
+  await expect.poll(() => writes).toEqual(['POST /api/connections/c3/sync']);
+  await expect.element(page.getByText(/4 of 5 repositories/)).toBeVisible();
+  await expect.element(again).not.toBeInTheDocument();
+  expect(target.textContent).toMatch(/repo-5: .*not confirmed/i);
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  expect(target.textContent).not.toContain('repo-5:');
 });
 
 it('manual Sync targets only repositories that are not already syncing', async () => {
@@ -440,7 +500,7 @@ it('creates and starts a run with defaults while disabling every create action',
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Cancel', exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Discard draft', exact: true })).toBeVisible();
   await page.getByLabelText('Title').fill('Create and start');
   const button = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).element() as HTMLButtonElement;
   button.click();
@@ -456,6 +516,40 @@ it('creates and starts a run with defaults while disabling every create action',
   });
   await expect.element(page.getByText(/created work item #90.*started a run/i)).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-90');
+});
+
+it.each(['discard', 'retarget'])('keeps custom launch instructions only within one draft: %s', async (change) => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method && init.method !== 'GET') writes.push(url);
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
+  const title = page.getByLabelText('Title', { exact: true });
+  const instructions = page.getByLabelText('Custom instructions (optional)');
+  await create.click();
+  await title.fill('First');
+  await custom.click();
+  await instructions.fill('Only for the first draft');
+  await userEvent.keyboard('{Escape}');
+  await custom.click();
+  await expect.element(instructions).toHaveValue('Only for the first draft');
+  await userEvent.keyboard('{Escape}');
+  if (change === 'discard') {
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await create.click();
+  } else await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c2');
+  await title.fill('Second');
+  await custom.click();
+  await expect.element(instructions).toHaveValue('');
+  expect(writes).toEqual([]);
 });
 
 it('validates custom starts, preserves input on cancel, and starts with chosen options', async () => {
@@ -489,7 +583,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   await page.getByLabelText('Title').fill('Custom start');
   await custom.click();
   const dialog = page.getByRole('dialog', { name: 'Custom agentic run' });
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gpt-5');
   await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
   await dialog.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect.element(dialog).not.toBeInTheDocument();
@@ -497,8 +591,8 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   expect(issueRequests).toBe(0);
 
   await custom.click();
-  await expect.element(dialog.getByLabelText('Model')).toHaveValue('gpt-5');
-  await dialog.getByLabelText('Model').selectOptions('claude-sonnet-4');
+  await expect.element(dialog.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  await dialog.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
   await dialog.getByLabelText('Custom instructions (optional)').fill('Do not rewrite the API.');
   await dialog.getByRole('button', { name: 'Create work item and start run' }).click();
   await vi.waitFor(() => expect(starts).toHaveLength(1));
@@ -655,12 +749,16 @@ it('only offers a failed launch in its checked repository and retires its notice
 
 it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
   const starts: unknown[] = [];
+  let optionReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
-    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.includes('/run-options')) {
+      optionReads++;
+      return Response.json(starts.length ? { ...runOptions, defaults: { ...runOptions.defaults, planner: { model: 'claude-sonnet-4' } } } : runOptions);
+    }
     if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
       issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
       description: { format: 'markdown', content: '' },
@@ -682,6 +780,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await vi.waitFor(() => expect(starts).toHaveLength(2));
   expect(starts[1]).toEqual(starts[0]);
+  expect(optionReads).toBe(1);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
 });
 
@@ -854,7 +953,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await expect.element(page.getByText(/and started a run\./)).toBeVisible();
   await unmount(instance);
 
-  // Two unsynced repos + scopeName null fallback + stale AI draft CSRF & error after closing composer
+  // Two unsynced repos + scopeName null fallback + stale AI draft CSRF & error after minimizing
   const csrfDeferred = Promise.withResolvers<Response>();
   const draftDeferred = Promise.withResolvers<Response>();
   let holdCsrf = true;
@@ -870,16 +969,16 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
   await page.getByRole('button', { name: 'Generate with AI' }).click();
-  // Close composer while /api/auth/csrf is in flight
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  // Minimize while /api/auth/csrf is in flight
+  await page.getByRole('button', { name: 'Minimize draft', exact: true }).click();
   csrfDeferred.resolve(Response.json({ csrfToken: 'tok' }));
   await csrfDeferred.promise;
 
-  // Now hold /issues/draft, close composer, then reject it
+  // Now hold /issues/draft, minimize, then reject it
   holdCsrf = false;
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByRole('button', { name: 'Generate with AI' }).click();
-  await page.getByRole('button', { name: 'Close', exact: true }).click();
+  await page.getByRole('button', { name: 'Minimize draft', exact: true }).click();
   draftDeferred.reject(new Error('network fail'));
   await draftDeferred.promise.catch(() => {});
   await unmount(instance);
@@ -950,104 +1049,338 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   }
 });
 
-it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
-  const posts: { url: string; body: unknown }[] = [];
-  let issueListLoads = 0;
-  let remoteStops = 0;
-  let localStops = 0;
-  vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === '/api/connections') return Response.json({ items: [connections[0]!] });
-    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
-    if (url === '/api/copilot/accounts') {
-      return Response.json({
-        defaultAccountId: 'acc-1',
-        items: [{ id: 'acc-1', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' }],
-      });
-    }
-    if (url.includes('/issues?')) {
-      issueListLoads += 1;
-      return Response.json({
-        freshness: 'current',
-        fetchedAt: '2026-12-10T10:00:00.000Z',
-        items: [sampleIssue],
-        nextCursor: null,
-      });
-    }
-    if (url.startsWith('/api/runs?')) {
-      return Response.json({
-        days: 7, range: '7d', repositories: [], unchecked: [],
-        runs: [
-          {
-            runId: 'run-local-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
-            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
-            state: 'working', workMode: 'github_managed', stage: 'build',
-            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
-            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
-            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
-            createdAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:05:00.000Z',
-            ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 1 },
-          },
-          {
-            runId: 'run-remote-1', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
-            workItemKey: '42', title: 'Add cursor pagination', issueUrl: sampleIssue.url,
-            state: 'working', workMode: 'github_managed', stage: 'build',
-            attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
-            plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
-            hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
-            createdAt: '2026-12-10T09:50:00.000Z', updatedAt: '2026-12-10T10:04:00.000Z',
-            ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
-          },
-        ],
-        summary: {
-          runsInFlight: 2, activeSessions: 2, needsYouRuns: 0, needsYouHasDecision: false,
-          oldestWaitAt: null, prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
-          credits: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
-          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
-          dailyCredits: [], dailyRunsInFlight: [], models: [],
-          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
-        },
-      });
-    }
-    if (url === '/api/runs/run-remote-1/takeover-preview') {
-      return Response.json({
-        runId: 'run-remote-1', state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
-        epoch: 2, snapshotBlobSha: 'd'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
-        liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
-        models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
-        customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
-      });
-    }
+function issueCollision() {
+  const first: ControlRoomRun = {
+    runId: 'run-local-2', connectionId: 'c1', repoId: 'r1', repoName: 'contoso/catalog-api',
+    workItemKey: '42', title: sampleIssue.title, issueUrl: sampleIssue.url,
+    state: 'working', workMode: 'github_managed', stage: 'build',
+    attention: null, pendingItems: [], pull: null, pieces: [], liveSessions: 1,
+    plannerModel: 'claude-sonnet-5', usage: { measured: null, unmeasuredSessions: 0, premiumRequests: null },
+    hasFailedChecks: false, usedAllReviewRounds: false, planRevisions: 1,
+    createdAt: '2026-12-10T10:00:00.000Z', updatedAt: '2026-12-10T10:05:00.000Z',
+    ownership: { syncMode: 'owned', deviceId: 'dev-a', deviceName: 'Home-PC', epoch: 1 },
+  };
+  const second: ControlRoomRun = {
+    ...first, runId: 'run-remote-1',
+    ownership: { syncMode: 'mirrored', deviceId: 'dev-b', deviceName: 'Work-Laptop', epoch: 2 },
+  };
+  const runs = [first, second];
+  const repositories = [{ id: 'r1', connectionId: 'c1', name: first.repoName, provider: 'github' }];
+  const preview = {
+    runId: second.runId, state: 'working', workMode: 'github_managed', ownerDeviceName: 'Work-Laptop',
+    epoch: 2, snapshotBlobSha: 'd'.repeat(40), lastSnapshotAt: '2026-12-10T11:30:00.000Z',
+    liveDeviceWarning: false, provenanceVerified: true, provenanceReason: null,
+    models: { planner: 'claude-sonnet-5', implementer: 'gpt-5', reviewer: 'claude-sonnet-5', merger: 'gpt-5' },
+    customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null,
+  };
+  const writes: string[] = [];
+  const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
+  const issueData = {
+    freshness: 'current', fetchedAt: '2026-12-10T10:00:00.000Z', items: [sampleIssue], nextCursor: null,
+  };
+  const runData = { runs, repositories, unchecked: [] };
+  const issues = vi.fn(async () => Response.json(issueData));
+  const overview = vi.fn(async () => Response.json(runData));
+  const submit = vi.fn(async (remote: boolean) => remote
+    ? Response.json({ run: { runId: second.runId, state: 'stopping' } })
+    : Response.json({ operationId: 'op-1' }, { status: 202 }));
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (path === '/api/connections' || path === '/api/access-checks') return Response.json({ items: [
+      ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/site' },
+    ] });
+    if (path === '/api/auth/csrf') return csrf();
+    if (path === '/api/copilot/accounts/acc-1/catalog') return Response.json({ credits: null });
+    if (path === '/api/copilot/accounts') return Response.json({
+      defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }],
+    });
+    if (path.includes('/c2/issues?')) return Response.json({ freshness: 'syncing', items: null });
+    if (path.includes('/issues?')) return issues();
+    if (path.startsWith('/api/runs?')) return overview();
+    if (path.endsWith('/takeover-preview')) return Response.json(preview);
     if (init?.method === 'POST') {
-      posts.push({ url, body: init.body ? JSON.parse(String(init.body)) : {} });
-      if (url === '/api/runs/run-remote-1/takeover') {
-        remoteStops += 1;
-        if (remoteStops === 1) return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
-      }
-      if (url === '/api/runs/run-local-2/stop') {
-        localStops += 1;
-        if (localStops === 1) return Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
-      }
-      return Response.json(url.endsWith('/takeover') ? { run: { runId: 'run-remote-1', state: 'stopping' } } : { operationId: 'op-1' }, { status: url.endsWith('/takeover') ? 200 : 202 });
+      writes.push(`${init.method} ${path}`);
+      const remote = path.endsWith('/takeover');
+      if (remote && JSON.parse(String(init.body)).intent !== 'stop') return new Response(null, { status: 400 });
+      return submit(remote);
     }
     return new Response(null, { status: 404 });
-  }));
+  });
+  return { first, second, runs, repositories, preview, writes, csrf, issues, overview, issueData, runData, submit };
+}
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+it('displays a duplicate-run collision banner offering Stop local run and Stop remote run', async () => {
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(true);
+  const { writes, issues, submit } = issueCollision();
+  const unavailable = () => Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
+
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
 
+  for (const [action, selected, untouched] of [
+    ['Stop remote run', 'Work-Laptop', 'Home-PC'],
+    ['Stop local run', 'Home-PC', 'Work-Laptop'],
+  ] as const) {
+    ask.mockResolvedValueOnce(false);
+    await page.getByRole('button', { name: action }).click();
+    expect(writes).toEqual([]);
+    const prompt = ask.mock.lastCall?.[0];
+    expect(prompt).toMatchObject({ tone: 'danger', confirmLabel: action });
+    expect(prompt?.message).toContain('contoso/catalog-api #42');
+    expect(prompt?.message).toContain(selected);
+    expect(prompt?.detail).toContain(untouched);
+  }
+  submit.mockResolvedValueOnce(unavailable());
   await page.getByRole('button', { name: 'Stop remote run' }).click();
   await expect.element(page.getByText('Unavailable · reason not recognized', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop remote run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-remote-1/takeover' && (p.body as { intent?: string }).intent === 'stop')).toBe(true));
-  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThanOrEqual(2));
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+  expect(writes).toEqual(Array(2).fill('POST /api/runs/run-remote-1/takeover'));
+  await expect.poll(() => issues.mock.calls.length).toBeGreaterThanOrEqual(2);
 
-  const loadsBeforeLocalStop = issueListLoads;
+  const loadsBeforeLocalStop = issues.mock.calls.length;
+  submit.mockResolvedValueOnce(unavailable());
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await expect.element(page.getByText('Unavailable · reason not recognized', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Stop local run' }).click();
-  await vi.waitFor(() => expect(posts.some((p) => p.url === '/api/runs/run-local-2/stop')).toBe(true));
-  await vi.waitFor(() => expect(issueListLoads).toBeGreaterThan(loadsBeforeLocalStop));
+  await expect.element(page.getByText('Stopping local run.')).toBeVisible();
+  expect(writes.slice(2)).toEqual(Array(2).fill('POST /api/runs/run-local-2/stop'));
+  await expect.poll(() => issues.mock.calls.length).toBeGreaterThan(loadsBeforeLocalStop);
+});
+
+it('distinguishes long duplicate attempts even when their shortened prefixes would be identical', async () => {
+  const { first, second, writes } = issueCollision();
+  const shared = 'same-attempt-prefix-'.repeat(2);
+  first.runId = `${shared}one`;
+  second.runId = `${shared}two-longer-attempt`;
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  await page.getByRole('button', { name: 'Stop local run', exact: true }).click();
+  expect(ask.mock.calls[0]?.[0].message).toMatch(/….*one.*Home-PC/);
+  expect(ask.mock.calls[0]?.[0].detail).toMatch(/….*two.*….*Work-Laptop/);
+  expect(writes).toEqual([]);
+});
+
+it('stop only the reviewed duplicate', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { first, writes, csrf } = issueCollision();
+  first.runId = 'run-remote-0';
+  first.ownership = { syncMode: 'mirrored', deviceId: 'dev-a', deviceName: null, epoch: 3 };
+  const pending = Promise.withResolvers<boolean>();
+  const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
+    .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  const stop = page.getByRole('button', { name: 'Stop remote run 2' });
+  await expect.element(page.getByRole('link', { name: 'run-remote-1' })).toBeVisible();
+  expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
+  await page.getByRole('button', { name: 'Stop remote run 1' }).click();
+  expect(ask.mock.lastCall?.[0].message).toContain('run-remote-0');
+  expect(ask.mock.lastCall?.[0].detail).toContain('Work-Laptop');
+  await stop.click();
+  first.runId = 'run-remote-0b';
+  await vi.advanceTimersByTimeAsync(4_000);
+  await expect.element(page.getByRole('link', { name: 'run-remote-0b' })).toBeVisible();
+  pending.resolve(true);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+  expect(csrf).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  await stop.click();
+  await expect.element(page.getByText('Stopping remote run.')).toBeVisible();
+  expect(ask.mock.lastCall?.[0].message).toContain('Work-Laptop');
+  expect(ask.mock.lastCall?.[0].detail).toContain('run-remote-0b');
+  expect(writes).toHaveLength(1);
+  expect(writes[0]).toContain('run-remote-1');
+  expect(writes[0]).toBe('POST /api/runs/run-remote-1/takeover');
+});
+
+it.each(['issues', 'overview'])('requires a successful %s read after access changes to review an issue duplicate', async (source) => {
+  const { issues, overview, issueData, runData, writes, csrf } = issueCollision();
+  const access = new SvelteMap([['version', 0]]);
+  const context = shellContext({ confirm: async () => true });
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.get('version') });
+  instance = mount(IssuesPage, { target, context });
+  const stop = page.getByRole('button', { name: 'Stop local run' });
+  await expect.element(stop).toBeEnabled();
+
+  const refresh = Promise.withResolvers<Response>();
+  const read = source === 'issues' ? issues : overview;
+  read.mockReturnValueOnce(refresh.promise);
+  access.set('version', 1);
+  await expect.poll(() => read.mock.calls.length).toBe(2);
+  if (stop.query()) await stop.click();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  await expect.element(stop).not.toBeInTheDocument();
+
+  refresh.resolve(Response.json(source === 'issues' ? issueData : runData));
+  await stop.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-local-2/stop']);
+});
+
+it.each([
+  ['Stop local run', 'remote epoch'],
+  ['Stop remote run', 'local ID'],
+  ['Stop remote run 2', 'first mirror ownership'],
+  ['Stop remote run 2', 'selected ID'],
+  ['Stop remote run', 'connection retirement'],
+] as const)('rechecks %s after CSRF: %s', async (action, change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { first, second, writes, csrf } = issueCollision();
+  if (action === 'Stop remote run 2') first.ownership!.syncMode = 'mirrored';
+  const token = Promise.withResolvers<Response>();
+  csrf.mockReturnValueOnce(token.promise);
+  const drafts = createDrafts();
+  instance = mount(IssuesPage, { target, context: shellContext({ drafts, confirm: async () => true }) });
+  await page.getByRole('button', { name: action }).click();
+  await expect.poll(() => csrf.mock.calls.length).toBe(1);
+  if (change === 'remote epoch') second.ownership!.epoch++;
+  if (change === 'local ID') first.runId = 'run-new-local';
+  if (change === 'first mirror ownership') first.ownership!.syncMode = 'owned';
+  if (change === 'selected ID') second.runId = 'run-remote-2';
+  if (change === 'connection retirement') drafts.retireConnection('c1');
+  first.title = 'Refreshed pair';
+  await vi.advanceTimersByTimeAsync(4_000);
+  await expect.element(page.getByText(/Refreshed pair/)).toBeVisible();
+  token.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: /Stop remote run/ }).last()).toBeEnabled();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+});
+
+it.each(['id', 'epoch'] as const)('declines a remote preview with a different %s than the reviewed issue attempt', async (field) => {
+  const { preview, writes, csrf } = issueCollision();
+  if (field === 'epoch') preview.epoch++;
+  else preview.runId = 'another-run';
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  const stop = page.getByRole('button', { name: 'Stop remote run' });
+  await stop.click();
+  await expect.element(stop).toBeEnabled();
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  await expect.element(page.getByText(/Review both attempts/)).toBeVisible();
+});
+
+it.each(['sign-out', 'remount', 'lost repository', 'ambiguous pair'] as const)(
+  'expires the duplicate issue prompt on %s', async (change) => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const { issues, writes, csrf, repositories, runs, second } = issueCollision();
+    const answer = Promise.withResolvers<boolean>();
+    const context = shellContext({ confirm: () => answer.promise });
+    instance = mount(IssuesPage, { target, context });
+    const stop = page.getByRole('button', { name: 'Stop local run' });
+    await stop.click();
+    if (change === 'remount') {
+      await unmount(instance);
+      instance = mount(IssuesPage, { target, context });
+      await expect.element(stop).toBeEnabled();
+    } else {
+      if (change === 'sign-out') issues.mockResolvedValueOnce(new Response(null, { status: 401 }));
+      if (change === 'lost repository') repositories.length = 0;
+      if (change === 'ambiguous pair') runs.push({ ...second, runId: 'run-remote-3' });
+      await vi.advanceTimersByTimeAsync(4_000);
+      await expect.element(stop).not.toBeInTheDocument();
+      if (change === 'ambiguous pair') {
+        runs.pop();
+        await vi.advanceTimersByTimeAsync(4_000);
+        await expect.element(stop).toBeEnabled();
+      }
+    }
+    answer.resolve(true);
+    await new Promise(requestAnimationFrame);
+    expect(csrf).not.toHaveBeenCalled();
+    expect(writes).toEqual([]);
+  },
+);
+
+it('hides duplicate actions if the overview loses the session before the issue list does', async () => {
+  const { writes, overview } = issueCollision();
+  overview.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  expect(target.textContent).not.toContain('Stop remote run');
+  expect(writes).toEqual([]);
+});
+
+it('keeps the duplicate stop result unconfirmed when transport fails and never resends on its own', async () => {
+  const { writes, submit } = issueCollision();
+  submit.mockRejectedValueOnce(new TypeError('Disconnected'));
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  await page.getByRole('button', { name: 'Stop local run' }).click();
+  await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
+  expect(writes).toEqual(['POST /api/runs/run-local-2/stop']);
+});
+
+it('retires issue collision controls on a signed-out CSRF read', async () => {
+  const { writes, csrf } = issueCollision();
+  csrf.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  await page.getByRole('button', { name: 'Stop remote run' }).click();
+  await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  expect(writes).toEqual([]);
+});
+
+it('does not send a hosted remote stop for a Classic Git retirement', async () => {
+  const { preview, writes, csrf } = issueCollision();
+  Object.assign(preview, { local: {
+    artifactHead: 'a'.repeat(40), issueKey: '42', targetRef: 'refs/heads/main', targetSha: 'b'.repeat(40),
+    runRef: 'refs/heads/run', runSha: null, planRevision: null, pendingEffects: 0,
+  } });
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  await page.getByRole('button', { name: 'Stop remote run' }).click();
+  await expect.element(page.getByText(/Recover or retire run/)).toBeVisible();
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+});
+
+it('distinguishes long mirrored attempts and restores focus from the issue stop dialog', async () => {
+  const previous = location.href;
+  history.replaceState(null, '', '/issues');
+  const { first, second, preview, runs, submit, writes } = issueCollision();
+  first.ownership = { syncMode: 'mirrored', deviceId: 'dev-a', deviceName: null, epoch: 1 };
+  second.ownership!.deviceName = null;
+  first.runId = `${'equal-'.repeat(10)}A-${'x'.repeat(40)}`;
+  second.runId = preview.runId = `${'equal-'.repeat(10)}B-${'x'.repeat(40)}`;
+  submit.mockImplementationOnce(async () => {
+    runs.length = 0;
+    return Response.json({ run: { runId: second.runId, state: 'stopping' } });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    const firstStop = page.getByRole('button', { name: 'Stop remote run 1' });
+    const secondStop = page.getByRole('button', { name: 'Stop remote run 2' });
+    await firstStop.click();
+    const dialog = page.getByRole('dialog', { name: 'Stop remote run?' });
+    const cancel = dialog.getByRole('button', { name: 'Cancel' });
+    await expect.element(cancel).toHaveFocus();
+    await userEvent.keyboard('{Escape}');
+    await expect.element(firstStop).toHaveFocus();
+    await secondStop.click();
+    await cancel.click();
+    await expect.element(secondStop).toHaveFocus();
+    expect(writes).toEqual([]);
+
+    const competing = firstStop.element() as HTMLButtonElement;
+    await secondStop.click();
+    competing.click();
+    await expect.element(dialog).toMatchTextContent(/attempt .*?-B-.*No stop.*attempt .*?-A-/);
+    expect(dialog.element().textContent).not.toContain(second.runId);
+    for (const [width, height, zoom] of [[1080, 720, 1], [1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+      await page.viewport(width, height);
+      target.style.zoom = String(zoom);
+      expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+      expect(dialog.element().scrollWidth).toBeLessThanOrEqual(dialog.element().clientWidth);
+    }
+    target.style.zoom = '';
+    await dialog.getByRole('button', { name: 'Stop remote run' }).click();
+    await expect.element(secondStop).not.toBeInTheDocument();
+    expect(writes).toEqual([`POST /api/runs/${second.runId}/takeover`]);
+    await expect.element(page.getByLabelText('Search issues')).toHaveFocus();
+  } finally {
+    history.replaceState(null, '', previous);
+    await page.viewport(1280, 720);
+  }
 });
 
 it('propagates ui.action.run.launch traceparent across await readRunOptions on pending-start retry', async () => {

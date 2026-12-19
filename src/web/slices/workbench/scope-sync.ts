@@ -1,7 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import { accessProblem, problemCode, readPortal } from '../../shell/http/client.js';
+import { accessProblem, PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
 import type { Freshness } from '../../shell/layout/freshness.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
 import {
@@ -104,6 +104,8 @@ export interface SyncConnectionsResult {
   message: string;
   outcomes: {
     connectionId: string;
+    repoId?: string;
+    retryable?: boolean;
     started: boolean;
     state: OperationDto['state'] | 'pending' | 'not_started';
     problemCode: string | null;
@@ -294,11 +296,34 @@ async function waitForSyncOperation(
 export type SyncProgress = (current: number, total: number, name: string) => void;
 type SyncOptions = { trigger?: 'manual' | 'automatic'; onProgress?: SyncProgress };
 
+export function failedSyncTargets(result: SyncConnectionsResult, eligible: readonly Connection[]) {
+  return eligible.filter(({ id, repoId }) => result.outcomes.some((outcome) =>
+    outcome.connectionId === id && outcome.repoId === repoId &&
+    (outcome.state === 'failed' || outcome.state === 'partial' || outcome.retryable)));
+}
+
+function syncResult(outcomes: SyncConnectionsResult['outcomes']): SyncConnectionsResult {
+  const ok = outcomes.filter((item) => item.started).length;
+  return {
+    outcomes, successful: outcomes.every((item) => item.state === 'completed'),
+    message: ok === outcomes.length ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
+      : `Sync requested for ${ok} of ${outcomes.length} repositories.`,
+  };
+}
+
+export function mergeSync(previous: SyncConnectionsResult | undefined, next: SyncConnectionsResult) {
+  if (!previous) return next;
+  const updated = new Map(next.outcomes.map((item) => [item.connectionId, item]));
+  return syncResult(previous.outcomes.map((item) => updated.get(item.connectionId) ?? item));
+}
+
 /** Summarize incomplete work by repository without exposing provider responses. */
 export function syncDetails(targets: readonly Connection[], result: SyncConnectionsResult) {
-  return result.outcomes.filter((item) => item.state !== 'completed').map((item) => {
-    const repo = targets.find((target) => target.id === item.connectionId);
-    const message = !item.started ? 'Could not start. Check access and retry.' :
+  if (result.successful) return '';
+  return result.outcomes.map((item) => {
+    const repo = targets.find((target) => target.id === item.connectionId && target.repoId === item.repoId);
+    const message = item.state === 'completed' ? 'Completed.' : item.retryable ? 'Request refused.' :
+      !item.started ? 'Request not confirmed. Check the repository before syncing again.' :
       item.state === 'pending' ? 'Completion not yet confirmed.' : 'Sync did not complete. Check repository access.';
     return `${repo?.name ?? 'Repository'}: ${message}`;
   }).join('\n');
@@ -335,7 +360,6 @@ export async function syncConnections(
   const operations: { connectionId: string; operationId: string }[] = [];
   const outcomes: SyncConnectionsResult['outcomes'] = [];
   const payload = JSON.stringify(options?.trigger === 'automatic' ? { trigger: 'automatic' } : {});
-  let ok = 0;
   for (const [index, conn] of targets.entries()) {
     signal.throwIfAborted();
     options?.onProgress?.(index + 1, targets.length, conn.name);
@@ -350,7 +374,6 @@ export async function syncConnections(
         },
         parentCtx,
       );
-      ok += 1;
       if (res.operationId) {
         operations.push({ connectionId: conn.id, operationId: res.operationId });
       } else {
@@ -367,6 +390,7 @@ export async function syncConnections(
         connectionId: conn.id,
         started: false,
         state: 'not_started',
+        retryable: error instanceof PortalReadError && (error.effectFailed || error.status === 400 || error.status === 422),
         problemCode: reasonCode,
       });
       logUiEvent(
@@ -396,16 +420,7 @@ export async function syncConnections(
       }
     }
   }
-  const message =
-    ok === targets.length
-      ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
-      : `Sync requested for ${ok} of ${targets.length} repositories.`;
-  const result = {
-    message,
-    outcomes,
-    successful:
-      outcomes.length === targets.length &&
-      outcomes.every((outcome) => outcome.started && outcome.state === 'completed'),
-  };
-  return detailed ? result : message;
+  const byId = new Map(outcomes.map((item) => [item.connectionId, item]));
+  const result = syncResult(targets.map(({ id, repoId }) => ({ ...byId.get(id)!, repoId })));
+  return detailed ? result : result.message;
 }

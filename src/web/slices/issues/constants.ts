@@ -6,18 +6,7 @@ export const ISSUES_POLL_MS = 4_000;
 /** Time window queried on `/api/runs` to detect duplicate local/remote active runs (`7d`). */
 export const OVERVIEW_RUNS_WINDOW = '7d';
 
-/** Staged progress timer delays in milliseconds during whole-draft AI generation (`2s`, `5s`). */
-export const AI_PROGRESS_DELAYS_MS = [2_000, 5_000] as const;
-
-/** Stage status labels displayed while whole-draft AI generation is running. */
-export const AI_ASSIST_STAGES = [
-  'Extracting repository context…',
-  'Ranking relevant guidance…',
-  'Building your draft…',
-] as const;
-
-/** Progress bar percentage values corresponding to {@link AI_ASSIST_STAGES}. */
-export const AI_ASSIST_PROGRESS = [20, 55, 85] as const;
+export const AI_SLOW_SECONDS = 10;
 
 /** Chunk size in bytes used when encoding binary screenshot files into base64 strings (`32 KiB`). */
 export const BASE64_ENCODE_CHUNK_BYTES = 0x8000;

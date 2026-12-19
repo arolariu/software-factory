@@ -3,6 +3,7 @@ import { informationMapNodes, informationRecords } from './information-content.j
 import {
   defaultRecordForSection,
   evidenceStepForRecord,
+  matchingExcerpt,
   recordForEvidenceStep,
   recordForRuntime,
   recordForStage,
@@ -12,6 +13,12 @@ import {
 } from './information-model.js';
 
 describe('Information page selection model', () => {
+  it('clips the first literal body match and omits excerpts for heading hits', () => {
+    const record = { ...informationRecords.byoc, summary: `${'a'.repeat(90)}[Tool]${'b'.repeat(90)}`, evidence: ['[Tool]'] };
+    expect(matchingExcerpt(record, ' [tool] ')).toBe(`…${'a'.repeat(60)}[Tool]${'b'.repeat(60)}…`);
+    expect(matchingExcerpt(record, 'BYOC')).toBeNull();
+    expect(matchingExcerpt(record, 'not here')).toBeNull();
+  });
   it('maps every switchyard node to a reachable record in the matching section', () => {
     for (const node of informationMapNodes) {
       const selection = selectionForRecord(node.recordId);

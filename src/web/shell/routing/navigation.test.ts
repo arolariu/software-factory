@@ -30,6 +30,67 @@ afterEach(() => {
   history.replaceState(null, '', originalUrl);
 });
 
+it('reports only authorized draft areas, deduplicating live and stored work without reading its contents', () => {
+  let signedIn = true;
+  const drafts = createDrafts(() => signedIn);
+  const repo = drafts.forConnection('a');
+  const value = { get text(): never { throw new Error('A draft must stay opaque'); } };
+  let editing = true;
+  const stop = drafts.watch('Skills', () => editing);
+  expect(drafts.areas()).toEqual(['Skills']);
+  expect(drafts.hasAny()).toBe(false);
+  editing = false;
+  expect(drafts.areas()).toEqual([]);
+  repo.put('one', value, 'Issues');
+  repo.put('two', value, 'Issues');
+  repo.watch('Jobs', () => true);
+  drafts.put('three', value, 'Agents');
+  expect(drafts.areas().slice().sort()).toEqual(['Agents', 'Issues', 'Jobs']);
+  repo.drop('one');
+  expect(drafts.areas()).toContain('Issues');
+  repo.put('two', value);
+  expect(drafts.areas()).not.toContain('Issues');
+  signedIn = false;
+  expect(drafts.areas()).toEqual([]);
+  signedIn = true;
+  drafts.retireConnection('a');
+  repo.put('late', value, 'Runs');
+  expect(drafts.areas()).toEqual(['Agents']);
+  stop();
+  editing = true;
+  drafts.drop('three');
+  drafts.queues.put('position', value);
+  expect(drafts.areas()).toEqual([]);
+  drafts.watch('Skills', () => true);
+  drafts.retire();
+  drafts.forConnection('a').put('late', value, 'Runs');
+  expect(drafts.areas()).toEqual([]);
+});
+
+it('checks unload and lists pending reasons without prompting or discarding', async () => {
+  navigation.dispose();
+  const drafts = createDrafts();
+  navigation = createNavigation(confirm, () => drafts.queues, () => drafts.areas().length > 0);
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  drafts.queues.put('position', 123);
+  expect(mayUnload()).toBe(true);
+  drafts.put('pending', {}, 'Skills');
+  expect(mayUnload()).toBe(false);
+  await navigation.go('/editing');
+  expect(where()).toBe('/editing');
+  const discard = vi.fn();
+  navigation.guardLeave(() => true, discard);
+  navigation.guardLeave(() => 'unsent run feedback or question answer');
+  expect(navigation.pendingReasons()).toEqual(['Unsaved changes on this page', 'unsent run feedback or question answer']);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(mayUnload()).toBe(false);
+  expect(drafts.areas()).toEqual(['Skills']);
+  await navigation.go('/other');
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(where()).toBe('/editing');
+  expect(discard).not.toHaveBeenCalled();
+});
+
 it('does not count scroll bookmarks as edits and retires both on lost repository access', async () => {
   navigation.dispose();
   let signedIn = true;

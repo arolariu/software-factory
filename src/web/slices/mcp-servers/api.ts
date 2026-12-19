@@ -5,6 +5,7 @@ import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import {
   MCP_LISTING_REASON_MESSAGES,
   MCP_PLACE_FIELD_MESSAGES,
+  MCP_SERVERS_API_PATH,
   MCP_STATIC_FIELD_MESSAGES,
   MCP_TEXT_INVALID_SUFFIX,
 } from './constants.js';
@@ -14,16 +15,17 @@ export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Co
   return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
 }
 
-/** Performs a CSRF-protected JSON mutation against an MCP servers endpoint, returning `undefined` on `204`. */
-export async function sendStore<T>(
+async function dispatchStore(
   url: string,
   method: 'POST' | 'PUT' | 'DELETE',
   body: object | undefined,
   signal: AbortSignal,
   traceContext?: Context,
-): Promise<T | undefined> {
+  isCurrent?: () => boolean,
+): Promise<Response | undefined> {
   const parentCtx = traceContext ?? context.active();
   const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  if (isCurrent && (signal.aborted || !isCurrent())) return;
   const response = await tracedFetch(
     url,
     {
@@ -35,7 +37,27 @@ export async function sendStore<T>(
     parentCtx,
   );
   if (!response.ok) throw await PortalReadError.from(response);
-  return response.status === 204 ? undefined : ((await response.json()) as T);
+  return response;
+}
+
+/** Performs a CSRF-protected JSON mutation against an MCP servers endpoint, returning `undefined` on `204`. */
+export async function sendStore<T>(
+  url: string,
+  method: 'POST' | 'PUT' | 'DELETE',
+  body: object | undefined,
+  signal: AbortSignal,
+  traceContext?: Context,
+): Promise<T | undefined> {
+  const response = await dispatchStore(url, method, body, signal, traceContext);
+  return !response || response.status === 204 ? undefined : ((await response.json()) as T);
+}
+
+/** Returns false only if the reviewed removal was cancelled before dispatch. */
+export async function deleteServerSecret(
+  serverId: string, name: string, signal: AbortSignal, isCurrent: () => boolean, traceContext?: Context,
+): Promise<boolean> {
+  const url = `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`;
+  return !!await dispatchStore(url, 'DELETE', undefined, signal, traceContext, isCurrent);
 }
 
 /** Formats an MCP server validation field problem into an actionable sentence naming its server and field. */

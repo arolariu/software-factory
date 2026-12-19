@@ -1,15 +1,17 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { TimeRange } from '../runs/control-room-client.js';
   import type { InsightsFilter, InsightsMetric } from './model.js';
 
   const useContributions = defineQueue<{
     range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
+    elsewhere: ElsewhereBookmark;
   }>();
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
@@ -17,7 +19,6 @@
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
-  import CrossScopeNotice from '../../shell/ui/CrossScopeNotice.svelte';
   import { triggerDownload } from '../../shell/ui/download.js';
   import ErrorBoundary from '../../shell/ui/ErrorBoundary.svelte';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
@@ -60,8 +61,10 @@
     range,
     metric,
     excludeUnknown,
+    elsewhere,
     filter: $state.snapshot(filter),
   }));
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? '7d');
   let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
   let excludeUnknown = $state(saved?.excludeUnknown ?? false);
@@ -80,7 +83,7 @@
   let deferredRefresh = $state<'paused' | 'available' | null>(null);
   let refreshMode: 'poll' | 'apply' | undefined;
   let summaryInFlight: number | null = null;
-  let drillRevision = 0;
+  let drillRevision = $state(0);
   const drillReads = requestVersion();
   let currentDrill: AbortController | undefined;
   let lastTrigger: HTMLElement | SVGElement | null = null;
@@ -106,7 +109,7 @@
     async (signal) => {
       const ticket = summaryReads.next();
       const startedAuthEpoch = authEpoch;
-      const startedDrillRevision = drillRevision;
+      const startedDrillRevision = untrack(() => drillRevision);
       const selectedRange = range;
       const scope = shell.scope;
       const mode = refreshMode;
@@ -166,7 +169,7 @@
   const attribution = $derived(summary ? attributionSplit(summary) : null);
   const anyFilterActive = $derived(activeDrill && hasActiveFilters(filter));
   const chips = $derived(filter && summary ? filterChips(filter, summary) : []);
-  const attention = $derived(shell.pulse?.otherScopeNeedsYou(shell.scope));
+  const attention = $derived(loader.currentAccess && summary && shell.pulse?.otherScopeNeedsYou(shell.scope, summary));
 
   function revealReportFocus() {
     const focused = document.activeElement;
@@ -242,6 +245,12 @@
         authEpoch += 1;
         resetDrill();
         loader.markSignedOut();
+      } else if (accessProblem(error)) {
+        items = [];
+        nextCursor = null;
+        hasPage = false;
+        stale = true;
+        drillError = 'Run access could not be verified. Check repository access and refresh insights.';
       } else if (
         problemCode(error) === 'SNAPSHOT_CHANGED' ||
         (cursor !== null && problemCode(error) === 'INVALID_REQUEST')
@@ -282,7 +291,7 @@
     if (patch.model) delete base.provider;
     const keys = Object.keys(patch).filter((key) => key !== 'timeLabel') as Array<keyof InsightsFilter>;
     const allMatched = keys.length > 0 && keys.every((key) => base[key] === patch[key]);
-    if (allMatched) {
+    if (allMatched && !patch.bucket) {
       for (const key of keys) delete base[key];
       if (patch.from !== undefined || patch.to !== undefined) delete base.timeLabel;
     } else {
@@ -418,7 +427,7 @@
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading insights…</p></div>
   {:else}
     <Coverage unchecked={summary.unchecked} checked={summary.repositories.length} onChecked={() => void loader.load()} />
-    {#if attention}<CrossScopeNotice {...attention} onShowAll={() => shell.setScope(null)} />{/if}
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if deferredRefresh}
       <div class="deferred">
         <span role="status">{deferredRefresh === 'available' ? 'New usage data available' : 'Refresh deferred'}</span>
@@ -478,6 +487,7 @@
 
       {#if activeDrill && filter}
         <InsightsRunsDrawer
+          queryRevision={drillRevision}
           {remember}
           {chips}
           open={drawerOpen}

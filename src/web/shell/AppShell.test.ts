@@ -1,6 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import type { AccessCheckRequestDto } from '../../shared/slices/repositories/schemas.js';
 import AppShell from './AppShell.svelte';
 import { accessProblem, PortalReadError, problemCode, problemFields, readCopilotCatalog } from './http/client.js';
 import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
@@ -99,7 +100,8 @@ it.each([
   show(path);
   await expect.element(rail()).toBeVisible();
   expect(current()).toEqual(entry ? [entry] : []);
-  await expect.poll(() => page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
+  await expect.element(page.getByRole('heading', { level: 1, name: title, exact: true })).toBeVisible();
+  expect(page.getByRole('heading', { level: 1 }).elements().map((heading) => heading.textContent)).toEqual([title]);
   await expect.poll(() => document.title).toBe(`${title} · Software Factory`);
 });
 
@@ -391,6 +393,59 @@ it('narrows to ?repo= and remembers it', async () => {
   await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs?repo=rb');
   await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues?repo=rb');
   expect(where()).toBe('/statistics?repo=rb');
+});
+
+it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s return and withdraws revoked links', async (queue) => {
+  const check = Promise.withResolvers<Response>();
+  const returning = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  let delayed = false;
+  let items = [catalog, portal];
+  const repositories = items.map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+  const runs = Array.from({ length: 13 }, (_, i) => ({
+    runId: `waiting-${i + 1}`, repoId: portal.repoId, connectionId: portal.id, repoName: portal.name, state: 'awaiting_approval',
+    workItemKey: String(i + 1), title: 'Check returns', pendingItems: [{ kind: 'decision', id: 'plan', label: 'Review plan', since: builtAt }],
+  }));
+  const path = `/${queue}?repo=ra`;
+  show(path, undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return check.promise;
+    if (url === '/api/connections' && delayed) { started.resolve(); return returning.promise; }
+    if (url === '/api/runs?range=7d') return Response.json({
+      repositories, unchecked: [], runs, summary: {
+        runsInFlight: runs.length, needsYouRuns: runs.length, needsYouHasDecision: true, credits: { measured: 0, unmeasuredSessions: 0 },
+      },
+    });
+    if (url === '/api/runs/waiting-7') return new Response(null, { status: 404 });
+    return connected(items)(url);
+  });
+  const peek = page.getByRole('button', { name: 'Elsewhere' });
+  await peek.click();
+  const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
+  const link = page.getByRole('link', { name: /web-portal.*#7.*Check returns/ });
+  list.element().scrollTop = 137;
+  await link.click();
+  await expect.poll(where).toBe('/runs/waiting-7');
+  delayed = true;
+  history.back();
+  await started.promise;
+  await expect.poll(where).toBe(path);
+  const next = page.getByRole('button', { name: 'Go to a page or repository' });
+  (next.element() as HTMLButtonElement).focus();
+  delayed = false;
+  returning.resolve(Response.json({ items }));
+  await expect.element(link).toBeVisible();
+  expect(list.element().scrollTop).toBe(137);
+  await expect.element(next).toHaveFocus();
+  items = [catalog, { ...portal, access: 'unchecked' }];
+  check.resolve(Response.json({ items }));
+  await page.getByRole('button', { name: 'contoso/catalog-api', exact: true }).click();
+  await expect.element(picker().getByText('Unchecked', { exact: true })).toBeVisible();
+  await expect.element(picker().getByText('0 need you / 0 in flight')).toBeVisible();
+  await expect.element(link).not.toBeInTheDocument();
+  await expect.element(peek).not.toBeInTheDocument();
+  expect(where()).toBe(path);
 });
 
 it('falls back to All for an unknown ?repo=, with a notice', async () => {
@@ -720,6 +775,331 @@ it('checks one connection from the repository picker', async () => {
   await expect.element(check).not.toBeInTheDocument();
 });
 
+it('check remaining survives a queue remount', async () => {
+  const first = Promise.withResolvers<void>();
+  const manual = Promise.withResolvers<Response>();
+  const busy = { ...catalog, id: 'c', repoId: 'rc', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
+  const previous = { ...catalog, id: 'd', repoId: 'rd', name: 'previous', repositoryUrl: 'https://github.com/contoso/previous' };
+  let items = [catalog, portal, busy].map((repo) => ({ ...repo, access: 'unchecked' })).concat(previous);
+  let duplicate = false, holdManual = false;
+  let inFlight = 0, peakConcurrent = 0;
+  const writes: string[] = [];
+  const checks: string[] = [];
+  show('/active-sessions', undefined, async (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/connections') return Response.json({ items });
+    if (url === '/api/active-sessions') {
+      const repositories = items.filter((item) => item.access === 'checked');
+      const unchecked = items.filter((item) => item.access === 'unchecked')
+        .map(({ id: connectionId, repoId: id, name, provider }) => ({ id, connectionId, name, provider }));
+      if (duplicate) unchecked.push(unchecked[0]!);
+      return Response.json({ repositories, unchecked, sessions: [] });
+    }
+    if (url === '/api/auth/csrf') {
+      if (holdManual) { holdManual = false; return manual.promise; }
+      return Response.json({ csrfToken: 'fixture' });
+    }
+    if (init?.method && init.method !== 'GET') writes.push(`${init.method} ${url}`);
+    if (url === '/api/auth/logout') return new Response(null, { status: 204 });
+    if (url !== '/api/access-checks') return new Response(null, { status: 401 });
+    const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+    if (!connectionId) return Response.json({ items });
+    checks.push(connectionId);
+    peakConcurrent = Math.max(peakConcurrent, ++inFlight);
+    try {
+      if (connectionId === catalog.id) {
+        await first.promise;
+        // Losing another connection forces a real queue remount.
+        items = items.filter((item) => item.id !== previous.id);
+      }
+      if (connectionId === portal.id) throw new Error('offline');
+      items = items.map((item) => item.id === connectionId ? { ...item, access: 'checked' } : item);
+      return Response.json({ items });
+    } finally { inFlight--; }
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories', exact: true });
+  await expect.element(batch).toBeEnabled();
+  duplicate = true;
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(page.getByText('Showing 1 of 4 repositories.')).toBeVisible();
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  holdManual = true;
+  await picker().getByRole('button', { name: 'Check access to contoso/docs' }).click();
+  await userEvent.keyboard('{Escape}');
+  const initial = batch.element() as HTMLButtonElement;
+  initial.click();
+  initial.click();
+  const progress = page.getByRole('status').filter({ hasText: 'Access checks' });
+  await expect.element(progress).toHaveTextContent('Access checks: 0 of 2 complete. 0 checked, 0 unconfirmed.');
+  await expect.element(batch).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Check access to catalog-api' })).toBeDisabled();
+  await expect.element(page.getByText(/web-portal: waiting/i)).toBeVisible();
+  await vi.waitFor(() => expect(checks).toEqual([catalog.id]));
+  first.resolve();
+  await expect.element(progress).toHaveTextContent('Access checks: 2 of 2 complete. 1 checked, 1 unconfirmed.');
+  expect(initial.isConnected).toBe(false);
+  expect(checks).toEqual([catalog.id, portal.id]);
+  manual.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByText('Showing 2 of 3 repositories.')).toBeVisible();
+  await expect.element(progress).toHaveTextContent('Access checks: 2 of 2 complete. 1 checked, 1 unconfirmed.');
+  await expect.element(page.getByText(/catalog-api: access checked/i)).toBeVisible();
+  const unresolved = page.getByRole('listitem').filter({ hasText: /access couldn't be confirmed/ });
+  await expect.element(unresolved.getByRole('button', { name: 'Check access to web-portal' })).toBeEnabled();
+  await expect.element(unresolved.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
+  await expect.element(unresolved.getByRole('status')).toHaveTextContent(
+    "web-portal: access couldn't be confirmed. Try again, or reconnect it in Settings.",
+  );
+  expect(unresolved.elements()).toHaveLength(1);
+  expect(peakConcurrent).toBe(1);
+  expect(checks).toEqual([catalog.id, portal.id, busy.id]);
+  expect(writes).toEqual(Array(4).fill('POST /api/access-checks'));
+  await page.getByRole('button', { name: 'Account: Owner' }).click();
+  await page.getByRole('button', { name: 'Sign out', exact: true }).click();
+  await expect.poll(where).toBe('/settings');
+  history.back();
+  await expect.element(page.getByText('web-portal: access needs a check')).toBeVisible();
+  await expect.element(progress).not.toBeInTheDocument();
+  expect(unresolved.elements()).toHaveLength(0);
+});
+
+it.each(['during CSRF', 'after confirmation'])('reconciles a session refresh that finishes %s for a new access batch', async (when) => {
+  const refresh = Promise.withResolvers<Response>(), csrf = Promise.withResolvers<Response>();
+  const refreshingConnections = Promise.withResolvers<void>();
+  const unchecked = { ...catalog, access: 'unchecked' };
+  let refreshing = false, holdCsrf = false;
+  const checks: string[] = [];
+  show('/settings', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 3, repositoryEnabled: true, copilotEnabled: true, teamRuns: 'off', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
+    if (url === '/api/copilot/accounts') return Response.json({
+      items: [{ id: 'work', host: 'github.com', accountLabel: 'work', state: 'connected', entitlement: 'verified' }],
+      defaultAccountId: null,
+    });
+    if (url === '/api/copilot/accounts/default') {
+      refreshing = true;
+      return new Response(null, { status: 204 });
+    }
+    if (url === '/api/connections' && refreshing) {
+      refreshing = false;
+      refreshingConnections.resolve();
+      return refresh.promise;
+    }
+    if (url === '/api/auth/csrf') return holdCsrf ? csrf.promise : Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) return Response.json({ items: [unchecked] });
+      checks.push(connectionId);
+      return Response.json({ items: [catalog] });
+    }
+    return connected([unchecked])(url);
+  });
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await refreshingConnections.promise;
+  await railLink('Issues').click();
+  holdCsrf = when === 'during CSRF';
+  await page.getByRole('button', { name: 'Check remaining repositories' }).click();
+  const checked = page.getByText(/catalog-api: access checked/);
+  if (holdCsrf) await expect.element(page.getByText('catalog-api: checking access')).toBeVisible();
+  else await expect.element(checked).toBeVisible();
+
+  refresh.resolve(Response.json({ items: [holdCsrf ? { ...unchecked, accountLabel: 'other' } : unchecked, portal] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/web-portal · GitHub' })).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  const retry = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  if (holdCsrf) {
+    await expect.element(retry).toBeEnabled();
+    await expect.element(page.getByText(/A connection changed/)).toBeVisible();
+  } else {
+    await expect.element(checked).toBeVisible();
+    await expect.element(retry).not.toBeInTheDocument();
+  }
+  expect(checks).toEqual(holdCsrf ? [] : [catalog.id]);
+});
+
+it.each(['background', 'manual'])('keeps a newer batch check when an older %s snapshot arrives last', async (source) => {
+  const pending = Promise.withResolvers<Response>();
+  const first = { ...catalog, access: 'unchecked' };
+  const second = source === 'manual' ? { ...portal, access: 'unchecked' } : portal;
+  const added = { ...catalog, id: 'c', repoId: 'rc', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
+  let items = [first, second];
+  const checks: string[] = [];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) return source === 'background' ? pending.promise : Response.json({ items: [first, second] });
+      checks.push(connectionId);
+      if (connectionId === portal.id) return pending.promise;
+      return Response.json({ items: [catalog, second, added] });
+    }
+    return connected(items)(url);
+  });
+  const scope = page.getByRole('banner').getByRole('button', { name: 'All repositories' });
+  const manual = picker().getByRole('button', { name: 'Check access to contoso/web-portal' });
+  if (source === 'manual') {
+    await scope.click();
+    await manual.click();
+    await vi.waitFor(() => expect(checks).toEqual([portal.id]));
+    await userEvent.keyboard('{Escape}');
+  }
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  const progress = page.getByRole('status').filter({ hasText: 'Access checks:' });
+  await expect.element(progress).toHaveTextContent('Access checks: 1 of 1 complete. 1 checked, 0 unconfirmed.');
+  const other = source === 'manual' ? portal : { ...portal, state: 'needs_auth', access: 'denied' };
+  items = [catalog, other, added];
+  pending.resolve(Response.json({ items: [first, other] }));
+  await scope.click();
+  if (source === 'manual') await expect.element(manual).not.toBeInTheDocument();
+  else await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/web-portal' })).toBeVisible();
+  await expect.element(picker().getByRole('button', { name: 'contoso/docs · GitHub' })).toBeVisible();
+  expect(progress.element().textContent).toContain('1 checked, 0 unconfirmed.');
+  await expect.element(picker().getByRole('button', { name: 'Check access to contoso/catalog-api' })).not.toBeInTheDocument();
+  await expect.element(batch).not.toBeInTheDocument();
+});
+
+it('keeps a batch reconfirmation when a late poll spans checked, unchecked and checked again', async () => {
+  const poll = Promise.withResolvers<Response>(), started = Promise.withResolvers<void>();
+  const expired = { ...catalog, access: 'unchecked' };
+  let items = [catalog, { ...portal, access: 'unchecked' }];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (!connectionId) { started.resolve(); return poll.promise; }
+      items = [connectionId === portal.id ? expired : catalog, portal];
+      return Response.json({ items });
+    }
+    return connected(items)(url);
+  });
+  await started.promise;
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByText('catalog-api: access needs a check')).toBeVisible();
+  await batch.click();
+  const confirmed = page.getByText(/catalog-api: access checked/);
+  await expect.element(confirmed).toBeVisible();
+
+  const denied = { ...portal, state: 'needs_auth', access: 'denied' };
+  items = [catalog, denied];
+  poll.resolve(Response.json({ items: [expired, denied] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/web-portal' })).toBeVisible();
+  await expect.element(confirmed).toBeVisible();
+  await expect.element(picker().getByRole('button', { name: 'Check access to contoso/catalog-api' })).not.toBeInTheDocument();
+});
+
+async function startOverlappingAccessChecks() {
+  const background = Promise.withResolvers<Response>(), batch = Promise.withResolvers<Response>();
+  const started = Promise.withResolvers<void>();
+  const unchecked = { ...catalog, access: 'unchecked' };
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      if (init?.body === '{}') return background.promise;
+      started.resolve();
+      return batch.promise;
+    }
+    return connected([unchecked])(url);
+  });
+  await page.getByRole('button', { name: 'Check remaining repositories' }).click();
+  await started.promise;
+  return { background, batch, unchecked };
+}
+
+it('keeps a batch confirmation after an overlapping poll returns duplicate unchecked rows', async () => {
+  const { background, batch, unchecked } = await startOverlappingAccessChecks();
+  background.resolve(Response.json({ items: [unchecked, unchecked, portal] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('button', { name: 'contoso/web-portal · GitHub' })).toBeVisible();
+  const retry = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  expect(retry.elements()).toHaveLength(1);
+  batch.resolve(Response.json({ items: [catalog] }));
+  await expect.element(page.getByText(/catalog-api: access checked/)).toBeVisible();
+  await expect.element(retry).not.toBeInTheDocument();
+});
+
+it('applies a confirmed revocation even if another access check has already confirmed the batch', async () => {
+  const { background, batch } = await startOverlappingAccessChecks();
+  background.resolve(Response.json({ items: [catalog] }));
+  await expect.element(page.getByText(/catalog-api: access checked/)).toBeVisible();
+  batch.resolve(Response.json({ items: [{ ...catalog, state: 'needs_auth', access: 'denied' }] }));
+  await page.getByRole('banner').getByRole('button', { name: 'All repositories' }).click();
+  await expect.element(picker().getByRole('link', { name: 'Reconnect contoso/catalog-api' })).toBeVisible();
+  await expect.element(page.getByText(/catalog-api: access checked/)).not.toBeInTheDocument();
+});
+
+it('revalidates the original access targets and does not mistake a resolved request for checked access', async () => {
+  const first = { ...catalog, access: 'unchecked' };
+  const denied = { ...first, id: 'c', repoId: 'rc', name: 'docs' };
+  const replaced = { ...first, id: 'd', repoId: 'rd', name: 'archive' };
+  const removing = { ...first, id: 'e', repoId: 're', name: 'legacy', state: 'removing' };
+  let items = [first, { ...portal, access: 'unchecked' }, denied, replaced, removing];
+  const checks: string[] = [];
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      const { connectionId } = JSON.parse(String(init?.body)) as AccessCheckRequestDto;
+      if (connectionId) {
+        checks.push(connectionId);
+        const replacement = checks.length === 1 ? 'replacement' : 'updated';
+        items = [first, portal, { ...denied, access: 'denied' }, { ...replaced, repoId: replacement, name: replacement },
+          removing, { ...first, id: 'f', repoId: 'rf', name: 'new' }];
+      }
+      return Response.json({ items });
+    }
+    return connected(items)(url);
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  expect(checks).toEqual([catalog.id]);
+  await expect.element(page.getByText(/catalog-api: access couldn't be confirmed/)).toBeVisible();
+  await expect.element(page.getByText(/web-portal: access checked/)).toBeVisible();
+  await expect.element(page.getByText(/docs: access couldn't be confirmed.*Settings/)).toBeVisible();
+  await expect.element(page.getByText('replacement: access needs a check')).toBeVisible();
+  await expect.element(page.getByText('new: access needs a check')).toBeVisible();
+  await page.getByRole('button', { name: 'Dismiss access results' }).click();
+  await expect.element(page.getByText(/web-portal: access checked/)).not.toBeInTheDocument();
+  // Only the binding changes on the second pass. Refresh labels, not the confirmed repository.
+  await batch.click();
+  await expect.element(page.getByRole('button', { name: 'Dismiss access results' })).toBeVisible();
+  expect(checks).toEqual([catalog.id, catalog.id, 'f']);
+  await expect.element(page.getByText('updated: access needs a check')).toBeVisible();
+});
+
+it('stops the access batch on authentication loss and retires its results', async () => {
+  const items = [catalog, portal].map((repo) => ({ ...repo, access: 'unchecked' }));
+  let checks = 0;
+  show('/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') {
+      if (init?.body === '{}') return Response.json({ items });
+      checks++;
+      return new Response(null, { status: 401 });
+    }
+    return connected(items)(url);
+  });
+  const batch = page.getByRole('button', { name: 'Check remaining repositories' });
+  await batch.click();
+  await expect.element(page.getByRole('alert').filter({ hasText: 'Access checks stopped' })).toHaveTextContent(
+    'Access checks stopped. Sign in again in Settings.',
+  );
+  await expect.element(page.getByText(/Access checks:/)).not.toBeInTheDocument();
+  await expect.element(page.getByText(/access couldn't be confirmed/)).not.toBeInTheDocument();
+  expect(checks).toBe(1);
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];
@@ -763,10 +1143,10 @@ it('keeps unrelated Settings edits and only retires drafts for the repository th
   await expect.element(title).toHaveValue('');
 });
 
-function editableSession(path: string, refreshedOwner?: () => Response) {
+function editableSession(path: string, refreshedOwner?: () => Response | Promise<Response>, build?: Response) {
   let selected = false;
   let loggedOut = false;
-  return show(path, undefined, (url, init) => {
+  return show(path, build, (url, init) => {
     if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
     if (loggedOut) return new Response(null, { status: 401 });
     if (url === '/api/me') return selected && refreshedOwner
@@ -801,6 +1181,129 @@ async function factoryDevice() {
   return page.getByLabelText('Device name');
 }
 
+async function offerBuild(wire: ReturnType<typeof show>) {
+  const reply = wire.getMockImplementation()!;
+  wire.mockImplementation((url, init) => url === '/api/build'
+    ? Promise.resolve(Response.json({ revision: 'd'.repeat(40), builtAt, runUrl })) : reply(url, init));
+  document.dispatchEvent(new Event('visibilitychange'));
+  const trigger = page.getByRole('button', { name: 'Reload when ready' });
+  await expect.element(trigger).toBeVisible();
+  return trigger;
+}
+
+it('guards a live issue when the initial account check failed without exposing a parked draft', async () => {
+  const wire = show('/issues?repo=ra&new=1', Response.json({ revision, builtAt, runUrl }), (url) => {
+    if (url === '/api/me') return new Response(null, { status: 503 });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unsaved issue');
+  const trigger = await offerBuild(wire);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await expect.element(dialog.getByRole('button', { name: 'Stay' })).toHaveFocus();
+  expect(dialog.element().textContent).not.toContain('Unsaved issue');
+  expect(dialog.getByRole('link').elements()).toHaveLength(0);
+  await userEvent.keyboard('{Escape}');
+  await railLink('Settings').click();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await expect.element(title).toHaveValue('Unsaved issue');
+  await title.fill('');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+});
+
+it('returns from review to a parked issue and exempts only the explicit build reload from native unload', async () => {
+  const wire = editableSession('/issues?repo=ra&new=1', undefined, Response.json({ revision, builtAt, runUrl }));
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Unpublished change');
+  const trigger = await offerBuild(wire);
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  const issues = dialog.getByRole('link', { name: 'Issues' });
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(mayUnload()).toBe(false);
+  await trigger.click();
+  await expect.element(dialog.getByRole('button', { name: 'Stay' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  const discard = page.getByRole('button', { name: 'Discard draft', exact: true }).element() as HTMLButtonElement;
+  const reload = trigger.element() as HTMLButtonElement;
+  discard.click();
+  await expect.element(page.getByRole('dialog', { name: 'Discard draft?' })).toBeVisible();
+  reload.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Keep editing' }).click();
+  await trigger.click();
+  discard.click();
+  await expect.element(page.getByRole('dialog', { name: 'Discard draft?' })).not.toBeInTheDocument();
+  await issues.click();
+  await expect.element(dialog).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue('Unpublished change');
+  expect(reads(wire, '/api/build')).toBe(2);
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('tab', { name: 'Connections' })).toBeVisible();
+  expect(mayUnload()).toBe(false);
+  const device = await factoryDevice();
+  await device.fill('Unsaved host');
+  await trigger.click();
+  await expect.element(dialog.getByRole('button', { name: 'Issues' })).toBeDisabled();
+  await expect.element(issues).not.toBeInTheDocument();
+  expect(dialog.element().textContent).not.toMatch(/Unpublished change|Unsaved host/);
+  await dialog.getByRole('button', { name: 'Stay' }).click();
+  await expect.element(device).toHaveValue('Unsaved host');
+  await device.fill('Host');
+  await trigger.click();
+  await expect.element(issues).toHaveAttribute('href', '/issues?repo=ra');
+  await issues.click();
+  await expect.element(title).toHaveValue('Unpublished change');
+  await expect.element(trigger).toBeVisible();
+
+  await trigger.click();
+  const accept = dialog.getByRole('button', { name: 'Reload and lose drafts' });
+  await expect.element(accept).toBeVisible();
+  const reloads: boolean[] = [];
+  // Cancel the navigation itself so Chromium keeps this test document alive.
+  window.navigation!.addEventListener('navigate', (event) => {
+    event.preventDefault();
+    reloads.push(mayUnload());
+  }, { once: true });
+  await accept.click();
+  expect(reloads).toEqual([true]);
+  expect(mayUnload()).toBe(false);
+});
+
+it.each(['owner', 'connection'])('closes the build review immediately on %s retirement', async (change) => {
+  const deferred = Promise.withResolvers<Response>();
+  const refreshOwner = vi.fn(() => deferred.promise);
+  const build = Response.json({ revision, builtAt, runUrl });
+  const path = '/issues?new=1';
+  const wire = change === 'owner' ? editableSession(path, refreshOwner, build) : show(path, build, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return deferred.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    return connected([catalog])(url);
+  });
+  await page.getByLabelText('Title', { exact: true }).fill('Pending issue');
+  await railLink('Settings').click();
+  if (change === 'owner') {
+    await page.getByRole('tab', { name: 'Connections' }).click();
+    await page.getByRole('button', { name: 'Use work as default' }).click();
+    await vi.waitFor(() => expect(refreshOwner).toHaveBeenCalled());
+  }
+  const trigger = await offerBuild(wire);
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Review drafts' });
+  await expect.element(dialog).toBeVisible();
+  deferred.resolve(Response.json(change === 'owner'
+    ? { user: { id: 'u2', displayName: 'Other' }, accounts: [] } : { items: [] }));
+  await expect.element(dialog).not.toBeInTheDocument();
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+  await expect.element(trigger).toBeVisible();
+});
+
 it.each([
   ['unavailable', () => new Response(null, { status: 503 })],
   ['missing an owner ID', () => Response.json({ user: { displayName: 'Unknown' }, accounts: [] })],
@@ -831,6 +1334,30 @@ it('retires editor state on a confirmed unauthenticated owner refresh', async ()
   await page.getByRole('button', { name: 'Use work as default' }).click();
   await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
   expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
+});
+
+it('holds a notification behind the command palette but retires it on owner change', async () => {
+  const owner = Promise.withResolvers<Response>();
+  const refresh = vi.fn(() => owner.promise);
+  editableSession('/settings', refresh);
+  await page.getByRole('tab', { name: 'Managed Runtimes' }).click();
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+  await page.getByRole('button', { name: 'Save team runs' }).click();
+  await expect.element(page.getByText('Settings saved.')).toBeVisible();
+  await page.getByRole('tab', { name: 'Connections' }).click();
+  await page.getByRole('button', { name: 'Use work as default' }).click();
+  await vi.waitFor(() => expect(refresh).toHaveBeenCalled());
+  await userEvent.keyboard('{Control>}k{/Control}');
+  await expect.element(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
+  const notifications = target.querySelector('[aria-label="Notifications"]')!;
+  expect(notifications.textContent).toContain('Settings saved.');
+  await vi.advanceTimersByTimeAsync(10_000);
+  expect(notifications.textContent).toContain('Settings saved.');
+  owner.resolve(Response.json({ user: { id: 'u2', displayName: 'Other' }, accounts: [] }));
+  await vi.waitFor(() => expect(target.querySelector('[data-toast]')).toBeNull());
+  await userEvent.keyboard('{Escape}');
+  await expect.element(page.getByRole('button', { name: 'Account: Other' })).toBeVisible();
+  expect(target.querySelector('[data-toast]')).toBeNull();
 });
 
 it('ignores a pending manual access check when Settings refreshes to a different owner', async () => {
@@ -927,13 +1454,41 @@ it('opens and closes the command palette on Ctrl+K and the search button, and ru
   await expect.poll(where).toBe('/insights?repo=rb');
 });
 
+it('advertises search scopes and resets the palette only on reopening or editing', async () => {
+  show('/information');
+  const trigger = page.getByRole('button', { name: 'Go to a page or repository', exact: true });
+  await expect.element(trigger).toHaveAttribute('aria-keyshortcuts', 'Control+K Meta+K');
+  await expect.element(trigger).toHaveAccessibleDescription(/pages.*runs.*repositories.*actions/i);
+  await trigger.click();
+  const dialog = page.getByRole('dialog', { name: 'Command palette' });
+  const input = dialog.getByRole('combobox', { name: 'Go to a page or repository', exact: true });
+  await expect.element(input).toHaveAccessibleDescription(/run:.*repo:.*>/);
+  for (const [width, height, zoom] of [[1080, 720, 1], [1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+    await page.viewport(width, height);
+    target.style.zoom = String(zoom);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+    expect(dialog.element().scrollWidth).toBeLessThanOrEqual(dialog.element().clientWidth);
+  }
+  target.style.zoom = '';
+  await input.fill('> keyboard');
+  await expect.element(dialog.getByRole('option', { name: 'Keyboard shortcuts' })).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(trigger).toHaveFocus();
+  await trigger.click();
+  await expect.element(input).toHaveValue('');
+  await expect.element(dialog.getByRole('option', { name: 'Overview' })).toHaveAttribute('aria-selected', 'true');
+});
+
 it('changes the shortcut mode from the signed-out footer and restores focus', async () => {
-  show('/overview');
+  show('/issues');
   const trigger = page.getByRole('button', { name: 'Keyboard shortcuts', exact: true });
   await trigger.click();
   const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(dialog.getByText('Open the command palette')).toBeVisible();
+  expect(dialog.element().textContent).not.toMatch(/On this page|Choose repositories|New work item|Sync issues|Move between rows/);
   await dialog.getByRole('radio', { name: /^Require Alt/ }).click();
   expect(shortcuts.mode).toBe('modifier');
+  await expect.element(dialog.getByText('Alt ?', { exact: true })).toBeVisible();
   await userEvent.keyboard('{Escape}');
   await expect.element(trigger).toHaveFocus();
 });
@@ -941,6 +1496,33 @@ it('changes the shortcut mode from the signed-out footer and restores focus', as
 it('opens legacy shortcut links without requiring a settings account', async () => {
   show('/settings#keyboard-shortcuts');
   await expect.element(page.getByRole('dialog', { name: 'Keyboard shortcuts' })).toBeVisible();
+});
+
+it('cancels pending chord destinations on shortcut policy, dialog and route changes', async () => {
+  show('/information', undefined, connected());
+  await expect.element(page.getByRole('heading', { name: 'Information', exact: true })).toBeVisible();
+  const guide = page.getByRole('status').getByText('Go to a page', { exact: true });
+  await userEvent.keyboard('g');
+  await expect.element(guide).toBeVisible();
+  shortcuts.set('modifier');
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('{Alt>}i{/Alt}');
+  expect(where()).toBe('/information');
+  shortcuts.set('on');
+  await userEvent.keyboard('g');
+  await page.getByRole('button', { name: 'Keyboard shortcuts' }).click();
+  const shortcutsDialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await expect.element(shortcutsDialog).toBeVisible();
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(shortcutsDialog).not.toBeInTheDocument();
+  await userEvent.keyboard('i');
+  expect(where()).toBe('/information');
+  await userEvent.keyboard('g');
+  await railLink('Overview').click();
+  await expect.element(guide).not.toBeInTheDocument();
+  await userEvent.keyboard('i');
+  expect(where()).toBe('/overview');
 });
 
 it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt mode', async () => {
@@ -970,12 +1552,29 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
   await expect.element(palette).not.toBeInTheDocument();
 
   // G then I goes to Issues.
+  const guide = page.getByRole('status').getByText('Go to a page', { exact: true });
+  await userEvent.keyboard('g');
+  await expect.element(guide).toBeVisible();
+  expect(guide.element().closest('dialog')).toBeNull();
+  expect(guide.element().parentElement?.textContent).toContain('Issues');
+  await userEvent.keyboard('{Escape}i');
+  await expect.element(guide).not.toBeInTheDocument();
+  expect(where()).toBe('/settings/skills');
+  await userEvent.keyboard('g');
+  (page.getByRole('searchbox', { name: 'Search skills' }).element() as HTMLInputElement).focus();
+  await expect.element(guide).not.toBeInTheDocument();
+  (document.activeElement as HTMLElement).blur();
+  await userEvent.keyboard('g');
+  document.dispatchEvent(new CompositionEvent('compositionstart'));
+  await expect.element(guide).not.toBeInTheDocument();
   await userEvent.keyboard('gi');
   await expect.poll(where).toBe('/issues');
+  await expect.element(guide).not.toBeInTheDocument();
 
   // Turning single keys off still leaves Ctrl K.
   shortcuts.set('off');
-  await userEvent.keyboard('r');
+  await userEvent.keyboard('gr');
+  await expect.element(guide).not.toBeInTheDocument();
   await expect.element(picker()).not.toBeInTheDocument();
   await userEvent.keyboard('{Control>}k{/Control}');
   await expect.element(palette).toBeVisible();
@@ -983,6 +1582,10 @@ it('supports R, G then I, ?, palette typing isolation, Off mode, and Require Alt
 
   // Requiring Alt ignores R alone, and opens on Alt+R.
   shortcuts.set('modifier');
+  await userEvent.keyboard('{Alt>}g{/Alt}');
+  await expect.element(guide).toBeVisible();
+  expect(guide.element().parentElement?.textContent).toMatch(/Alt I|⌥I/);
+  await expect.element(guide).not.toBeInTheDocument();
   await userEvent.keyboard('r');
   await expect.element(picker()).not.toBeInTheDocument();
   await userEvent.keyboard('{Alt>}r{/Alt}');
@@ -1164,6 +1767,45 @@ it('does not let an older account-list refresh replace a newer default selection
   await expect.element(page.getByText('1 / 10 AI credits', { exact: true })).toBeVisible();
   delayedAccounts.resolve(Response.json({ items, defaultAccountId: 'personal' }));
   await vi.waitFor(() => expect(footer()?.textContent).not.toContain('8 / 10 AI credits'));
+});
+
+it('keeps an issue draft on Escape, cancel or competing confirmation and returns focus on discard', async () => {
+  show('/issues?new=1', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'test' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [], hasMore: false });
+    if (url.endsWith('/issues/draft')) return Response.json({ title: 'Suggested', body: 'Details', labels: [] });
+    return connected([catalog])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  const discard = page.getByRole('main').getByRole('button', { name: 'Discard draft', exact: true });
+  const dialog = page.getByRole('dialog', { name: 'Discard draft?' });
+  const keep = dialog.getByRole('button', { name: 'Keep editing' });
+  await title.fill('Kept');
+  await discard.click();
+  await expect.element(keep).toHaveFocus();
+  expect(dialog.element().textContent).toContain(catalog.name);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(discard).toHaveFocus();
+  await discard.click();
+  await keep.click();
+  await expect.element(discard).toHaveFocus();
+  await expect.element(title).toHaveValue('Kept');
+
+  await page.getByRole('button', { name: 'Enhance with AI' }).click();
+  await expect.element(title).toHaveValue('Suggested');
+  await title.fill('Edited');
+  const trigger = discard.element() as HTMLButtonElement;
+  await page.getByRole('button', { name: 'Undo AI edit' }).click();
+  trigger.click();
+  await page.getByRole('dialog', { name: 'Undo AI changes?' }).getByRole('button', { name: 'Discard changes' }).click();
+  await expect.element(title).toHaveValue('Kept');
+  await discard.click();
+  await dialog.getByRole('button', { name: 'Discard draft', exact: true }).click();
+  const open = page.getByRole('button', { name: 'New work item', exact: true });
+  await expect.element(open).toHaveFocus();
+  await open.click();
+  await expect.element(title).toHaveValue('');
 });
 
 it('restores only the original issue draft, never an enhancement or a signed-out owner’s draft', async () => {
@@ -1523,7 +2165,7 @@ it.each([['j', '/jobs'], ['k', '/settings/skills']] as const)('finishes G %s bef
   await expect.poll(() => location.pathname).toBe(destination);
 });
 
-it('opens the newest pull request run with the keyboard', async () => {
+it('opens the newest pull request run with the keyboard and updates shortcut help for Files', async () => {
   const pullUrl = 'https://github.com/contoso/catalog-api/pull/84';
   const connection = {
     id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', provider: 'github', host: 'github.com',
@@ -1542,6 +2184,7 @@ it('opens the newest pull request run with the keyboard', async () => {
     actions: { approve: unavailable, requestChanges: unavailable, reject: unavailable, retryPlanning: unavailable, recheck: unavailable, stop: unavailable },
   };
   const wire = show('/pull-requests', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: [connection] });
     if (url === '/api/runs?range=10y') return Response.json({ runs: [
       { runId: 'old', connectionId: 'c1', pull: { number: 84, url: pullUrl }, createdAt: '2026-12-01', updatedAt: '2026-12-01' },
@@ -1561,6 +2204,16 @@ it('opens the newest pull request run with the keyboard', async () => {
   await expect.element(page.getByRole('heading', { name: /Newest run detail/ })).toBeVisible();
   expect(location.pathname).toBe('/runs/new%3Arun');
   expect(reads(wire, '/api/runs/new%3Arun')).toBe(1);
+  const dialog = page.getByRole('dialog', { name: 'Keyboard shortcuts' });
+  await page.getByRole('tab', { name: 'Files' }).click();
+  await userEvent.keyboard('?');
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().textContent).toContain('Previous or next changed file');
+  await userEvent.keyboard('{Escape}');
+  await page.getByRole('tab', { name: 'Overview' }).click();
+  await userEvent.keyboard('?');
+  await expect.element(dialog).toBeVisible();
+  expect(dialog.element().textContent).not.toContain('Previous or next changed file');
 });
 
 it('loads RunDetailPage for /runs/:id, opens shortcuts from command palette, and dismisses a Settings toast', async () => {

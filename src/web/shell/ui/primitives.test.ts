@@ -1,10 +1,12 @@
 import { createRawSnippet, mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
+import { cdp, page, userEvent } from 'vitest/browser';
 import CrossScopeNotice from './CrossScopeNotice.svelte';
 import ErrorBoundary from './ErrorBoundary.svelte';
 import MiddleTruncate from './MiddleTruncate.svelte';
 import NoticeBanner from './NoticeBanner.svelte';
 import OpenFileTabs from './OpenFileTabs.svelte';
+import LineChanges from './LineChanges.svelte';
 import { fileDrop } from './file-drop.js';
 import '../../portal.css';
 
@@ -13,6 +15,32 @@ const apps: ReturnType<typeof mount>[] = [];
 afterEach(async () => {
   for (const app of apps.splice(0)) await unmount(app);
   target.remove();
+});
+
+it('folds long runs, keeps three lines of context and marks changed words in isolated replacements', async () => {
+  document.body.append(target);
+  const rows = Array.from({ length: 100 }, (_, index) => `Line ${index + 1} old value`);
+  const before = rows.join('\r\n');
+  rows[49] = 'Line 50 new value';
+  apps.push(mount(LineChanges, { target, props: { before, after: rows.join('\n'), label: 'Edits' } }));
+  expect([...target.querySelectorAll('[data-kind=same]')].map((row) => row.textContent?.trim()))
+    .toEqual([...rows.slice(46, 49), ...rows.slice(50, 53)]);
+  expect([...target.querySelectorAll('mark')].map((el) => el.textContent)).toEqual(['old', 'new']);
+  const reveal = page.getByRole('button', { name: /unchanged lines/ });
+  await reveal.first().click();
+  await reveal.first().click();
+  expect(target.textContent).toContain('Line 100 old value');
+  expect(target.querySelectorAll('[data-kind=same]')).toHaveLength(99);
+});
+
+it('preserves punctuation, long words and separate replacement pairs without rendering markup', () => {
+  const long = 'x'.repeat(600);
+  apps.push(mount(LineChanges, { target, props: { label: 'Notes', before: `one old.\n${long}\n<two>`,
+    after: `one new.\n${long}\n<other>` } }));
+  expect([...target.querySelectorAll('mark')].map((el) => el.textContent)).toEqual(['old', 'new', 'two', 'other']);
+  expect(target.textContent).toContain(long);
+  expect(target.textContent).toContain('+ <other>');
+  expect(target.querySelector('other')).toBeNull();
 });
 
 it('keeps the distinguishing leaf of a long path and exposes the full identifier', () => {
@@ -52,6 +80,72 @@ it('offers to widen scope for real attention only and reserves amber for decisio
   expect(getComputedStyle(notices[1]!).backgroundColor).not.toBe('rgb(255, 240, 215)');
   target.querySelector('button')!.click();
   expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+it('discloses the available run links without widening scope or claiming a complete list', async () => {
+  document.body.append(target);
+  const onShowAll = vi.fn();
+  apps.push(mount(CrossScopeNotice, { target, props: {
+    count: 2, hasDecision: true, onShowAll, items: [{
+      runId: 'waiting', repoId: 'other', repoName: 'contoso/shop', workItemKey: '7', title: 'Update returns',
+      state: 'awaiting_approval', decisionLabel: 'Plan approval', since: '2026-12-01', href: '/runs/waiting#pending-plan',
+    }],
+  } }));
+  const peek = page.getByRole('button', { name: 'Elsewhere', exact: true });
+  await expect.element(peek).toHaveAttribute('aria-expanded', 'false');
+  const link = page.getByRole('link', { name: /contoso\/shop.*#7.*Update returns.*Plan approval/ });
+  await expect.element(link).not.toBeInTheDocument();
+  (peek.element() as HTMLButtonElement).focus();
+  await userEvent.keyboard('{Enter}{Tab}');
+  await expect.element(link).toHaveFocus();
+  await expect.element(link).toHaveAttribute('href', '/runs/waiting#pending-plan');
+  await expect.element(page.getByText('Showing 1 of 2 runs.')).toBeVisible();
+  await peek.click();
+  await expect.element(link).not.toBeInTheDocument();
+  expect(onShowAll).not.toHaveBeenCalled();
+  await page.getByRole('button', { name: 'Show all repositories' }).click();
+  expect(onShowAll).toHaveBeenCalledOnce();
+});
+
+it('distinguishes a stale Elsewhere count from an incomplete set of available actions', async () => {
+  document.body.append(target);
+  const onShowAll = vi.fn();
+  apps.push(mount(CrossScopeNotice, { target, props: { count: 2, hasDecision: false, more: true, stale: true, onShowAll } }));
+  expect(target.textContent).toMatch(/2 more runs need you.*could not be refreshed/);
+  expect(target.querySelector('a')).toBeNull();
+  apps.push(mount(CrossScopeNotice, { target, props: {
+    count: 1, hasDecision: false, incomplete: true, onShowAll, items: [{
+      runId: 'action', repoId: 'other', repoName: 'team/app', workItemKey: '8', title: 'Repair build',
+      state: 'needs_attention', decisionLabel: null, href: '/runs/action',
+    }],
+  } }));
+  await page.getByRole('button', { name: 'Elsewhere' }).click();
+  await expect.element(page.getByText('Some runs may be missing.')).toBeVisible();
+  await expect.element(page.getByRole('link', { name: /Repair build.*Action needed/ })).toHaveAttribute('href', '/runs/action');
+  expect(onShowAll).not.toHaveBeenCalled();
+});
+
+it('keeps a dirty file distinguishable without backgrounds in forced colors', async () => {
+  const previous = matchMedia('(forced-colors: active)').matches;
+  document.body.append(target);
+  apps.push(mount(OpenFileTabs, { target, props: {
+    files: [{ id: 'a', path: 'draft', label: 'draft', dirty: true }],
+    selected: 'a', onSelect: vi.fn(), onClose: vi.fn(),
+  } }));
+  try {
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: 'active' }] });
+    const tab = target.querySelector('[role=tab]')!;
+    expect(getComputedStyle(tab, '::before').borderStyle).toBe('solid');
+    const tabs = target.querySelector('[role=tablist]')!;
+    const height = tab.clientHeight;
+    tabs.setAttribute('aria-orientation', 'vertical');
+    expect(getComputedStyle(tab).borderInlineStartStyle).toBe('solid');
+    expect(tab.clientHeight).toBeGreaterThanOrEqual(height);
+    tab.setAttribute('aria-disabled', 'true');
+    expect(getComputedStyle(tab).textDecorationStyle).toBe('dashed');
+  } finally {
+    await cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'forced-colors', value: previous ? 'active' : 'none' }] });
+  }
 });
 
 it('keeps overflowing file tabs scrollable and closes the selected tab without losing its neighbors', async () => {

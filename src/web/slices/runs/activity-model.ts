@@ -118,10 +118,10 @@ function scopedNodeKey(
   return `${runtimeSource}:${sessionRowId ?? 'run'}:${eventId}`;
 }
 
-function resolveScopedParent(
-  byScopedKey: ReadonlyMap<string, FoldedActivityNode>,
-  node: FoldedActivityNode,
-): FoldedActivityNode | undefined {
+function resolveScopedParent<T>(
+  byScopedKey: ReadonlyMap<string, T>,
+  node: Pick<FoldedActivityNode, 'runtimeSource' | 'sessionRowId' | 'parentEventId'>,
+): T | undefined {
   if (node.parentEventId === null) return undefined;
   const exact = byScopedKey.get(
     scopedNodeKey(node.runtimeSource, node.sessionRowId, node.parentEventId),
@@ -138,6 +138,15 @@ function resolveScopedParent(
     if (aliased) return aliased;
   }
   return undefined;
+}
+
+export function surroundingEvents(events: readonly RunActivityEventDto[], seq: number) {
+  const ordered = sortActivityEventsChronologically([...new Map(events.map((event) => [event.seq, event])).values()]);
+  const index = ordered.findIndex((event) => event.seq === seq);
+  if (index < 0) return [];
+  const parents = new Map(ordered.map((event) => [scopedNodeKey(event.runtimeSource, event.sessionRowId, event.eventId), event]));
+  const parent = resolveScopedParent(parents, ordered[index]!);
+  return ordered.filter((event, i) => event === parent || Math.abs(index - i) <= 2);
 }
 
 function foldEventGroup(rawEvents: RunActivityEventDto[], key: string): FoldedActivityNode {

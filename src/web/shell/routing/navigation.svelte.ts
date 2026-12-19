@@ -1,4 +1,5 @@
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { SvelteMap } from 'svelte/reactivity';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
 import { routeTemplateOf } from './routes.js';
 import type { createDrafts } from '../context.js';
@@ -10,7 +11,9 @@ export interface Navigation {
   readonly visit: number;        // increases on every navigation that remounts the page
   readonly scrollTarget: number | null;
   guardLeave(unsafe: () => boolean | string, onDiscard?: () => void): () => void;
+  pendingReasons(): readonly string[];
   confirmLeave(): boolean | Promise<boolean>;
+  reload(): void;
   go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void | Promise<void>;
   sync(): void;                  // a page changed the URL itself with pushState or replaceState
   dispose(): void;
@@ -52,7 +55,7 @@ function markPosition(position: number) {
 
 /** Creates a reactive SPA {@link Navigation} controller bound to `window` `popstate` and `beforeunload` events. */
 export function createNavigation(confirmDiscard?: (reasons: readonly string[]) => Promise<boolean>,
-  queues?: () => ReturnType<typeof createDrafts>['queues']): Navigation {
+  queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean): Navigation {
   let position = entryPosition() ?? markPosition(0);
   const restoration = history.scrollRestoration;
   if (queues) history.scrollRestoration = 'manual';
@@ -60,10 +63,11 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   let restoring: { distance: number; reasons: string[] } | null = null;
   let replay: number | undefined;
   let disposed = false;
+  let reloading = false;
   let url = $state.raw(new URL(location.href));
   let state = $state.raw<unknown>(history.state);
   let visit = $state(0);
-  const guards = new Map<() => boolean | string, (() => void) | undefined>();
+  const guards = new SvelteMap<() => boolean | string, (() => void) | undefined>();
   const reasons = () => [...guards.keys()].flatMap((guard) => {
     const reason = guard();
     return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
@@ -76,7 +80,8 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
     return pending.length === 0 || (confirmDiscard?.(pending) ?? false);
   };
   const unload = (event: BeforeUnloadEvent) => {
-    if (reasons().length) event.preventDefault();
+    if (reloading) { reloading = false; return; }
+    if (reasons().length || hasDrafts?.()) event.preventDefault();
   };
   const sync = (fallback = position + 1) => {
     position = entryPosition() ?? markPosition(fallback);
@@ -122,7 +127,14 @@ export function createNavigation(confirmDiscard?: (reasons: readonly string[]) =
   addEventListener('popstate', onPopState);
   addEventListener('beforeunload', unload);
   return {
+    pendingReasons: reasons,
     confirmLeave,
+    reload() {
+      if (disposed || reloading) return;
+      // Only the synchronous beforeunload of this accepted build reload is exempt.
+      reloading = true;
+      try { location.reload(); } finally { reloading = false; }
+    },
     guardLeave(guard, onDiscard) {
       guards.set(guard, onDiscard);
       return () => { guards.delete(guard); };

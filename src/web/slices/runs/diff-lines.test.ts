@@ -1,5 +1,27 @@
 import { expect, it } from 'vitest';
 import { parseDiffLines } from './diff-lines.js';
+import { correspondingIndex, hunks, matchesInFile, pageFor } from './file-position.js';
+
+it('maps only actual new-side coordinates, not deletions, hunk offsets or nearby lines', () => {
+  const source = parseDiffLines(`@@ -1,801 +1,801 @@\n${' source\n'.repeat(801)}`).slice(1);
+  const patch = parseDiffLines('@@ -1,2 +800,2 @@\n-first\n next\n+last');
+  expect(correspondingIndex(source, 801)).toBe(800);
+  expect(correspondingIndex(patch, 801)).toBe(3);
+  expect(correspondingIndex(patch, null)).toBeNull();
+  expect(correspondingIndex(patch, 799)).toBeNull();
+});
+
+it('maps zero-based evidence lines at and across the 500-line boundary', () => {
+  expect([499, 500, 800, 1000].map(pageFor)).toEqual([0, 1, 1, 2]);
+});
+
+it('matches literal non-overlapping occurrences across loaded lines and ignores unparsed hunk headers', () => {
+  const lines = parseDiffLines(`@@ -1 +1 @@ first\n${' x\n'.repeat(799)}@@ -5 +5 @@ [x][x]\n@@ malformed`);
+  expect(hunks(lines)).toEqual([0, 800]);
+  expect(matchesInFile(lines, '[x]')).toEqual([{ index: 800, offset: 12 }, { index: 800, offset: 15 }]);
+  expect(matchesInFile(lines, '')).toEqual([]);
+  expect(matchesInFile(parseDiffLines('aaa'), 'aa')).toEqual([{ index: 0, offset: 0 }]);
+});
 
 it('interprets change markers only in context and keeps both source line numbers', () => {
   const lines = parseDiffLines('--- a/foo.ts\n+++ b/foo.ts\n@@ -10,2 +10,3 @@ function check()\n x\n----\n+---divider\n+++ b/file\n\\ No newline at end of file');

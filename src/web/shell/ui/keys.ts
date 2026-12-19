@@ -41,13 +41,18 @@ export function isApplePlatform(platform = navigator.platform) {
   return /mac|iphone|ipad|ipod/i.test(platform);
 }
 
+/** The primary modifier for editor and palette shortcuts is independent of single-key policy. */
+export function primaryKeyLabel(key: string, apple = isApplePlatform()) {
+  return apple ? `⌘${key}` : `Ctrl ${key}`;
+}
+
 /** Palette keycap for this device. */
 export function paletteShortcutLabel(apple = isApplePlatform()) {
-  return apple ? '⌘K' : 'Ctrl K';
+  return primaryKeyLabel('K', apple);
 }
 
 /** A shortcut is scoped to the editor, never the first primary action on a page. */
-export const submitKeyLabel = isApplePlatform() ? '⌘Enter' : 'Ctrl Enter';
+export const submitKeyLabel = primaryKeyLabel('Enter');
 
 /** Execute only one deliberate modified Enter, respecting IME composition. */
 export function submitKey(event: KeyboardEvent, submit: () => void) {
@@ -156,6 +161,7 @@ export function createKeyReader(mode: () => ShortcutMode, now: () => number = Da
     return null;
   }
   read.awaitingTarget = () => pendingAt !== null && now() - pendingAt < sequenceTimeout;
+  read.cancelPending = () => { pendingAt = null; };
   return read;
 }
 

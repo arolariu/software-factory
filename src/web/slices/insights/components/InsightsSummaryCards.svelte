@@ -1,5 +1,6 @@
 <script lang="ts">
   import { formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
+  import { pinPanel } from '../../../shell/ui/tooltip.svelte.js';
   import { plural } from '../../workbench/scope-sync.js';
   import {
     attributionSplit,
@@ -27,13 +28,14 @@
   let sparkTip = $state<{
     kind: SparkKind;
     index: number;
-    x: number;
-    y: number;
+    anchor: SVGRectElement;
     title: string;
     rows: Array<[string, string]>;
   } | null>(null);
 
   const timeline = $derived(summary.timeline ?? []);
+  const activeBucket = $state<Record<SparkKind, number>>({ credits: 0, runs: 0, sessions: 0 });
+  $effect.pre(() => { void timeline; sparkTip = null; });
   const creditsSpark = $derived(sparklinePaths(timeline.map((b) => b.credits ?? 0)));
   const runsSpark = $derived(sparklinePaths(timeline.map((b) => b.runs)));
   const sessionsSpark = $derived(sparklinePaths(timeline.map((b) => b.sessions)));
@@ -58,7 +60,7 @@
   const runsDelta = $derived(periodDelta(summary.totals.runs, summary.priorTotals?.runs));
   const sessionsDelta = $derived(periodDelta(summary.totals.sessions, summary.priorTotals?.sessions));
 
-  function showSparkTip(kind: SparkKind, index: number, x: number, y: number): void {
+  function showSparkTip(kind: SparkKind, index: number, anchor: SVGRectElement): void {
     const bucket = timeline[index];
     if (!bucket) return;
     const usd = formatAiCreditsUsdEstimate(bucket.credits);
@@ -66,8 +68,7 @@
     sparkTip = {
       kind,
       index,
-      x,
-      y,
+      anchor,
       title: `${label}${bucket.partial ? ' · partial' : ''}`,
       rows: [
         ['AI credits', `${formatCreditsCompact(bucket.credits, bucket.unmeasuredSessions)}${usd ? ` (≈ ${usd})` : ''}`],
@@ -83,11 +84,25 @@
     onSelect({ from: bucket.startAt, to: bucket.endAt, timeLabel: bucket.label });
   }
 
-  function onSparkKey(event: KeyboardEvent, index: number): void {
+  function onSparkKey(event: KeyboardEvent, kind: SparkKind, index: number): void {
+    if (event.isComposing || event.altKey || event.ctrlKey || event.metaKey) return;
     if (event.key === 'Enter' || event.key === ' ') {
       event.preventDefault();
       selectTimelineBucket(index);
+      return;
     }
+    if (event.key === 'Escape' && sparkTip) {
+      event.preventDefault();
+      event.stopPropagation();
+      sparkTip = null;
+      return;
+    }
+    const next = event.key === 'Home' ? 0 : event.key === 'End' ? timeline.length - 1 :
+      event.key === 'ArrowRight' ? index + 1 : event.key === 'ArrowLeft' ? index - 1 : null;
+    if (next === null || !(event.currentTarget instanceof SVGRectElement)) return;
+    event.preventDefault();
+    activeBucket[kind] = Math.max(0, Math.min(next, timeline.length - 1));
+    event.currentTarget.ownerSVGElement?.querySelectorAll<SVGRectElement>('.spark-hit')[activeBucket[kind]]?.focus();
   }
 </script>
 
@@ -114,7 +129,7 @@
       {#if bucket}
         <rect
           role="button"
-          tabindex="0"
+          tabindex={pt.index === Math.min(activeBucket[kind], count - 1) ? 0 : -1}
           class="spark-hit"
           x={pt.index * sliceW}
           y="0"
@@ -122,12 +137,11 @@
           height="26"
           aria-label={`${label} on ${bucket.label}: ${kind === 'credits' ? formatCreditsCompact(bucket.credits, bucket.unmeasuredSessions) : kind === 'runs' ? plural(bucket.runs, 'run', 'runs') : plural(bucket.sessions, 'session', 'sessions')}`}
           onclick={() => selectTimelineBucket(pt.index)}
-          onkeydown={(event) => onSparkKey(event, pt.index)}
-          onmouseenter={(event) => showSparkTip(kind, pt.index, event.clientX, event.clientY)}
-          onmousemove={(event) => showSparkTip(kind, pt.index, event.clientX, event.clientY)}
+          onkeydown={(event) => onSparkKey(event, kind, pt.index)}
+          onmouseenter={(event) => showSparkTip(kind, pt.index, event.currentTarget)}
           onfocus={(event) => {
-            const box = (event.currentTarget as SVGRectElement).getBoundingClientRect();
-            showSparkTip(kind, pt.index, box.left + box.width / 2, box.bottom);
+            activeBucket[kind] = pt.index;
+            showSparkTip(kind, pt.index, event.currentTarget);
           }}
           onmouseleave={() => { sparkTip = null; }}
           onblur={() => { sparkTip = null; }}
@@ -249,8 +263,8 @@
 </section>
 
 {#if sparkTip}
-  <div class="viz-tip" style:left={`${Math.min(sparkTip.x + 12, (typeof window !== 'undefined' ? window.innerWidth - 260 : sparkTip.x))}px`}
-    style:top={`${Math.max(8, sparkTip.y + 12)}px`} role="status">
+  {@const anchor = sparkTip.anchor}
+  <div class="viz-tip" role="status" {@attach (node) => pinPanel(node, anchor, 'top')}>
     <strong>{sparkTip.title}</strong>
     {#each sparkTip.rows as [k, v] (k)}
       <div class="tip-row"><span>{k}</span><span data-numeric>{v}</span></div>

@@ -8,7 +8,8 @@
 
   function exportActivity() {
     const lines = events.map((event) => JSON.stringify(event)).join('\n');
-    triggerDownload('run-activity.jsonl', 'application/x-ndjson;charset=utf-8', `${lines}\n`);
+    const stamp = new Date().toISOString().slice(0, 19).replace(/[-:]/g, '');
+    triggerDownload(`run-activity-${stamp}Z.jsonl`, 'application/x-ndjson;charset=utf-8', `${lines}\n`);
   }
 </script>
 
@@ -16,7 +17,7 @@
   <input type="search" aria-label="Search loaded activity" placeholder="Search titles and payload keys"
     bind:value={search} oninput={onSearch} />
   <span class="muted" data-numeric>{events.length} of {loaded} loaded</span>
-  <button type="button" disabled={!events.length} onclick={exportActivity}>Export .jsonl</button>
+  <button type="button" disabled={!events.length} onclick={exportActivity}>Export {events.length} matching {events.length === 1 ? 'event' : 'events'}</button>
 </div>
 
 <style>

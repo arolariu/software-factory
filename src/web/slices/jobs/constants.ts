@@ -71,6 +71,12 @@ export const JOB_EFFORTS_LIST: readonly ReasoningEffort[] = ['low', 'medium', 'h
 /** Ordered output-policy choices rendered in segmented controls. */
 export const JOB_POLICIES_LIST: readonly OutputPolicy[] = ['report_only', 'draft_issues', 'draft_pr'];
 
+export const JOB_OUTPUTS: Readonly<Record<JobRuntime, readonly OutputPolicy[]>> = {
+  byoc: [],
+  factory_managed: ['report_only', 'draft_issues'],
+  github_managed: ['draft_pr'],
+};
+
 /** Default cron schedule pre-populated in the new-job creation form. */
 export const DEFAULT_NEW_JOB_CRON = '30 7 * * 1-5';
 
