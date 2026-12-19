@@ -318,6 +318,11 @@ is separate from the owner telemetry stream (which also emits BYOC OpenTelemetry
 operations `byoc.lease`, `byoc.token`, `byoc.mcp_call`, and `mcp.outcome`); there is no
 factory-wide `/api/events` route.
 
+**Freeze view** pins the [bounded activity window](../../src/web/slices/runs/activity-window.svelte.ts)
+and counts matching arrivals without retaining them. Resume reads a fresh tail.
+Local search can show adjacent loaded events and a parent without changing the
+matches or adding context-only rows to the timestamped JSONL export.
+
 [Cost checkpoints](../../src/server/slices/runs/costs.ts) preserve measured usage. A bounded
 [startup pass](../../src/server/slices/runs/hydrate-costs.ts) can fill gaps without blocking
 readiness. [Insights](../../src/server/slices/insights/reads.ts) projects this history into
@@ -334,6 +339,9 @@ The [portal](../../src/web/slices/insights/InsightsPage.svelte) defers backgroun
 refresh during inspection. **Apply refresh** retains the filters and reloads
 the first page. CSV and JSON downloads contain either the summary attribution
 tables or the loaded run rows; a nonfinal page is marked `loaded_rows_only`.
+Each sparkline has one keyboard entry point. Cost bands open the paged run list;
+dots are a sample. Selected, range and whole-run credits overlap. Tiny measured
+amounts and incomplete lower bounds remain distinct from zero.
 
 ### Share state across the owner's installations
 

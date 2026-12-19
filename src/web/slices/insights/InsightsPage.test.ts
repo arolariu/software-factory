@@ -52,6 +52,27 @@ const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, cr
 function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
+it('opens a paged cost band without dropping the model, and explains overlapping credit scopes', async () => {
+  const queries: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json(summary);
+    const query = params(url);
+    queries.push(query);
+    const more = query.has('cursor');
+    return Response.json({ items: [more ? { ...run, runId: 'second', title: 'Another change' } : run], nextCursor: more ? null : 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  const band = page.getByRole('button', { name: 'List runs: 0 to <100 credits' });
+  await band.click();
+  await band.click();
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  await expect.element(page.getByRole('link', { name: 'Another change' })).toBeVisible();
+  expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({ model: 'model-a', bucket: '0-100', cursor: 'next' });
+  await page.getByText('How credit totals overlap').click();
+  await expect.element(page.getByText(/2 selected, 5 in range, 8 whole run/)).toBeVisible();
+});
+
 it('traces a family and day into matching runs, retaining the intersection while resizing and folding', async () => {
   const queries: URLSearchParams[] = [];
   const from = '2026-12-11T00:00:00.000Z';
@@ -1104,7 +1125,7 @@ it('supports sticky cross-filter bar removals, Inspect runs, Exclude Unknown cle
   await page.getByRole('button', { name: /Filter timeline Dec 12, Review/ }).click();
   await page.getByRole('button', { name: /Filter runtime GitHub-managed/ }).click();
   await page.getByRole('button', { name: /Filter outcome Completed/ }).click();
-  await page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).click();
+  await page.getByRole('button', { name: 'List runs: 0 to <100 credits' }).click();
   await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
 
   // Toggling Exclude Unknown drops active model=Unknown filter and sends excludeUnknown=1

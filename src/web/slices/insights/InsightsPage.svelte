@@ -285,7 +285,7 @@
     if (patch.model) delete base.provider;
     const keys = Object.keys(patch).filter((key) => key !== 'timeLabel') as Array<keyof InsightsFilter>;
     const allMatched = keys.length > 0 && keys.every((key) => base[key] === patch[key]);
-    if (allMatched) {
+    if (allMatched && !patch.bucket) {
       for (const key of keys) delete base[key];
       if (patch.from !== undefined || patch.to !== undefined) delete base.timeLabel;
     } else {

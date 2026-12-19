@@ -273,6 +273,11 @@
         {/if}
         {#if hasPage && orderedItems.length === 0}<p class="empty-copy">No matching runs.</p>{/if}
         {#if orderedItems.length > 0}
+          <details class="credit-scopes">
+            <summary>How credit totals overlap</summary>
+            <p>Selected uses the current filters. Range includes all work in the reporting period. Whole run includes work outside it.
+              For example: 2 selected, 5 in range, 8 whole run. These amounts overlap. Do not add them.</p>
+          </details>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to scrollable evidence.) -->
           <div class="table-wrap" tabindex="0" role="region" aria-label="Contribution grid" use:keyboardScroll>
           <table class="run-list" data-numeric aria-label="Run contributions">
@@ -414,6 +419,9 @@
   .drill-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-end: 1px solid color-mix(in srgb, var(--red-ink) 35%, transparent); background: var(--red-fill); color: var(--red-ink); }
   .drill-error p { margin: 0; }
   .empty-copy { margin: 0; padding: var(--space-4); color: var(--muted); }
+  .credit-scopes { padding: var(--space-1) var(--space-4); font-size: var(--text-label); }
+  .credit-scopes summary { cursor: pointer; color: var(--link); min-block-size: var(--target); }
+  .credit-scopes p { max-inline-size: 70ch; margin: var(--space-2) 0; }
   .run-list :is(td, th) { white-space: normal; overflow-wrap: anywhere; padding-block: 3px; }
   .run-list :is(td, th):nth-child(n+4) { text-align: end; white-space: nowrap; }
   .run-list td[colspan] { background: var(--canvas); }
