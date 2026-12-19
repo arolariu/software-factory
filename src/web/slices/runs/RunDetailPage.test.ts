@@ -5,6 +5,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
+import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import { createNavigation } from '../../shell/routing/navigation.test-helper.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
@@ -32,6 +33,8 @@ afterEach(async () => {
   history.replaceState(null, '', originalUrl);
   preferences.setRunFiles({ diff: true, numbers: true, wrap: false, flat: false });
   preferences.setMergeMethod('r1', 'squash');
+  localStorage.removeItem(DISPLAY_KEYS.files);
+  localStorage.removeItem(DISPLAY_KEYS.merge);
   target.remove();
 });
 

@@ -56,7 +56,10 @@ To test a build on a disposable engine, use `bash scripts/container-smoke.sh pod
 `both` in place of `podman` also tests an already running Rancher Desktop Moby
 engine via `rdctl`. Append `--browser` for the Podman browser check. The
 [smoke script](../scripts/container-smoke.sh) exercises startup, replacement,
-storage and backup using test volumes, not your live data.
+storage and backup using test volumes, not your live data. Its
+[fixture](../src/server/core/composition/portal.image.test.ts) pairs a synthetic
+owner before seeding a repository connection and checks both after restart and
+restore. It needs no GitHub sign-in or provider credentials.
 
 ## Desktop
 

@@ -31,6 +31,7 @@ import type {
   AttachmentRecovery,
   AutomaticSyncFailureEntry,
   ComposerDraftField,
+  ComposerSnapshot,
   CreatedIssue,
   DuplicateRunCollision,
   EditedIssue,
@@ -51,6 +52,20 @@ export function composerSlotKey(
   connection: Pick<Connection, 'id' | 'repoId'> | null,
 ): string | null {
   return connection && JSON.stringify(['issue', connection.repoId, connection.id]);
+}
+
+/** Restore the editable fields and their attachment batch without replacing transient UI state. */
+export function composerDraftFields(snapshot?: ComposerSnapshot, connectionId = '') {
+  return {
+    prompt: snapshot?.prompt ?? '',
+    title: snapshot?.title ?? '',
+    body: snapshot?.body ?? '',
+    labels: snapshot?.labels ?? [],
+    receipts: snapshot?.receipts ?? [],
+    batch: snapshot?.batch ?? crypto.randomUUID(),
+    connectionId: snapshot?.receipts.length ? connectionId : '',
+    createError: '',
+  };
 }
 
 /** Extracts uploaded attachment receipts whose exact `![...](url)` Markdown image syntax appears in `markdownBody`. */

@@ -764,7 +764,6 @@ describe('scanArchitectureViolations', () => {
         .split(/\r?\n/)
         .map((line) => line.trim())
         .filter((line) => line.startsWith('!src/'));
-      // A literal '[' in a route parameter must be escaped in container glob syntax.
       const allowedSet = new Set(ignoreLines.map((line) => line.slice(1)));
 
       const expectedSet = new Set<string>();
@@ -778,7 +777,9 @@ describe('scanArchitectureViolations', () => {
       };
       walkExpected('src');
 
-      expect([...allowedSet].sort()).toEqual([...expectedSet].map((name) => name.replaceAll('[', '[[]')).sort());
+      // Podman treats unescaped '+' as a repetition operator, even in a literal Kit filename.
+      const literalPaths = [...expectedSet].map((name) => name.replaceAll('[', '[[]').replaceAll('+', '[+]'));
+      expect([...allowedSet].sort()).toEqual(literalPaths.sort());
     }
   });
 

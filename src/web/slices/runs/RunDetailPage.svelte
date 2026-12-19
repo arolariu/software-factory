@@ -178,15 +178,7 @@
       feedbackRevision = revision;
       if (!pending.some((item) => item.type === 'retry_planning')) retryPlanningGuidance = '';
       if (!pending.some((item) => item.id === 'visual-evidence')) retryVisualGuidance = '';
-      for (const id of Object.keys(questionAnswers)) {
-        if (!detail.byocQuestions?.some((q) => q.id === id && q.state === 'open')) delete questionAnswers[id];
-      }
-      for (const id of Object.keys(retryGuidanceByPiece)) {
-        if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete retryGuidanceByPiece[id];
-      }
-      for (const id of Object.keys(retryReviewGuidanceByPiece)) {
-        if (!pending.some((item) => item.type === 'retry_review' && item.pieceId === id)) delete retryReviewGuidanceByPiece[id];
-      }
+      draft.discardResolvedReplies(pending, detail.byocQuestions);
     });
   });
   $effect(() => {

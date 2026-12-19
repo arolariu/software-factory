@@ -37,7 +37,7 @@
   import IssueEditDialog from './IssueEditDialog.svelte';
   import {
     applyReconciledEdits, applySavedIssueOverlay, buildCreatedIssueDetail, collectFailedRecoveryTargets,
-    composerSlotKey, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
+    composerDraftFields, composerSlotKey, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
     mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
@@ -68,10 +68,9 @@
   let snapshotGeneration = 0;
 
   let composer = $state<ComposerDraftState>({
+    ...composerDraftFields(),
     creating: new URLSearchParams(location.search).get('new') === '1',
-    targetConnectionId: '', prompt: '', title: '', body: '', labels: [],
-    receipts: [], recoveries: [], uploadsPending: 0,
-    batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
+    targetConnectionId: '', recoveries: [], uploadsPending: 0, createBusy: false,
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
   let startingConnection = $state<string | null>(null);
@@ -159,16 +158,8 @@
 
   function restoreComposer(snapshot?: ComposerSnapshot) {
     composerPanel?.resetTransientState();
-    composer.createError = '';
-    if (snapshot) {
-      composer.prompt = snapshot.prompt; composer.title = snapshot.title; composer.body = snapshot.body;
-      composer.labels = snapshot.labels; composer.receipts = snapshot.receipts; composer.batch = snapshot.batch;
-      composer.connectionId = snapshot.receipts.length && selectedCreateConn ? selectedCreateConn.id : '';
-      if (snapshot.open) composer.creating = true;
-    } else {
-      composer.prompt = ''; composer.title = ''; composer.body = ''; composer.labels = []; composer.receipts = [];
-      composer.batch = crypto.randomUUID(); composer.connectionId = '';
-    }
+    Object.assign(composer, composerDraftFields(snapshot, selectedCreateConn?.id));
+    if (snapshot?.open) composer.creating = true;
   }
 
   $effect.pre(() => {
