@@ -185,6 +185,8 @@ not renew access to a different source. Issues and Pull requests share a
 within each portal tab. A slot covers one repository's sequential snapshot pages,
 including **Load more**. Reloading a view cancels its previous reads, including
 queued ones, without cancelling another view's reads, Sync writes or operation polling.
+While cached rows remain visible during a refresh, **Load more** waits for the
+refresh to finish before using a cursor.
 
 [Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
 not the URL inspector. The desktop picker or operator registers an exact repository
@@ -461,6 +463,9 @@ conditional write; the prior instance checks ownership before further writes.
 Each [hydration](diagrams/s13-artifact-sync.md) normally admits four blob
 reads at a time in batches of 16. A separate `p-limit` budget admits two image
 decodes per server process.
+For external commits, Settings directs the owner to [drift review](../../src/web/slices/jobs/components/BranchDriftDialog.svelte)
+in Jobs. A valid YAML file can still have an unavailable diff. In that case the
+owner must confirm reviewing the pinned revisions on GitHub before acknowledging drift.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
@@ -479,6 +484,8 @@ This applies to existing jobs too. See the [upgrade procedure](../operations.md#
 for changed daylight-saving behavior and coordinated rollout.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.
+An unexpected calendar failure skips that job and logs sanitized error details,
+not the schedule text or exception message.
 Factory-managed jobs save reports or issue drafts on that branch. Publishing a
 staged issue is a separate owner action. A [GitHub-managed job](../../src/server/slices/jobs/runtimes/github-managed.ts)
 instead opens a tracking issue with the job instructions and assigns it to Copilot

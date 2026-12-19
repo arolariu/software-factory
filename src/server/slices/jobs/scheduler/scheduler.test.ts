@@ -6,6 +6,7 @@ import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-tr
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
+import * as calendar from '../../../../shared/slices/jobs/cron.js';
 import { JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
 import {
   parseJobRunYaml,
@@ -507,6 +508,35 @@ describe('createJobScheduler', () => {
   });
 
   describe('multi-instance Git-CAS slot claim races', () => {
+    it('records sanitized diagnostics when the calendar unexpectedly fails and skips only that slot', async () => {
+      const { branch, scheduler, store } = createHarness({ now: () => Date.parse('2026-12-10T07:31Z') });
+      const job = makeJobDoc('calendar-failure');
+      branch.seedJob(job, makeVersionDoc(job));
+      const exporter = new InMemoryLogRecordExporter();
+      const provider = new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] });
+      logs.setGlobalLoggerProvider(provider);
+      const read = vi.spyOn(calendar, 'dueSlotsInWindow').mockImplementationOnce(() => {
+        throw new RangeError(`calendar-canary: ${baseContract.cron}`);
+      });
+      onTestFinished(async () => {
+        read.mockRestore();
+        logs.disable();
+        await provider.shutdown();
+      });
+
+      await scheduler.tick(requester);
+      await scheduler.close();
+      expect(branch.readRun(job.id, 'sched-20261210T0730Z')).toBeNull();
+      expect(store.getJob(requester.id, 'c1', job.id)?.lastScheduleProblem?.code).toBe('INTERNAL_ERROR');
+      const warning = exporter.getFinishedLogRecords().find((log) => log.body === 'SCHEDULED_JOB_SLOT_SKIPPED');
+      expect(warning?.attributes).toMatchObject({
+        reasonCode: 'INTERNAL_ERROR', 'error.type': 'RangeError',
+        'error.frames': expect.arrayContaining([expect.stringMatching(/^src\/server\/slices\/jobs\/scheduler\//)]),
+      });
+      expect(JSON.stringify(warning)).not.toContain('calendar-canary');
+      expect(JSON.stringify(warning)).not.toContain(baseContract.cron);
+    });
+
     it('isolates invalid schedules in the local projection and still claims a valid job', async () => {
       const now = () => Date.parse('2026-12-10T07:31Z');
       const { branch, scheduler, sync, store, db } = createHarness({ now });

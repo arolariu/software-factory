@@ -40,6 +40,8 @@
     onLoadMoreDrift: (review: DriftReviewState, all?: boolean) => void;
     onCloseDrift: () => void;
   } = $props();
+
+  let reviewedExternally = $state.raw<DriftReviewState | null>(null);
 </script>
 
 {#if attentionRepos.length > 0}
@@ -76,7 +78,8 @@
 {/if}
 
 {#if driftReview}
-  {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift)}
+  {@const needsReview = driftReview.drift.files.some((file) => file.patch === null)}
+  {@const driftCanAcknowledge = canAcknowledgeDrift(driftReview.drift, reviewedExternally === driftReview)}
   {@const driftHasUnloaded = hasUnloadedDriftFiles(driftReview.drift)}
   <DialogShell open title={`Drift review · ${driftReview.repoName}`} width="min(920px, 94vw)" {busy} onClose={onCloseDrift}>
     {#if errorNotice}<p class="notice" role="alert">{errorNotice}</p>{/if}
@@ -98,7 +101,7 @@
           type="button"
           class="primary"
           disabled={!driftCanAcknowledge || busy}
-          onclick={() => onAcknowledgeDrift(driftReview)}
+          onclick={() => { if (driftCanAcknowledge && !busy) onAcknowledgeDrift(driftReview); }}
         >
           Acknowledge drift
         </button>
@@ -115,6 +118,27 @@
         <p class="notice" role="status">
           Load all remaining changed files before acknowledging drift.
         </p>
+      {/if}
+      {#if needsReview}
+        <div class="notice external-review">
+          {#if driftReview.drift.reviewUrl}
+            <span>
+              Review the files without a line diff at these revisions.
+              <a href={driftReview.drift.reviewUrl} target="_blank" rel="noopener noreferrer">
+                {driftReview.drift.baseSha ? 'Compare on GitHub' : 'View job files on GitHub'}
+              </a>
+            </span>
+            {#if !driftHasUnloaded && driftReview.drift.valid}
+              <label>
+                <input type="checkbox" disabled={busy} checked={reviewedExternally === driftReview}
+                  onchange={(event) => { reviewedExternally = event.currentTarget.checked ? driftReview : null; }} />
+                I reviewed every file without a diff on GitHub at <code>{driftReview.drift.headSha?.slice(0, 7)}</code>.
+              </label>
+            {/if}
+          {:else}
+            The GitHub comparison could not be verified. Recheck the branch and open drift review again.
+          {/if}
+        </div>
       {/if}
       {#if driftReview.drift.files.length === 0 && !driftReview.drift.hasMore}
         <p class="muted">No changed job files found between base and head commits.</p>
@@ -157,7 +181,11 @@
               {#if file.validationError}
                 <p class="field-hint error">{file.validationError}</p>
               {/if}
-              {#if file.patch}
+              {#if file.patch === null}
+                <p class="field-hint error">Diff unavailable. Review this file on GitHub.</p>
+              {:else if file.patch === ''}
+                <p class="muted">No line changes.</p>
+              {:else}
                 <div class="diff-view" role="region" aria-label={`Diff for ${file.path}`}>
                   {#each file.patch.split('\n') as line, idx (idx)}
                     <div class="diff-line" data-kind={patchLineKind(line)}>
@@ -208,6 +236,7 @@
   .inspector-head p { margin: var(--space-1) 0 0; }
   .head-actions, .foot-actions { display: flex; flex-wrap: wrap; gap: var(--space-2); }
   .drift-body { padding: var(--space-4) var(--space-5); display: flex; flex-direction: column; gap: var(--space-3); }
+  .external-review { display: grid; gap: var(--space-2); }
   .drift-pagination {
     display: flex;
     flex-wrap: wrap;

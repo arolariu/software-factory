@@ -457,11 +457,12 @@
       {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
-      {truncatedRepos} loadingMore={pages.loading} notSyncedRepos={snapshot.unsynced} syncingRepos={snapshot.syncing}
+      {truncatedRepos} loadingMore={pages.loading} refreshing={loader.inFlight}
+      notSyncedRepos={snapshot.unsynced} syncingRepos={snapshot.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void showIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
       onRunStarted={(runId) => { startedRunId = runId; }}
-      onLoadMore={() => void appendSnapshotPages(pages, snapshot, issueSnapshotPath(stateFilter), loader.readSignal)}
+      onLoadMore={() => void appendSnapshotPages(pages, snapshot, issueSnapshotPath(stateFilter), loader)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>

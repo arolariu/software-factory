@@ -344,6 +344,38 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
   expect(runsReads).toBe(2);
 });
 
+it.each(['issues', 'pull requests'])('blocks Load more on cached %s until a same-view refresh supplies its cursor', async (view) => {
+  const access = fromStore(writable(0));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
+  const refresh = Promise.withResolvers<Response>();
+  const cursors: string[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return ++reads === 1 ? Response.json({ items: connections }) : refresh.promise;
+    if (url.startsWith('/api/runs')) return Response.json({ runs: [] });
+    const cursor = new URL(url, location.origin).searchParams.get('cursor');
+    if (cursor) cursors.push(cursor);
+    const n = cursor ? Number(cursor.split('-')[1]) : 1;
+    const row = view === 'issues' ? { ...sampleIssue, run: null } : samplePull;
+    return Response.json({
+      freshness: 'current', fetchedAt: null, nextCursor: n < 11 ? `${reads}-${n + 1}` : null,
+      items: [{ ...row, key: String(n), title: `Batch ${reads} page ${n}` }],
+    });
+  });
+  instance = mount(view === 'issues' ? IssuesPage : PullRequestsPage, { target, context });
+  const more = page.getByRole('button', { name: 'Load more', exact: true });
+  await expect.element(more).toBeEnabled();
+  access.current = 1;
+  await vi.waitFor(() => expect(reads).toBe(2));
+  expect(more.element()).toBeDisabled();
+  refresh.resolve(Response.json({ items: connections }));
+  await expect.element(more).toBeEnabled();
+  await more.click();
+  await expect.element(page.getByText('Batch 2 page 11', { exact: true })).toBeVisible();
+  expect(cursors).not.toContain('1-11');
+});
+
 it('cancels active and queued snapshots on a state switch without cancelling the shared run lookup', async () => {
   const repos = Array.from({ length: 5 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}` }));
   const active: AbortSignal[] = [];

@@ -41,6 +41,7 @@ sequenceDiagram
   end
   Portal->>Portal: Cancel superseded reads for this view only
   Portal->>Factory: Read snapshot pages (up to four repositories per tab)
+  Note over Portal: Disable Load more while refreshing cached rows
   Factory-->>Portal: Source state and available results
   opt Owner chooses Retry failed syncs
     Portal->>Portal: Select confirmed failures, including partial syncs

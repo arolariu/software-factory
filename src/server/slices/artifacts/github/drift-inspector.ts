@@ -256,10 +256,14 @@ export function createArtifactDriftInspector(deps: {
 
         const hasMore = offset + diffFiles.length < totalFiles;
         const omittedCount = Math.max(0, totalFiles - (offset + diffFiles.length));
+        const { host, scope, name } = connection.target;
+        const repo = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
 
         return {
           baseSha,
           headSha,
+          // Compare the reviewed commits directly, not a moving branch or its merge base.
+          reviewUrl: baseSha ? `${repo}/compare/${baseSha}..${headSha}` : `${repo}/tree/${headSha}/jobs`,
           files: diffFiles,
           valid: overallValid,
           totalFiles,

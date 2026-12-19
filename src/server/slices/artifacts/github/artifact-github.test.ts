@@ -5455,6 +5455,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       const adoptDiff = await adoptBad.service.getDriftDiff(alice, 'conn-1');
       expect(Value.Check(ArtifactBranchDriftResponse, adoptDiff)).toBe(true);
       expect(adoptDiff.baseSha).toBeNull();
+      expect(adoptDiff.reviewUrl).toBe(`https://github.com/org/repo/tree/${adoptDiff.headSha}/jobs`);
       expect(adoptDiff.valid).toBe(false);
       expect(adoptDiff.files).toHaveLength(1);
       expect(adoptDiff.files[0]).toMatchObject({
@@ -5498,6 +5499,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect(Value.Check(ArtifactBranchDriftResponse, diff)).toBe(true);
       expect(diff.baseSha).toBe(v1Commit);
       expect(diff.headSha).toBe(badHead);
+      expect(diff.reviewUrl).toBe(`https://github.com/org/repo/compare/${v1Commit}..${badHead}`);
       expect(diff.valid).toBe(false);
       expect(diff.files).toHaveLength(2);
       const editedFile = diff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')!;

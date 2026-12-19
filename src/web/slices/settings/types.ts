@@ -43,7 +43,7 @@ export interface CopilotCatalogInspection {
 }
 
 /** Supported artifact-branch mutation actions triggered from the Connections wire rail. */
-export type ArtifactBranchAction = 'initialize' | 'recheck' | 'acknowledge-drift';
+export type ArtifactBranchAction = 'initialize' | 'recheck';
 
 /** Selectable card descriptor for the `Team runs` runtime-allowance radio group. */
 export interface RuntimeLaneOption {

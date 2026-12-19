@@ -582,6 +582,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
       mcpServers: [],
       outputPolicy: 'report_only' as const,
     };
+    const notes = Array.from({ length: 130 }, (_, i) => `# Note ${i}\n`);
     const secondJobYaml = serializeJobYaml({
       schemaVersion: 1,
       kind: 'software-factory-job',
@@ -609,7 +610,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
       verified: true,
       authorId: 42,
       updates: {
-        'jobs/second-instance-sweep/job.yaml': secondJobYaml,
+        'jobs/second-instance-sweep/job.yaml': Buffer.concat([Buffer.from(notes.join('')), secondJobYaml]),
         'jobs/second-instance-sweep/versions/v1.yaml': secondVersionYaml,
       },
     });
@@ -635,7 +636,8 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     expect(githubRepo.publishedIssues[0]!.body).not.toContain('fixture-access');
     expect(githubRepo.publishedIssues[0]!.body).not.toContain('fixture-copilot-token');
 
-    // 7. Drifted branch review & acknowledge flow (unverified collaborator commit).
+    // 7. Reversing the notes exceeds the edit budget without invalidating the YAML.
+    const reviewedBase = githubRepo.getHeadSha();
     const driftedJobYaml = serializeJobYaml({
       schemaVersion: 1,
       kind: 'software-factory-job',
@@ -653,7 +655,7 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
       verified: false,
       authorId: 999,
       updates: {
-        'jobs/second-instance-sweep/job.yaml': driftedJobYaml,
+        'jobs/second-instance-sweep/job.yaml': Buffer.concat([Buffer.from(notes.toReversed().join('')), driftedJobYaml]),
       },
     });
     await page.getByRole('button', { name: 'Sync', exact: true }).click();
@@ -663,7 +665,13 @@ test('runs full scheduled jobs lifecycle across artifact branch, multi-instance 
     const driftPanel = page.getByRole('dialog', { name: /^Drift review/ });
     await expect(driftPanel).toBeVisible();
     await expect(driftPanel).toContainText('jobs/second-instance-sweep/job.yaml');
-    await driftPanel.getByRole('button', { name: 'Acknowledge drift', exact: true }).click();
+    const acknowledge = driftPanel.getByRole('button', { name: 'Acknowledge drift', exact: true });
+    await expect(acknowledge).toBeDisabled();
+    await expect(driftPanel).toContainText('Diff unavailable');
+    await expect(driftPanel.getByRole('link', { name: 'Compare on GitHub' }))
+      .toHaveAttribute('href', `https://github.com/me/factory-demo/compare/${reviewedBase}..${githubRepo.getHeadSha()}`);
+    await driftPanel.getByRole('checkbox', { name: /I reviewed/ }).check();
+    await acknowledge.click();
     await expect(driftPanel).toBeHidden();
     await expect(branchBanner).toBeHidden();
     await page.getByRole('button', { name: /second-instance-sweep/ }).click();

@@ -150,17 +150,19 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       const { cron, timezone } = job.contract;
       let dueSlots: number[] = [];
       let problem: string | undefined;
+      let calendarError: unknown;
       try {
         if (!isValidCron(cron)) problem = 'INVALID_CRON';
         else if (!validateTimezone(timezone)) problem = 'INVALID_TIMEZONE';
         else dueSlots = dueSlotsInWindow(cron, timezone, windowStartMs, currentMs);
-      } catch {
+      } catch (error) {
         problem = 'INTERNAL_ERROR';
+        calendarError = error;
       }
       if (problem) {
         logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', {
           reasonCode: problem, 'connection.id': job.connectionId, 'job.id': job.jobId,
-        });
+        }, calendarError);
         store.recordScheduleProblem(job.connectionId, job.jobId, problem, new Date(currentMs).toISOString());
         continue;
       }

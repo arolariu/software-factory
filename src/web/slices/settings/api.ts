@@ -451,12 +451,8 @@ export function runArtifactBranchLifecycleAction(
   signal: AbortSignal,
   onConnections: (items: ConnectionsDto['items']) => void,
 ) {
-  const actionName =
-    action === 'acknowledge-drift'
-      ? 'ui.action.artifact_branch.acknowledge_drift'
-      : `ui.action.artifact_branch.${action}`;
   return trackAction(
-    actionName,
+    `ui.action.artifact_branch.${action}`,
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'connection.id': connectionId },
     async (ctx) => {
       try {

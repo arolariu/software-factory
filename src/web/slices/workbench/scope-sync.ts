@@ -273,9 +273,10 @@ export async function appendSnapshotPages<Item>(
   pages: SnapshotPagination<Item>,
   initial: SnapshotRows<Item>,
   pathFor: (connection: Connection) => string,
-  signal: AbortSignal,
+  loader: { readonly inFlight: boolean; readonly readSignal: AbortSignal },
 ) {
-  if (pages.loading) return;
+  if (pages.loading || loader.inFlight) return;
+  const signal = loader.readSignal;
   pages.loading = true;
   try {
     const more = await loadMoreSnapshotPages<Item>(pages.truncated ?? initial.truncated, pathFor, signal);

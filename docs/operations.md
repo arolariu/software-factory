@@ -134,7 +134,11 @@ reads share the pending Sync for that connection generation.
 
 Connecting a writable GitHub repository can **also** initialize its
 [artifact branch](architecture/data-model.md#artifact-branch). This is separate
-from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
+from read-only Sync. For unexpected commits, open **Jobs → Review drift** and
+load all changed files. If a file says **Diff unavailable**, follow the GitHub
+link and inspect that file at the indicated revisions. Confirm the review in
+the dialog before choosing **Acknowledge drift**. If the link is unavailable,
+recheck the branch and reopen the review.
 
 ## Brainstorm a work item
 

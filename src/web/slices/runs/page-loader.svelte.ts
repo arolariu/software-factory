@@ -38,7 +38,7 @@ export function createPageLoader<T>(
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
-  let inFlight = false;
+  let inFlight = $state(false);
 
   async function load(clearData = false, cause: 'poll' | 'access' | 'scope' | 'explicit' = 'explicit') {
     if (lifetime.signal.aborted) return;
@@ -122,6 +122,9 @@ export function createPageLoader<T>(
     },
     get loading() {
       return loading;
+    },
+    get inFlight() {
+      return inFlight;
     },
     get signedOut() {
       return signedOut;

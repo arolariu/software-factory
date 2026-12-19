@@ -55,6 +55,7 @@ flowchart LR
   Factory --> Runner["Runners · /settings/runners"]
   Factory --> Settings["Settings · /settings"]
   Settings --> Connections["Connections"]
+  Connections -->|Review drift| Jobs
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
   Phases --> Defaults["Review run defaults · save loadouts separately"]
   Settings --> Managed["Managed Runtimes · GitHub / Factory / BYOC"]

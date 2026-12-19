@@ -345,8 +345,8 @@
     {#if truncatedRepos.length > 0}
       <p class="sheet notice sync-banner" role="status">
         {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
-        <button type="button" class="quiet-action" disabled={pages.loading}
-          onclick={() => void appendSnapshotPages(pages, snapshot, snapshotPath, loader.readSignal)}>
+        <button type="button" class="quiet-action" disabled={pages.loading || loader.inFlight}
+          onclick={() => void appendSnapshotPages(pages, snapshot, snapshotPath, loader)}>
           {pages.loading ? 'Loading…' : 'Load more'}
         </button>
       </p>
