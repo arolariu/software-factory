@@ -39,6 +39,7 @@
   import TriageStepperBar from './TriageStepperBar.svelte';
   import { createBufferedData } from '../runs/stable-snapshot.svelte.js';
   import { tooltip } from '../../shell/ui/tooltip.svelte.js';
+  import { creditText } from '../../shell/ui/units.js';
 
   const {
     connectionsCount = null,
@@ -50,7 +51,6 @@
 
   const shell = useShell();
   const uid = $props.id();
-  const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
   const pct = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
   const colorAt = (index: number) => OVERVIEW_MODEL_COLORS[Math.min(index, OVERVIEW_MODEL_COLORS.length - 1)]!;
 
@@ -245,7 +245,7 @@
       <div class="metric">
         <span class="metric-label">Credits / merged PR</span>
         <span class="metric-value" {@attach tooltip(s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined)}>
-          {s.medianCreditsPerMergedPr.value === null ? '—' : fmt.format(s.medianCreditsPerMergedPr.value)}
+          {creditText(s.medianCreditsPerMergedPr.value, 0)}
         </span>
         <span class="metric-sub muted">
           {s.medianCreditsPerMergedPr.sampleSize > 0 ? `median · n = ${s.medianCreditsPerMergedPr.sampleSize}` : 'not measured yet'}

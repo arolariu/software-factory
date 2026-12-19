@@ -446,7 +446,8 @@ export function roleCostBreakdown(
       role,
       label: role.charAt(0).toUpperCase() + role.slice(1),
       sessions: matching.length,
-      credits: credits === null ? null : Math.round(credits * 100) / 100,
+      credits,
+      missing: counted.filter((s) => s.aiCredits === null).length,
     };
   });
   const max = Math.max(1, ...rows.map((r) => r.credits ?? 0));

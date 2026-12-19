@@ -543,6 +543,19 @@ it('honors an explicit session destination without overwriting the selected tab 
   }
 });
 
+it('keeps sub-cent credit measurements distinct from zero in Sessions and Cost', async () => {
+  const data = structuredClone(sampleDetail);
+  data.sessions[0]!.usage!.aiCredits = 0.004;
+  data.run.usage = { measured: 0.004, unmeasuredSessions: 1 };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
+  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  await page.getByRole('tab', { name: 'Sessions' }).click();
+  await expect.element(page.getByRole('region', { name: 'Sessions table' })).toMatchTextContent('< 0.01');
+  await page.getByRole('tab', { name: 'Cost' }).click();
+  await expect.element(page.getByRole('region', { name: 'Cost breakdown table' })).toMatchTextContent('< 0.01');
+  await expect.element(page.getByText('Total: > 0 credits')).toBeVisible();
+});
+
 it('wraps long paths in plan feedback at 320 px without changing copyable whitespace', async () => {
   const feedback = `Review\n  topic/${'long-branch'.repeat(38)}`;
   const data = structuredClone(sampleDetail);

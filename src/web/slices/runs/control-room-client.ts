@@ -5,6 +5,7 @@ import {
   analyticsTimeWindows,
 } from '../../../shared/slices/insights/analytics.js';
 import { readPortal } from '../../shell/http/client.js';
+import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
 import type {
   ControlRoomRun,
@@ -132,11 +133,6 @@ const PULL_NAMES: Record<NonNullable<ControlRoomRun['pull']>['status'], string> 
   closed: 'closed',
 };
 
-const numberFmt = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 2,
-  roundingMode: 'floor',
-});
-
 /** Formats a run `stage` identifier into its human-readable label. */
 export function stageLabel(stage: string): string {
   return STAGE_NAMES[stage as keyof typeof STAGE_NAMES] ?? 'Unknown';
@@ -166,9 +162,7 @@ export function formatCreditsCompact(usage: {
   measured: number | null;
   unmeasuredSessions: number;
 }): string {
-  if (usage.measured === null) return '—';
-  const value = numberFmt.format(usage.measured);
-  return usage.unmeasuredSessions > 0 ? `≥ ${value}` : value;
+  return creditText(usage.measured, usage.unmeasuredSessions);
 }
 
 /** Returns `true` when `state` is terminal (`completed`, `rejected`, `stopped`, `failed`). */
