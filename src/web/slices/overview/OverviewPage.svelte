@@ -168,6 +168,9 @@
     {@const scoped = projection!}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
+    {@const partial = unchecked.length > 0}
+    {@const unknown = partial && (shell.scope ? !overview.repositories.some((repo) => repo.id === shell.scope) : checkedCount === 0)}
+    {@const empty = unknown ? 'Unknown until access is checked.' : partial ? 'None in checked repositories.' : null}
     {@const s = scoped.summary}
     {@const outcomes = [
       { name: 'Merged', n: s.prsMerged, color: 'var(--green-mark)' },
@@ -191,26 +194,36 @@
     {/if}
 
     <section class="sheet summary-strip" aria-label="Factory summary" data-numeric>
+      <div class="metric-group">Right now{partial && !unknown ? ' · checked repositories' : ''}</div>
+      {#if unknown}
+        <p class="unknown">{empty}</p>
+      {:else}
       <div class="metric">
         <span class="metric-label">Runs in flight</span>
         <span class="metric-value">{s.runsInFlight}</span>
-        <span class="metric-sub muted">{plural(s.activeSessions, 'session working', 'sessions working')}</span>
+        <span class="metric-sub muted">{partial && !s.runsInFlight ? empty : plural(s.activeSessions, 'session working', 'sessions working')}</span>
       </div>
 
       <div class="metric">
-        <span class="metric-label">Need you</span>
+        <span class="metric-label">Runs needing you</span>
         <span class="metric-value" class:decision-ink={s.needsYouHasDecision && s.needsYouRuns > 0}>
           {unchecked.length > 0 && s.needsYouRuns > 0 ? `≥ ${s.needsYouRuns}` : s.needsYouRuns}
         </span>
         <span class="metric-sub muted">
-          {#if s.oldestWaitAt}oldest <When at={s.oldestWaitAt} />{:else}nothing waiting{/if}
+          {#if scoped.queue.length}
+            {plural(scoped.queue.length, 'request', 'requests')}{#if s.oldestWaitAt} · oldest <When at={s.oldestWaitAt} />{/if}
+          {:else}{empty ?? 'nothing waiting'}{/if}
         </span>
       </div>
+      {/if}
 
+      <div class="metric-group period">{timeRangeLabel(range)}{partial && !unknown ? ' · checked repositories' : ''}</div>
+      {#if unknown}
+        <p class="unknown period">{empty}</p>
+      {:else}
       <div class="metric">
         <span class="metric-label">PRs opened</span>
         <span class="metric-value">{s.prsOpened}</span>
-        <span class="metric-sub muted">{timeRangeLabel(range).toLowerCase()}</span>
       </div>
 
       <div class="metric">
@@ -238,6 +251,7 @@
           {s.medianCreditsPerMergedPr.sampleSize > 0 ? `median · n = ${s.medianCreditsPerMergedPr.sampleSize}` : 'not measured yet'}
         </span>
       </div>
+      {/if}
     </section>
 
     {#if scoped.otherNeedsYouRuns > 0}
@@ -307,7 +321,7 @@
           </div>
         {:else}
           <div class="calm-empty">
-            <h3>Nothing needs you right now.</h3>
+            <h3>{empty ?? 'Nothing needs you right now.'}</h3>
             <p class="muted">{unchecked.length ? 'Check access to include unavailable repositories.' : 'No outstanding requests in this scope.'}</p>
             <a class="control-link" href="/issues">Browse issues</a>
           </div>
@@ -325,7 +339,7 @@
             <a class="more" href="/runs?needs=1">Open queue →</a>
           </div>
           {#if scoped.queue.length < 2}
-            <p class="calm-empty muted">No other requests in this scope.</p>
+            <p class="calm-empty muted">{empty ?? 'No other requests in this scope.'}</p>
           {:else}
             <ul class="queue-list compact-list" use:listKeys>
               {#each scoped.queue.slice(1) as entry (`${entry.run.runId}:${entry.item.id}`)}
@@ -363,7 +377,7 @@
             <div class="head-title">
               <h2 id={`${uid}-runs`}>In progress</h2>
               <span class="muted count-plain" data-numeric>
-                {visibleInFlight.length}{matching.length > visibleInFlight.length ? ` of ${matching.length}` : ''}{selectedStage ? ` · ${stageLabel(selectedStage)}` : ''}
+                {unknown ? '—' : visibleInFlight.length}{matching.length > visibleInFlight.length ? ` of ${matching.length}` : ''}{selectedStage ? ` · ${stageLabel(selectedStage)}` : ''}
               </span>
             </div>
             <a class="more" href={selectedStage ? `/runs?stage=${selectedStage}` : '/runs'}>All runs →</a>
@@ -371,7 +385,7 @@
           {#if visibleInFlight.length === 0}
             <div class="empty-runs">
               <p class="muted">
-                {selectedStage === null ? 'No runs in flight right now.' : `No runs in ${stageLabel(selectedStage).toLowerCase()} right now.`}
+                {empty ?? (selectedStage === null ? 'No runs in flight right now.' : `No runs in ${stageLabel(selectedStage).toLowerCase()} right now.`)}
               </p>
               {#if selectedStage !== null}
                 <button type="button" class="quiet-action" onclick={() => { selectedStage = null; }}>Show all stages</button>
@@ -422,7 +436,9 @@
         </section>
       </div>
     </div>
+    {#if !unknown}
     <aside class="side-col" aria-label="Usage and friction insights">
+        {#if partial}<p class="muted">Totals include checked repositories only.</p>{/if}
         <section class="sheet">
           <div class="section-head"><h2>Stage totals</h2><span class="muted">Now</span></div>
           <div class="pipeline-strip" role="group" aria-label="Filter runs in flight by stage">
@@ -461,7 +477,7 @@
           </div>
           <div class="side-body" class:breakdown={totalModelCredits > 0}>
             {#if overview.summary.models.length === 0}
-              <p class="muted zero-copy">No model sessions recorded in this period.</p>
+              <p class="muted zero-copy">{empty ?? 'No model sessions recorded in this period.'}</p>
             {:else}
               {#if totalModelCredits > 0}
                 <ShareRing label="Model share of measured credits"
@@ -519,6 +535,7 @@
           </ul>
         </section>
       </aside>
+    {/if}
   {/if}
 </div>
 
@@ -538,7 +555,11 @@
     padding: var(--space-2) var(--space-3);
     border-inline-start: 1px solid var(--line);
   }
-  .metric:first-child { border-inline-start: 0; }
+  .metric-group, .unknown { grid-column: span 2; margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-label); }
+  .metric-group { font-weight: 600; background: var(--quiet); }
+  .metric-group.period { grid-column: 3 / -1; grid-row: 1; border-inline-start: 1px solid var(--line); }
+  .unknown.period { grid-column: 3 / -1; }
+  .metric-group:first-child + .metric { border-inline-start: 0; }
   .metric-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.35; }
   .metric-value { grid-row: 1; font-size: var(--text-section); font-weight: 700; line-height: 1.2; color: var(--ink); }
   .metric-value.decision-ink { color: var(--amber-ink); }
@@ -706,7 +727,8 @@
     .metric-value { font-size: var(--text-body); }
   }
   @container (max-width: 740px) {
-    .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .metric-group.period, .unknown.period { grid-column: 1 / -1; grid-row: auto; border-inline-start: 0; }
     .metric:nth-child(4) { border-inline-start: 0; }
     .metric:nth-child(n + 4) { border-block-start: 1px solid var(--line); }
     .columns { grid-template-columns: minmax(0, 1fr); }

@@ -141,11 +141,14 @@ it('steps through active runs separately from decisions and wraps to the oldest 
     runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
     pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
   });
-  pulse.recordOverview({ runs: [item('41', 'decision'), item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  const first = item('41', 'decision');
+  first.pendingItems.push({ ...first.pendingItems[0]!, id: 'question' });
+  pulse.recordOverview({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] });
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   try {
     instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
-    await expect.element(page.getByText('Decision 2 of 2')).toBeVisible();
+    await expect.element(page.getByText('Run 2 of 2 with decisions')).toBeVisible();
+    expect(target.textContent).toContain('3 decisions');
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');

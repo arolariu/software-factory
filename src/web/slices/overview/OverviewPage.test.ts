@@ -411,15 +411,35 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
   expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
-it('steps to the next distinct run when several decisions belong to the current run', async () => {
+it('counts three decisions on two runs without including actions or stepping to the same run', async () => {
   const first = sampleOverview.runs[0]!;
   const pending = first.pendingItems[0]!;
   const current = { ...first, pendingItems: [pending, { ...pending, id: 'other' }] };
-  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, id: 'later' }] };
+  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, kind: 'action', id: 'later' }] };
   vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [current, next] }));
   instance = mount(OverviewPage, { target, context: shellContext({}) });
-  await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
+  await expect.element(page.getByText('Run 1 of 2 with decisions')).toBeVisible();
+  expect(target.textContent).toContain('3 decisions');
   await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);
+});
+
+it('qualifies empty headlines and separates live work from period totals with incomplete coverage', async () => {
+  const unchecked = ['2', '3'].map((id) => ({ ...sampleOverview.repositories[0]!, id, connectionId: `c${id}`, name: `scope/${id}` }));
+  const data = { ...sampleOverview, runs: [], unchecked, repositories: sampleOverview.repositories.slice(0, 1),
+    summary: { ...sampleOverview.summary, activeSessions: 0, runsInFlight: 0, needsYouRuns: 0, oldestWaitAt: null } };
+  vi.stubGlobal('fetch', async () => Response.json(data));
+  instance = mount(OverviewPage, { target, context: shellContext({}) });
+  const summary = page.getByRole('region', { name: 'Factory summary' });
+  await expect.element(summary).toMatchTextContent('Right now');
+  expect(target.textContent).not.toMatch(/nothing waiting|nothing needs you|no other requests in this scope|no runs in flight right now/i);
+  for (const name of ['Next decision', 'Also needs you', 'In progress']) {
+    await expect.element(page.getByRole('region', { name }).first()).toMatchTextContent(/in checked repositories/i);
+  }
+  data.repositories = [];
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await expect.element(summary).toMatchTextContent(/Unknown/i);
+  expect(summary.element().textContent).toMatch(/Right now.*30 days/i);
+  expect([...target.querySelectorAll('.metric-value, .stage-count')].some((el) => el.textContent?.trim() === '0')).toBe(false);
 });
 
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {

@@ -16,6 +16,7 @@ type QueueAccess = { connections: readonly Connection[] } | (Coverage & Partial<
 export interface PulseRunItem extends Row {
   href: string;
   decisionLabel: string | null;
+  decisionCount?: number;
   pendingId?: string;
   pendingLabel?: string;
   since?: string;
@@ -62,14 +63,15 @@ export function createShellPulse(isTerminal: (state: Row['state']) => boolean) {
       if (data.repositories && (!run.connectionId || checked.get(repoId) !== run.connectionId)) continue;
       const count = counts.get(repoId) ?? { inFlight: 0, needsYou: 0, hasDecision: false };
       const pending = run.pendingItems ?? [];
-      const decision = pending.find((item) => item.kind === 'decision');
+      const decisions = pending.filter((item) => item.kind === 'decision');
+      const decision = decisions[0];
       const item = decision ?? pending[0];
       count.inFlight++;
       if (item) count.needsYou++;
       count.hasDecision ||= !!decision;
       counts.set(repoId, count);
       active.push({
-        runId, repoId, repoName, workItemKey, title, state, decisionLabel: decision?.label ?? null,
+        runId, repoId, repoName, workItemKey, title, state, decisionLabel: decision?.label ?? null, decisionCount: decisions.length,
         ...(run.connectionId && { connectionId: run.connectionId }),
         href: `/runs/${encodeURIComponent(runId)}${item ? `#pending-${encodeURIComponent(item.id)}` : ''}`,
         ...(item && { since: item.since, pendingId: item.id, pendingLabel: item.label }),
