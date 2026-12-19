@@ -10,6 +10,7 @@
     type ScheduledJob,
     type StagedDraft,
   } from '../model.js';
+  import JobComparison from './JobComparison.svelte';
   import JobRunEvidence from './JobRunEvidence.svelte';
 
   const {
@@ -19,6 +20,7 @@
     job,
     selectedRun,
     selectedRunNumber,
+    canCompare,
     busy,
     stale,
     onFollowLatest,
@@ -30,6 +32,7 @@
     job: ScheduledJob;
     selectedRun: JobExecution;
     selectedRunNumber: number | null;
+    canCompare: boolean;
     busy: boolean;
     stale: boolean;
     onFollowLatest: () => void;
@@ -39,6 +42,17 @@
   const identity = $derived(JSON.stringify([jobKey(job), job.repositoryId, job.targetRepo, job.currentVersion,
     selectedRunNumber, selectedRun.number, selectedRun.runKey, selectedRun.version]));
   const selection = $derived({ identity, owner: shell.drafts, access: shell.accessVersion });
+  const pin = $derived(JSON.stringify([jobKey(job), job.repositoryId, selectedRunNumber, selectedRun.runKey, shell.accessVersion]));
+  const latest = $derived(job.executions.at(-1));
+  let comparison = $state.raw<{ pin: string; pinned: JobExecution; latest: JobExecution }>();
+  $effect.pre(() => {
+    if (comparison && (!canCompare || comparison.pin !== pin || selectedRunNumber === null)) comparison = undefined;
+  });
+
+  function compare() {
+    if (!canCompare || stale || !latest || selectedRunNumber === null || selectedRun.runKey === latest.runKey) return;
+    comparison = { pin, pinned: comparison?.pinned ?? $state.snapshot(selectedRun), latest: $state.snapshot(latest) };
+  }
   let retired = false;
   let message = $state('');
   let heading: HTMLElement;
@@ -65,10 +79,21 @@
   <div class="pin-head">
     <strong tabindex="-1" bind:this={heading}>{selectedRunNumber === null ? 'Following latest' : `Pinned #${selectedRun.number}`}</strong>
     {#if selectedRunNumber !== null}
+      {#if comparison}
+        {#if latest && latest.runKey !== comparison.latest.runKey}
+          <button type="button" disabled={stale} onclick={compare}>Update comparison</button>
+        {/if}
+        <button type="button" class="quiet-action" onclick={() => comparison = undefined}>Close comparison</button>
+      {:else if canCompare && latest && latest.runKey !== selectedRun.runKey}
+        <button type="button" disabled={stale} onclick={compare}>Compare with latest</button>
+      {/if}
       <button type="button" class="quiet-action" onclick={onFollowLatest}>Follow latest</button>
     {/if}
   </div>
   {#if message}<p role="alert">{message}</p>{/if}
+  {#if comparison}
+    <JobComparison pinned={comparison.pinned} latest={comparison.latest} />
+  {/if}
   {#key `${jobKey(job)}:${selectedRun.number}`}<JobRunEvidence {job} execution={selectedRun} />{/key}
   {#if selectedRun.drafts.length > 0}
     <ul class="draft-list">
@@ -141,6 +166,8 @@
     top: 0;
     background: var(--canvas);
     display: flex;
+    flex-wrap: wrap;
+    gap: var(--space-2);
     justify-content: space-between;
     align-items: center;
     min-block-size: 30px;

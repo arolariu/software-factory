@@ -1111,6 +1111,7 @@ src/web/slices/jobs/**
 src/web/slices/jobs/components/**
 !src/web/slices/jobs/components/BranchDriftDialog.svelte
 !src/web/slices/jobs/components/CronSchedulePresets.svelte
+!src/web/slices/jobs/components/JobComparison.svelte
 !src/web/slices/jobs/components/JobContractPane.svelte
 !src/web/slices/jobs/components/JobInstructionStudio.svelte
 !src/web/slices/jobs/components/JobOutputDrawer.svelte

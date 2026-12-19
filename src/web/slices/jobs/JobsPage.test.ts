@@ -621,7 +621,7 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   const job = makeSeededJobs()[0]!;
   job.executions = [
     { ...job.executions[1]!, number: 28 },
-    makeExecution({ number: 42, runKey: 'manual-42', summary: 'Newest result' }),
+    makeExecution({ number: 42, runKey: 'manual-42', summary: 'Newest result', credits: null }),
   ];
   const { calls } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
   app = mount(JobsPage, { target });
@@ -650,10 +650,23 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   await page.getByRole('tab', { name: 'Last Run', exact: true }).click();
   const last = page.getByRole('region', { name: 'Latest execution' });
   await expect.element(last.getByText('Execution #42')).toBeVisible();
+  await pinned.getByRole('button', { name: 'Compare with latest' }).click();
+  const compare = pinned.getByRole('region', { name: 'Execution comparison' });
+  expect(compare.element().textContent).toMatch(/Execution #28.*v2.*main.*Execution #42.*v1.*unmeasured/s);
+  expect(compare.element().textContent).toContain('truncated');
+  expect(compare.element().querySelector('script')).toBeNull();
+  expect(compare.element().querySelectorAll('button')).toHaveLength(0);
+  job.executions[1]!.summary = 'Later status';
   job.executions.push(makeExecution({ number: 43, runKey: 'manual-43' }));
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
   await expect.element(last.getByText('Execution #43')).toBeVisible();
-  await expect.element(pinned.getByText('Execution #28')).toBeVisible();
+  expect(compare.element().textContent).toContain('Execution #42');
+  expect(compare.element().textContent).toContain('Newest result');
+  expect(compare.element().textContent).not.toMatch(/Execution #43|Later status/);
+  await pinned.getByRole('button', { name: 'Update comparison' }).click();
+  expect(compare.element().textContent).toMatch(/Execution #28.*Execution #43/s);
+  expect(compare.element().textContent).not.toContain('Execution #42');
+  await expect.element(pinned.getByText('Pinned #28')).toBeVisible();
   expect(page.getByRole('separator').elements()).toHaveLength(3);
   await pinned.getByRole('button', { name: 'Publish to GitHub' }).first().click();
   expect(calls.filter((c) => c.url.includes('/drafts/draft-1/publish')).map((c) => c.url)).toEqual([
@@ -662,6 +675,7 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
   await page.getByRole('tab', { name: /Instructions/ }).click();
   await expect.element(instructions).toHaveValue('Uncommitted instructions');
   await pinned.getByRole('button', { name: 'Follow latest' }).click();
+  await expect.element(compare).not.toBeInTheDocument();
   await expect.element(pinned.getByText('Execution #43')).toBeVisible();
   await page.viewport(1080, 720);
   target.style.width = '838px';
@@ -720,11 +734,15 @@ it('rejects delayed discard across identical jobs but retains the reviewed pinne
     await page.getByRole('button', { name: /Execution #28/ }).click();
   };
   await pin();
+  const comparison = page.getByRole('region', { name: 'Execution comparison' });
+  await page.getByRole('button', { name: 'Compare with latest' }).click();
+  await expect.element(comparison).toBeVisible();
   await discard.click();
   expect(ask).toHaveBeenCalledOnce();
   expect(ask.mock.calls[0]![0].message).toMatch(/Timeout in e2e suite.*org\/repo-a.*#28/s);
   await page.getByRole('button', { name: /ci-triage.*org\/repo-b/ }).click();
   await pin();
+  await expect.element(comparison).not.toBeInTheDocument();
   stale.resolve(true);
   await new Promise(requestAnimationFrame);
   await discard.click();
