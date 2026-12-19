@@ -9,7 +9,7 @@
   import type { SkillPage } from '../../shared/slices/skills/schemas.js';
   import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
   import OverviewPage from '../slices/overview/OverviewPage.svelte';
-  import { formatCreditsCompact, isRunTerminal } from '../slices/runs/control-room-client.js';
+  import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
   import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
@@ -697,7 +697,7 @@
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
   {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
-    <ShellBanners {pulse} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
+    <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
     {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
     {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}

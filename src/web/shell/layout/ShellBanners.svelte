@@ -11,8 +11,9 @@
   import NoticeBanner from '../ui/NoticeBanner.svelte';
   import CopyButton from '../ui/CopyButton.svelte';
 
-  let { pulse, reload, refresh, pendingReasons = () => [], review = $bindable(null), busy = false }: {
+  let { pulse, reload, refresh, stageLabel = String, pendingReasons = () => [], review = $bindable(null), busy = false }: {
     pulse: ReturnType<typeof createShellPulse>; reload: () => void; refresh: () => void;
+    stageLabel?: (stage: string) => string;
     pendingReasons?: () => readonly string[]; review?: ReloadWork | null; busy?: boolean;
   } = $props();
   const shell = useShell();
@@ -64,6 +65,22 @@
   {/if}
 {/if}
 
+{#if pulse.awayChanges.length}
+  <NoticeBanner onDismiss={pulse.dismissAway}>
+    <details>
+      <summary>While you were away ({pulse.awayChanges.length})</summary>
+      <p>Changes between two checks{pulse.awayPartial ? ' · partial coverage' : ''}. Only runs seen in both are shown.</p>
+      <ul>
+        {#each pulse.awayChanges as { run, kind } (run.runId)}
+          <li><a href={run.href}>{run.repoName} #{run.workItemKey}</a> · {kind === 'pending' ? 'New request' : stageLabel(run.stage!)}</li>
+        {/each}
+      </ul>
+    </details>
+  </NoticeBanner>
+{/if}
+
 <style>
+  summary { cursor: pointer; font-weight: 600; }
+  ul { max-block-size: 25dvh; overflow-y: auto; padding-inline-start: var(--space-5); }
   .build :global(.notice) { padding-block: var(--space-1); gap: var(--space-2); }
 </style>

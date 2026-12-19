@@ -31,6 +31,64 @@ it('counts actionable runs once per repository and separates decisions from acti
   expect(pulse.authRescue).toBeNull();
 });
 
+it('compares the last trusted departure to the latest hidden poll without inferring missing runs', async () => {
+  const pulse = createShellPulse(() => false);
+  const root = document.createElement('div');
+  document.body.append(root);
+  const banners = mount(ShellBanners, { target: root, props: { pulse, refresh: vi.fn(), reload: vi.fn() } });
+  const fetch = vi.fn();
+  vi.stubGlobal('fetch', fetch);
+  const visibility = vi.spyOn(document, 'hidden', 'get');
+  const hide = (value: boolean) => {
+    visibility.mockReturnValue(value);
+    document.dispatchEvent(new Event('visibilitychange'));
+  };
+  const run = (runId: string, stage: 'plan' | 'build' | 'review', ids: string[] = []) => ({
+    runId, stage, repoId: 'r', connectionId: 'c', repoName: 'org/app', workItemKey: '2', title: 'Example', state: 'working',
+    pendingItems: ids.map((id) => ({ id, label: 'Review', kind: 'decision', since: '2026-12-17' })),
+  });
+  const data = { runs: [run('moved', 'review'), run('waiting', 'review', ['old', 'new']), run('new', 'plan', ['wrong'])] };
+  try {
+    pulse.recordOverview({ runs: [run('moved', 'plan'), run('waiting', 'plan', ['old']), run('absent', 'build')] });
+    hide(true);
+    pulse.recordOverview({ runs: [run('moved', 'build'), run('waiting', 'review', ['old', 'new'])] });
+    hide(true);
+    pulse.recordOverview(data);
+    expect(pulse.awayChanges).toEqual([]);
+    hide(false);
+    hide(false);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(pulse.awayChanges.map(({ run, kind }) => [run.runId, kind])).toEqual([['waiting', 'pending'], ['moved', 'stage']]);
+    await tick();
+    await page.getByText(/While you were away/).click();
+    expect(root.querySelector('a')?.getAttribute('href')).toBe('/runs/waiting#pending-new');
+    await page.getByRole('button', { name: 'Dismiss' }).click();
+    pulse.recordOverview(data);
+    expect(pulse.awayChanges).toEqual([]);
+    hide(true);
+    hide(false);
+    expect(pulse.awayChanges).toEqual([]);
+    fetch.mockResolvedValueOnce(new Response(null, { status: 429 }));
+    await pulse.loadSummary(new AbortController().signal);
+    expect(pulse.awayChanges).toEqual([]);
+    pulse.recordOverview({ runs: [run('moved', 'plan')] });
+    expect(pulse.awayChanges).toHaveLength(1);
+    pulse.recordOverview({ runs: [{ ...run('moved', 'plan'), connectionId: 'replacement' }] });
+    expect(pulse.awayChanges).toEqual([]);
+    pulse.recordOverview(data);
+    hide(true);
+    pulse.recordOverview({ runs: [], unchecked: [{ id: 'r', name: 'org/app', connectionId: 'c', provider: 'github' }] });
+    pulse.recordOverview({ runs: [run('moved', 'plan')] });
+    hide(false);
+    expect(pulse.awayChanges).toEqual([]);
+    hide(true);
+    pulse.clearSession();
+    pulse.recordOverview({ runs: [run('moved', 'review')] });
+    hide(false);
+    expect(pulse.awayChanges).toEqual([]);
+  } finally { pulse.dispose(); await unmount(banners); root.remove(); }
+});
+
 it('reports checked zeroes and excludes withheld or reconnected repositories from waiting work', () => {
   const pulse = createShellPulse(() => false);
   const repo = { id: 'r1', connectionId: 'c1', name: 'org/shop', provider: 'github' as const };
