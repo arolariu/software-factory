@@ -133,6 +133,49 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
   return wire;
 }
 
+it('expires a Classic Git review and ignores a late inspection until a new registration is inspected', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval', 'Date'] });
+  const wire = signedInOwner();
+  const other = wire.getMockImplementation()!;
+  const held = Promise.withResolvers<Response>();
+  const result = () => json({ label: 'catalog', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40),
+    bare: false, artifactBranch: null, artifactHead: null });
+  let generation = 0, inspections = 0, writes = 0;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: false,
+      items: [{ id: `ticket-${++generation}`, label: 'catalog', expiresAt: Date.now() + 600_000 }] });
+    if (path.endsWith('/local/inspect')) return ++inspections === 2 ? held.promise : result();
+    if (path.endsWith('/local/connect')) { writes++; return json({ connectionId: 'local' }); }
+    return other(input, init);
+  });
+  const root = mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  const repo = page.getByRole('combobox', { name: 'Registered repository' });
+  const confirm = page.getByRole('button', { name: 'Connect Classic Git' });
+  const refresh = page.getByRole('button', { name: 'Refresh list' });
+  await repo.selectOptions('ticket-1');
+  await expect.element(confirm).toBeVisible();
+  await vi.advanceTimersByTimeAsync(599_000);
+  expect(root.textContent).toContain('1s remaining');
+  await vi.advanceTimersByTimeAsync(1_000);
+  expect(confirm.query()).toBeNull();
+  await expect.element(page.getByText(/registration expired/i)).toBeVisible();
+  await refresh.click();
+  await repo.selectOptions('ticket-2');
+  await expect.poll(() => inspections).toBe(2);
+  await vi.advanceTimersByTimeAsync(600_000);
+  held.resolve(result());
+  await expect.element(refresh).toBeEnabled();
+  expect(confirm.query()).toBeNull();
+  expect(writes).toBe(0);
+  await refresh.click();
+  await repo.selectOptions('ticket-3');
+  await confirm.click();
+  expect(inspections).toBe(3);
+  await expect.poll(() => writes).toBe(1);
+});
+
 it('inspects a host selection before confirming Classic Git, then reconnects without sending a path or opening OAuth', async () => {
   const wire = signedInOwner();
   const other = wire.getMockImplementation()!;
