@@ -9,17 +9,53 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-19T09:45:13.329Z
 startedAt: 2026-12-19T09:00:13.329Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-19T09:00:48.389Z
+durationSec: 35
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 11.7394
+outcome: succeeded
+summary: "Desktop and BYOC Runner both failed on six commits, including the reported head of main. Issue #163 already
+  tracks the failures. No new issues were drafted: the snapshot contains no source files to verify additional
+  refactoring findings."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (a126fd1): 19 open PRs, 20 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: d38ec36ce54c2c9624862e5e80ea96f99ec302ede62d0a30e01e5512beed8582
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    I could review the repository snapshot, but could not pull `main` or inspect project files. The findings below
+    distinguish observed failures from refactoring candidates that still need source review.
+
+
+    | Area | Evidence | Recommended action |
+
+    | --- | --- | --- |
+
+    | Workflow reliability | Desktop and BYOC Runner both failed on six commits, including `a126fd192b6c`. The latest
+    [Desktop run](https://github.com/arolariu/software-factory/actions/runs/50311055090) and [BYOC Runner
+    run](https://github.com/arolariu/software-factory/actions/runs/50311055107) were created after #163 was updated. |
+    Add both links to #163 and record the first failing step for each workflow. Use draft PR #164 for the fix plan;
+    failures on the same commits do not establish a shared cause. |
+
+    | Core simplification | Draft PR #167 already covers replacing custom diff, YAML, cache, queue, and cron logic. |
+    Review behavior differences in #167 rather than opening parallel replacement issues. |
+
+    | Portal state ownership | Commits `2dfea37bffe2` and `e22ccd65a4cf`, preceding the merge of #159, address lost
+    edits, focus, and shortcuts scoped to the active view. | Inspect the changed handlers and their callers before
+    proposing a shared helper. The commit summaries identify what was fixed, not a remaining defect. |
+
+
+    **Disposition:** No new draft for @​arolariu. The workflow failures have a tracking issue, and no additional code
+    smell was verified from source.
+  truncated: false
 drafts: []
