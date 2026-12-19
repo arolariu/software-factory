@@ -112,7 +112,7 @@
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
         snapshotGeneration += 1; loadingMore = false;
-        if (cause === 'poll' || (cause === 'explicit' && untrack(() => discussion.local))) return;
+        if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
       },
     },
@@ -164,6 +164,7 @@
 
   $effect.pre(() => {
     if (editing && !inCheckedScope(editing.connection)) editing = null;
+    if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
       discussion.clear();
       pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
@@ -214,14 +215,11 @@
     const id = pending.connection.id;
     startingConnection = id;
     pendingStarts.set(id, pending);
-    let attempted = pending;
     try {
-      const outcome = await launchPendingIssueRun(
+      const runId = await launchPendingIssueRun(
         pending, loader.signal, () => loader.signedOut || loader.signal.aborted, traceContext,
       );
-      if (!outcome) return;
-      attempted = outcome.attempted;
-      const { runId } = outcome;
+      if (!runId) return;
       createdRows = createdRows.map((row) =>
         row.connection.id === pending.connection.id && row.item.key === pending.issue.key
           ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row);
@@ -231,7 +229,7 @@
       shell.refreshSummary?.();
     } catch (error) {
       if (pendingStarts.has(id)) pendingStarts.set(id, {
-        ...attempted,
+        ...pending,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
       });
       throw error;
@@ -474,7 +472,7 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
-      {expandedKey} {discussion} {startedRunId} {pendingStarts}
+      {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}

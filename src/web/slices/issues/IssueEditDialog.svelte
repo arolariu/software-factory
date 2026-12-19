@@ -53,7 +53,8 @@
   let generating = $state.raw<AbortSignal>();
   const aiBusy = $derived(!!generating);
   let aiError = $state('');
-  let candidate = $state.raw<DraftedIssueDto | Pick<DraftedIssueDto, 'body'> | null>(null);
+  type Candidate = (DraftedIssueDto | Pick<DraftedIssueDto, 'body'>) & { sourceBody: string };
+  let candidate = $state.raw<Candidate | null>(null);
   let undoEdits = $state.raw<Partial<Record<UndoTarget, EditChange>>>({});
   let busy = $state<Record<Field, boolean>>({ title: false, description: false, labels: false, assignees: false });
   let pending: { key: string; id: string } | undefined;
@@ -223,8 +224,9 @@
           'Could not save the work item. Your edits are preserved; retry or reload.';
     } finally { saving = false; }
   }
-  async function generateWhole(requestSignal?: AbortSignal): Promise<DraftedIssueDto | undefined> {
+  async function generateWhole(requestSignal?: AbortSignal): Promise<Candidate | undefined> {
     const requested = subject;
+    const sourceBody = values.description;
     const combined = requestSignal ? AbortSignal.any([signal, requestSignal]) : signal;
     generating = combined;
     aiError = '';
@@ -244,7 +246,7 @@
           !Array.isArray(result.labels) || (labelField?.name === 'labels' && result.labels.some((label) => !labelField.options.includes(label)))) {
         throw new Error('Invalid draft');
       }
-      return result;
+      return { ...result, sourceBody };
     } catch {
       if (!combined.aborted) aiError = 'Could not generate a draft. Your edits are preserved; try again.';
       return undefined;
@@ -271,13 +273,15 @@
   }
   async function generateField(field: Field, requestSignal?: AbortSignal) {
     const requested = subject;
+    const sourceBody = values.description;
     const result = await trackAction('ui.action.draft.enhance_field', {
       'ui.component': 'IssueEditDialog',
       'connection.id': connectionId,
       'operation.name': field,
     }, () => post<DraftedIssueFieldDto>(`/api/connections/${encodeURIComponent(connectionId)}/issues/draft-field`,
       { field, prompt: prompt.slice(0, COMPOSER_PROMPT_MAX_LENGTH), ...fieldContext }, AbortSignal.any([signal, requestSignal!])));
-    if (requested !== subject || result.field !== field) throw new Error('Invalid field');
+    if (requested !== subject || result.field !== field ||
+      (field === 'description' && values.description !== sourceBody)) throw new Error('Invalid field');
     if (field === 'title' || field === 'description') {
       if (typeof result.value !== 'string' || !result.value.trim() || result.value.length > (field === 'title' ? COMPOSER_TITLE_MAX_LENGTH : COMPOSER_DRAFT_BODY_MAX_LENGTH)) throw new Error('Invalid value');
     } else if (!Array.isArray(result.value) || result.value.length > EDIT_DIALOG_LABELS_MAX) throw new Error('Invalid choices');
@@ -286,7 +290,7 @@
   function applyField(field: Field, result: unknown) {
     candidate = null;
     if (field === 'description' && typeof result === 'string' && parts.omitted) {
-      candidate = { body: result };
+      candidate = { body: result, sourceBody: values.description };
       return;
     }
     const before = copy(values);
@@ -374,11 +378,11 @@
         <AiAssistance mode="whole" bind:prompt context={fieldContext} field="enhance" busy={aiBusy}
           disabled={saving || anyBusy || uncertain} error={aiError} canUndo={!!undoEdits.whole}
           note={values.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? 'Whole-draft AI considers the first 10 labels. Your remaining selections will be preserved.' : ''}
-          onGenerate={generateWhole} onResult={(result) => { candidate = result as DraftedIssueDto; }}
+          onGenerate={generateWhole} onResult={(result) => { candidate = result as Candidate; }}
           onUndo={() => void undo('whole')} />
         {#if candidate}
           {#key candidate}
-            <DraftReview current={{ title: values.title, body: values.description, labels: values.labels }} {suggestion}
+            <DraftReview current={{ title: values.title, body: values.description, labels: values.labels }} sourceBody={candidate.sourceBody} {suggestion}
               html={descriptionField?.value.format === 'html'} disabled={saving || uncertain || aiBusy || anyBusy}
               onApply={applyCandidate} onCancel={() => { candidate = null; }} />
           {/key}

@@ -74,7 +74,7 @@ export function createDiscussion(lifetime: AbortSignal, created: () => readonly 
     get error() { return error; },
     get pageFailed() { return pageFailed; },
     get key() { return entry ? issueRowId(entry.connection.id, entry.item.key) : null; },
-    get local() { return entry?.connection.provider === 'local_git'; },
+    get connection() { return entry?.connection; },
     open(row: ScopedIssue, action: 'toggle' | 'created' = 'toggle') {
       const closing = action === 'toggle' && entry?.connection.id === row.connection.id && entry.item.key === row.item.key;
       clear();

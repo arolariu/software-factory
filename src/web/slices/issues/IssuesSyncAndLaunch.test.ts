@@ -492,6 +492,40 @@ it('creates and starts a run with defaults while disabling every create action',
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-90');
 });
 
+it.each(['discard', 'retarget'])('keeps custom launch instructions only within one draft: %s', async (change) => {
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web' };
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method && init.method !== 'GET') writes.push(url);
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
+  const title = page.getByLabelText('Title', { exact: true });
+  const instructions = page.getByLabelText('Custom instructions (optional)');
+  await create.click();
+  await title.fill('First');
+  await custom.click();
+  await instructions.fill('Only for the first draft');
+  await userEvent.keyboard('{Escape}');
+  await custom.click();
+  await expect.element(instructions).toHaveValue('Only for the first draft');
+  await userEvent.keyboard('{Escape}');
+  if (change === 'discard') {
+    await page.getByRole('button', { name: 'Discard draft', exact: true }).click();
+    await create.click();
+  } else await page.getByRole('combobox', { name: 'Repository', exact: true }).selectOptions('c2');
+  await title.fill('Second');
+  await custom.click();
+  await expect.element(instructions).toHaveValue('');
+  expect(writes).toEqual([]);
+});
+
 it('validates custom starts, preserves input on cancel, and starts with chosen options', async () => {
   const starts: unknown[] = [];
   let issueRequests = 0;
@@ -689,12 +723,16 @@ it('only offers a failed launch in its checked repository and retires its notice
 
 it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
   const starts: unknown[] = [];
+  let optionReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: labelChoices });
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'token' });
-    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.includes('/run-options')) {
+      optionReads++;
+      return Response.json(starts.length ? { ...runOptions, defaults: { ...runOptions.defaults, planner: { model: 'claude-sonnet-4' } } } : runOptions);
+    }
     if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
       issue: { ...sampleIssue, key: '93', title: 'Retry receipt', run: null, launch: { available: true } },
       description: { format: 'markdown', content: '' },
@@ -716,6 +754,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await vi.waitFor(() => expect(starts).toHaveLength(2));
   expect(starts[1]).toEqual(starts[0]);
+  expect(optionReads).toBe(1);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
 });
 

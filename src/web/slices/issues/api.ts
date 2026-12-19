@@ -323,7 +323,7 @@ export async function launchPendingIssueRun(
   signal: AbortSignal,
   isCancelled: () => boolean,
   traceContext?: Context,
-): Promise<{ runId: string; attempted: PendingRunStart } | null> {
+): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
   const options = pending.launch ? undefined : await readRunOptions(id, null, signal, parentCtx);
@@ -331,7 +331,8 @@ export async function launchPendingIssueRun(
     pending.launch ?? (options && defaultRunLaunch(options));
   if (!launch) throw new Error('Run options unavailable');
   if (isCancelled()) return null;
-  const attempted: PendingRunStart = { ...pending, launch };
+  // Bind the request ID to its exact payload before either the response or its receipt can be lost.
+  pending.launch = launch;
   const receipt = await startRun(
     id,
     { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
@@ -339,7 +340,7 @@ export async function launchPendingIssueRun(
     parentCtx,
   );
   if (isCancelled()) return null;
-  return { runId: confirmedRunId(receipt), attempted };
+  return confirmedRunId(receipt);
 }
 
 /** Wraps `runPendingStart` inside `ui.action.run.launch` telemetry, swallowing handled UI errors. */

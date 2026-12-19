@@ -44,6 +44,7 @@
     unassignedOnly = $bindable(),
     expandedKey,
     discussion,
+    currentAccess,
     startedRunId,
     pendingStarts,
     automaticSyncError,
@@ -81,6 +82,7 @@
     unassignedOnly: boolean;
     expandedKey: string | null;
     discussion: ReturnType<typeof createDiscussion>;
+    currentAccess: boolean;
     startedRunId: string | null;
     pendingStarts: ReadonlyMap<string, PendingRunStart>;
     automaticSyncError: string;
@@ -299,7 +301,7 @@
                     {rowKey}
                     {entry}
                     detail={discussion.detail}
-                    detailLoading={discussion.loading}
+                    detailLoading={discussion.loading || !currentAccess}
                     detailError={discussion.error}
                     pageFailed={discussion.pageFailed}
                     onRead={(cursor) => discussion.read(entry, cursor)}

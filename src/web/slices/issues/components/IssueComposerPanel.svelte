@@ -76,7 +76,7 @@
   type DraftValue = DraftSnapshot[keyof DraftSnapshot];
   type FieldEdit = { before: DraftValue; applied: DraftValue };
   let wholeEdit = $state.raw<{ before: DraftSnapshot; applied: DraftSnapshot } | null>(null);
-  let review = $state.raw<{ body: string; whole?: WholeDraftAppliedResult }>();
+  let review = $state.raw<{ body: string; sourceBody: string; whole?: WholeDraftAppliedResult }>();
   let fieldBusy = $state<Record<ComposerDraftField, boolean>>({
     title: false,
     description: false,
@@ -84,7 +84,7 @@
   });
   let previousFields = $state<Partial<Record<ComposerDraftField, FieldEdit>>>({});
   const anyFieldBusy = $derived(Object.values(fieldBusy).some(Boolean));
-  let customRunOpen = $state(false);
+  let customRun = $state({ open: false });
   let attachmentError = $state('');
   let attachmentStatus = $state('');
   let bodyInput = $state<HTMLTextAreaElement>();
@@ -127,7 +127,7 @@
     shell.pulse?.dismissAuthRescue();
     clearAiRequest();
     wholeEdit = null; previousFields = {}; aiNote = ''; composer.createError = '';
-    attachmentError = ''; attachmentStatus = ''; customRunOpen = false; bodyPreview = false;
+    attachmentError = ''; attachmentStatus = ''; customRun = { open: false }; bodyPreview = false;
   }
 
   let activeConnection: string | undefined;
@@ -231,7 +231,7 @@
   function applyWholeResult(result: WholeDraftAppliedResult, selected?: ReadonlySet<Field>, body?: string): void {
     const { drafted, before, mode, labelsUnavailable } = result;
     if (!selected && draftParts(before.body).omitted) {
-      review = { body: drafted.body, whole: result };
+      review = { body: drafted.body, sourceBody: before.body, whole: result };
       return;
     }
     const applied = {
@@ -296,17 +296,19 @@
     context: Omit<DraftIssueFieldDto, 'field' | 'prompt'>,
   ) {
     const conn = selectedCreateConn!;
+    const sourceBody = composer.body;
     const combined = AbortSignal.any([lifetime, signal]);
     const result = await runTracedFieldDraft({ connectionId: conn.id, field, prompt: composer.prompt, context, labelPage, signal: combined });
     combined.throwIfAborted();
-    if (!composer.creating || selectedCreateConn?.id !== conn.id) throw new Error('Invalid field response');
+    if (!composer.creating || selectedCreateConn?.id !== conn.id ||
+      (field === 'description' && composer.body !== sourceBody)) throw new Error('Invalid field response');
     return validateComposerFieldDraftResult(field, result);
   }
 
   function applyField(field: ComposerDraftField, value: string | string[]): void {
     review = undefined;
     if (field === 'description' && typeof value === 'string' && draftParts(composer.body).omitted) {
-      review = { body: value };
+      review = { body: value, sourceBody: composer.body };
       return;
     }
     const before = field === 'title' ? composer.title : field === 'description' ? composer.body : [...composer.labels];
@@ -386,7 +388,7 @@
     event.preventDefault();
     if (submitDisabled || hasScopedStarts) return;
     const action = (event.submitter as HTMLButtonElement | null)?.value;
-    if (action === 'custom') customRunOpen = true;
+    if (action === 'custom') customRun.open = true;
     else await createWorkItem(undefined, action === 'start');
   }
 
@@ -425,7 +427,7 @@
       {#if review}
         {@const whole = review.whole}
         {#key review}
-          <DraftReview current={draftSnapshot()} suggestion={{ body: review.body, ...(whole && { title: whole.drafted.title }),
+          <DraftReview current={draftSnapshot()} sourceBody={review.sourceBody} suggestion={{ body: review.body, ...(whole && { title: whole.drafted.title }),
             ...(whole && !whole.labelsUnavailable && composer.labels.length <= COMPOSER_WHOLE_DRAFT_MAX_LABELS && { labels: whole.drafted.labels }) }}
             disabled={pending} onApply={applyReviewed} onCancel={() => { review = undefined; }} />
         {/key}
@@ -536,8 +538,10 @@
 {/if}
 
 {#if selectedCreateConn}
-  <CustomRunDialog bind:open={customRunOpen} connectionId={selectedCreateConn.id} {lifetime}
-    onConfirm={(launch) => void createWorkItem(launch, true)} />
+  {#key customRun}
+    <CustomRunDialog bind:open={customRun.open} connectionId={selectedCreateConn.id} {lifetime}
+      onConfirm={(launch) => void createWorkItem(launch, true)} />
+  {/key}
 {/if}
 
 <style>

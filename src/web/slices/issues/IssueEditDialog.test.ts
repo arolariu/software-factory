@@ -417,6 +417,27 @@ it('limits both edit requests, applies only selected fields and preserves manual
   expect(onSaved).not.toHaveBeenCalled();
 });
 
+it('cannot replace a description edited across the AI cutoff while reviewing a suggestion', async () => {
+  start(suggestions());
+  const body = page.getByLabelText('Description (markdown)');
+  const original = 'x'.repeat(19_999) + '\u{1F642}z';
+  await body.fill(original);
+  await btn('Enhance with AI').click();
+  const apply = btn('Apply reviewed draft');
+  await expect.element(apply).toBeEnabled();
+  await body.fill(original.slice(2));
+  await expect.element(apply).toBeDisabled();
+  await expect.element(page.getByText(/description changed since/i)).toBeVisible();
+  await page.getByLabelText('Apply description', { exact: true }).click();
+  await apply.click();
+  await expect.element(body).toHaveValue(original.slice(2));
+  await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Suggested');
+  await btn('Enhance with AI').click();
+  await expect.element(apply).toBeEnabled();
+  await body.fill(original);
+  await expect.element(apply).toBeDisabled();
+});
+
 it('retires a reviewed suggestion when its issue changes', async () => {
   const { props } = start(suggestions());
   await btn('Enhance with AI').click();

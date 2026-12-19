@@ -77,6 +77,9 @@ indented code to the browser's normal text editing.
 An empty draft closes without a prompt. Cancelling discard leaves the composer
 intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
+Switching or discarding a draft also clears its custom launch instructions.
+An explicit retry of an unconfirmed run start keeps the original launch inputs
+and request ID without publishing the issue again.
 If Classic Git creation is uncertain, the connection's in-memory draft keeps the
 submitted fields and request ID. An explicit retry compares the trimmed title and
 body, labels and any attachment batch and referenced receipt IDs sent to the factory.

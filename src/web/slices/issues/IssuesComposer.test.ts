@@ -992,7 +992,11 @@ it('sends only complete characters and reviews the retained suffix for both comp
   await expect.element(apply).toBeVisible();
   await expect.element(title).toHaveValue('Revised');
   await expect.element(body).toHaveValue(prefix + suffix);
+  await body.fill(prefix.slice(2) + suffix);
+  await expect.element(apply).toBeDisabled();
+  await expect.element(page.getByText(/description changed since/i)).toBeVisible();
   await button('Keep editing').click();
+  await body.fill(prefix + suffix);
   await button('Generate description with AI').click();
   await apply.click();
   expect(sent).toEqual([prefix, prefix]);

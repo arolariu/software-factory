@@ -169,6 +169,46 @@ it('rejects a late page after switching discussions and retires the open detail 
   expect(target.textContent).not.toContain('Reading 43');
 });
 
+it('retains an unsent local comment across an unrelated access check, but clears it on loss of its own binding', async () => {
+  let notify = () => {};
+  const subscribe = createSubscriber((update) => { notify = update; });
+  let version = 0;
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get() { subscribe(); return version; } });
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'other' };
+  const item = { ...sampleIssue, url: '/issues?repo=r1&issue=42', revision: '1', run: undefined };
+  const pending = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') {
+      if (version === 1) return pending.promise;
+      return Response.json({ items: version === 2 ? [other] : [local] });
+    }
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null,
+      items: url.includes('/c1/') ? [item] : [{ ...sampleIssue, title: 'Other issue', run: undefined }], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: item, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, context });
+  await page.getByRole('button', { name: sampleIssue.title }).click();
+  const comment = page.getByLabelText('Add a comment');
+  const post = page.getByRole('button', { name: 'Post comment' });
+  await comment.fill('Pending comment');
+  version++; notify();
+  await expect.element(post).toBeDisabled();
+  pending.resolve(Response.json({ items: [local, other] }));
+  await expect.element(page.getByText('Other issue', { exact: true })).toBeVisible();
+  await expect.element(comment).toHaveValue('Pending comment');
+  await expect.element(post).toBeEnabled();
+  version++; notify();
+  await expect.element(comment).not.toBeInTheDocument();
+  version++; notify();
+  await expect.element(page.getByRole('button', { name: sampleIssue.title })).toBeVisible();
+  await expect.element(comment).not.toBeInTheDocument();
+});
+
 it('opens a linked Classic Git issue, restricts previews to its tracker and preserves a stale comment', async () => {
   const previous = location.href;
   const repositoryId = 'e740f740-4007-4512-b24f-bddccec01234';

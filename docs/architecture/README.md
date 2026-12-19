@@ -61,7 +61,8 @@ shared schema does not by itself make a capability available.
 - [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
   for an unconfirmed write first, then connection health, then build updates.
   Unchanged polls leave the notices in place. **Reload when ready** checks active
-  leave guards and both live and parked drafts.
+  leave guards and both live and parked drafts. If the first account read
+  fails, the shell still guards live edits without exposing parked work.
   [Review drafts](../../src/web/shell/feedback/ReloadReview.svelte)
   lists work areas, not draft contents or queue bookmarks. **Stay** keeps the
   update notice. Only the accepted reload skips a second browser prompt;
@@ -218,10 +219,14 @@ and never saves the issue. The editor can cancel a pending generation locally.
 Only the first 20,000 UTF-16 units, ending at a character boundary, are available
 for description context. [Draft review](../../src/web/slices/issues/components/DraftReview.svelte)
 preserves the omitted suffix unless the owner explicitly replaces it; HTML is
-never spliced. A definitive save conflict can be compared against a new host
+never spliced. A change to a description with omitted text requires a fresh
+suggestion or keeping the manual description. A definitive save conflict can be compared against a new host
 revision without writing. An uncertain save still requires the original request.
 Creating an issue and starting a run are separate operations: a start failure does not
-undo the issue. Uploading screenshots can write artifacts **before** issue publication.
+undo the issue. Retrying an unconfirmed start reuses the resolved inputs, not
+new defaults. Custom instructions belong only to the current issue draft.
+A Classic Git comment survives an access check on another repository; sending
+waits for a verified binding. Uploading screenshots can write artifacts **before** issue publication.
 Pasted and dropped files stay in a [local review](../../src/web/slices/issues/components/ScreenshotReview.svelte)
 until confirmed. The file picker remains a direct upload. A confirmed receipt can be
 reinserted without uploading again. Only images referenced by the description are submitted.
@@ -233,7 +238,8 @@ an existing issue. A failed options read can be retried without a write. Typed
 runner answers require **Send** after inserting or replacing a suggestion.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. An unconfirmed conflict
-retry retains its request ID and payload. An owner can inspect downstream pieces
+retry retains its request ID and payload. The portal checks that the same
+attempt still owns the request after fetching CSRF. An owner can inspect downstream pieces
 without confirming a skip. The [file viewer](../../src/web/slices/runs/components/RunFiles.svelte)
 searches loaded evidence, rendering 500 lines at a time. A jump from a finding
 requires the same pull, head and exact listed path with signed preview inputs.
@@ -274,7 +280,9 @@ Operational warnings use neutral labels, reserving amber for decisions.
    [live PR status](../../src/web/slices/runs/reviewed-pull.svelte.ts) and checks
    separately. A known head alone does not mean **Ready to merge**.
    The owner may merge on GitHub or choose **Merge pull request** in the portal and
-   confirm the reviewed head and method. The server checks the expected head and
+   confirm the reviewed head and method. Before dispatch the portal rechecks
+   consent, access and the last observed comparison, including the base. A failed
+   run read withdraws the merge action. The server checks the expected head and
    marks a draft ready when necessary
    ([ADR 0026](../adr/0026-owner-initiated-in-portal-pull-request-merge.md)).
    For a [local pull request](../../src/server/slices/repo-connectors/local-git/pulls.ts),
