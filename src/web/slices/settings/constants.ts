@@ -1,6 +1,9 @@
 import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
 import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/slices/artifacts/manifest.js';
+import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
+import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
 import type {
   PhaseTab,
   RunModelsState,
@@ -149,6 +152,48 @@ export const COMPUTE_BADGES: Readonly<Record<InstanceSettings['teamRuns'], Statu
   factory_managed: { text: 'Factory only', family: 'working' },
   off: { text: 'Off', family: 'waiting' },
 };
+
+const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
+
+export function connectionsTabSummary(
+  connections: ConnectionsDto['items'] | undefined,
+  accounts: CopilotAccountsDto['items'] | undefined,
+  enabled: boolean | undefined,
+) {
+  const repos = connections ? plural(connections.length, 'repo') : 'Repositories unavailable';
+  const copilot = !enabled ? 'Copilot off' : !accounts ? 'Copilot unavailable'
+    : accounts.length ? `${accounts.length} Copilot` : 'Copilot unlinked';
+  function badge(): StatusBadge {
+    if (!connections || !accounts) return { text: 'Unavailable', family: 'failed' };
+    const attention = connections.some((c) => c.provider === 'github' &&
+      (c.artifactBranch?.state === 'drifted' || c.artifactBranch?.state === 'needs_recovery'));
+    if (attention || accounts.some((a) => a.state === 'needs_auth')) return { text: 'Action needed', family: 'action' };
+    const pending = connections.reduce((sum, c) => sum + (c.artifactBranch?.pendingMetadataCount ?? 0), 0);
+    if (pending > 0) return { text: `${pending} pending`, family: 'waiting' };
+    return connections.length ? { text: 'Ready', family: 'ready' } : { text: 'Setup', family: 'waiting' };
+  }
+  return { badge: badge(), meta: `${repos} · ${copilot}` };
+}
+
+export function agenticTabSummary(
+  dirty: boolean,
+  defaults: 'hidden' | 'failed' | 'ready',
+  planner: string,
+  summary: LoadoutsSummary | null | undefined,
+) {
+  const model = defaults === 'ready' ? planner || 'No default model' : 'BYOC loadouts';
+  function badge(): StatusBadge {
+    if (dirty || summary?.unsaved) return { text: 'Unsaved', family: 'action' };
+    if (summary === null || defaults === 'failed') return { text: 'Unavailable', family: 'action' };
+    if (summary && !summary.ready) return { text: `${summary.blockedCount} blocked`, family: 'action' };
+    return summary ? { text: 'Ready', family: 'ready' } : { text: 'Loading', family: 'waiting' };
+  }
+  return { badge: badge(), meta: `${model} · ${summary ? plural(summary.totalTools, 'tool') : '4 phases'}` };
+}
+
+export function runtimesTabSummary(mode: InstanceSettings['teamRuns'], device: string | undefined, count: number | undefined) {
+  return { badge: COMPUTE_BADGES[mode], meta: `${device || 'This host'} · ${count === undefined ? 'BYOC runners' : plural(count, 'runner')}` };
+}
 
 /** Status-chip family mapping for the BYOC iroh QUIC gateway state. */
 export const GATEWAY_FAMILIES: Readonly<

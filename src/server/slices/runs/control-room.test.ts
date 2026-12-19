@@ -196,6 +196,7 @@ it('builds a full cross-repository overview with pending items, daily credits, m
   const pulse = reads.pulse(alice);
   expect(Value.Check(RunPulseResponse, pulse)).toBe(true);
   expect(pulse.uncheckedCount).toBe(1);
+  expect(pulse).toMatchObject({ repositories: [{ id: 'repo', connectionId: 'conn' }], uncheckedIds: ['other'] });
   expect(pulse.summary).toEqual({
     runsInFlight: 2, needsYouRuns: 2, needsYouHasDecision: true,
     credits: { measured: 8.8, unmeasuredSessions: 1 },
@@ -269,6 +270,10 @@ it('counts one decision per visible run and retains a stopping mirror without di
   store.transition(id, ['planning'], 'working');
   const row = reads.pulse(alice);
   expect(row.summary.needsYouRuns).toBe(1);
+  expect(row.runs[0]).toMatchObject({
+    connectionId: 'conn', stage: 'build', decisionCount: 2,
+    pendingIds: ['piece-p1-question', 'piece-p2-checks'],
+  });
   expect(row.runs[0]?.pending).toEqual({
     id: 'piece-p1-question', kind: 'decision', label: 'Question', since: new Date(baseTime).toISOString(),
   });

@@ -21,9 +21,13 @@ it('cancels safely, restores focus, and only accepts the explicit destructive ch
   trigger.focus();
   const controller = createConfirmController();
   app = mount(ConfirmDialog, { target, props: { controller } });
-  const request = { title: 'Leave?', message: 'Changes will be lost.', tone: 'danger', confirmLabel: 'Discard' } as const;
+  const request = { title: 'Leave?', message: 'Changes will be lost.', detail: 'Additional context', tone: 'danger', confirmLabel: 'Discard' } as const;
   const first = controller.ask(request);
   await tick();
+  const dialog = target.querySelector('dialog')!;
+  const description = document.getElementById(dialog.getAttribute('aria-describedby') ?? '');
+  expect(description?.textContent).toBe(request.message);
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toHaveFocus();
   await userEvent.keyboard('{Escape}');
   expect(await first).toBe(false);
   await tick();

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import { lineDiff, type DiffLine } from '../../../shared/core/line-diff.js';
   import type {
     PluginDetail, PluginFile, PluginPartKind, PluginVersionFiles,
@@ -54,19 +55,23 @@
     onSave: (note: string) => Promise<boolean>;
     onDiscard: () => void;
     onSaveSecret: (serverId: string, name: string, value: string) => void;
-    onDeleteSecret: (serverId: string, name: string) => void;
+    onDeleteSecret: (serverId: string, name: string) => Promise<void>;
     onConfirmSecret: (serverId: string, name: string) => void;
     onListTools: (serverId: string) => void;
     onAcceptListing: (serverId: string, listingId: string) => void;
   } = $props();
 
+  const uid = $props.id();
   let width = $state(0);
   let treeWidth = $state(198);
   const tabs: IdeTab[] = ['edit', 'preview', 'diff', 'mcp', 'loadout'];
   let addingFile = $state(false);
   let newFilePath = $state('');
   let addFileError = $state('');
+  let removed = $state.raw<{ file: PluginFile; index: number; base: PluginRevision; pluginId: string }>();
+  let removalNotice = $state('');
   let secretInputs = $state<Record<string, string>>({});
+  let mcpHeading = $state<HTMLHeadingElement>();
   let gutterEl = $state<HTMLDivElement>();
 
   function classifyPath(path: string, mode?: '100644' | '100755'): PluginPartKind {
@@ -268,18 +273,65 @@
     onSelectTab('edit');
   }
 
+  const removalProblem = $derived.by(() => {
+    if (!removed) return '';
+    if (readonly || removed.pluginId !== detail.plugin.id || removed.base !== shown) {
+      return 'The package changed. File removal can no longer be undone.';
+    }
+    const path = removed.file.path.toLowerCase();
+    return draftFiles.some((file) => file.path.toLowerCase() === path)
+      ? `${removed.file.path} is already in use. Undo would overwrite that file.` : '';
+  });
+
+  $effect(() => {
+    if (removalProblem) {
+      removalNotice = removalProblem;
+      removed = undefined;
+    }
+  });
+
   function removeSelectedFile() {
-    if (readonly || !selectedFile || draftFiles.length <= 1) return;
-    const next = draftFiles.filter((f) => f.path !== selectedFile.path);
-    onUpdateDraft(next);
+    if (readonly || busy || !selectedFile || draftFiles.length <= 1 || selectedFile.path === 'plugin.json') return;
+    const index = draftFiles.findIndex((file) => file.path === selectedFile.path);
+    removed = { file: { ...selectedFile }, index, base: shown, pluginId: detail.plugin.id };
+    removalNotice = `Removed ${selectedFile.path} from this draft.`;
+    onUpdateDraft(draftFiles.toSpliced(index, 1));
+  }
+
+  function undoRemoval() {
+    if (!removed || busy || removalProblem) return;
+    const { file, index } = removed;
+    removed = undefined;
+    onUpdateDraft(draftFiles.toSpliced(index, 0, file));
+    selectedPath = file.path;
+    onSelectTab('edit');
+    removalNotice = `Restored ${file.path}.`;
+  }
+
+  function discard() {
+    removed = undefined;
+    removalNotice = '';
+    onDiscard();
   }
 
   async function handleSave() {
-    if (await onSave(versionNote.trim())) versionNote = '';
+    if (await onSave(versionNote.trim())) {
+      removed = undefined;
+      removalNotice = '';
+      versionNote = '';
+    }
   }
 
   function secretKey(serverId: string, name: string) {
     return `${serverId}:${name}`;
+  }
+
+  async function clearSecret(serverId: string, name: string, trigger: HTMLButtonElement) {
+    await onDeleteSecret(serverId, name);
+    await tick();
+    if (activeTab === 'mcp' && document.activeElement === document.body) {
+      (trigger.isConnected ? trigger : mcpHeading)?.focus();
+    }
   }
 
   function submitSecret(serverId: string, name: string) {
@@ -444,7 +496,7 @@
       {:else if activeTab === 'mcp'}
         <div class="subview wide">
           <div>
-            <h3>Plugin-owned MCP servers</h3>
+            <h3 tabindex="-1" bind:this={mcpHeading}>Plugin-owned MCP servers</h3>
             <p class="muted">Remote HTTPS servers run through the Software Factory MCP gateway on BYOC runs with write-only vault secrets. Local stdio servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.</p>
           </div>
           {#if detail.mcpServers.length === 0}
@@ -454,7 +506,7 @@
               {@const needsSec = mcp.secrets.some((s) => s.referenced && s.state !== 'set')}
               <div class="mcp-panel" class:needs-secret={needsSec}>
                 <div class="mcp-head">
-                  <strong class="mono">{mcp.server.name}</strong>
+                  <strong class="mono" id={`${uid}-${mcp.server.id}`}>{mcp.server.name}</strong>
                   <span class="chip">{mcp.server.transport}</span>
                   <span class="mono muted">{mcp.server.target}</span>
                   {#if needsSec}
@@ -499,10 +551,12 @@
                       {#each mcp.secrets as sec (sec.name)}
                         {@const key = secretKey(mcp.server.id, sec.name)}
                         <div class="secret-row">
-                          <span class="mono secret-name">{sec.name}</span>
+                          <span class="mono secret-name" id={`${uid}-${key}`}>{sec.name}</span>
                           {#if sec.state === 'set'}
                             <span class="chip green-chip">Stored in vault</span>
-                            <button type="button" class="compact-btn" disabled={busy} onclick={() => onDeleteSecret(mcp.server.id, sec.name)}>Clear</button>
+                            <button type="button" class="compact-btn danger-action" disabled={busy}
+                              aria-describedby={`${uid}-${key} ${uid}-${mcp.server.id}`}
+                              onclick={(event) => clearSecret(mcp.server.id, sec.name, event.currentTarget)}>Clear</button>
                           {:else if sec.state === 'unconfirmed'}
                             <span class="chip amber-chip">! Confirm for new target</span>
                             <button type="button" class="compact-btn primary" disabled={busy} onclick={() => onConfirmSecret(mcp.server.id, sec.name)}>Confirm</button>
@@ -547,6 +601,16 @@
       {/if}
     </div>
 
+    {#if removalNotice && !readonly}
+      <div class="ed-footer recovery" role="status">
+        <span>{removalNotice}</span>
+        {#if removed}
+          <button type="button" disabled={busy} onclick={undoRemoval}>Undo removal</button>
+        {:else}
+          <button type="button" class="quiet-action" onclick={() => removalNotice = ''}>Dismiss</button>
+        {/if}
+      </div>
+    {/if}
     {#if activeTab === 'edit'}
       <div class="ed-footer">
         <span class="norm-path" title={deliveryHint}>{deliveryHint}</span>
@@ -559,7 +623,7 @@
         />
         <button type="button" class="compact-btn danger-action" disabled={!selectedFile || readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
           onclick={removeSelectedFile}>Remove file</button>
-        <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={onDiscard}>Discard</button>
+        <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={discard}>Discard</button>
         {#if staleBase}
           <button type="button" class="compact-btn primary" disabled={busy} onclick={() => onSelectTab('diff')}>
             {`Review against v${shown.version}`}
@@ -576,7 +640,7 @@
           {`Save on top of v${shown.version}`}
         </button>
         <button type="button" class="compact-btn" disabled={busy} onclick={() => onSelectTab('edit')}>Keep editing</button>
-        <button type="button" class="compact-btn" disabled={busy} onclick={onDiscard}>Discard draft</button>
+        <button type="button" class="compact-btn" disabled={busy} onclick={discard}>Discard draft</button>
       </div>
     {/if}
   </div>
@@ -734,6 +798,7 @@
   .loadout-box { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .loadout-box-hd { padding: 7px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); font-size: var(--text-label); font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
 
+  .recovery { overflow-wrap: anywhere; }
   .ed-footer {
     padding: 7px 10px;
     background: var(--quiet);

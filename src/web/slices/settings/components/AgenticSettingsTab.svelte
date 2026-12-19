@@ -14,7 +14,7 @@
     SETTINGS_PHASE_TABS,
     SETTINGS_SPLIT_MIN_WIDTH_PX,
   } from '../constants.js';
-  import type { CatalogModel, PhaseTab, RunModelsState } from '../types.js';
+  import type { CatalogModel, PhaseTab, RunDefaults, RunModelsState } from '../types.js';
 
   let {
     active,
@@ -23,6 +23,7 @@
     busy,
     runDefaultsStatus,
     runDefaultsDirty,
+    savedRunDefaults,
     phase = $bindable(),
     phaseWidth = $bindable(),
     runWorkMode = $bindable(),
@@ -44,6 +45,7 @@
     busy: boolean;
     runDefaultsStatus: 'hidden' | 'failed' | 'ready';
     runDefaultsDirty: boolean;
+    savedRunDefaults: RunDefaults | null;
     phase: PhaseTab;
     phaseWidth: number;
     runWorkMode: string;
@@ -72,6 +74,21 @@
   function modelNameFor(id: string): string {
     return runModels.find((model) => model.id === id)?.name ?? id;
   }
+  const changes = $derived.by(() => {
+    const saved = savedRunDefaults;
+    const rows: { label: string; before: string; after: string }[] = [];
+    if (!saved) return rows;
+    const runtime = (id: string) => Object.entries(workModeLabel).find(([key]) => key === id)?.[1] ?? (id || 'No default');
+    if ((saved.workMode ?? '') !== runWorkMode) {
+      rows.push({ label: 'Runtime', before: runtime(saved.workMode ?? ''), after: runtime(runWorkMode) });
+    }
+    for (const role of SETTINGS_PHASE_TABS) {
+      const before = saved[`${role}Model`] ?? '', after = phaseModels[role];
+      if (before !== after) rows.push({ label: role[0]!.toUpperCase() + role.slice(1),
+        before: modelNameFor(before) || 'No default', after: modelNameFor(after) || 'No default' });
+    }
+    return rows;
+  });
 </script>
 
 {#snippet runModelOptions(value: string)}
@@ -153,10 +170,18 @@
                   {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}
                 </div>
                 <div class="controls">
-                  <button class="primary" type="submit" disabled={busy}>Save</button>
+                  <button class="primary" type="submit" disabled={busy} aria-describedby={changes.length ? 'default-changes' : undefined}>Save</button>
                 </div>
               </div>
               {#if stagedModelNote}<p class="notice staged-note" role="status">{stagedModelNote}</p>{/if}
+              {#if changes.length}
+                <ul id="default-changes" aria-label="Changes to run defaults">
+                  {#each changes as row (row.label)}
+                    <li data-default-change><strong>{row.label}</strong> {row.before} → {row.after}</li>
+                  {/each}
+                </ul>
+                {#if loadoutsSummary?.unsaved}<p class="muted">Save loadout changes separately.</p>{/if}
+              {/if}
               {#if runModelsNote}<p class="muted model-note" id="run-models-note" role="status">{runModelsNote}</p>{/if}
 
               <div class="crew-strip">
@@ -199,7 +224,7 @@
         <div class="save-bar controls" role="group" aria-label="Unsaved default model changes">
           <strong>Unsaved default model changes</strong>
           <button type="button" disabled={busy} onclick={onResetRunDefaults}>Reset</button>
-          <button type="submit" form="run-defaults" class="primary" disabled={busy}>Save defaults</button>
+          <button type="submit" form="run-defaults" class="primary" disabled={busy} aria-describedby="default-changes">Save defaults</button>
         </div>
       {/if}
     </div>
@@ -207,6 +232,8 @@
 </div>
 
 <style>
+  #default-changes { padding: 0; margin: 0; list-style: none; overflow-wrap: anywhere; }
+  [data-default-change] { padding-block: var(--space-1); border-block-start: 1px solid var(--line); }
   .panel[hidden], .band[hidden], .station[hidden] { display: none; }
   .band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: 12px 14px; border-top: 1px solid var(--line); }
   .band:first-child { border-top: 0; }

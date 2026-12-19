@@ -12,7 +12,7 @@
   const uid = $props.id();
   let bar: HTMLDivElement;
   let controls = $state<string>();
-  let drag = $state<{ id: number; origin: number; start: number }>();
+  let drag = $state<{ id: number; origin: number; start: number; live: number }>();
   const vertical = $derived(axis === 'x');
   const limit = $derived(Math.max(min, max));
   const coordinate = (event: PointerEvent) => vertical ? event.clientX : event.clientY;
@@ -27,6 +27,7 @@
     const bounded = Math.max(min, Math.min(limit, Math.round(px)));
     if (save && storageKey) preferences.setPaneSize(storageKey, bounded);
     if (bounded !== value) onResize(bounded);
+    return bounded;
   }
   let restored: string | undefined;
   $effect(() => {
@@ -44,15 +45,20 @@
   function startDrag(event: PointerEvent) {
     if (event.button !== 0 || drag) return;
     bar.setPointerCapture(event.pointerId);
-    drag = { id: event.pointerId, start: value, origin: coordinate(event) };
+    drag = { id: event.pointerId, start: value, live: value, origin: coordinate(event) };
   }
 
   function move(event: PointerEvent) {
-    if (drag?.id === event.pointerId) resize(drag.start + (coordinate(event) - drag.origin) * (endPane ? -1 : 1));
+    if (drag?.id !== event.pointerId) return;
+    drag.live = resize(drag.start + (coordinate(event) - drag.origin) * (endPane ? -1 : 1), false);
   }
 
-  function stopDrag(event: PointerEvent) {
-    if (drag?.id === event.pointerId) drag = undefined;
+  function finishDrag(event: PointerEvent, cancel: boolean) {
+    if (drag?.id !== event.pointerId) return;
+    const { start, live } = drag;
+    drag = undefined;
+    if (cancel) resize(start, false);
+    else if (live !== start) resize(live);
   }
 
   function keydown(event: KeyboardEvent) {
@@ -72,7 +78,8 @@
   aria-orientation={vertical ? 'vertical' : 'horizontal'} aria-valuenow={value} aria-valuemin={min}
   aria-valuemax={limit} aria-valuetext={`${value} pixels`} {@attach tooltip(`${label}: drag or use arrow keys. Enter or double-click resets.`)}
   class:vertical class:dragging={!!drag} onpointerdown={startDrag} onpointermove={move}
-  onlostpointercapture={stopDrag} onkeydown={keydown} ondblclick={reset}></div>
+  onpointerup={(e) => finishDrag(e, false)} onpointercancel={(e) => finishDrag(e, true)}
+  onlostpointercapture={(e) => finishDrag(e, false)} onkeydown={keydown} ondblclick={reset}></div>
 
 <style>
   div {

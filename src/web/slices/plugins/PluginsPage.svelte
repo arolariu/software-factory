@@ -20,6 +20,7 @@
     PluginDetail, PluginFile, PluginPage, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
+  import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from '../mcp-servers/secret-removal.js';
   import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
@@ -52,7 +53,6 @@
   let listWidth = $state(244);
 
   let plugins = $state<PluginRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let filterMode = $state<FilterMode>('all');
   let search = $state('');
@@ -89,6 +89,7 @@
   let uploadPreview = $state<PluginZipPreview | null>(null);
 
   const lifetime = bindRegister('plugins', () => read, () => filterMode === 'archived', applyList, failed);
+  const loaded = $derived(lifetime.loaded);
   let acting = $state(false);
   const busy = $derived(acting || lifetime.pending);
   let statusNotice = $state('');
@@ -96,6 +97,7 @@
   let fieldErrors = $state<string[]>([]);
   let loadTicket = 0;
   let preserveSelection = false;
+  let reviewingSecret = false;
 
   function failed(error: unknown) {
     alertNotice = pluginProblemMessage(problemCode(error));
@@ -162,7 +164,6 @@
   async function applyList(page: PluginPage, append: boolean, traceContext?: Context) {
     plugins = append ? [...plugins, ...page.items] : page.items;
     nextCursor = page.nextCursor;
-    loaded = true;
     if (!append && !preserveSelection) {
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
@@ -202,18 +203,18 @@
     if (!detail || !draftBase || isReadOnly) return;
     const key = draftKey(detail.plugin.id);
     if (dirty || versionNote || staleBase) {
-      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath));
+      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath), 'Plugins');
     } else drafts.drop(key);
   });
 
   function switchFilter(next: FilterMode) {
     const refetch = (filterMode === 'archived') !== (next === 'archived');
+    if (busy && !(refetch && lifetime.paging)) return;
     filterMode = next;
     if (refetch) {
       loadTicket++;
       plugins = [];
       nextCursor = null;
-      loaded = false;
       selectedId = null;
       detail = null;
       shownVersion = null;
@@ -392,6 +393,29 @@
       await loadPlugin(id, inspectedVersionNumber ?? undefined, traceContext);
       statusNotice = message;
     };
+  }
+
+  async function clearSecret(serverId: string, name: string) {
+    if (busy || reviewingSecret || !selectedId) return;
+    const pluginId = selectedId, ticket = loadTicket;
+    const current = () => activeTab === 'mcp' && !intakeMode && selectedId === pluginId
+      && detail?.plugin.id === pluginId && ticket === loadTicket
+      ? detail.mcpServers.find((item) => item.server.id === serverId) : undefined;
+    const valid = secretRemovalGuard(shell, current, name, lifetime.signal)?.valid;
+    reviewingSecret = true;
+    const decision = await confirmSecretRemoval(shell, current, name, lifetime.signal);
+    reviewingSecret = false;
+    if (lifetime.signal.aborted || decision === 'cancel') return;
+    if (decision === 'changed' || busy || !valid?.()) { alertNotice = REVIEW_SERVER; return; }
+    await perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
+    }, async (ctx) => {
+      const removed = await deletePluginServerSecret(serverId, name, lifetime.signal, valid, ctx);
+      if (lifetime.signal.aborted) return;
+      if (!removed) { alertNotice = REVIEW_SERVER; return; }
+      if (selectedId !== pluginId || ticket !== loadTicket) return;
+      await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
+    }));
   }
 
   function toggleBlueprint(kind: Exclude<BlueprintFilter, null>) {
@@ -578,7 +602,7 @@
               </button>
             </li>
           {:else}
-            {#if loaded}
+            {#if loaded && !nextCursor}
               <li class="state-panel">
                 <p class="state-heading">{filterMode === 'archived' ? 'No archived plugins.' : 'No plugins match.'}</p>
                 <p class="muted">Upload a .zip archive or click <strong>+ New plugin</strong> to author your first package.</p>
@@ -589,6 +613,7 @@
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="more-wrap">
+            <span class="muted" data-numeric>{visiblePlugins.length} {visiblePlugins.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => loadList(cursor))}>Show more plugins</button>
           </div>
         {/if}
@@ -713,12 +738,7 @@
             await setPluginServerSecret(serverId, name, value, lifetime.signal, ctx);
             await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`, ctx)();
           }))}
-          onDeleteSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
-            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
-          }, async (ctx) => {
-            await deletePluginServerSecret(serverId, name, lifetime.signal, ctx);
-            await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
-          }))}
+          onDeleteSecret={clearSecret}
           onConfirmSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'confirm_secret', 'mcp.id': serverId,
           }, async (ctx) => {

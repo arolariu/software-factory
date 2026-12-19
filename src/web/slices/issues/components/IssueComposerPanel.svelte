@@ -9,6 +9,8 @@
   import { submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import MarkdownField from './MarkdownField.svelte';
+  import DraftReview from './DraftReview.svelte';
+  import { draftParts, type Field } from '../edit-values.js';
   import CharacterCount from './CharacterCount.svelte';
   import AiDraftDiffPanel from './AiDraftDiffPanel.svelte';
   import CustomRunDialog from '../../runs/components/CustomRunDialog.svelte';
@@ -19,24 +21,27 @@
   } from '../api.js';
   import ChoicePicker from '../ChoicePicker.svelte';
   import {
-    AI_PROGRESS_DELAYS_MS, COMPOSER_DRAFT_BODY_MAX_LENGTH, COMPOSER_TITLE_MAX_LENGTH,
+    COMPOSER_TITLE_MAX_LENGTH,
     COMPOSER_WHOLE_DRAFT_MAX_LABELS, DRAFT_PROBLEM_CATEGORIES,
   } from '../constants.js';
   import {
-    composerDraftFields, extractReferencedReceipts, isValidWholeDraftResponse, validateComposerFieldDraftResult,
+    extractReferencedReceipts, isValidWholeDraftResponse, similarOpenIssues, validateComposerFieldDraftResult,
   } from '../model.js';
-  import type { ComposerDraftField, ComposerDraftState, WholeDraftAppliedResult } from '../types.js';
+  import type { ComposerDraftField, ComposerDraftState, LocalCreateRequestId, ScopedIssue, WholeDraftAppliedResult } from '../types.js';
   import AttachmentStrip from './AttachmentStrip.svelte';
 
   let {
-    uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey,
+    uid, composer = $bindable(), createTargets, selectedCreateConn, editingKey, composerKey, candidates = [],
     unsafeToLeave, runStartBusy, hasScopedStarts, signedOut, lifetime, queueReady = true,
-    onDiscard, onIssueCreated,
+    discarding = false, onDiscard, localCreateRequestId, onIssueCreated,
   }: {
     uid: string; composer: ComposerDraftState; createTargets: readonly Connection[];
+    candidates?: readonly ScopedIssue[];
     selectedCreateConn: Connection | null; editingKey: string | null; composerKey: string | null;
     unsafeToLeave: boolean; runStartBusy: boolean; hasScopedStarts: boolean;
-    signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean; onDiscard: () => void;
+    signedOut: boolean; lifetime: AbortSignal; queueReady?: boolean;
+    discarding?: boolean; onDiscard: (trigger: HTMLButtonElement) => void;
+    localCreateRequestId: LocalCreateRequestId;
     onIssueCreated: (
       payload: {
         connection: Connection; issue: IssueCreatedDto['issue'];
@@ -49,7 +54,6 @@
 
   const shell = useShell();
   let labelOptions = $state<string[] | null>(null);
-  let pendingCreate: { key: string; id: string } | undefined;
   let labelOptionsError = $state(false);
   let labelOptionsLoading = $state(false);
   let labelPage = $state(1);
@@ -65,15 +69,14 @@
   const validLabels = $derived(selectedCreateConn?.provider === 'local_git' || composer.labels.every((label) => knownLabels.includes(label)));
   let bodyPreview = $state(false);
   let aiBusy = $state(false);
-  let aiStage = $state(0);
   let aiRequest = 0;
   let aiController: AbortController | undefined;
-  let aiTimers: ReturnType<typeof setTimeout>[] = [];
   let aiNote = $state('');
   type DraftSnapshot = WholeDraftAppliedResult['before'];
   type DraftValue = DraftSnapshot[keyof DraftSnapshot];
   type FieldEdit = { before: DraftValue; applied: DraftValue };
   let wholeEdit = $state.raw<{ before: DraftSnapshot; applied: DraftSnapshot } | null>(null);
+  let review = $state.raw<{ body: string; sourceBody: string; whole?: WholeDraftAppliedResult }>();
   let fieldBusy = $state<Record<ComposerDraftField, boolean>>({
     title: false,
     description: false,
@@ -81,7 +84,7 @@
   });
   let previousFields = $state<Partial<Record<ComposerDraftField, FieldEdit>>>({});
   const anyFieldBusy = $derived(Object.values(fieldBusy).some(Boolean));
-  let customRunOpen = $state(false);
+  let customRun = $state({ open: false });
   let attachmentError = $state('');
   let attachmentStatus = $state('');
   let bodyInput = $state<HTMLTextAreaElement>();
@@ -97,11 +100,11 @@
   );
   const fieldContext = $derived({
     title: composer.title.slice(0, COMPOSER_TITLE_MAX_LENGTH),
-    body: composer.body.slice(0, COMPOSER_DRAFT_BODY_MAX_LENGTH),
+    body: draftParts(composer.body).included,
     labels: [...composer.labels],
   });
-  const waiting = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy ||
-    composer.uploadsPending > 0 || composer.recoveries.length > 0);
+  const pending = $derived(aiBusy || anyFieldBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0);
+  const waiting = $derived(pending || composer.recoveries.length > 0);
   const blocked = $derived(!composer.title.trim() ? 'Enter a title first.' : !validLabels ? 'Remove unavailable labels.' : null);
   const submitDisabled = $derived(waiting || !!blocked);
 
@@ -111,15 +114,12 @@
       : { start: composer.body.length, end: composer.body.length };
   }
 
-  /** Cancels any in-flight whole-draft AI request and clears its staged progress timers. */
   export function clearAiRequest(): void {
+    review = undefined;
     aiRequest++;
     aiController?.abort();
     aiController = undefined;
-    for (const timer of aiTimers) clearTimeout(timer);
-    aiTimers = [];
     aiBusy = false;
-    aiStage = 0;
   }
 
   /** Resets transient composer UI banners, undo buffers, and preview toggles when restoring or discarding a draft. */
@@ -127,7 +127,7 @@
     shell.pulse?.dismissAuthRescue();
     clearAiRequest();
     wholeEdit = null; previousFields = {}; aiNote = ''; composer.createError = '';
-    attachmentError = ''; attachmentStatus = ''; customRunOpen = false; bodyPreview = false;
+    attachmentError = ''; attachmentStatus = ''; customRun = { open: false }; bodyPreview = false;
   }
 
   let activeConnection: string | undefined;
@@ -167,6 +167,7 @@
     const current = composer.creating ? selectedCreateConn?.id : undefined;
     if (aiBusy && current !== activeConnection) clearAiRequest();
     if (current !== fieldConnection) {
+      review = undefined;
       previousFields = {};
       fieldConnection = current;
       labelOptions = null;
@@ -193,17 +194,18 @@
     return { title: composer.title, body: composer.body, labels: [...composer.labels] };
   }
 
-  async function enhanceWithAi(): Promise<WholeDraftAppliedResult | undefined> {
+  async function enhanceWithAi(requestSignal?: AbortSignal): Promise<WholeDraftAppliedResult | undefined> {
     const conn = selectedCreateConn;
     if (!conn || aiBusy || composer.createBusy || composer.uploadsPending || !hasDraftInput || !validLabels) return undefined;
     const mode = aiMode;
     const ticket = ++aiRequest;
     activeConnection = conn.id;
     aiController = new AbortController();
-    const signal = AbortSignal.any([lifetime, aiController.signal]);
+    const signal = AbortSignal.any([lifetime, aiController.signal, ...(requestSignal ? [requestSignal] : [])]);
     const isCurrentRequest = () => ticket === aiRequest && !signal.aborted && composer.creating && selectedCreateConn?.id === conn.id;
-    aiBusy = true; aiStage = 0;
-    aiTimers = AI_PROGRESS_DELAYS_MS.map((delay, index) => setTimeout(() => { if (aiRequest === ticket) aiStage = index + 1; }, delay));
+    const cancel = () => { if (ticket === aiRequest) clearAiRequest(); };
+    requestSignal?.addEventListener('abort', cancel, { once: true });
+    aiBusy = true;
     composer.createError = ''; aiNote = '';
     const before = draftSnapshot();
     try {
@@ -221,15 +223,21 @@
       composer.createError = draftFailureMessage((code && DRAFT_PROBLEM_CATEGORIES[code]) || classifyDraftFailure(error), mode);
       return undefined;
     } finally {
-      if (ticket === aiRequest) clearAiRequest();
+      requestSignal?.removeEventListener('abort', cancel);
+      cancel();
     }
   }
 
-  function applyWholeResult(result: WholeDraftAppliedResult): void {
+  function applyWholeResult(result: WholeDraftAppliedResult, selected?: ReadonlySet<Field>, body?: string): void {
     const { drafted, before, mode, labelsUnavailable } = result;
+    if (!selected && draftParts(before.body).omitted) {
+      review = { body: drafted.body, sourceBody: before.body, whole: result };
+      return;
+    }
     const applied = {
-      title: drafted.title, body: drafted.body,
-      labels: labelsUnavailable || before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels,
+      title: selected && !selected.has('title') ? before.title : drafted.title,
+      body: selected && !selected.has('description') ? before.body : body ?? drafted.body,
+      labels: (selected && !selected.has('labels')) || labelsUnavailable || before.labels.length > COMPOSER_WHOLE_DRAFT_MAX_LABELS ? before.labels : drafted.labels,
     };
     wholeEdit = { before, applied }; previousFields = {};
     composer.title = applied.title; composer.body = applied.body; composer.labels = [...applied.labels];
@@ -288,19 +296,36 @@
     context: Omit<DraftIssueFieldDto, 'field' | 'prompt'>,
   ) {
     const conn = selectedCreateConn!;
+    const sourceBody = composer.body;
     const combined = AbortSignal.any([lifetime, signal]);
     const result = await runTracedFieldDraft({ connectionId: conn.id, field, prompt: composer.prompt, context, labelPage, signal: combined });
     combined.throwIfAborted();
-    if (!composer.creating || selectedCreateConn?.id !== conn.id) throw new Error('Invalid field response');
+    if (!composer.creating || selectedCreateConn?.id !== conn.id ||
+      (field === 'description' && composer.body !== sourceBody)) throw new Error('Invalid field response');
     return validateComposerFieldDraftResult(field, result);
   }
 
   function applyField(field: ComposerDraftField, value: string | string[]): void {
+    review = undefined;
+    if (field === 'description' && typeof value === 'string' && draftParts(composer.body).omitted) {
+      review = { body: value, sourceBody: composer.body };
+      return;
+    }
     const before = field === 'title' ? composer.title : field === 'description' ? composer.body : [...composer.labels];
     if (field === 'labels') composer.labels = value as string[];
     else if (field === 'title') composer.title = value as string;
     else composer.body = value as string;
     previousFields = { ...previousFields, [field]: { before, applied: value } };
+  }
+
+  function applyReviewed(selected: ReadonlySet<Field>, body: string) {
+    if (!review || pending || !showForm || lifetime.aborted) return;
+    if (review.whole) applyWholeResult({ ...review.whole, before: draftSnapshot() }, selected, body);
+    else {
+      previousFields.description = { before: composer.body, applied: body };
+      composer.body = body;
+    }
+    review = undefined;
   }
 
   async function undoField(field: ComposerDraftField): Promise<void> {
@@ -329,14 +354,10 @@
     composer.createBusy = true; composer.createError = '';
     const requestId = shouldStart ? crypto.randomUUID() : null;
     const local = conn.provider === 'local_git';
-    if (local) {
-      const key = JSON.stringify([conn.id, composer.batch, title, composer.body, composer.labels, referencedReceipts.map((r) => r.id)]);
-      if (key !== pendingCreate?.key) pendingCreate = { key, id: crypto.randomUUID() };
-    }
     try {
       await runTracedIssueCreate({
         connectionId: conn.id, title, body: composer.body, labels: composer.labels,
-        ...(local && pendingCreate && { requestId: pendingCreate.id }),
+        ...(local && { localCreateRequestId }),
         ...(referencedReceipts.length > 0 && {
           attachmentBatchId: composer.batch,
           attachmentReceiptIds: referencedReceipts.map((r) => r.id),
@@ -353,10 +374,6 @@
         },
         onCreated: async (created, ctx) => {
           if (signedOut || lifetime.aborted) return;
-          pendingCreate = undefined;
-          shell.pulse?.dismissAuthRescue();
-          Object.assign(composer, composerDraftFields());
-          wholeEdit = null; previousFields = {}; aiNote = ''; bodyPreview = false; composer.creating = false;
           await onIssueCreated(
             { connection: conn, issue: created.issue, description: created.description, requestId, launch },
             ctx,
@@ -371,7 +388,7 @@
     event.preventDefault();
     if (submitDisabled || hasScopedStarts) return;
     const action = (event.submitter as HTMLButtonElement | null)?.value;
-    if (action === 'custom') customRunOpen = true;
+    if (action === 'custom') customRun.open = true;
     else await createWorkItem(undefined, action === 'start');
   }
 
@@ -404,9 +421,17 @@
       {/if}
       <AiAssistance mode="whole" bind:prompt={composer.prompt} context={fieldContext} field={aiMode} busy={aiBusy}
         disabled={composer.createBusy || anyFieldBusy || composer.uploadsPending > 0 || !validLabels}
-        canGenerate={hasDraftInput} stage={aiStage} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
+        canGenerate={hasDraftInput} error={composer.createError} note={aiNote} canUndo={!!wholeEdit}
         onGenerate={enhanceWithAi} onResult={(r) => applyWholeResult(r as WholeDraftAppliedResult)}
         onUndo={() => void undoAiEdit()} />
+      {#if review}
+        {@const whole = review.whole}
+        {#key review}
+          <DraftReview current={draftSnapshot()} sourceBody={review.sourceBody} suggestion={{ body: review.body, ...(whole && { title: whole.drafted.title }),
+            ...(whole && !whole.labelsUnavailable && composer.labels.length <= COMPOSER_WHOLE_DRAFT_MAX_LABELS && { labels: whole.drafted.labels }) }}
+            disabled={pending} onApply={applyReviewed} onCancel={() => { review = undefined; }} />
+        {/key}
+      {/if}
       {#if wholeEdit}
         <AiDraftDiffPanel before={wholeEdit.before} applied={wholeEdit.applied} {restored}
           disabled={aiBusy || anyFieldBusy || composer.createBusy || composer.uploadsPending > 0}
@@ -424,6 +449,17 @@
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-title" aria-hidden="true"></span>{/if}
         </span>
         {#key selectedCreateConn.id}
+          {@const similar = similarOpenIssues(composer.title, selectedCreateConn.id, candidates)}
+          {#if similar.length}
+            <details>
+              <summary>Similar open issues in loaded items</summary>
+              <ul>
+                {#each similar as { item } (item.key)}
+                  <li><a href={item.url} target="_blank" rel="noreferrer">#{item.key} {item.title}</a></li>
+                {/each}
+              </ul>
+            </details>
+          {/if}
           <AiAssistance mode="field" field="title" context={fieldContext} disabled={aiBusy || composer.createBusy}
             canUndo={previousFields.title !== undefined}
             onGenerate={(signal, context) => generateField('title', signal!, context!)}
@@ -436,11 +472,12 @@
           <MarkdownField id={`${uid}-body`} label="Description (Markdown)" describedBy={`${uid}-upload-note`}
             bind:input={bodyInput} bind:value={composer.body} bind:preview={bodyPreview} images={imagePreviews}
             disabled={aiBusy || composer.createBusy || fieldBusy.description || runStartBusy}
-            onFiles={(files) => attachmentStrip!.uploadFiles(files)} onSubmit={() => void createWorkItem(undefined, false)} />
+            onFiles={(files) => attachmentStrip?.reviewFiles(files)} onSubmit={() => void createWorkItem(undefined, false)} />
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
         </div>
         <AttachmentStrip bind:this={attachmentStrip} {uid} {selectedCreateConn} {lifetime} {aiBusy} {bodyPreview}
-          referencedReceiptsCount={referencedReceipts.length} getSelection={selection}
+          {referencedReceipts} getSelection={selection}
+          restoreSelection={({ start, end }) => { bodyInput?.focus(); bodyInput?.setSelectionRange(start, end); }}
           bind:composer bind:attachmentError bind:attachmentStatus />
         {#key selectedCreateConn.id}
           <AiAssistance mode="field" field="description" context={fieldContext} disabled={aiBusy || composer.createBusy}
@@ -482,6 +519,7 @@
         {/key}
       </div>
     </div>
+    <p class="muted">Create and start publishes the issue first. If the run cannot start, the issue stays published.</p>
     <div class="composer-actions">
       <button type="submit" class="primary" value="create" disabled={waiting} {@attach disabledReason(() => blocked)}>
         {composer.createBusy && !runStartBusy ? 'Creating…' : 'Create work item'}
@@ -493,14 +531,17 @@
       <button type="submit" value="custom" disabled={submitDisabled}>
         Create work item and start custom agentic run
       </button>
-      <button type="button" onclick={onDiscard} disabled={aiBusy || composer.createBusy || runStartBusy || composer.uploadsPending > 0}>Cancel</button>
+      <button type="button" class="danger-action" disabled={pending || discarding}
+        onclick={(event) => onDiscard(event.currentTarget)}>Discard draft</button>
     </div>
   </form>
 {/if}
 
 {#if selectedCreateConn}
-  <CustomRunDialog bind:open={customRunOpen} connectionId={selectedCreateConn.id} {lifetime}
-    onConfirm={(launch) => void createWorkItem(launch, true)} />
+  {#key customRun}
+    <CustomRunDialog bind:open={customRun.open} connectionId={selectedCreateConn.id} {lifetime}
+      onConfirm={(launch) => void createWorkItem(launch, true)} />
+  {/key}
 {/if}
 
 <style>

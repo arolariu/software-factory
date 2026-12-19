@@ -13,6 +13,7 @@ import { createRegistry } from '../../server/slices/identity/github-hosts.js';
 import { migrate } from '../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../server/core/persistence/open.js';
 import type { RunDetail, RunsOverview } from '../slices/runs/control-room-client.js';
+import { pulseFixture } from './shell-pulse.test-helper.js';
 
 const scrollsSideways = () => document.documentElement.scrollWidth > innerWidth;
 
@@ -143,6 +144,7 @@ async function reviewedQueue(page: Page, measured = 0) {
     id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl, provider: 'github',
     host: 'github.com', accountLabel: 'owner', access: 'checked', state: 'connected',
   };
+  const connections = [connection];
   const pull = { number: 84, url: `${repositoryUrl}/pull/84` };
   const run: RunsOverview['runs'][number] = {
     runId: 'run-42', workItemKey: '42', issueUrl: `${repositoryUrl}/issues/42`,
@@ -191,7 +193,7 @@ async function reviewedQueue(page: Page, measured = 0) {
     switch (url.pathname) {
       case '/api/me': return json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
       case '/api/auth/csrf': return json({ csrfToken: 'fixture' });
-      case '/api/connections': return json({ items: [connection] });
+      case '/api/connections': return json({ items: connections });
       case '/api/connections/c1/issues': return json({ ...snapshot, items: [{ ...issue, state: url.searchParams.get('state') }] });
       case '/api/connections/c1/issues/42': return json({
         issue, description: { format: 'markdown', content: 'Schema checks' }, comments: { items: [], nextCursor: null },
@@ -202,12 +204,7 @@ async function reviewedQueue(page: Page, measured = 0) {
         sourceBranch: 'change', targetBranch: 'main', author: null, session: null,
       }] });
       case '/api/runs': return json(overview);
-      case '/api/run-pulse': return json({
-        uncheckedCount: 0,
-        runs: [{ runId: run.runId, repoId: run.repoId, repoName: run.repoName, workItemKey: run.workItemKey,
-          title: run.title, state: run.state, pending: null }],
-        summary: { runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured, unmeasuredSessions: 1 } },
-      });
+      case '/api/run-pulse': return json(pulseFixture(overview));
       case '/api/insights': return json({
         range: url.searchParams.get('range'), repositories: overview.repositories, unchecked: [], totals: aggregate,
         models: [{ model: 'gpt-5', ...aggregate }], stages: [{ stage: 'implementation', ...aggregate }],
@@ -237,7 +234,7 @@ async function reviewedQueue(page: Page, measured = 0) {
       default: return route.fulfill({ status: 401 });
     }
   });
-  return { path, detail, connection, advance: () => { headSha = 'b'.repeat(40); } };
+  return { path, detail, connection, connections, overview, advance: () => { headSha = 'b'.repeat(40); } };
 }
 
 async function connectedSettings(page: Page) {
@@ -464,7 +461,7 @@ test('restores Overview filters chosen before connection discovery', async ({ pa
 test('applies Needs you on the already-open Runs page', async ({ page }) => {
   await reviewedQueue(page);
   await page.route('**/api/run-pulse', (route) => route.fulfill({ json: {
-    uncheckedCount: 0, runs: [], summary: {
+    repositories: [], uncheckedIds: [], uncheckedCount: 0, runs: [], summary: {
       runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true, credits: { measured: null, unmeasuredSessions: 0 },
     },
   } }));
@@ -518,6 +515,114 @@ test('switches runs without retaining a pending pull or reloading the new detail
   await expect(page.getByRole('dialog')).toHaveCount(0);
   await expect(page.getByText('First revision')).toHaveCount(0);
   expect(requested).toEqual(['/api/runs/run-43']);
+});
+
+test('native reload protects a live draft even when the first account read fails', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.route('**/api/me', (route) => route.fulfill({ status: 503 }));
+  await page.route('**/issue-create-options', (route) => route.fulfill({ json: { labels: [] } }));
+  let revision = 'a'.repeat(40);
+  await page.route('**/api/build', (route) => route.fulfill({ json: { revision, builtAt: null, runUrl: null } }));
+  await page.goto('/issues?repo=r1&new=1');
+  const title = page.getByLabel('Title', { exact: true });
+  await title.click();
+  await title.fill('Pending issue');
+  const prompts: string[] = [];
+  page.on('dialog', async (dialog) => { prompts.push(dialog.type()); await dialog.dismiss(); });
+  await page.evaluate(() => location.reload());
+  await expect.poll(() => prompts).toEqual(['beforeunload']);
+  await expect(title).toHaveValue('Pending issue');
+  revision = 'b'.repeat(40);
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange')));
+  await page.getByRole('button', { name: 'Reload when ready' }).click();
+  await Promise.all([
+    page.waitForEvent('load'),
+    page.getByRole('button', { name: 'Reload and lose drafts' }).click(),
+  ]);
+  expect(prompts).toEqual(['beforeunload']);
+  await expect(title).toHaveValue('');
+});
+
+test('contrast themes distinguish focus and the active tab', async ({ page }) => {
+  await reviewedQueue(page);
+  await page.emulateMedia({ forcedColors: 'active' });
+  await page.goto('/runs/run-42#files');
+  const files = page.getByRole('tab', { name: /^Files/ });
+  await expect(files).toHaveAttribute('aria-selected', 'true');
+  await expect(files).toHaveCSS('border-bottom-style', 'solid');
+  await files.press('ArrowLeft');
+  const plan = page.getByRole('tab', { name: /^Plan/ });
+  await expect(plan).toBeFocused();
+  await expect(plan).toHaveCSS('outline-style', 'solid');
+  await page.setViewportSize({ width: 320, height: 600 });
+  await plan.press('ArrowRight');
+  await expect(files).toBeFocused();
+  await expect(files).toBeInViewport();
+  await expect(files).toHaveCSS('outline-style', 'solid');
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
+});
+
+test('opening work elsewhere preserves my queue', async ({ page }) => {
+  const { connections, overview, detail } = await reviewedQueue(page);
+  const shop = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/shop', repositoryUrl: 'https://github.com/contoso/shop' };
+  connections.push(shop);
+  overview.repositories.push({ id: 'r2', connectionId: 'c2', name: shop.name, provider: 'github' });
+  const other = overview.runs[0]!;
+  for (let i = 1; i <= 16; i++) {
+    overview.runs.push({
+      ...other, runId: `shop-${i}`, connectionId: 'c2', repoId: 'r2', repoName: shop.name,
+      workItemKey: String(i), title: i === 1 ? 'Handle invoices' : `Catalog change ${i}`,
+      issueUrl: `${shop.repositoryUrl}/issues/${i}`, pull: null,
+    });
+  }
+  other.state = detail.run.state = 'needs_recovery';
+  other.stage = 'held';
+  other.pendingItems = detail.pendingItems = [{
+    id: 'run-recovery', type: 'recheck', kind: 'action', label: 'Recovery', actionLabel: 'Recheck',
+    pieceId: null, pieceOrdinal: null, since: other.updatedAt, detail: 'Change unconfirmed', externalUrl: null,
+  }];
+  const waiting = Array.from({ length: 13 }, (_, i) => {
+    const number = 36 + i;
+    return number === 42 ? other : {
+      ...other, runId: `run-${number}`, workItemKey: String(number), title: `Review change ${number}`,
+      issueUrl: `${connections[0]!.repositoryUrl}/issues/${number}`, pull: null,
+    };
+  });
+  overview.runs.splice(0, 1, ...waiting);
+  Object.assign(overview.summary, { runsInFlight: overview.runs.length, needsYouRuns: waiting.length, oldestWaitAt: other.updatedAt });
+  await page.goto('/runs?repo=r2');
+  const query = page.getByRole('searchbox', { name: 'Search runs' });
+  await expect(page.getByRole('link', { name: /Handle invoices/ })).toBeVisible();
+  await query.fill('catalog');
+  const elsewhere = page.getByRole('button', { name: 'Elsewhere', exact: true });
+  await elsewhere.press('Enter');
+  const link = page.getByRole('link', { name: /contoso\/catalog-api.*#42.*Check manifest/ });
+  await expect(link).toHaveAttribute('href', '/runs/run-42#pending-run-recovery');
+  await expect(page).toHaveURL(/\/runs\?repo=r2$/);
+  await expect(page.getByRole('button', { name: 'All active 16' })).toBeVisible();
+  await link.focus();
+  const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
+  await list.evaluate((element) => { element.scrollTop = 137; });
+  await expect(list).toHaveJSProperty('scrollTop', 137);
+  await page.evaluate(() => scrollTo(0, 48));
+  expect(await page.evaluate(() => scrollY)).toBe(48);
+  await expect(link).toBeInViewport({ ratio: 1 });
+  await page.keyboard.press('Enter');
+  await expect(page).toHaveURL(/\/runs\/run-42#pending-run-recovery$/);
+  await expect(page.getByRole('heading', { level: 1, name: /Check manifest/ })).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL(/\/runs\?repo=r2$/);
+  await expect(page.getByRole('button', { name: 'contoso/shop', exact: true })).toBeVisible();
+  await expect(page.getByRole('searchbox').first()).toHaveValue('catalog');
+  await expect(page.getByRole('link', { name: /Handle invoices/ })).toHaveCount(0);
+  await expect(elsewhere).toHaveAttribute('aria-expanded', 'true');
+  await expect(link).toBeFocused();
+  await expect(list).toHaveJSProperty('scrollTop', 137);
+  await expect.poll(() => page.evaluate(() => scrollY)).toBe(48);
+  expect(await page.evaluate(() => JSON.stringify([history.state, localStorage, sessionStorage]))).not.toMatch(/catalog|elsewhere|run-42|scrollTop|:137\b/i);
+  await fitsEachWidth(page, 'Other repositories');
+  await page.setViewportSize({ width: 540, height: 360 });
+  expect(await page.evaluate(scrollsSideways)).toBe(false);
 });
 
 test('returns from a reviewed file to the same scoped queue', async ({ page }) => {

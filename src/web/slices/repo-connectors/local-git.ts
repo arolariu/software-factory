@@ -5,8 +5,10 @@ import { tracedFetch } from '../../shell/telemetry/fetch.js';
 
 const base = '/api/connectors/local';
 
-async function post(path: string, body: object, signal: AbortSignal) {
+async function post(path: string, body: object, signal: AbortSignal, valid?: () => boolean) {
   const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal);
+  signal.throwIfAborted();
+  if (valid && !valid()) throw new PortalReadError('NOT_FOUND', 404);
   const response = await tracedFetch(`${base}/${path}`, {
     method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
     body: JSON.stringify(body),
@@ -26,8 +28,8 @@ export async function inspectLocal(selectionId: string, signal: AbortSignal, tar
   return (await post('inspect', { selectionId, targetBranch }, signal)).json();
 }
 
-export async function connectLocal(input: LocalConnectDto, signal: AbortSignal): Promise<{ connectionId: string }> {
-  return (await post('connect', input, signal)).json();
+export async function connectLocal(input: LocalConnectDto, signal: AbortSignal, valid?: () => boolean): Promise<{ connectionId: string }> {
+  return (await post('connect', input, signal, valid)).json();
 }
 
 const problems: Record<string, string> = {

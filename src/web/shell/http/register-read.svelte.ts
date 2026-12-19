@@ -23,12 +23,14 @@ export function bindRegister<T extends RegisterPage>(
   const shell = useShell();
   type Refresh = { context: Context | undefined; failure?: { error: unknown } };
   let refresh: Refresh | undefined;
+  let loaded = $state(false);
   const first = bindRouteRead<T>(`factory:${id}`, () => {
     const read = source();
     return (signal) => read(archived(), undefined, signal, refresh?.context);
   }, async (result) => {
     if (!archived()) shell.reportCatalog?.(id, result);
     const action = refresh;
+    loaded = result.ok;
     try {
       if (!result.ok) throw result.error;
       await apply(result.value, false, action?.context);
@@ -46,11 +48,13 @@ export function bindRegister<T extends RegisterPage>(
 
   return {
     signal: first.signal,
+    get loaded() { return loaded; },
     get pending() { return first.pending || more.pending; },
     get paging() { return more.pending; },
     async load(cursor?: string, context?: Context) {
       if (cursor) return more.start((signal) => source()(archived(), cursor, signal, context));
       more.cancel();
+      loaded = false;
       const action: Refresh = { context };
       refresh = action;
       try {

@@ -1,12 +1,11 @@
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, problemCode, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem, problemCode } from '../../shell/http/client.js';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { tabKeys } from '../../shell/ui/keys.js';
   import { preferences } from '../../shell/ui/preferences.svelte.js';
   import { activityDefaults } from './activity-model.js';
-  import { readRunPull } from './api.js';
   import ConflictRecovery from './components/ConflictRecovery.svelte';
   import RunActivityTab from './components/RunActivityTab.svelte';
   import RunCostTab from './components/RunCostTab.svelte';
@@ -21,22 +20,24 @@
   import TakeoverDialog from './components/TakeoverDialog.svelte';
   import { RUN_DETAIL_POLL_MS, TERMINAL_RUN_STATE_SET } from './constants.js';
   import { isMirroredRun, type RunDetail } from './control-room-client.js';
-  import { createRunDetailActions, type ConflictRetryPending } from './detail-actions.js';
+  import { createRunDetailActions, RunReviewError, sameRunTarget } from './detail-actions.js';
+  import { createRunInputs } from './run-inputs.svelte.js';
   import { reasonText } from './labels.js';
   import {
     buildStations,
     mergeHeadSha,
     revisionsOf,
-    RunDraft,
     runDestination,
     runHashDestination,
     runTabUrl,
     runTabs,
     sortSessionsForRun,
-    type LivePull,
     type TabId,
   } from './model.js';
   import { createPageLoader, type PageSource } from './page-loader.svelte.js';
+  import { createReviewedPull } from './reviewed-pull.svelte.js';
+  import type { FileJump } from './file-position.js';
+  import { CollisionReviewError } from './stop-review.js';
   import type { MergeMethod } from './types.js';
 
   const { runId, read }: { runId: string; read: PageSource<RunDetail> } = $props();
@@ -49,12 +50,12 @@
   const queues = shell.drafts.queues;
   const savedPath = queues.read(`${selectionKey}:path`, (value): value is string => typeof value === 'string');
   let selectedPath = $state<string | null>(savedPath ?? null);
+  let jump = $state.raw<FileJump>();
   const activity = $state(activityDefaults());
   let expandedPieceId = $state<string | null>(null);
+  let comparison = $state<number>();
   let expandedSessionId = $state<string | null>(null);
   let activitySessionId = $state<string | null>(null);
-  let livePull = $state<LivePull | null>(null);
-  let pullError = $state('');
   let activeDoc = $state<'plan' | 'adr'>(queues.read(`${selectionKey}:doc`, (value): value is 'adr' => value === 'adr') ?? 'plan');
   $effect(() => {
     if (selectedPath) queues.put(`${selectionKey}:path`, selectedPath);
@@ -64,133 +65,85 @@
 
   let busy = $state(false);
   let conflictRetrySnapshot = $state<RunDetail | null>(null);
-  let conflictRetryPending = $state<ConflictRetryPending | null>(null);
   let notice = $state('');
   let problem = $state('');
-  let requestingChanges = $state(false);
-  let feedback = $state('');
-  let retryGuidanceByPiece = $state<Record<string, string>>({});
-  let retryReviewGuidanceByPiece = $state<Record<string, string>>({});
-  let retryPlanningGuidance = $state('');
-  let retryVisualGuidance = $state('');
-  let questionAnswers = $state<Record<string, string>>({});
   let confirmingSkipPieceId = $state<string | null>(null);
   let confirming = $state<'stop' | 'reject' | 'merge' | null>(null);
   let confirmMergeSha = $state('');
   let localConfirmation = $state<{ expectedBaseSha: string; expectedEpoch: number }>();
   let takeoverOpen = $state(false);
-  const pullReads = requestVersion();
+  const reviewed = createReviewedPull(untrack(() => runId), (before, after, detail) => {
+    const baseChanged = after?.baseSnapshot !== before?.baseSnapshot || after?.baseRef !== before?.baseRef ||
+      after?.baseSha !== before?.baseSha;
+    if (!after || baseChanged || after.headSha !== before?.headSha) jump = undefined;
+    if (confirming === 'merge' && localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch) {
+      problem = 'Run ownership changed. Review the pull request again before merging.';
+      return clearMerge();
+    }
+    if (!after) return clearMerge();
+    if (confirming !== 'merge') return;
+    const headChanged = after.headSha !== confirmMergeSha;
+    if (headChanged || baseChanged ||
+      (localConfirmation && (localConfirmation.expectedBaseSha !== after.baseSha || !mergeHeadSha(detail, after)))) {
+      clearMerge();
+      problem = headChanged
+        ? reasonText('PULL_HEAD_CHANGED')
+        : 'The pull request base changed. Review the changes before merging.';
+    }
+  });
 
-  function invalidatePull() {
-    pullReads.next();
-    livePull = null;
+  function clearMerge() {
     if (confirming === 'merge') confirming = null;
     confirmMergeSha = '';
+    localConfirmation = undefined;
   }
 
   function fileRevisionChanged() {
-    invalidatePull();
+    reviewed.invalidate();
     notice = '';
     problem = 'The revision changed. Refresh the run and review the pull request before merging.';
-  }
-
-  async function loadLivePull(detail: RunDetail, signal: AbortSignal) {
-    if (!detail.pull) {
-      invalidatePull();
-      pullError = '';
-      return;
-    }
-    const ticket = pullReads.next();
-    try {
-      const result = await readRunPull(runId, signal);
-      if (!pullReads.current(ticket)) return;
-      const candidate = 'pull' in result ? result.pull : null;
-      const nextPull = candidate && 'headSha' in candidate ? candidate : null;
-      if (!nextPull) invalidatePull();
-      else if (confirming === 'merge') {
-        const headChanged = nextPull.headSha !== confirmMergeSha;
-        if (headChanged || nextPull.baseSnapshot !== livePull?.baseSnapshot || nextPull.baseRef !== livePull?.baseRef ||
-          (localConfirmation && (localConfirmation.expectedBaseSha !== nextPull.baseSha ||
-            localConfirmation.expectedEpoch !== detail.ownership?.epoch || !mergeHeadSha(detail, nextPull)))) {
-          confirming = null;
-          confirmMergeSha = '';
-          problem = headChanged
-            ? reasonText('PULL_HEAD_CHANGED')
-            : 'The pull request base changed. Review the changes before merging.';
-        }
-      }
-      livePull = nextPull;
-      pullError = '';
-    } catch {
-      if (signal.aborted || !pullReads.current(ticket)) return;
-      invalidatePull();
-      pullError = 'Live pull request details are temporarily unavailable.';
-    }
   }
 
   const loader = createPageLoader<RunDetail>(
     { key: 'factory:run', source: () => read },
     'This run could not be loaded. It may have been removed or access may have changed.',
-    { pollMs: RUN_DETAIL_POLL_MS, pollWhile: (detail) => !TERMINAL_RUN_STATE_SET.has(detail.run.state), onData: loadLivePull },
+    {
+      watchScope: 'retain', onReadError: reviewed.readFailed,
+      pollMs: RUN_DETAIL_POLL_MS, pollWhile: (detail) => !TERMINAL_RUN_STATE_SET.has(detail.run.state),
+    },
   );
 
-  const connectionId = $derived(loader.data?.meta?.connectionId);
+  const inputs = createRunInputs(shell, untrack(() => runId), () => loader.data);
+  const currentDetail = $derived(loader.currentAccess && loader.data?.run.runId === runId ? loader.data : null);
+  const getBinding = (detail: RunDetail) => detail.meta ? shell.drafts.forConnection(detail.meta.connectionId) : shell.drafts;
+  let previousDetail: RunDetail | null = null;
+  const livePull = $derived(currentDetail ? reviewed.pull : null);
   const repoId = $derived(loader.data?.meta?.repoId);
-  const revision = $derived(loader.data?.plan?.revision);
-  const draftKey = $derived(`run-feedback:${runId}`);
-  const draft = $derived(new RunDraft(revision, {
-    feedback, answers: questionAnswers, pieces: retryGuidanceByPiece, reviews: retryReviewGuidanceByPiece,
-    planning: retryPlanningGuidance, visual: retryVisualGuidance,
-  }));
-  const dirty = $derived(!!draft.unsentText);
-  const store = $derived(connectionId ? shell.drafts.forConnection(connectionId) : null);
   $effect.pre(() => {
     mergeMethod = preferences.getMergeMethod(repoId ?? null);
   });
-  function restoreDraft(saved?: RunDraft['fields']) {
-    requestingChanges = !!saved?.feedback;
-    feedback = saved?.feedback ?? '';
-    questionAnswers = saved?.answers ?? {};
-    retryGuidanceByPiece = saved?.pieces ?? {};
-    retryReviewGuidanceByPiece = saved?.reviews ?? {};
-    retryPlanningGuidance = saved?.planning ?? '';
-    retryVisualGuidance = saved?.visual ?? '';
-  }
-  let feedbackRevision: RunDraft['revision'];
   $effect.pre(() => {
-    const current = store;
-    const key = draftKey;
-    // A late account read may enable persistence, but must never rehydrate over active typing.
-    const saved = untrack(() => current?.read(key, (value): value is RunDraft => value instanceof RunDraft));
-    feedbackRevision = saved?.revision;
-    restoreDraft(saved?.fields);
-  });
-  $effect.pre(() => {
-    const detail = loader.data;
-    if (!detail) return;
+    const detail = currentDetail;
+    const previous = previousDetail;
+    previousDetail = detail;
+    if (!detail) return untrack(() => {
+      if (loader.data?.run.runId === runId) reviewed.suspend();
+      else reviewed.invalidate();
+      confirming = confirmingSkipPieceId = null;
+      clearMerge();
+    });
     const pending = detail.pendingItems ?? [];
     untrack(() => {
-      if (feedbackRevision !== revision || !pending.some((item) => item.type === 'plan_approval') ||
-          !detail.actions.requestChanges.available) {
-        requestingChanges = false;
-        feedback = '';
+      if (previous) {
+        if (confirming === 'stop' && !sameRunTarget(previous, detail, { action: 'stop' })) confirming = null;
+        if (confirming === 'reject' && (!previous.plan || !sameRunTarget(previous, detail, { action: 'reject', revision: previous.plan.revision }))) confirming = null;
+        if (confirmingSkipPieceId && !sameRunTarget(previous, detail, { action: 'skipPiece', pieceId: confirmingSkipPieceId })) confirmingSkipPieceId = null;
       }
-      feedbackRevision = revision;
-      if (!pending.some((item) => item.type === 'retry_planning')) retryPlanningGuidance = '';
-      if (!pending.some((item) => item.id === 'visual-evidence')) retryVisualGuidance = '';
-      draft.discardResolvedReplies(pending, detail.byocQuestions);
+      void reviewed.read(detail, loader.signal, getBinding(detail));
+      if (!detail.actions.merge?.available || !pending.some((item) => item.type === 'merge_ready') ||
+        (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') clearMerge();
     });
   });
-  $effect(() => {
-    if (!store) return;
-    if (dirty) store.put(draftKey, draft);
-    else store.drop(draftKey);
-  });
-  onMount(() => shell.guardLeave?.(() => dirty && 'unsent run feedback or question answer', () => {
-    store?.drop(draftKey);
-    restoreDraft();
-    shell.pulse?.dismissAuthRescue();
-  }));
 
   async function send<T>(
     work: () => Promise<T>,
@@ -202,28 +155,26 @@
     problem = '';
     try {
       const result = await work();
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || loader.signedOut) return;
       notice = typeof okMessage === 'function' ? okMessage(result) : okMessage;
-      if (!dirty) shell.pulse?.dismissAuthRescue();
+      if (!inputs.dirty) shell.pulse?.dismissAuthRescue();
       confirmingSkipPieceId = null;
       confirming = null;
-      confirmMergeSha = '';
+      clearMerge();
       await loader.load();
       shell.refreshSummary?.();
     } catch (error) {
-      if (loader.signal.aborted) return;
+      if (loader.signal.aborted || loader.signedOut) return;
+      if (error instanceof CollisionReviewError || error instanceof RunReviewError) { problem = error.message; return; }
       const signedOut = accessProblem(error) === 'AUTH_REQUIRED';
-      if (dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(draft.unsentText);
+      if (inputs.dirty && (signedOut || error instanceof TypeError)) shell.pulse?.reportAuthWriteBlocked(inputs.unsentText);
       if (signedOut) {
         loader.markSignedOut();
         return;
       }
       const code = problemCode(error);
-      if (code === 'PULL_HEAD_CHANGED') invalidatePull();
-      else if (confirming === 'merge') {
-        confirming = null;
-        confirmMergeSha = '';
-      }
+      if (code === 'PULL_HEAD_CHANGED') reviewed.invalidate();
+      else if (confirming === 'merge') clearMerge();
       problem = code
         ? describeError(code)
         : "The request wasn't confirmed. Refresh and check the run before retrying.";
@@ -236,20 +187,22 @@
   const actions = createRunDetailActions({
     get runId() { return runId; },
     get signal() { return loader.signal; },
-    getCurrentDetail: () => loader.data,
-    getFeedback: () => feedback,
-    clearFeedback: () => { requestingChanges = false; feedback = ''; },
-    getRetryPlanningGuidance: () => retryPlanningGuidance,
-    clearRetryPlanningGuidance: () => { retryPlanningGuidance = ''; },
-    getRetryVisualGuidance: () => retryVisualGuidance,
-    clearRetryVisualGuidance: () => { retryVisualGuidance = ''; },
-    getPieceGuidance: (pieceId) => retryGuidanceByPiece[pieceId] ?? '',
-    clearPieceGuidance: (pieceId) => { retryGuidanceByPiece = { ...retryGuidanceByPiece, [pieceId]: '' }; },
-    getReviewGuidance: (pieceId) => retryReviewGuidanceByPiece[pieceId] ?? '',
-    clearReviewGuidance: (pieceId) => { retryReviewGuidanceByPiece = { ...retryReviewGuidanceByPiece, [pieceId]: '' }; },
-    clearQuestionAnswer: (questionId) => { questionAnswers = { ...questionAnswers, [questionId]: '' }; },
-    getConflictPending: () => conflictRetryPending,
-    setConflictPending: (next) => { conflictRetryPending = next; },
+    getCurrentDetail: () => currentDetail,
+    getCurrentAccess: () => loader.currentAccess,
+    getBinding,
+    getFeedback: () => inputs.fields.feedback,
+    clearFeedback: () => { inputs.requesting = false; inputs.fields.feedback = ''; },
+    getRetryPlanningGuidance: () => inputs.fields.planning,
+    clearRetryPlanningGuidance: () => { inputs.fields.planning = ''; },
+    getRetryVisualGuidance: () => inputs.fields.visual,
+    clearRetryVisualGuidance: () => { inputs.fields.visual = ''; },
+    getPieceGuidance: (id) => inputs.fields.pieces[id] ?? '',
+    clearPieceGuidance: (id) => { delete inputs.fields.pieces[id]; },
+    getReviewGuidance: (id) => inputs.fields.reviews[id] ?? '',
+    clearReviewGuidance: (id) => { delete inputs.fields.reviews[id]; },
+    clearQuestionAnswer: (id) => { delete inputs.fields.answers[id]; },
+    getConflictPending: () => inputs.fields.conflict?.pending ?? null,
+    setConflictPending: (next) => { if (inputs.fields.conflict) inputs.fields.conflict.pending = next; },
     setConflictSnapshot: (snapshot) => { conflictRetrySnapshot = snapshot; },
     getConfirmMerge: () => ({ method: localConfirmation ? 'merge' : mergeMethod, expectedHeadSha: confirmMergeSha,
       ...localConfirmation }),
@@ -265,17 +218,35 @@
   }
 
   function openMergeConfirm(headSha: string) {
-    const detail = loader.data;
+    const detail = currentDetail;
+    if (!detail || !headSha || headSha !== mergeHeadSha(detail, livePull)) return;
     localConfirmation = undefined;
-    if (detail?.localGit) {
-      if (!livePull?.baseSha || !detail.ownership || headSha !== mergeHeadSha(detail, livePull)) return;
+    if (detail.localGit) {
+      if (!livePull?.baseSha || !detail.ownership) return;
       localConfirmation = { expectedBaseSha: livePull.baseSha, expectedEpoch: detail.ownership.epoch };
     }
     confirmMergeSha = headSha;
     confirming = 'merge';
   }
 
+  function confirmMerge() {
+    const access = loader.currentAccess, pull = livePull, method = mergeMethod;
+    actions.confirmMerge(() => {
+      const detail = currentDetail;
+      if (loader.signal.aborted || !detail || !pull || !livePull || loader.currentAccess !== access || confirming !== 'merge' ||
+          !detail.actions.merge?.available || !detail.pendingItems?.some((item) => item.type === 'merge_ready') ||
+          (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored' || mergeMethod !== method ||
+          livePull.number !== pull.number || livePull.baseRef !== pull.baseRef || livePull.baseSha !== pull.baseSha ||
+          livePull.baseSnapshot !== pull.baseSnapshot || confirmMergeSha !== pull.headSha || confirmMergeSha !== mergeHeadSha(detail, livePull) ||
+          (localConfirmation && localConfirmation.expectedEpoch !== detail.ownership?.epoch)) {
+        clearMerge();
+        throw new RunReviewError('The merge was not sent. Refresh and review the current pull request and access.');
+      }
+    });
+  }
+
   function selectTab(tab: TabId) {
+    if (tab !== 'files') jump = undefined;
     activeTab = tab;
     shell.replaceView(runTabUrl(new URL(location.href), tab));
   }
@@ -335,15 +306,18 @@
 
     <RunHeader
       {detail}
+      currentDetail={!!currentDetail}
       {livePull}
-      {pullError}
+      pullError={reviewed.error}
+      comparisonChange={reviewed.change}
+      onReviewFiles={() => { reviewed.acknowledge(); selectTab('files'); }}
       {stations}
       {busy}
       {notice}
-      {problem}
+      bind:problem
       bind:confirming
       bind:takeoverOpen
-      onCheckGitHubNow={actions.checkGitHubNow}
+      onCheckGitHubNow={() => currentDetail ? actions.checkGitHubNow() : void loader.load()}
       onConfirmStop={actions.confirmStop}
       onStopCollisionLocal={actions.stopCollisionLocal}
       onStopCollisionRemote={actions.stopCollisionRemote}
@@ -353,8 +327,9 @@
 
     <ConflictRecovery
       {detail}
-      busy={busy || detail === conflictRetrySnapshot}
-      pending={conflictRetryPending !== null}
+      busy={busy || !currentDetail || detail === conflictRetrySnapshot}
+      pending={!!inputs.fields.conflict?.pending}
+      bind:guidance={inputs.guidance}
       readonly={mirrored}
       onretry={actions.retryConflicts}
     />
@@ -364,14 +339,14 @@
       {detail}
       {livePull}
       {mirrored}
-      {busy}
-      bind:requestingChanges
-      bind:feedback
-      bind:retryGuidanceByPiece
-      bind:retryReviewGuidanceByPiece
-      bind:retryPlanningGuidance
-      bind:retryVisualGuidance
-      bind:questionAnswers
+      busy={busy || !currentDetail}
+      bind:requestingChanges={inputs.requesting}
+      bind:feedback={inputs.fields.feedback}
+      bind:retryGuidanceByPiece={inputs.fields.pieces}
+      bind:retryReviewGuidanceByPiece={inputs.fields.reviews}
+      bind:retryPlanningGuidance={inputs.fields.planning}
+      bind:retryVisualGuidance={inputs.fields.visual}
+      bind:questionAnswers={inputs.fields.answers}
       bind:confirmingSkipPieceId
       bind:confirming
       bind:confirmMergeSha
@@ -382,8 +357,16 @@
       onRunCommand={actions.runCommand}
       onPieceCommand={actions.pieceCommand}
       onSubmitQuestionAnswer={actions.submitQuestionAnswer}
+      retiredFeedback={inputs.retiredFeedback}
+      onReviewRevision={(revision) => { comparison = revision; selectTab('plan'); }}
+      onSelectPiece={(id) => {
+        expandedPieceId = id;
+        selectTab('pieces');
+        const piece = detail.pieces.find((item) => item.id === id);
+        if (piece) void tick().then(() => document.getElementById(`piece-${piece.ordinal}`)?.querySelector('button')?.focus());
+      }}
       onOpenMergeConfirm={openMergeConfirm}
-      onConfirmMerge={actions.confirmMerge}
+      onConfirmMerge={confirmMerge}
     />
 
     <div class="proof-tabs" role="tablist" aria-label="Run views" use:tabKeys={(index) => selectTab(runTabs[index]!)}>
@@ -419,8 +402,10 @@
           {#if activeTab === 'pieces'}
             <RunPiecesTab
               {detail}
+              {livePull}
+              onInspect={(path, location) => { selectedPath = path; jump = location; selectTab('files'); }}
               {mirrored}
-              {busy}
+              busy={busy || !currentDetail}
               bind:expandedPieceId
               bind:confirmingSkipPieceId
               onPieceCommand={(action, piece) => actions.pieceCommand(action, piece)}
@@ -435,14 +420,15 @@
             onSelectPiece={(id) => { expandedPieceId = id; selectTab('pieces'); }}
           />
         {:else if activeTab === 'plan'}
-          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc />
+          <RunPlanTab {detail} {revisions} {livePull} bind:activeDoc bind:comparison />
         {:else if activeTab === 'files'}
           <RunFiles
-            {runId}
+            {runId} viewed={reviewed.viewed}
             local={!!detail.localGit}
             pull={livePull}
             {selectedPath}
-            onSelect={(path) => { selectedPath = path; }}
+            {jump}
+            onSelect={(path) => { jump = undefined; selectedPath = path; }}
             onRevisionChanged={fileRevisionChanged}
           />
         {:else if activeTab === 'sessions'}

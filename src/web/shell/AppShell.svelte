@@ -2,14 +2,14 @@
   import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
-  import { formatCreditsCompact } from '../slices/runs/control-room-client.js';
+  import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
-  import { createDrafts, provideShell, type PortalEntry } from './context.js';
+  import { createDrafts, provideShell, type AccessProgress, type PortalEntry } from './context.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
@@ -26,7 +26,9 @@
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
   import TopBar from './layout/TopBar.svelte';
-  import { requestAccessCheck, startAccessChecks } from './routing/access.js';
+  import {
+    canCheckAccess, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks, type ConnectionSnapshot,
+  } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
@@ -34,12 +36,13 @@
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
+  import { tooltip } from './ui/tooltip.svelte.js';
   import TooltipHost from './ui/TooltipHost.svelte';
   import { createShellPulse } from './shell-pulse.svelte.js';
   import ShellActivity from './layout/ShellActivity.svelte';
-  import ShellBanners from './layout/ShellBanners.svelte';
+  import ShellBanners, { type ReloadWork } from './layout/ShellBanners.svelte';
   import ErrorBoundary from './ui/ErrorBoundary.svelte';
-  import { createKeyReader, goTargets, paletteShortcutLabel, shortcutLabel } from './ui/keys.js';
+  import { createKeyReader, goTargets, isEditable, paletteShortcutLabel, sequenceTimeout, shortcutLabel, singleKeyLabel } from './ui/keys.js';
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
@@ -47,17 +50,20 @@
     router: PortalRouter; children: Snippet; session: SessionReads; invalidate: (key: `factory:${string}`) => Promise<void>;
   } = $props();
   const confirmation = createConfirmController();
-  const navigation = createNavigation(untrack(() => router), (reasons) => confirmation.ask({
+  let review = $state.raw<ReloadWork | null>(null);
+  const ask: typeof confirmation.ask = (request) => review ? Promise.resolve(false) : confirmation.ask(request);
+  const navigation = createNavigation(untrack(() => router), (reasons) => ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
-  }), () => drafts.queues);
+  }), () => drafts.queues, () => drafts.areas().length > 0);
   const toasts = createToastQueue();
-  const pulse = createShellPulse();
+  const pulse = createShellPulse(isRunTerminal);
   const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
-  let connections = $state.raw<readonly Connection[] | null>(null);
+  let connectionSnapshot = $state.raw<ConnectionSnapshot | null>(null);
+  const connections = $derived(connectionSnapshot?.items ?? null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
   const entry = $derived<PortalEntry>(navigation.state ?? {});
@@ -78,8 +84,13 @@
   let drafts = createDrafts(() => !!me);
   const bookmark = $derived(entry.queue && drafts.queues.has(`queue:${entry.queue}`) ? entry.queue : '');
   const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
+  // A live editor can load before the owner is known. It cannot park work yet.
+  navigation.guardLeave(() => !me && drafts.hasLiveEdits());
   function retireDrafts() {
+    review = null;
     deviceLabel = '';
+    accessBatch = [];
+    accessExpired = false;
     pulse.clearSession();
     toasts.dispose();
     confirmation.resolve(false);
@@ -92,6 +103,7 @@
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
       !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
     if (!lost?.length) return;
+    review = null;
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
@@ -114,6 +126,13 @@
   let Shortcuts = $state<typeof import('./feedback/ShortcutsDialog.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
+  type AccessEntry = { target: Connection | undefined; state: AccessProgress['state'] };
+  let accessBatch = $state<AccessEntry[]>([]);
+  let accessExpired = $state(false);
+  const accessProgress = $derived(accessBatch.flatMap(({ target, state }) => target ? [{ id: target.id, state }] : []));
+  const confirmed = $derived(accessBatch.filter((item) => item.state === 'checked'));
+  const unconfirmed = $derived(accessBatch.filter((item) => item.state === 'unconfirmed'));
+  const completed = $derived(confirmed.length + unconfirmed.length);
   let freshness = $state<FreshnessState | null>(null);
   const commands = $derived(buildCommands({ hrefs, connections, scope, mode: shortcuts.mode, activeRuns: pulse.activeRuns,
     nextDecision: pulse.needsYouQueue.find((item) => item.decisionLabel), railCollapsed: preferences.railCollapsed }));
@@ -140,6 +159,20 @@
     return next;
   });
   const readKey = createKeyReader(() => shortcuts.mode);
+  let guide = $state<{ href: string; mode: typeof shortcuts.mode }>();
+
+  function cancelGuide() {
+    readKey.cancelPending();
+    guide = undefined;
+  }
+
+  $effect(() => {
+    if (!guide) return;
+    if (guide.href !== navigation.url.href || guide.mode !== shortcuts.mode ||
+        confirmation.active || review || shortcutsOpen || paletteOpen || scopeOpen) return cancelGuide();
+    const timer = setTimeout(cancelGuide, sequenceTimeout);
+    return () => clearTimeout(timer);
+  });
   // A link asked for a repository that isn't one of the person's connections; said until the page remounts.
   let unknownRepository = $state(false);
   let signOutError = $state(false);
@@ -213,6 +246,8 @@
     sessionController = new AbortController();
     const { signal } = sessionController;
     checking = new Set();
+    accessBatch = [];
+    accessExpired = false;
     catalogs = {};
     const accountTicket = creditLoads.next();
     credits = null;
@@ -238,12 +273,16 @@
       if (copilot) void loadCredits(copilot);
       else creditsLoading = false;
     });
+    const atStart = connectionSnapshot;
+    // A new queue can open and check access while a session refresh is still
+    // pending. Do not make it wait for that older connection snapshot.
+    if (atStart) supersedeGet('/api/connections');
     void reads.connections.result.then((result) => {
       if (signal.aborted) return;
       if (!result.ok || !Array.isArray(result.value?.items)) {
         if (!result.ok && accessProblem(result.error) === 'AUTH_REQUIRED') {
           if (connections) retireDrafts();
-          connections = null;
+          connectionSnapshot = null;
           pulse.clearSession();
           stopAccessChecks?.();
           stopAccessChecks = null;
@@ -252,12 +291,9 @@
         }
         return;
       }
-      const { items } = result.value;
-      retireLostConnections(items);
-      connections = items;
       pulse.startRunners(signal);
-      loadShellSummary();
-      if (items.length > 0) {
+      applyConnections(atStart, result.value.items, true);
+      if (connections?.length) {
         for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) {
           if (route.page !== id) void loadCatalog(id, signal);
         }
@@ -291,49 +327,81 @@
     reportCatalog,
     get accessVersion() { return accessVersion; },
     checkAccess,
+    checkRemaining,
+    get accessProgress() { return accessProgress; },
     reportFreshness(next) { freshness = next; },
     notifyToast({ kind, message }) { toasts.push({ tone: kind, message }); },
     pushToast: toasts.push,
-    confirm: confirmation.ask,
+    confirm: ask,
     showToast: toasts.show,
     navigate: navigation.go,
     refreshSummary: loadShellSummary,
     refreshSession: loadSession,
   });
 
-  function applyConnections(next: readonly Connection[]) {
-    retireLostConnections(next);
-    const changed = connections !== null && (
-      next.length !== connections.length ||
-      next.some((item) => connections?.find((prev) => prev.id === item.id)?.access !== item.access)
-    );
-    connections = next;
-    if (changed) {
+  function applyConnections(atStart: ConnectionSnapshot | null, returned: readonly Connection[], refreshSummary = false) {
+    const next = reconcileConnections(atStart, connectionSnapshot, returned);
+    retireLostConnections(next.items);
+    for (const item of accessBatch) {
+      if (!item.target) continue;
+      item.target = currentAccessTarget(item.target, next.items);
+      if (item.target?.state === 'connected' && item.target.access === 'checked') item.state = 'checked';
+      else if (!canCheckAccess(item.target) || item.state === 'checked') item.state = 'unconfirmed';
+    }
+    connectionSnapshot = next;
+    if (next.accessChanged) {
       supersedeGet('/api/connections');
       accessVersion += 1;
-      loadShellSummary();
     }
+    if (next.accessChanged || refreshSummary) loadShellSummary();
   }
 
-  async function performCheckAccess(connectionId: string | null): Promise<void> {
+  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
     const { signal } = sessionController;
+    const owner = drafts;
+    const atStart = connectionSnapshot;
+    const target = entry ? entry.target : connectionId === null ? undefined : atStart?.byId.get(connectionId)?.repo;
+    const currentSession = () => !signal.aborted && drafts === owner && !accessExpired;
+    const eligible = () => currentSession() && (!entry || (accessBatch.includes(entry) && entry.state === 'checking')) &&
+      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections)));
+    if (!eligible() || (connectionId !== null && checking.has(connectionId))) return;
     if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
-      const answer = await requestAccessCheck(connectionId, signal);
-      if (!signal.aborted && connections && Array.isArray(answer?.items)) applyConnections(answer.items);
+      const answer = await requestAccessCheck(connectionId, signal, undefined, eligible);
+      if (currentSession() && connections && Array.isArray(answer?.items)) applyConnections(atStart, answer.items);
     } catch (error) {
-      if (signal.aborted) return;
+      if (!currentSession()) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
         stopAccessChecks?.();
         stopAccessChecks = null;
+        accessExpired = accessBatch.length > 0;
+        accessBatch = [];
       }
-      if (connectionId !== null) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
+      if (connectionId !== null && !entry && !accessExpired) toasts.push({ tone: 'error', message: 'Could not check repository access. Try again.' });
     } finally {
       if (!signal.aborted && connectionId !== null) {
         const next = new Set(checking);
         next.delete(connectionId);
         checking = next;
       }
+    }
+  }
+
+  async function checkRemaining(ids: readonly string[]): Promise<void> {
+    const { signal } = sessionController;
+    const listed = connectionSnapshot?.byId;
+    if (signal.aborted || !listed || completed < accessBatch.length) return;
+    if (!stopAccessChecks) { accessExpired = true; return; }
+    const targets = [...new Set(ids)].filter((id) => !checking.has(id) && canCheckAccess(listed.get(id)?.repo));
+    if (!targets.length) return;
+    accessBatch = targets.map((id) => ({ target: listed.get(id)?.repo, state: 'waiting' }));
+    const batch = accessBatch;
+    for (const item of batch) {
+      if (signal.aborted || batch !== accessBatch) return;
+      if (!item.target || item.state !== 'waiting') continue;
+      item.state = 'checking';
+      await performCheckAccess(item.target.id, item);
+      if (item.state === 'checking') item.state = 'unconfirmed';
     }
   }
 
@@ -348,7 +416,7 @@
     session.cancel();
     retireDrafts();
     me = null;
-    connections = null;
+    connectionSnapshot = null;
     copilot = null;
     creditLoads.next();
     credits = null;
@@ -426,8 +494,11 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.defaultPrevented || event.isComposing || confirmation.active) return;
+    if (guide && (event.key === 'Escape' || event.isComposing)) return cancelGuide();
+    if (event.defaultPrevented || event.isComposing || confirmation.active || review) return;
     const intent = readKey(event);
+    if (!readKey.awaitingTarget()) guide = undefined;
+    else if (event.code === 'KeyG' && !event.repeat) guide = { href: navigation.url.href, mode: shortcuts.mode };
     if (!intent) return;
     event.preventDefault();
     switch (intent.kind) {
@@ -453,6 +524,7 @@
 
   // Focus that leaves the narrow-window rail would land behind it, so the rail closes.
   function followFocus(event: FocusEvent) {
+    if (guide && (isEditable(event.target) || (event.target instanceof Element && event.target.closest('dialog, [role=dialog]')))) cancelGuide();
     if (railOpen && !(event.target instanceof Element && event.target.closest('#rail'))) railOpen = false;
   }
 
@@ -503,6 +575,7 @@
   $effect(() => {
     let stop: (() => void) | undefined;
     if (shownKey !== undefined && shownKey !== pageKey) {
+      review = null;
       pulse.dismissAuthRescue();
       stop = restoreScroll(main, navigation.scrollTarget ?? 0);
       main.focus({ preventScroll: true });
@@ -536,8 +609,10 @@
   });
 
   onMount(() => {
+    document.addEventListener('compositionstart', cancelGuide, { signal: shellController.signal });
     // A pending G chord wins over row shortcuts; editor chords still run before the palette.
     window.addEventListener('keydown', (event) => {
+      if (review && event.key === 'Escape') event.stopPropagation();
       if (!event.ctrlKey && !event.metaKey && readKey.awaitingTarget() && goTargets[event.code]) onWindowKeydown(event);
     }, { capture: true, signal: shellController.signal });
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
@@ -576,6 +651,7 @@
       <ScopePicker {connections} {scope} repoCounts={pulse.repoCounts} bind:open={scopeOpen} onChoose={setScope} {checking} onCheckAccess={checkAccess}
         shortcut={shortcutLabel('R', shortcuts.mode)} />
       <button class="palette-trigger" type="button" aria-haspopup="dialog" aria-label="Go to a page or repository" aria-keyshortcuts="Control+K Meta+K"
+        {@attach tooltip('Search pages, runs, repositories and actions')}
         onclick={() => { paletteOpen = true; }}>
         <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.search} vector-effect="non-scaling-stroke" /></svg>
         <span class="search-label">Go to a page or repository…</span>
@@ -591,17 +667,44 @@
       <AccountMenu {me} {copilot} {deviceLabel} onSignOut={signOut} />
     {/snippet}
   </TopBar>
+  {#if guide}
+    <div class="guide sheet" role="status">
+      <strong>Go to a page</strong>
+      {#each Object.entries(goTargets) as [code, rail]}
+        <span><kbd>{singleKeyLabel(code.slice(3), guide.mode)}</kbd> {railEntries.find((item) => item.id === rail)?.label}</span>
+      {/each}
+    </div>
+  {/if}
   <ConfirmDialog controller={confirmation} />
   {#if Palette}<Palette bind:open={paletteOpen} {commands} onRun={runCommand} />{/if}
-  {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} />{/if}
+  {#if Shortcuts}<Shortcuts bind:open={shortcutsOpen} route={me ? route : undefined} hash={navigation.url.hash} />{/if}
   <main id="workspace" tabindex="-1" bind:this={main}>
-    <ShellBanners {pulse} refresh={loadSession} reload={async () => { if (await navigation.confirmLeave()) location.reload(); }} />
+    <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
+      bind:review busy={!!confirmation.active} />
     {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
     {#if unknownRepository}
       <p class="notice" role="status">That link's repository isn't one of your connections, so all repositories are shown.</p>
+    {/if}
+    {#if route.scoped && accessExpired}
+      <p class="notice" role="alert">Access checks stopped. Sign in again in <a href="/settings">Settings</a>.</p>
+    {:else if route.scoped && scope === null && accessBatch.length}
+      <div class="notice access-report" data-numeric>
+        <span role="status">Access checks: {completed} of {accessBatch.length} complete. {confirmed.length} checked, {unconfirmed.length} unconfirmed.</span>
+        {#each confirmed as item (item)}
+          <span>{item.target?.name}: access checked.</span>
+        {/each}
+        {#each unconfirmed as item (item)}
+          {#if item.target?.access !== 'unchecked'}
+            <span role="status">{item.target ? `${item.target.name}: access couldn't be confirmed.` : 'A connection changed.'} Review it in <a href="/settings">Settings</a>.</span>
+          {/if}
+        {/each}
+        {#if completed === accessBatch.length}
+          <button class="quiet-action" type="button" onclick={() => { accessBatch = []; }}>Dismiss access results</button>
+        {/if}
+      </div>
     {/if}
     {#key pageKey}
       <ErrorBoundary label={route.title}>
@@ -618,9 +721,20 @@
   @media (min-width: 768px) { .shell.collapsed { grid-template-columns: 48px minmax(0, 1fr); } }
   .skip { position: absolute; z-index: 4; inset: var(--space-3) auto auto var(--space-3); padding: var(--space-3) var(--space-5); background: var(--surface); transform: translateY(-200%); }
   .skip:focus { transform: none; }
+  .guide {
+    position: fixed; z-index: 4; inset-inline: var(--space-3); inset-block-start: var(--space-5);
+    margin-inline: auto; max-inline-size: 36rem; padding: var(--space-3); pointer-events: none;
+    display: grid; grid-template-columns: repeat(auto-fit, minmax(8rem, 1fr)); gap: var(--space-2);
+    font-size: var(--text-label); box-shadow: 0 5px 18px color-mix(in srgb, var(--ink) 20%, transparent);
+  }
+  .guide strong { grid-column: 1 / -1; }
   main { grid-column: 2; min-inline-size: 0; padding: 13px 17px; }
   main:focus { outline: none; }
   main > .notice { margin-block-end: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); }
+  .access-report {
+    display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4);
+    max-block-size: 30dvh; overflow: auto; overflow-wrap: anywhere;
+  }
   .palette-trigger {
     display: inline-flex;
     align-items: center;

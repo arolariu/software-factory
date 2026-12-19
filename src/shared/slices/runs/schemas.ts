@@ -459,6 +459,8 @@ export type RunsOverviewDto = Static<typeof RunsOverviewResponse>;
 
 /** Global navigation data, without historical run cards or review content. */
 export const RunPulseResponse = object({
+  repositories: Type.Array(object({ id, connectionId: id })),
+  uncheckedIds: Type.Array(id),
   uncheckedCount: count,
   summary: object({
     runsInFlight: count,
@@ -467,7 +469,8 @@ export const RunPulseResponse = object({
     credits: object({ measured: nullable(credits), unmeasuredSessions: count }),
   }),
   runs: Type.Array(object({
-    runId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, state: runState,
+    runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, state: runState,
+    stage: runStage, decisionCount: count, pendingIds: Type.Array(nonempty),
     pending: nullable(Type.Pick(pendingItem, ['id', 'kind', 'label', 'since'])),
   })),
 });

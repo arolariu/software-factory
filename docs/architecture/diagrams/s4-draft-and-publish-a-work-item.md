@@ -10,9 +10,18 @@ sequenceDiagram
   participant SDK as Tool-less Copilot session
   participant Repo as GitHub or Classic Git
   Owner->>Portal: Enter idea or edit fields
+  Portal->>Portal: Match titles against loaded open issues in the checked target
   opt Upload screenshots
+    opt Paste or drop
+      Portal->>Owner: Preview locally and identify repository and readers
+      Owner->>Portal: Confirm selected images
+    end
     Portal->>Factory: Upload attachments
     Factory->>Repo: Write validated artifacts
+    Factory-->>Portal: Per-image receipt or recovery status
+    opt Compare screenshots
+      Portal->>Portal: Select two allowed previews and synchronize zoom and pan
+    end
   end
   opt Generate or enhance
     Portal->>Factory: Request issue or field suggestion
@@ -20,23 +29,63 @@ sequenceDiagram
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
-    opt Whole-draft suggestion applied
-      Portal->>Portal: Keep the original and applied fields for comparison
+    opt Long description
+      Portal->>Owner: Review included text and omitted suffix before applying
+    end
+    opt Whole-draft or single-field suggestion applied
+      Portal->>Portal: Keep original and applied values for changed fields
     end
     Owner->>Portal: Review and edit
-    opt Undo would discard later edits
-      Portal->>Owner: Ask before replacing the affected fields
+    opt Undo suggestion
+      opt Undo would discard later edits
+        Portal->>Owner: Name the conflicting fields and ask first
+      end
+      opt No conflict or confirmed unchanged review
+        Portal->>Portal: Restore only affected fields without saving
+      end
     end
   end
-  Owner->>Portal: Create issue or save changes
-  Portal->>Factory: Submit fields
-  Factory->>Repo: Create or update issue
-  Repo-->>Factory: Result
-  Factory-->>Portal: Issue details or problem
+  alt Minimize draft
+    Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID
+  else Discard draft
+    opt Draft has text, labels or uploads
+      Portal->>Owner: Keep editing or discard this draft?
+      opt Confirmed, unchanged draft with uploads
+        Portal->>Factory: Request cleanup of this attachment batch
+        Factory-->>Portal: Cleanup confirmed or uncertain
+      end
+    end
+  else Create issue or save changes
+    Owner->>Portal: Publish or save
+    opt Classic Git issue creation
+      Portal->>Portal: Reuse the pending request ID only for matching submissions
+    end
+    Portal->>Factory: Submit fields
+    Factory->>Repo: Create or update issue
+    Repo-->>Factory: Result
+    Factory-->>Portal: Issue details or problem
+    opt Confirmed edit conflict
+      Owner->>Portal: Compare with latest
+      Portal->>Factory: Read editable fields and revision
+      Portal->>Portal: Check field availability and format before matching text
+      Portal->>Owner: Resolve competing changes before a separate save
+    end
+  end
 ```
 
 In both issue editors, Enter continues Markdown lists but leaves fenced and
 indented code to the browser's normal text editing.
+An empty draft closes without a prompt. Cancelling discard leaves the composer
+intact. A confirmed discard clears only the reviewed connection's draft and
+reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
+Switching or discarding a draft also clears its custom launch instructions.
+An explicit retry of an unconfirmed run start keeps the original launch inputs
+and request ID without publishing the issue again.
+If Classic Git creation is uncertain, the connection's in-memory draft keeps the
+submitted fields and request ID. An explicit retry compares the trimmed title and
+body, labels and any attachment batch and referenced receipt IDs sent to the factory.
+Matching submissions reuse the ID even after edits or navigation. A different submission,
+successful publication, discarding the draft or losing access retires that ID.
 The server reads documentation without cloning the repository. [Classic Git](../../operations.md#classic-git)
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.

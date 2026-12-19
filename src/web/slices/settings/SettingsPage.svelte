@@ -1,6 +1,5 @@
 <script lang="ts">
-  import type { Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
@@ -25,16 +24,16 @@
     setDefaultCopilotAction, startDeviceFlowAction, toggleRepositoryPolicyAction,
   } from './api.js';
   import AgenticSettingsTab from './components/AgenticSettingsTab.svelte';
-  import ConnectionsSettingsTab from './components/ConnectionsSettingsTab.svelte';
+  import ConnectionsSettingsTab, { disconnectBinding, disconnectRequest } from './components/ConnectionsSettingsTab.svelte';
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
-    ARTIFACT_POLL_INTERVAL_MS, COMPUTE_BADGES, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
-    MAX_ARTIFACT_POLL_ATTEMPTS, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
+    agenticTabSummary, ARTIFACT_POLL_INTERVAL_MS, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
+    MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
     ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot, StatusBadge,
+    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
   const shell = useShell();
@@ -63,10 +62,8 @@
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
   let savedRunDefaults = $state<RunDefaults | null>(null);
   let runWorkMode = $state('');
-  let plannerModel = $state('');
-  let implementerModel = $state('');
-  let reviewerModel = $state('');
-  let mergerModel = $state('');
+  let plannerModel = $state(''), implementerModel = $state('');
+  let reviewerModel = $state(''), mergerModel = $state('');
   let stagedModelNote = $state('');
   let runModels = $state<CatalogModel[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
@@ -98,9 +95,6 @@
   });
   const busy = $derived(acting || (!settings && lifetime.pending));
 
-  const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
-  const modelNameFor = (id: string) => runModels.find((model) => model.id === id)?.name ?? id;
-
   const runDefaultsDirty = $derived(savedRunDefaults !== null && (
     (runWorkMode || null) !== (savedRunDefaults.workMode ?? null)
     || (plannerModel || null) !== (savedRunDefaults.plannerModel ?? null)
@@ -114,41 +108,14 @@
     deviceLabel !== settings.deviceLabel
   ));
 
-  const connectionsTabBadge = $derived.by((): StatusBadge => {
-    if (!connections || !copilotAccounts) return { text: 'Unavailable', family: 'failed' };
-    const branchAttention = connections.some((c) => c.provider === 'github' && (c.artifactBranch?.state === 'drifted' || c.artifactBranch?.state === 'needs_recovery'));
-    if (branchAttention || copilotAccounts.some((a) => a.state === 'needs_auth')) return { text: 'Action needed', family: 'action' };
-    const pendingMeta = connections.reduce((sum, conn) => sum + (conn.artifactBranch?.pendingMetadataCount ?? 0), 0);
-    if (pendingMeta > 0) return { text: `${pendingMeta} pending`, family: 'waiting' };
-    return connections.length > 0 ? { text: 'Ready', family: 'ready' } : { text: 'Setup', family: 'waiting' };
-  });
-
-  const crewTabBadge = $derived.by((): StatusBadge => {
-    if (runDefaultsDirty || loadoutsSummary?.unsaved) return { text: 'Unsaved', family: 'action' };
-    if (loadoutsSummary === null || runDefaultsStatus === 'failed') return { text: 'Unavailable', family: 'action' };
-    if (loadoutsSummary && !loadoutsSummary.ready) return { text: `${loadoutsSummary.blockedCount} blocked`, family: 'action' };
-    return loadoutsSummary ? { text: 'Ready', family: 'ready' } : { text: 'Loading', family: 'waiting' };
-  });
-
-  const copilotLabel = $derived.by(() => {
-    if (!settings?.copilotEnabled) return 'Copilot off';
-    if (!copilotAccounts) return 'Copilot unavailable';
-    return copilotAccounts.length ? `${copilotAccounts.length} Copilot` : 'Copilot unlinked';
-  });
-
+  const plannerName = $derived(runModels.find((model) => model.id === plannerModel)?.name ?? plannerModel);
   const tabItems = $derived([
-    {
-      id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'], badge: connectionsTabBadge,
-      meta: `${connections ? plural(connections.length, 'repo') : 'Repositories unavailable'} · ${copilotLabel}`,
-    },
-    {
-      id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills, badge: crewTabBadge,
-      meta: `${runDefaultsStatus === 'ready' ? (plannerModel ? modelNameFor(plannerModel) : 'No default model') : 'BYOC loadouts'} · ${loadoutsSummary ? plural(loadoutsSummary.totalTools, 'tool') : '4 phases'}`,
-    },
-    {
-      id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners, badge: COMPUTE_BADGES[teamRunsMode],
-      meta: `${settings?.deviceLabel || 'This host'} · ${runnersData ? plural(runnersData.runners.length, 'runner') : 'BYOC runners'}`,
-    },
+    { id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'],
+      ...connectionsTabSummary(connections, copilotAccounts, settings?.copilotEnabled) },
+    { id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills,
+      ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName, loadoutsSummary) },
+    { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners,
+      ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel, runnersData?.runners.length) },
   ]);
 
   function followHash(hash: string) {
@@ -190,10 +157,10 @@
     } finally { acting = false; }
   }
 
-  async function loadSetup(traceContext?: Context) {
-    setup = await fetchSetupStatus(lifetime.signal, traceContext);
-    paired = setup.paired;
-    return setup;
+  async function refreshSettings() {
+    if (!shell.invalidate) { await lifetime.refresh(); return; }
+    await shell.refreshSession?.();
+    return lifetime.signal.aborted ? undefined : read.result;
   }
 
   function applyRelaySettings(next: RunnersResponseDto['settings']) {
@@ -347,12 +314,15 @@
   const check = (current: DeviceApprovalFlow) => void perform(async () => {
     await checkDeviceFlowAction(current.flowId, lifetime.signal, async () => {
       flow = undefined; postConnectPoll = true; artifactPollAttempts = 0;
-      await shell.refreshSession?.();
+      await refreshSettings();
     }, (next) => { flowState = next; });
   });
 
   const cancel = (current: DeviceApprovalFlow) => void perform(() =>
-    cancelDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => { flow = undefined; if (!me) await loadSetup(ctx); }));
+    cancelDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
+      flow = undefined;
+      if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
+    }));
 
   const toggle = (previous: InstanceSettings) => void perform(async () => {
     settings = await toggleRepositoryPolicyAction(previous, lifetime.signal);
@@ -384,8 +354,45 @@
     shell.notifyToast({ kind: 'success', message: SETTINGS_SAVED_TOAST_MESSAGE });
   }, true);
 
-  const disconnectConnection = (connectionId: string) => void perform(() =>
-    disconnectRepositoryAction(connectionId, lifetime.signal, async () => { await shell.refreshSession?.(); }));
+  let connectionsTab = $state<ReturnType<typeof ConnectionsSettingsTab>>();
+  let disconnectReview = $state.raw<() => boolean>();
+
+  // A later poll can restore the same values, but not the earlier consent.
+  $effect(() => {
+    if (disconnectReview && !disconnectReview()) disconnectReview = undefined;
+  });
+
+  async function reviewDisconnect(id: string): Promise<void> {
+    const connection = () => connections?.find((item) => item.id === id);
+    const target = connection();
+    if (!target || !me || busy || disconnectReview) return;
+    const owner = shell.drafts, store = owner.forConnection(id), user = me.user.id;
+    const reviewed = disconnectBinding(target), access = shell.accessVersion, trigger = document.activeElement;
+    const current = () => activeTab === 'connections' && !flow && me?.user.id === user && shell.drafts === owner
+      && owner.forConnection(id) === store && shell.accessVersion === access && disconnectBinding(connection()) === reviewed;
+    disconnectReview = current;
+    const confirmed = await shell.confirm?.(disconnectRequest(target));
+    if (lifetime.signal.aborted) return;
+    const valid = () => disconnectReview === current && current();
+    const changed = async () => {
+      if (shell.invalidate) await refreshSettings();
+      if (!lifetime.signal.aborted) message = 'Repository access or the connection changed. Review the connection before disconnecting.';
+    };
+    if (confirmed && (busy || !valid())) await changed();
+    else if (confirmed) await perform(async () => {
+      const revoked = await disconnectRepositoryAction(id, lifetime.signal, {
+        ownerId: user, isCurrent: valid, onConnections: (items) => { connections = items; },
+        async afterDisconnect() {
+          if (shell.drafts === owner && owner.forConnection(id) === store) owner.retireConnection(id);
+          if (!lifetime.signal.aborted) await refreshSettings();
+        },
+      });
+      if (!revoked && !lifetime.signal.aborted) await changed();
+    });
+    if (disconnectReview === current) disconnectReview = undefined;
+    await tick();
+    if (!lifetime.signal.aborted) connectionsTab?.returnDisconnectFocus(trigger);
+  }
 
   const runArtifactBranchAction = (connectionId: string, action: ArtifactBranchAction) => {
     artifactPollAttempts = 0;
@@ -407,7 +414,7 @@
     {#if unavailable.length}
       <NoticeBanner variant="alert" message={`Could not load ${unavailable.join(', ')}.`}
         actionLabel={busy || lifetime.pending ? '' : 'Retry settings'}
-        onAction={() => void (shell.refreshSession ? shell.refreshSession() : lifetime.refresh())} />
+        onAction={() => void refreshSettings()} />
     {/if}
 
     {#if flow || !(me && settings)}
@@ -430,21 +437,21 @@
       </div>
 
       <div class="ledger">
-        <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
+        <ConnectionsSettingsTab bind:this={connectionsTab} active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
+          onStartFlow={start} onDisconnectConnection={reviewDisconnect} onRunArtifactBranchAction={runArtifactBranchAction}
           onLocalConnected={async () => {
-            await shell.refreshSession?.();
-            if (lifetime.signal.aborted) return;
-            const refreshed = await read.result;
+            disconnectReview = undefined;
+            const refreshed = await refreshSettings();
+            if (!refreshed || lifetime.signal.aborted) return;
             if (!refreshed.ok) throw refreshed.error;
             if (!refreshed.value.owner || !refreshed.value.connections) throw new Error('Repository connections unavailable');
           }}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
-          {runDefaultsDirty} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
+          {runDefaultsDirty} {savedRunDefaults} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
           bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary}
           onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }}
           onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />

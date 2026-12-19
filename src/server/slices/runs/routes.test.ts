@@ -194,7 +194,7 @@ describe('registerRunRoutes', () => {
   }
 
   it('serves only the authenticated global pulse and leaves the run named pulse addressable', async () => {
-    const snapshot = { uncheckedCount: 1, runs: [], summary: {
+    const snapshot = { repositories: [], uncheckedIds: ['other'], uncheckedCount: 1, runs: [], summary: {
       runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
     } };
     const pulse = vi.fn(() => snapshot);

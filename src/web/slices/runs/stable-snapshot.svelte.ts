@@ -5,17 +5,27 @@ import type { RunsOverview } from './control-room-client.js';
 /** Pause visual updates during inspection, never access loss or a repository change. */
 export function createBufferedData(readLive: () => RunsOverview | null, shouldHold: () => boolean = () => false) {
   let current = $state.raw<RunsOverview | null>(null);
-  const hovered = new SvelteSet<HTMLElement>();
-  const focused = new SvelteSet<HTMLElement>();
+  const inspection = createInspectionTracker();
   const live = $derived(readLive());
   const permissions = (data: RunsOverview) => data.repositories.map((repo) => repo.connectionId).sort().join(',');
   $effect.pre(() => {
     const previous = untrack(() => current);
-    if (!live || !previous || !(hovered.size || focused.size || shouldHold()) || permissions(live) !== permissions(previous)) {
+    if (!live || !previous || !(inspection.active || shouldHold()) || permissions(live) !== permissions(previous)) {
       current = live;
     }
   });
 
+  return {
+    get current() { return current; },
+    get hasBufferedUpdate() { return current !== live; },
+    flush() { current = live; },
+    track: inspection.track,
+  };
+}
+
+export function createInspectionTracker() {
+  const hovered = new SvelteSet<HTMLElement>();
+  const focused = new SvelteSet<HTMLElement>();
   function track(node: HTMLElement) {
     const controller = new AbortController();
     const { signal } = controller;
@@ -32,10 +42,5 @@ export function createBufferedData(readLive: () => RunsOverview | null, shouldHo
     return () => { controller.abort(); hovered.delete(node); focused.delete(node); };
   }
 
-  return {
-    get current() { return current; },
-    get hasBufferedUpdate() { return current !== live; },
-    flush() { current = live; },
-    track,
-  };
+  return { get active() { return !!(hovered.size || focused.size); }, track };
 }

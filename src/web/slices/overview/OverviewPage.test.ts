@@ -5,6 +5,8 @@ import { page, userEvent } from 'vitest/browser';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import type { RunsOverview } from '../runs/control-room-client.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import OverviewPage from './OverviewPage.svelte';
 import '../../portal.css';
 
@@ -92,6 +94,7 @@ it('fits a busy decision and its action above the laptop fold and the analytical
     ...(index < 5 ? first : other), runId: `run-${index + 1}`, workItemKey: String(42 + index),
   }));
   vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/build') return Response.json({ revision: null, builtAt: null, runUrl: null });
     if (url.startsWith('/api/runs?')) return Response.json({ ...sampleOverview, runs, summary: {
       ...sampleOverview.summary, runsInFlight: 12, needsYouRuns: 5, prsOpened: 15, prsMerged: 9, prsClosedUnmerged: 1,
     } });
@@ -433,15 +436,44 @@ it('keeps run decisions primary and appends settled conflict outcomes only to me
   expect(authRow?.textContent).not.toContain('Conflicts resolved');
 });
 
-it('steps to the next distinct run when several decisions belong to the current run', async () => {
+it('counts three decisions on two runs without including actions or stepping to the same run', async () => {
   const first = sampleOverview.runs[0]!;
   const pending = first.pendingItems[0]!;
   const current = { ...first, pendingItems: [pending, { ...pending, id: 'other' }] };
-  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, id: 'later' }] };
+  const next = { ...first, runId: 'next', workItemKey: '86', pendingItems: [pending, { ...pending, kind: 'action', id: 'later' }] };
   vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, runs: [current, next] }));
   instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
-  await expect.element(page.getByText('Decision 1 of 2')).toBeVisible();
+  await expect.element(page.getByText('Run 1 of 2 with decisions')).toBeVisible();
+  expect(target.textContent).toContain('3 decisions');
   await expect.element(page.getByRole('link', { name: /Next decision/ })).toHaveAttribute('href', `/runs/next#pending-${first.pendingItems[0]!.id}`);
+});
+
+it('qualifies empty headlines and separates live work from period totals with incomplete coverage', async () => {
+  const unchecked = ['2', '3'].map((id) => ({ ...sampleOverview.repositories[0]!, id, connectionId: `c${id}`, name: `scope/${id}` }));
+  const data = { ...sampleOverview, runs: [], unchecked, repositories: sampleOverview.repositories.slice(0, 1),
+    summary: { ...sampleOverview.summary, activeSessions: 0, runsInFlight: 0, needsYouRuns: 0, oldestWaitAt: null } };
+  vi.stubGlobal('fetch', async () => Response.json(data));
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({}) });
+  const summary = page.getByRole('region', { name: 'Factory summary' });
+  await expect.element(summary).toMatchTextContent('Right now');
+  expect(target.textContent).not.toMatch(/nothing waiting|nothing needs you|no other requests in this scope|no runs in flight right now/i);
+  for (const name of ['Next decision', 'Also needs you', 'In progress']) {
+    await expect.element(page.getByRole('region', { name }).first()).toMatchTextContent(/in checked repositories/i);
+  }
+  data.repositories = [];
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await expect.element(summary).toMatchTextContent(/Unknown/i);
+  expect(summary.element().textContent).toMatch(/Right now.*30 days/i);
+  expect([...target.querySelectorAll('.metric-value, .stage-count')].some((el) => el.textContent?.trim() === '0')).toBe(false);
+});
+
+it('never substitutes checked global totals when the selected repository is unchecked', async () => {
+  const [checked, withheld] = sampleOverview.repositories;
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview, repositories: [checked], unchecked: [withheld] }));
+  instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-2', scopeName: 'web-portal' }) });
+  await expect.element(page.getByRole('region', { name: 'Factory summary' })).toMatchTextContent(/Unknown until access is checked/);
+  expect(target.querySelector('.stage-count')).toBeNull();
+  expect(target.textContent).not.toContain('Fix pagination on large imports');
 });
 
 it('shows signed-out panel on 401 and onboarding checklist across partial setup states', async () => {
@@ -474,7 +506,17 @@ it('shows signed-out panel on 401 and onboarding checklist across partial setup 
   await unmount(instance);
 
   instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: 0, copilotCount: null }, context: shellContext({}) });
-  await expect.element(page.getByText('Link Copilot')).toBeVisible();
+  const setup = page.getByRole('region', { name: 'Finish setting up your factory' });
+  await expect.element(setup.getByRole('link', { name: 'Link Copilot' })).toBeVisible();
+  await expect.element(setup.getByRole('link', { name: 'Link Copilot' })).toHaveAttribute('href', '/settings/copilot');
+  await expect.element(setup.getByRole('link', { name: 'Connect', exact: true })).toHaveAttribute('href', '/settings/repository');
+  const root = setup.element();
+  expect(root.textContent).toContain('Classic Git');
+  expect(root.textContent).toMatch(/Settings › Connections.*GitHub\.com/i);
+  expect(root.textContent).toMatch(/trusted repository on the factory host/i);
+  expect(root.textContent).toMatch(/Factory-managed only.*separate clone/i);
+  expect(root.textContent).toMatch(/local pull request.*no hosted checks/i);
+  expect(root.textContent).toMatch(/authorize Copilot separately/i);
   await unmount(instance);
 
   instance = mount(OverviewPage, { target, props: { read: readOverview, connectionsCount: 0, copilotCount: 1 }, context: shellContext({}) });
@@ -489,8 +531,28 @@ it('surfaces cross-repository needs-you notice when narrowed and retries on serv
   await expect.element(page.getByText('Overview is unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
+  await expect.element(page.getByText('Run links unavailable.')).toBeVisible();
   await page.getByRole('button', { name: 'Show all repositories', exact: true }).click();
   expect(setScope).toHaveBeenCalledWith(null);
+});
+
+it('inspects waiting work elsewhere without adding it to the Overview stage totals', async () => {
+  const pulse = createShellPulse();
+  pulse.recordPulse(pulseFixture(sampleOverview));
+  const setScope = vi.fn();
+  vi.stubGlobal('fetch', async () => Response.json({ ...sampleOverview,
+    summary: { ...sampleOverview.summary, runsInFlight: 1, needsYouRuns: 0, needsYouHasDecision: false, oldestWaitAt: null },
+  }));
+  try {
+    instance = mount(OverviewPage, { target, props: { read: readOverview }, context: shellContext({ scope: 'repo-2', scopeName: 'web-portal', pulse, setScope }) });
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    await expect.element(page.getByRole('link', { name: /#42.*Fix pagination/ })).toHaveAttribute('href', '/runs/run-1#pending-plan');
+    await expect.element(page.getByRole('button', { name: /^All in flight 1/ })).toBeVisible();
+    await expect.element(page.getByText('No outstanding requests in this scope.')).toBeVisible();
+    expect(setScope).not.toHaveBeenCalled();
+    pulse.clearSession();
+    await expect.element(page.getByRole('link', { name: /#42.*Fix pagination/ })).not.toBeInTheDocument();
+  } finally { pulse.dispose(); }
 });
 
 it('renders Active on <deviceName> badges for active mirrored runs in Needs you and Runs in flight', async () => {

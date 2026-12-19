@@ -183,6 +183,11 @@ it('expires a G sequence at 1,500 ms and lets another key end the sequence and r
   time += sequenceTimeout;
   expect(read(press('KeyI', { key: 'i' }))).toBeNull();
 
+  read(press('KeyG', { key: 'g' }));
+  read.cancelPending();
+  expect(read.awaitingTarget()).toBe(false);
+  expect(read(press('KeyI', { key: 'i' }))).toBeNull();
+
   // Another key ends G and runs itself.
   expect(read(press('KeyG', { key: 'g' }))).toBeNull();
   time += 100;

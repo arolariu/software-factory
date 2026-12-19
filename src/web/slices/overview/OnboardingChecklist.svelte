@@ -5,11 +5,14 @@
   const key = 'setup:collapsed';
   let collapsed = $state(drafts.queues.read(key, (value): value is boolean => typeof value === 'boolean') ?? false);
   const steps = $derived([
-    { title: 'Connect a repository', done: reposReady, text: 'Link a GitHub.com repository in Settings › Connections.',
+    { title: 'Connect a repository', done: reposReady,
+      text: 'In Settings › Connections, enter a GitHub.com URL or choose Classic Git for a trusted repository on the factory host. Classic Git supports Factory-managed only. Runs use a separate clone, but commands run on the host.',
       href: '/settings/repository', label: reposReady ? 'Connected' : 'Connect' },
-    { title: 'Link your Copilot account', done: copilotReady, text: 'Authorize Copilot so runs can plan, implement, and review pull requests.',
+    { title: 'Link your Copilot account', done: copilotReady,
+      text: 'Authorize Copilot separately. Classic Git needs no GitHub repository grant, but model calls still go to Copilot.',
       href: '/settings/copilot', label: copilotReady ? 'Linked' : 'Link Copilot' },
-    { title: 'Sync and start your first run', done: started, text: 'Open Issues, sync your repository, and start a run from any open issue.',
+    { title: 'Sync and start your first run', done: started,
+      text: 'In Issues, sync your repository and start a run from an open issue. With Classic Git, review the local pull request in the portal. There are no hosted checks.',
       href: '/issues', label: 'Open Issues' },
   ]);
 </script>

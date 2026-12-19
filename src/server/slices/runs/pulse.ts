@@ -1,6 +1,6 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { RunPulseDto } from '../../../shared/slices/runs/schemas.js';
-import { periodCredits, periodStart, runPendingItems } from './control-room.js';
+import { periodCredits, periodStart, runPendingItems, runStage } from './control-room.js';
 import type { RunReadsDeps } from './reads.js';
 import type { RunRecord } from './types.js';
 import { durableUsage } from './usage.js';
@@ -12,10 +12,17 @@ export function buildRunPulse(
   const { store } = deps;
   const connections = deps.connections?.(requester).items ?? [];
   const names = new Map(connections.map(({ id, name }) => [id, name]));
+  const repositories = connections.filter(({ access }) => access === 'checked')
+    .map(({ repoId: id, id: connectionId }) => ({ id, connectionId }));
+  const uncheckedIds = connections.filter(({ access }) => access === 'unchecked').map(({ repoId }) => repoId);
   const runs = active.map((run) => {
-    const [first] = runPendingItems(run, store.revisions(run.id), store.pieces(run.id), store.sessions(run.id));
+    const pieces = store.pieces(run.id);
+    const pending = runPendingItems(run, store.revisions(run.id), pieces, store.sessions(run.id));
+    const [first] = pending;
     return {
       runId: run.id, repoId: run.repoId, repoName: names.get(run.connectionId) ?? `${run.repoOwner}/${run.repoName}`,
+      connectionId: run.connectionId, stage: runStage(run, pieces),
+      decisionCount: pending.filter((item) => item.kind === 'decision').length, pendingIds: pending.map(({ id }) => id),
       workItemKey: run.workItemKey, title: run.title, state: run.state,
       pending: first ? { id: first.id, kind: first.kind, label: first.label, since: first.since } : null,
     };
@@ -34,7 +41,7 @@ export function buildRunPulse(
   }
   const { measured, unmeasuredSessions } = credits.result();
   return {
-    uncheckedCount: connections.filter(({ access }) => access === 'unchecked').length,
+    repositories, uncheckedIds, uncheckedCount: uncheckedIds.length,
     summary: {
       runsInFlight: runs.length,
       needsYouRuns: runs.filter(({ pending }) => pending !== null).length,

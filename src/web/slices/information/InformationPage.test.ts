@@ -32,15 +32,20 @@ function clickImmediately(name: string): void {
   flushSync(() => button.click());
 }
 
-it('opens an exact record, searches local evidence and copies only the chosen record and reading mode', async () => {
-  history.replaceState({ factoryPosition: 7 }, '', '/information?record=byoc-plan&short=1#information-report');
-  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+function mountWithHistory() {
   const url = new SvelteURL(location.href);
   const replaceView = vi.fn((href: string) => {
     history.replaceState(history.state, '', href);
     url.href = location.href;
   });
   app = mount(InformationPage, { target, context: shellContext({ url, replaceView }) });
+  return { url, replaceView };
+}
+
+it('opens an exact record, searches local evidence and copies only the chosen record and reading mode', async () => {
+  history.replaceState({ factoryPosition: 7 }, '', '/information?record=byoc-plan&short=1#information-report');
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  const { url, replaceView } = mountWithHistory();
   await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Full descriptions' })).toBeVisible();
   const search = page.getByRole('searchbox', { name: 'Search information' });
@@ -60,6 +65,37 @@ it('opens an exact record, searches local evidence and copies only the chosen re
   history.replaceState(null, '', '/information?record=constructor&short=no');
   url.href = location.href;
   await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
+});
+
+it('explains a body-only search match and opens just its published topic', async () => {
+  history.replaceState(null, '', '/information?short=1');
+  mountWithHistory();
+  const search = page.getByRole('searchbox', { name: 'Search information' });
+  await search.fill('Loadout Read-only');
+  await expect.element(page.getByText(/No records match/)).toBeVisible();
+  await search.fill('loadout/plugin');
+  const results = page.getByRole('list', { name: 'Matching records' });
+  expect(results.element().querySelector('mark')?.textContent).toBe('loadout/plugin');
+  await results.getByRole('button', { name: /^BYOC implementation/ }).click();
+  await expect.element(page.getByRole('heading', { name: 'Runner containers implement each approved piece.' })).toHaveFocus();
+  expect(location.search).toBe('?record=byoc-implement&short=1');
+  await expect.element(search).toHaveValue('');
+});
+
+it('explains Classic Git on a short work item link and in the matching runtime record', async () => {
+  history.replaceState(null, '', '/information?record=scope&short=1#information-report');
+  mountWithHistory();
+  const thesis = page.getByRole('region', { name: 'You approve the plan and decide when to merge.' });
+  expect(thesis.element().textContent).toMatch(/GitHub\.com.*Classic Git.*factory host/is);
+  expect(page.getByRole('article').element().textContent).toMatch(/Classic Git.*Factory-managed only/i);
+
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('Classic Git');
+  const matches = page.getByRole('list', { name: 'Matching records' });
+  await matches.getByRole('button', { name: /^Factory-managed/ }).click();
+  expect(location.search).toBe('?record=factory-managed&short=1');
+  const record = page.getByRole('article').element().textContent;
+  expect(record).toMatch(/Classic Git.*separate clone.*local pull request.*no hosted checks/i);
+  expect(record).toMatch(/trusted.*factory host/i);
 });
 
 it('renders the field report from local data without changing product state', async () => {
@@ -146,7 +182,7 @@ it('opens runtime and stage records from the switchyard and keeps one accordion 
   await factoryHeader.click();
   await factoryHeader.click();
   await expect.element(page.getByRole('heading', {
-    name: 'You control the change. GitHub keeps the record.',
+    name: 'You control the change. Your repository keeps the record.',
   })).toBeVisible();
   expect(factoryHeader.element().getAttribute('aria-expanded')).toBe('true');
 
@@ -254,7 +290,7 @@ it('syncs the thesis evidence chain, stage rail and comparison table with the sw
   app = mount(InformationPage, { target });
 
   await page.getByRole('button', { name: 'Step 1: Intent — open work item record' }).click();
-  await expect.element(page.getByRole('heading', { name: 'Start with one open GitHub issue.' })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Start with one open issue.' })).toBeVisible();
   expect(target.textContent).toContain('Uploading screenshots can write to the artifact branch before you publish.');
 
   await page.getByRole('button', { name: 'BYOC (Bring-Your-Own-Compute)' }).click();

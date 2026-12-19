@@ -1,11 +1,14 @@
 import { readRunsPage } from './page-reads.js';
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
-import { shellContext } from '../../shell/context.js';
+import { createDrafts, shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import RunLaunch from './components/RunLaunch.svelte';
@@ -71,6 +74,54 @@ const overview: RunsOverview = {
     friction: { usedAllReviewRounds: 1, failedChecks: 1, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
   },
 };
+
+it('orders by oldest pending wait and discloses external and reconnect requests without changing selection', async () => {
+  const first = overview.runs[0]!;
+  const pending = first.pendingItems[0]!;
+  const older = { ...first, runId: 'older', workItemKey: '19', updatedAt: '2026-12-05T10:00:00Z', pendingItems: [
+    pending, { ...pending, id: 'ext', label: 'Question', actionLabel: 'Respond', since: '2026-12-01T10:00:00Z', externalUrl: first.issueUrl },
+    { ...pending, id: 'auth', type: 'reconnect', label: 'Access', actionLabel: 'Reconnect' },
+  ] };
+  const unknown = { ...first, runId: 'unknown', workItemKey: '10', pendingItems: [{ ...pending, since: '' }] };
+  const tied = { ...first, runId: 'a-tied', workItemKey: '11' };
+  vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [unknown, first, tied, older] }));
+  const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
+  history.replaceState(null, '', '/runs?sort=waiting');
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await expect.element(page.getByLabelText('Sort')).toHaveValue('waiting');
+  expect([...target.querySelectorAll('a[data-row-primary] .mono')].map((el) => el.textContent)).toEqual(['#19', '#11', '#42', '#10']);
+  expect(target.querySelector('tbody tr')?.textContent).toContain('Waiting');
+  await page.getByLabelText('Select run #19').click();
+  const more = page.getByRole('button', { name: '+2 more' });
+  await more.click();
+  const ext = page.getByRole('link', { name: /Question.*Respond/ });
+  await expect.element(ext).toHaveAttribute('href', first.issueUrl);
+  await expect.element(ext).toHaveAttribute('target', '_blank');
+  await expect.element(page.getByRole('link', { name: /Access.*Reconnect/ })).toHaveAttribute('href', '/settings/repository');
+  await userEvent.keyboard('{Escape}');
+  await expect.element(more).toHaveFocus();
+  await expect.element(page.getByLabelText('Select run #19')).toBeChecked();
+  await page.getByLabelText('Search runs').fill('manifest');
+  expect(target.textContent).toMatch(/excludes search and selection/i);
+  await page.getByRole('button', { name: 'Copy view link' }).click();
+  expect(new URL(write.mock.calls[0]![0]).search).toBe('?sort=waiting');
+  expect(location.search).toBe('?sort=waiting');
+});
+
+it('offers finished-only search matches but leaves the group closed until explicitly opened', async () => {
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  const query = page.getByLabelText('Search runs');
+  await query.fill('category');
+  await expect.element(query).toHaveFocus();
+  await expect.element(page.getByText('Cache category tree')).not.toBeInTheDocument();
+  const show = page.getByRole('button', { name: 'Show 1 finished match' });
+  await show.click();
+  await expect.element(page.getByRole('link', { name: /Cache category tree/ })).toBeVisible();
+  await page.getByRole('button', { name: /Recently finished/ }).click();
+  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await expect.element(show).toBeVisible();
+});
 
 it('shares only safe facets, removes individual empty-result filters and highlights literal matches', async () => {
   history.replaceState(null, '', '/runs?sort=credits&needs=1');
@@ -141,6 +192,369 @@ it('selects a visible range, toggles the focused row with X and clears with Esca
   await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
   await userEvent.keyboard('{Escape}');
   await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+});
+
+const button = (name: string) => page.getByRole('button', { name, exact: true });
+
+function stopQueue(...keys: string[]) {
+  const data: RunsOverview = structuredClone({
+    ...overview,
+    runs: keys.map((workItemKey) => ({ ...overview.runs[0]!, runId: `run-${workItemKey}`, workItemKey })),
+  });
+  const writes: string[] = [];
+  const read = vi.fn(async () => Response.json(data));
+  const csrf = vi.fn(async () => Response.json({ csrfToken: 'fixture' }));
+  const submit = vi.fn(async () => Response.json({ operationId: 'op-1' }, { status: 202 }));
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/auth/csrf') return csrf();
+    if (init?.method === 'POST') {
+      writes.push(`${init.method} ${path}`);
+      return submit();
+    }
+    return read();
+  });
+  return { data, writes, read, csrf, submit };
+}
+
+async function reviewSelection(...keys: string[]) {
+  for (const key of keys) await page.getByLabelText(`Select run #${key}`).click();
+  await button('Stop runs').click();
+}
+
+it('reports per-run stop acceptance, refusal, lost replies and skipped work without replaying a batch', async () => {
+  const { data, submit, writes } = stopQueue('42', '43', '44', '45');
+  const second = Promise.withResolvers<Response>();
+  const third = Promise.withResolvers<Response>();
+  submit.mockResolvedValueOnce(Response.json({ operationId: 'first' }, { status: 202 }))
+    .mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43', '44', '45');
+  await button('Confirm stop (4)').click();
+  await expect.poll(() => writes.length).toBe(2);
+  expect(target.textContent).toContain('1 of 4');
+  second.resolve(Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 409 }));
+  await expect.poll(() => writes.length).toBe(3);
+  data.runs[3]!.state = 'stopping';
+  await button('Refresh').click();
+  await expect.element(page.getByLabelText('Select run #45')).toBeDisabled();
+  third.reject(new TypeError('Connection lost'));
+  const results = page.getByRole('region', { name: 'Stop requests' });
+  await expect.element(results).toMatchTextContent('4 of 4');
+  for (const [id, outcome] of [['42', 'Accepted'], ['43', 'Refused'], ['44', 'Unconfirmed'], ['45', 'Not sent']]) {
+    const link = results.getByRole('link', { name: new RegExp(`#${id}`) });
+    await expect.element(link).toHaveAttribute('href', `/runs/run-${id}`);
+    expect(link.element().closest('li')?.textContent).toContain(outcome);
+  }
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await expect.element(page.getByLabelText('Select run #44')).not.toBeChecked();
+  await button('Refresh').click();
+  expect(writes).toHaveLength(3);
+  data.unchecked.push(data.repositories.shift()!);
+  data.runs = [];
+  await button('Refresh').click();
+  await expect.element(results).not.toBeInTheDocument();
+});
+
+it('does not submit a stop after CSRF fails or report an ambiguous receipt as accepted', async () => {
+  const { submit, csrf, writes } = stopQueue('42', '43');
+  csrf.mockRejectedValueOnce(new TypeError('No reply'));
+  submit.mockResolvedValueOnce(Response.json({}, { status: 202 }));
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  const results = page.getByRole('region', { name: 'Stop requests' });
+  await expect.element(results).toMatchTextContent(/Not sent.*Unconfirmed/);
+  expect(writes).toEqual(['POST /api/runs/run-43/stop']);
+});
+
+it.each(['access', 'scope'])('requires a successful overview read before bulk review after %s changes', async (change) => {
+  const { data, read, writes, csrf } = stopQueue('42');
+  const access = fromStore(writable(0));
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
+  await page.getByLabelText('Select run #42').click();
+  const stop = button('Stop runs');
+  const confirm = button('Confirm stop (1)');
+  const refresh = Promise.withResolvers<Response>();
+  read.mockReturnValueOnce(refresh.promise);
+  if (change === 'access') access.current++;
+  else scope.current = 'r1';
+  await new Promise(requestAnimationFrame);
+  (stop.element() as HTMLButtonElement).click();
+  await new Promise(requestAnimationFrame);
+  if (confirm.query()) await confirm.click();
+  expect(writes).toEqual([]);
+  expect(csrf).not.toHaveBeenCalled();
+  expect(read).toHaveBeenCalledTimes(2);
+  await expect.element(stop).toBeDisabled();
+  await expect.element(confirm).not.toBeInTheDocument();
+
+  refresh.resolve(Response.json(data));
+  await stop.click();
+  await confirm.click();
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-42/stop']);
+});
+
+it('hidden selections are named and mirrored targets invalidate consent', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { data, writes } = stopQueue('42', '43', '44');
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  for (const key of ['42', '43', '44']) await page.getByLabelText(`Select run #${key}`).click();
+  await page.getByLabelText('Search runs').fill('#42');
+  await button('Stop runs').click();
+  await expect.element(page.getByText('1 visible, 2 hidden by filters', { exact: true })).toBeVisible();
+  const list = page.getByRole('list', { name: 'Review stop targets' });
+  await expect.element(list).toBeVisible();
+  const rows = list.element().querySelectorAll('li');
+  expect(rows).toHaveLength(3);
+  expect(rows[0]!.textContent).toMatch(/contoso\/catalog-api #42.*Attempt run-42.*Visible/);
+  expect(rows[1]!.textContent).toMatch(/contoso\/catalog-api #43.*Attempt run-43.*Hidden by filters/);
+  expect(rows[2]!.textContent).toMatch(/contoso\/catalog-api #44.*Attempt run-44.*Hidden by filters/);
+  await expect.element(button('Cancel')).toHaveFocus();
+
+  data.runs[1]!.ownership = { syncMode: 'mirrored', deviceId: 'remote', deviceName: null, epoch: 2 };
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(list).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+  expect(writes).toEqual([]);
+  await button('Stop runs').click();
+  await expect.element(page.getByText('1 visible, 1 hidden by filters', { exact: true })).toBeVisible();
+  await button('Keep visible only').click();
+  await expect.element(button('Stop runs')).toHaveFocus();
+  await button('Stop runs').click();
+  await button('Confirm stop (1)').click();
+  await expect.element(page.getByRole('region', { name: 'Stop requests' })).toMatchTextContent(/1 of 1.*Accepted/);
+  expect(writes).toHaveLength(1);
+  expect(writes).toEqual(['POST /api/runs/run-42/stop']);
+});
+
+it('resets the range anchor and disables newly ineligible rows even while rendering is held', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { data, writes } = stopQueue('42', '43', '44', '45');
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await page.getByLabelText('Select run #42').click();
+  await page.getByLabelText('Select run #44').click();
+  const search = page.getByLabelText('Search runs');
+  await search.fill('#42');
+  await button('Stop runs').click();
+  await button('Keep visible only').click();
+  await search.fill('');
+  const end = page.getByLabelText('Select run #45');
+  end.element().dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
+  await expect.element(end).toBeChecked();
+  await expect.element(page.getByLabelText('Select run #44')).not.toBeChecked();
+
+  target.querySelector('.group-sheet')!.dispatchEvent(new PointerEvent('pointerenter'));
+  data.runs[1]!.state = 'stopping';
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(button('Apply updates')).toBeVisible();
+  await expect.element(page.getByLabelText('Select run #43')).toBeDisabled();
+  await button('Stop runs').click();
+  await expect.element(button('Confirm stop (2)')).toBeVisible();
+  data.unchecked = data.repositories;
+  data.repositories = [];
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  await expect.element(end).toBeDisabled();
+  expect(writes).toEqual([]);
+});
+
+it('rechecks every outstanding ownership epoch after deferred CSRF while the queue is held', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { data, writes, csrf } = stopQueue('42', '43');
+  data.runs[1]!.ownership = { syncMode: 'owned', deviceId: 'local', deviceName: null, epoch: 1 };
+  const token = Promise.withResolvers<Response>();
+  csrf.mockReturnValueOnce(token.promise);
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  expect(csrf).toHaveBeenCalledOnce();
+  data.runs[1]!.ownership.epoch++;
+  await vi.advanceTimersByTimeAsync(30_000);
+  await expect.element(button('Apply updates')).toBeVisible();
+  token.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+});
+
+it('serializes the reviewed attempts and checks the next device before requesting CSRF', async () => {
+  const { data, writes, csrf, submit } = stopQueue('42', '43', '44');
+  const first = Promise.withResolvers<Response>();
+  const second = Promise.withResolvers<Response>();
+  submit.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
+  const last = data.runs[2]!;
+  last.ownership = { syncMode: 'owned', deviceId: 'local', deviceName: null, epoch: 1 };
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43', '44');
+  await button('Confirm stop (3)').click();
+  expect(writes).toEqual(['POST /api/runs/run-42/stop']);
+
+  Object.assign(data.runs[0]!, { state: 'stopping', title: 'Already stopping' });
+  data.runs.reverse();
+  await button('Refresh').click();
+  await expect.element(page.getByText('Already stopping')).toBeVisible();
+  first.resolve(Response.json({ operationId: 'first' }, { status: 202 }));
+  await expect.poll(() => writes).toEqual(['POST /api/runs/run-42/stop', 'POST /api/runs/run-43/stop']);
+
+  last.ownership.deviceId = 'other';
+  last.title = 'Transferred';
+  await button('Refresh').click();
+  await expect.element(page.getByText('Transferred')).toBeVisible();
+  second.resolve(Response.json({ operationId: 'second' }, { status: 202 }));
+  await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
+  expect(csrf).toHaveBeenCalledTimes(2);
+  expect(writes).toEqual(['POST /api/runs/run-42/stop', 'POST /api/runs/run-43/stop']);
+  await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+});
+
+it('does not continue across repositories when a reviewed connection loses access after dispatch', async () => {
+  const { data, writes, csrf, submit } = stopQueue('42', '43');
+  data.repositories.push({ id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' });
+  Object.assign(data.runs[1]!, { repoId: 'r2', connectionId: 'c2', repoName: 'contoso/site' });
+  const first = Promise.withResolvers<Response>();
+  submit.mockReturnValueOnce(first.promise);
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  expect(writes).toEqual(['POST /api/runs/run-42/stop']);
+  data.unchecked.push(data.repositories.shift()!);
+  data.runs.shift();
+  await button('Refresh').click();
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeInTheDocument();
+  first.resolve(Response.json({ operationId: 'first' }, { status: 202 }));
+  await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
+  expect(csrf).toHaveBeenCalledOnce();
+  expect(writes).toEqual(['POST /api/runs/run-42/stop']);
+  await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+});
+
+it.each(['before confirmation', 'during CSRF', 'during the first stop'])(
+  'drops the selection and sends no further requests if repository access retires %s',
+  async (when) => {
+    const { writes, csrf, submit } = stopQueue('42', '43');
+    const pending = Promise.withResolvers<Response>();
+    if (when === 'during CSRF') csrf.mockReturnValueOnce(pending.promise);
+    if (when === 'during the first stop') submit.mockReturnValueOnce(pending.promise);
+    const drafts = createDrafts();
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ drafts }) });
+    await reviewSelection('42', '43');
+    if (when === 'before confirmation') drafts.retireConnection('c1');
+    await button('Confirm stop (2)').click();
+    if (when !== 'before confirmation') {
+      drafts.retireConnection('c1');
+      pending.resolve(when === 'during CSRF' ? Response.json({ csrfToken: 'fixture' })
+        : Response.json({ operationId: 'first' }, { status: 202 }));
+    }
+    await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
+    expect(writes).toEqual(when === 'during the first stop' ? ['POST /api/runs/run-42/stop'] : []);
+    await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+    await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  },
+);
+
+it('does not refresh a replacement view or start a second stop after unmount', async () => {
+  const { writes, csrf, submit } = stopQueue('42', '43');
+  const first = Promise.withResolvers<Response>();
+  submit.mockReturnValueOnce(first.promise);
+  const refreshSummary = vi.fn();
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ refreshSummary }) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  expect(writes).toEqual(['POST /api/runs/run-42/stop']);
+  await unmount(instance);
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  first.resolve(Response.json({ operationId: 'first' }, { status: 202 }));
+  await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
+  await new Promise(requestAnimationFrame);
+  expect(csrf).toHaveBeenCalledOnce();
+  expect(refreshSummary).not.toHaveBeenCalled();
+  expect(writes).toHaveLength(1);
+});
+
+it.each([401, 403])('halts dispatch on an observed %s rather than continuing under stale access', async (status) => {
+  const { writes, csrf, submit } = stopQueue('42', '43');
+  (status === 401 ? csrf : submit).mockResolvedValueOnce(new Response(null, { status }));
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  await reviewSelection('42', '43');
+  await button('Confirm stop (2)').click();
+  await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
+  expect(csrf).toHaveBeenCalledOnce();
+  expect(writes).toEqual(status === 401 ? [] : ['POST /api/runs/run-42/stop']);
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  await expect.element(page.getByText(status === 401 ? 'Sign in to supervise your runs' : /Review the selection again/)).toBeVisible();
+});
+
+it('keeps shell dialogs separate and cancels a same-target scope change without stealing focus', async () => {
+  history.replaceState(null, '', '/runs?repo=r1');
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (path: string, init?: RequestInit) => {
+    if (path === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (path === '/api/connections' || path === '/api/access-checks') return Response.json({ items: [{
+      id: 'c1', repoId: 'r1', name: 'contoso/catalog-api', repositoryUrl: 'https://github.com/contoso/catalog-api',
+      provider: 'github', accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
+    }] });
+    if (path === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (path === '/api/run-pulse') return Response.json(pulseFixture(overview));
+    if (path === '/api/runs?range=30d') return Response.json(overview);
+    if (init?.method === 'POST') writes.push(`${init.method} ${path}`);
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(AppShell, { target });
+  try {
+    await reviewSelection('42');
+    await expect.element(button('Cancel')).toHaveFocus();
+    await userEvent.keyboard('{Control>}k{/Control}');
+    await expect.element(page.getByRole('dialog', { name: 'Command palette' })).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await button('Cancel').click();
+    await expect.element(button('Stop runs')).toHaveFocus();
+    await button('Stop runs').click();
+    await button('contoso/catalog-api').click();
+    await page.getByRole('dialog', { name: 'Repository scope' }).getByRole('button', { name: 'All repositories' }).click();
+    await expect.element(button('Confirm stop (1)')).not.toBeInTheDocument();
+    await expect.element(page.getByText(/Review the selection again/)).toBeVisible();
+    await expect.element(button('All repositories')).toHaveFocus();
+    expect(writes).toEqual([]);
+  } finally {
+    sessionStorage.removeItem('factory.scope');
+  }
+});
+
+it('describes the stop at Cancel and keeps long, otherwise identical attempts keyboard-readable', async () => {
+  await page.viewport(1080, 720);
+  const { data, writes } = stopQueue(...Array.from({ length: 12 }, (_, i) => String(i + 1)));
+  for (const run of data.runs) {
+    run.workItemKey = '42';
+    run.runId = `${'same-prefix-'.repeat(6)}${run.runId}`;
+  }
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
+  const checks = page.getByLabelText('Select run #42');
+  await checks.first().click();
+  checks.last().element().dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
+  await page.getByLabelText('Search runs').fill('no matches');
+  await button('Stop runs').click();
+  await expect.element(button('Cancel')).toHaveAccessibleDescription(/0 visible, 12 hidden by filters.*Stop 12 runs\?/);
+  await userEvent.keyboard('{Shift>}{Tab}{/Shift}');
+  const list = page.getByRole('list', { name: 'Review stop targets' });
+  await expect.element(list).toHaveFocus();
+  expect(list.element().querySelectorAll('li')).toHaveLength(12);
+  expect(list.element().lastElementChild?.textContent).toContain('run-12');
+  await userEvent.keyboard('{End}');
+  await expect.poll(() => list.element().scrollTop).toBeGreaterThan(0);
+  for (const [width, height, zoom] of [[1440, 900, 1], [616, 720, 1], [390, 844, 1], [320, 640, 1], [1080, 720, 2]] as const) {
+    await page.viewport(width, height);
+    target.style.zoom = String(zoom);
+    expect(document.documentElement.scrollWidth).toBeLessThanOrEqual(innerWidth);
+    expect(list.element().scrollWidth).toBeLessThanOrEqual(list.element().clientWidth);
+  }
+  await button('Keep visible only').click();
+  await expect.element(button('Refresh')).toHaveFocus();
+  await expect.element(page.getByRole('region', { name: 'Bulk run actions' })).not.toBeInTheDocument();
+  expect(writes).toEqual([]);
 });
 
 it('selects the focused run with Option+X in Require Alt mode even when the typed character changes', async () => {
@@ -270,14 +684,15 @@ it('keeps queue bookmarks independent across repository switches and clears unre
   history.replaceState(null, '', '/runs?repo=r1');
   const first = overview.runs[0]!;
   const second = { ...first, runId: 'run-2', repoId: 'r2', connectionId: 'c2', workItemKey: '82', title: 'Check package' };
-  const repositories = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
+  const repositories: RunsOverview['repositories'] = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: repositories.map((repo) => ({
       ...repo, id: repo.connectionId, repoId: repo.id, repositoryUrl: `https://github.com/${repo.name}`,
       accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
     })) });
-    if (url.startsWith('/api/runs?')) return Response.json({ ...overview, repositories, runs: [first, second] });
+    if (url === '/api/run-pulse') return Response.json(pulseFixture({ repositories, runs: [first, second] }));
+    if (url === '/api/runs?range=30d') return Response.json({ ...overview, repositories, runs: [first, second] });
     return new Response(null, { status: 404 });
   });
   instance = mount(AppShell, { target });
@@ -381,6 +796,32 @@ it('groups automatic conflict resolution with working runs', async () => {
   expect(section?.querySelector('h2')?.textContent).toBe('Working');
 });
 
+it('shows only pulse links still waiting in the latest Runs read, even when the outside count stays the same', async () => {
+  const pulse = createShellPulse();
+  const waiting = overview.runs[0]!;
+  const local = { ...waiting, repoId: 'r2', connectionId: 'c2', repoName: 'shop', runId: 'local', title: 'Check taxes' };
+  const data: RunsOverview = {
+    ...overview, repositories: [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'shop', provider: 'github' }],
+    unchecked: [{ id: 'r3', connectionId: 'c3', name: 'other', provider: 'github' }], runs: [waiting, local],
+    summary: { ...overview.summary, runsInFlight: 2, needsYouRuns: 2 },
+  };
+  pulse.recordPulse(pulseFixture(data));
+  vi.stubGlobal('fetch', async () => Response.json(data));
+  try {
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ scope: 'r2', scopeName: 'shop', pulse }) });
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
+    await expect.element(list.getByRole('link')).toHaveAttribute('href', '/runs/run-1#pending-plan');
+    await expect.element(page.getByText('Only checked repositories are included.')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: /^All active 1/ })).toBeVisible();
+    data.runs = [local, { ...waiting, runId: 'replacement', title: 'New work' }];
+    await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+    await expect.element(page.getByText('Run links unavailable.')).toBeVisible();
+    await expect.element(page.getByRole('link', { name: /Validate manifest schema/ })).not.toBeInTheDocument();
+    await expect.element(page.getByText('1 more run needs you in other repositories.')).toBeVisible();
+  } finally { pulse.dispose(); }
+});
+
 it('renders empty state, external pending actions, action buttons, +N more, ready/working/waiting groups, and cross-scope notices', async () => {
   const multi: RunsOverview = {
     ...overview,
@@ -453,7 +894,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
   await page.getByRole('button', { name: 'Stop runs' }).click();
   await page.getByRole('button', { name: 'Confirm stop (1)' }).click();
-  await expect.element(page.getByText(/could not be stopped/)).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Stop requests' })).toMatchTextContent(/Unconfirmed/);
   await unmount(instance);
 
   instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });

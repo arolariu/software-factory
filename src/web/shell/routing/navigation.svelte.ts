@@ -1,4 +1,5 @@
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { SvelteMap } from 'svelte/reactivity';
 import type { createDrafts, PortalEntry } from '../context.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
 import { routeTemplateOf, type Route } from './routes.js';
@@ -32,9 +33,11 @@ type GoOptions = { replace?: boolean; remount?: boolean; shallow?: boolean; stat
 
 /** Kit owns history; the portal decides when it is safe to leave and retire an editor. */
 export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons: readonly string[]) => Promise<boolean>,
-  queues?: () => ReturnType<typeof createDrafts>['queues']) {
-  const guards = new Map<Guard, (() => void) | undefined>();
+  queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean) {
+  const guards = new SvelteMap<Guard, (() => void) | undefined>();
   let version = 0;
+  let disposed = false;
+  let reloading = false;
   let visit = $state(0);
   let reentry = $state(0);
   let scrollTarget: number | null = null;
@@ -64,7 +67,10 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
   }
 
   const stop = router.listen((next, delta, scroll) => {
-    if (!next) return reasons().length === 0;
+    if (!next) {
+      if (reloading) { reloading = false; return true; }
+      return reasons().length === 0 && !hasDrafts?.();
+    }
     const original = router.url;
     const approved = replay?.href === next.href && replay.delta === delta;
     replay = null;
@@ -112,6 +118,13 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
 
   return {
     confirmLeave, go,
+    pendingReasons: reasons,
+    reload() {
+      if (disposed || reloading) return;
+      // Only the synchronous beforeunload of this accepted build reload is exempt.
+      reloading = true;
+      try { location.reload(); } finally { reloading = false; }
+    },
     guardLeave(guard: Guard, onDiscard?: () => void) {
       version++;
       guards.set(guard, onDiscard);
@@ -123,6 +136,7 @@ export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons
     get reentry() { return reentry; },
     get scrollTarget() { return scrollTarget; },
     dispose() {
+      disposed = true;
       version++;
       guards.clear();
       stop?.();

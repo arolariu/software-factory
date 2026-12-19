@@ -1,7 +1,7 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../../shared/slices/skills/schemas.js';
+  import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { type PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
   import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
@@ -15,11 +15,12 @@
     droppedSkillFolder, fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
     type PickedFile,
   } from './api.js';
+  import SkillVersionDiff from './components/SkillVersionDiff.svelte';
   import { summarizeStore } from './infographic.js';
   import SkillDetail from './SkillDetail.svelte';
   import SkillEditor from './SkillEditor.svelte';
 
-  interface Conflict { skill: SkillRow; files: SkillFile[]; note: string }
+  interface Conflict { skill: SkillRow; files: SkillFile[]; note: string; base: SkillVersionFiles }
   type OriginFilter = 'all' | 'builtin' | 'owner';
 
   const template = '---\nname: \ndescription: \n---\n\n';
@@ -57,12 +58,12 @@
   let archived = $state(false);
   let originFilter = $state<OriginFilter>('all');
   let skills = $state<SkillRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let selected = $state<string>();
   let creating = $state(false);
-  let conflict = $state<Conflict>();
+  let conflict = $state.raw<Conflict>();
   const lifetime = bindRegister('skills', () => read, () => archived, applyPage, failed);
+  const loaded = $derived(lifetime.loaded);
   const { load } = lifetime;
   let acting = $state(false);
   const busy = $derived(acting || lifetime.pending);
@@ -102,7 +103,6 @@
   function applyPage(result: SkillPage, append: boolean) {
     skills = append ? [...skills, ...result.items] : result.items;
     nextCursor = result.nextCursor;
-    loaded = true;
   }
 
   onMount(() => shell.guardLeave?.(() => creating || !!conflict));
@@ -119,8 +119,18 @@
   async function offerVersion(existingId: string | undefined, files: SkillFile[], note: string) {
     const holder = existingId === undefined
       ? undefined : await readStore<Detail>(`/api/settings/skills/${encodeURIComponent(existingId)}`, lifetime.signal);
-    if (holder?.skill.origin === 'owner') conflict = { skill: holder.skill, files, note };
-    else alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
+    if (holder?.skill.origin !== 'owner') {
+      alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
+      return;
+    }
+    const { skill } = holder;
+    const base = await readStore<SkillVersionFiles>(
+      `/api/settings/skills/${encodeURIComponent(skill.id)}/versions/${skill.latestVersion}`, lifetime.signal);
+    if (skill.id !== existingId || base.version !== skill.latestVersion) {
+      alert = problems['SKILL_CHANGED']!;
+      return;
+    }
+    if (!lifetime.signal.aborted) conflict = { skill, files, note, base };
   }
 
   async function create(files: SkillFile[], note: string) {
@@ -138,13 +148,15 @@
     await finish(saved);
   }
 
-  function addVersion({ skill, files, note }: Conflict) {
+  function addVersion(review: Conflict) {
+    if (busy || review !== conflict) return;
+    const { skill, files, note, base } = review;
     conflict = undefined;
     void perform(() => trackAction('ui.action.capability.skill_edit', {
       'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
     }, async (ctx) => {
       sent = files;
-      const body = { baseVersion: skill.latestVersion, files, ...noted(note) };
+      const body = { baseVersion: base.version, files, ...noted(note) };
       await finish((await sendStore<SkillSaved>(`/api/settings/skills/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
         lifetime.signal, ctx))!, ctx);
     }));
@@ -152,6 +164,7 @@
 
   // A selection over the skill limits is refused as the server would refuse it, before any file is read.
   async function upload(picked: PickedFile[]) {
+    conflict = undefined;
     if (!picked.length) {
       alert = 'Choose a skill folder containing SKILL.md.';
       return;
@@ -186,12 +199,14 @@
   }
 
   async function selectSkill(id: string) {
-    if (!await canSwitch()) return;
+    if (busy || !await canSwitch()) return;
+    conflict = undefined;
     creating = false;
     selected = id;
   }
 
   function startNewSkill() {
+    conflict = undefined;
     selected = undefined;
     creating = true;
   }
@@ -209,7 +224,7 @@
         <div class="controls intake" {@attach fileDrop({
           extension: '.md', disabled: busy, onFile: uploadSkillMd,
           onFolder: (folder) => { selected = undefined; void perform(async () => upload(await droppedSkillFolder(folder))); },
-          onReject: (message) => { selected = undefined; alert = message; fields = []; },
+          onReject: (message) => { selected = undefined; conflict = undefined; alert = message; fields = []; },
         })}>
           <span class="muted">Drop here or</span>
           <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
@@ -236,8 +251,13 @@
     {/if}
     {#if conflict}
       {@const current = conflict}
-      <div class="sheet notice conflict" role="status">
-        <p>{`A skill named ${current.skill.name} already exists.`}</p>
+      <div class="sheet notice conflict">
+        <p role="status">{`A skill named ${current.skill.name} already exists.`}</p>
+        <h3>Changes from v{current.base.version}</h3>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard-scrollable comparison.) -->
+        <div class="changes" role="region" aria-label="Uploaded skill changes" tabindex="0">
+          <SkillVersionDiff before={current.base.files} after={current.files} />
+        </div>
         <div class="controls">
           <button class="primary" type="button" disabled={busy} onclick={() => addVersion(current)}>{`Add as version ${current.skill.latestVersion + 1}`}</button>
           <button type="button" onclick={() => (conflict = undefined)}>Cancel</button>
@@ -266,9 +286,9 @@
           event.currentTarget.checked = archived;
           if (!await canSwitch()) return;
           archived = next;
+          conflict = undefined;
           skills = [];
           nextCursor = null;
-          loaded = false;
           selected = undefined;
           creating = false;
           void perform(() => load());
@@ -291,7 +311,7 @@
             </div>
           </li>
         {:else}
-          {#if loaded}
+          {#if loaded && !nextCursor}
             <li class="empty-tab muted">
               {#if term || (skills.length > 0 && originFilter !== 'all')}
                 No skills match this filter.
@@ -306,6 +326,7 @@
       {#if nextCursor}
         {@const cursor = nextCursor}
         <div class="more-wrap">
+          <span class="muted" data-numeric>{visibleSkills.length} {visibleSkills.length === 1 ? 'match' : 'matches'} in loaded items</span>
           <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more skills</button>
         </div>
       {/if}
@@ -330,9 +351,10 @@
               <h3>New skill</h3>
               <span class="muted">Describe a skill for Copilot to draft, or author SKILL.md directly.</span>
             </div>
-            <div class="draft-body">
+            <div class="draft-body" inert={busy}>
               <SkillEditor files={[{ path: 'SKILL.md', text: template }]} saving={busy} allowGeneration
-                onsave={(files, note) => void perform(() => create(files, note))} oncancel={() => (creating = false)} />
+                onbuffer={() => conflict = undefined} onsave={(files, note) => void perform(() => create(files, note))}
+                oncancel={() => { conflict = undefined; creating = false; }} />
             </div>
           </section>
         </div>
@@ -448,7 +470,8 @@
   .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
-  .conflict { display: grid; gap: var(--space-2); }
+  .conflict { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .changes { max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; }
 
   .manual { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-inline-size: 0; }
   .binder { display: grid; gap: var(--space-2); min-inline-size: 0; max-block-size: 82vh; overflow: auto; }

@@ -12,7 +12,10 @@ sequenceDiagram
     Portal->>Factory: GET /api/run-pulse
     Factory->>Store: Visible active runs and weekly usage candidates
     alt Access still current
-      Factory-->>Portal: Run links, pending decisions and credits
+      Factory-->>Portal: Checked bindings, active stages, pending IDs, first request and credits
+      opt Returning from a hidden tab
+        Portal->>Portal: Compare only runs observed under the same binding
+      end
     else Checked access lost
       Portal->>Portal: Retire pending pulse and clear obsolete links and credits
     end
@@ -30,6 +33,13 @@ sequenceDiagram
   Factory->>Store: Persist normalized activity
   Store-->>Factory: Commit
   Factory-->>Portal: Server-sent activity
+  opt Surrounding events open
+    Portal->>Portal: Keep the inspected sequence while it stays loaded and the query is unchanged
+  end
+  opt Freeze view
+    Portal->>Portal: Hold the loaded window and count matching arrivals
+    Portal->>Factory: Read a fresh tail on resume
+  end
   opt Connection interrupted
     Portal->>Factory: Resume from last sequence
     Factory->>Store: Read retained events after cursor

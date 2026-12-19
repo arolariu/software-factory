@@ -3,6 +3,7 @@
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import { applyMarkdownKeydown, applyMarkdownUrlPaste } from '../markdown-shortcuts.js';
   import { COMPOSER_BODY_MAX_LENGTH, COMPOSER_DRAFT_BODY_MAX_LENGTH } from '../constants.js';
+  import { draftParts } from '../edit-values.js';
   import CharacterCount from './CharacterCount.svelte';
 
   let { id, label, value = $bindable(), input = $bindable(), preview = $bindable(false), disabled,
@@ -12,6 +13,7 @@
   } = $props();
   let width = $state(0);
   let split = $state(false);
+  let composing = false;
   const sideBySide = $derived(!preview && width >= 720 && split);
   const update = (next: string) => { value = next; };
 </script>
@@ -21,7 +23,8 @@
     <label for={id}>{label}</label>
     <CharacterCount {value} limit={COMPOSER_BODY_MAX_LENGTH} />
     {#if value.length >= .75 * COMPOSER_DRAFT_BODY_MAX_LENGTH}
-      <span class="muted" data-numeric>AI context: {Math.min(value.length, COMPOSER_DRAFT_BODY_MAX_LENGTH)} / {COMPOSER_DRAFT_BODY_MAX_LENGTH}</span>
+      {@const parts = draftParts(value)}
+      <span class="muted" data-numeric>AI context: {parts.included.length} included · {parts.omitted.length} omitted from the end</span>
     {/if}
     <div role="group" aria-label="Description view">
       <button type="button" {disabled} aria-pressed={!preview && !sideBySide} onclick={() => { preview = split = false; }}>Write</button>
@@ -38,15 +41,19 @@
         onkeydown={(event) => {
           if (!applyMarkdownKeydown(event, event.currentTarget, update)) submitKey(event, onSubmit);
         }}
+        oncompositionstart={() => { composing = true; }} oncompositionend={() => { composing = false; }}
         onpaste={(event) => {
+          if (composing || disabled) return;
           const files = event.clipboardData?.files;
           if (onFiles && files?.length) { event.preventDefault(); onFiles(files); }
           else applyMarkdownUrlPaste(event, event.currentTarget, update);
         }}
         ondragover={(event) => { if (onFiles && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
         ondrop={(event) => {
-          const files = event.dataTransfer?.files;
-          if (onFiles && files?.length) { event.preventDefault(); onFiles(files); }
+          if (!onFiles || !event.dataTransfer?.types.includes('Files')) return;
+          event.preventDefault();
+          const files = event.dataTransfer.files;
+          if (!composing && !disabled && files.length) onFiles(files);
         }}></textarea>
     {/if}
     {#if preview || sideBySide}

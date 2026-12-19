@@ -15,8 +15,14 @@
     dialog?.append(node);
     dialog?.addEventListener('close', onClose);
     const release = pinPanel(node, anchor, content.placement ?? 'top');
+    const visibility = new IntersectionObserver((entries) => {
+      const last = entries.at(-1);
+      if (help.active?.anchor === anchor && last && last.intersectionRatio === 0) help.hide();
+    }, { threshold: Number.EPSILON });
+    visibility.observe(anchor);
     window.addEventListener('keydown', help.escape, true);
     return () => {
+      visibility.disconnect();
       window.removeEventListener('keydown', help.escape, true);
       if (previous) anchor.setAttribute('aria-describedby', previous);
       else anchor.removeAttribute('aria-describedby');

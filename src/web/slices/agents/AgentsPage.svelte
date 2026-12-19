@@ -71,7 +71,7 @@
   let showCustom = $state(true);
   const uid = $props.id();
   let agents = $state<AgentRow[]>([]);
-  let loaded = $state(false);
+  const loaded = $derived(lifetime.loaded);
   let nextCursor = $state<string | null>(null);
   let selectedId = $state<string | undefined>();
   let briefContent = $state<AgentVersionContent | null>(null);
@@ -147,7 +147,6 @@
   async function applyPage(result: AgentPage, append: boolean) {
     agents = append ? [...agents, ...result.items] : result.items;
     nextCursor = result.nextCursor;
-    loaded = true;
     if (append && selectedId) return;
     if (!selectedId || !agents.some((agent) => agent.id === selectedId)) {
       selectedId = agents[0]?.id;
@@ -409,7 +408,7 @@
         </div>
 
         {#if showCustom}
-        {#if customAgents.length > 0}
+        {#if customAgents.length > 0 || nextCursor}
           <div class="filter-bar">
             <div class="filter-tabs" role="group" aria-label="Filter custom agents by phase">
               {#each visiblePhaseTabs as tab (tab.id)}
@@ -452,7 +451,7 @@
                 <p class="row-desc">{agent.description}</p>
               </li>
             {:else}
-              <li class="muted empty-row">No custom agents match this filter.</li>
+              {#if loaded && !nextCursor}<li class="muted empty-row">No custom agents match this filter.</li>{/if}
             {/each}
           </ul>
         {:else if loaded}
@@ -475,6 +474,7 @@
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="group">
+            <span class="muted" data-numeric>{filteredCustom.length} {filteredCustom.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more agents</button>
           </div>
         {/if}

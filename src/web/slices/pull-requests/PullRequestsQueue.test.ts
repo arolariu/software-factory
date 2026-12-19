@@ -1,6 +1,7 @@
 import { readIssueQueue } from '../issues/model.js';
 import { fetchScopedPullsSnapshot } from './api.js';
 import { mount, unmount } from 'svelte';
+import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
@@ -111,6 +112,81 @@ it('sorts ready pull requests before drafts and copies the full source branch of
   } finally { write.mockRestore(); }
 });
 
+it('explains a branch-only match, hidden filters and incompatible PR conditions; scopes Undo to this view', async () => {
+  let undo: (() => void) | undefined;
+  const scope = fromStore(writable<string | null>(null));
+  const read = vi.fn(async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0]] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  vi.stubGlobal('fetch', read);
+  const context = shellContext({ pushToast: ({ action }) => { undo = action?.onAction; return 1; } });
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('main');
+  expect(target.querySelector('tbody mark')?.parentElement?.textContent).toContain('Target branch: main');
+  const filters = page.getByRole('button', { name: 'Filters' });
+  await filters.click();
+  const draft = page.getByRole('button', { name: 'Draft', exact: true });
+  await draft.click();
+  await page.getByLabelText('PR status').selectOptions('Open');
+  await filters.click();
+  const remove = page.getByRole('button', { name: 'Remove PR status: Open' });
+  await expect.element(page.getByRole('button', { name: 'Filters (1)' })).toBeVisible();
+  await expect.element(remove).toBeVisible();
+  expect(target.textContent).toMatch(/draft.*cannot.*open/i);
+  const clear = page.getByRole('button', { name: 'Clear filters' });
+  const calls = read.mock.calls.length;
+  await clear.click();
+  await expect.element(search).toHaveValue('');
+  undo!();
+  await expect.element(search).toHaveValue('main');
+  await remove.click();
+  await expect.element(draft).toHaveAttribute('aria-pressed', 'true');
+  await clear.click();
+  await search.fill('other');
+  undo!();
+  await expect.element(search).toHaveValue('other');
+  await clear.click();
+  expect(read).toHaveBeenCalledTimes(calls);
+  scope.current = 'r1';
+  await expect.poll(() => read.mock.calls.length).toBeGreaterThan(calls);
+  undo!();
+  await expect.element(search).toHaveValue('');
+});
+
+it('removes collapsed facets individually without resetting a long branch match', async () => {
+  const name = `${'old-'.repeat(10)}restore-queue${'-fix'.repeat(10)}`;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [{ ...samplePull, sourceBranch: name, origin: 'other' }], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('restore-queue');
+  expect(target.querySelector('tbody mark')?.parentElement?.textContent).toMatch(/….*restore-queue.*…/);
+  const toggle = page.getByRole('button', { name: 'Filters', exact: true });
+  await toggle.click();
+  await page.getByLabelText('Origin', { exact: true }).selectOptions('other');
+  await page.getByLabelText('Repository', { exact: true }).selectOptions('c1');
+  await page.getByLabelText('Run association').selectOptions('none');
+  const checks = page.getByRole('combobox', { name: 'Recorded checks' });
+  await checks.selectOptions('Failed');
+  await toggle.click();
+  await page.getByRole('button', { name: 'Remove Checks: Failed' }).click();
+  await expect.element(page.getByRole('button', { name: samplePull.title })).toBeVisible();
+  await page.getByRole('button', { name: 'Remove Origin: Others' }).click();
+  await page.getByRole('button', { name: /Remove Repository:/ }).click();
+  await page.getByRole('button', { name: 'Remove Run: No run' }).click();
+  await toggle.click();
+  await expect.element(page.getByLabelText('Run association')).toHaveValue('');
+  await expect.element(checks).toHaveValue('');
+  await expect.element(search).toHaveValue('restore-queue');
+});
+
 it('combines filters and closes a PR in place', async () => {
   await pullQueue();
   await page.getByRole('button', { name: 'Filters', exact: true }).click();
@@ -183,6 +259,60 @@ it('separates no run, awaiting approval, passed and missing checks when cross-fi
   await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).not.toBeInTheDocument();
 });
 
+it('retries only the association read once without closing the PR or losing search', async () => {
+  const stalled = Promise.withResolvers<Response>();
+  let prReads = 0, runReads = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: connections });
+    if (path.startsWith('/api/runs?')) return ++runReads === 1 ? new Response(null, { status: 503 }) : stalled.promise;
+    prReads++;
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  const search = page.getByLabelText('Search pull requests');
+  await search.fill('cursor');
+  const toggle = page.getByRole('button', { name: samplePull.title });
+  await toggle.click();
+  const retry = page.getByRole('button', { name: 'Retry run lookup' });
+  await expect.element(retry).toBeVisible();
+  const button = retry.element() as HTMLButtonElement;
+  button.click();
+  button.click();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
+  stalled.resolve(Response.json({ runs: [{ runId: 'r84', connectionId: 'c1', state: 'working',
+    pull: { number: 84, url: samplePull.url }, createdAt: sampleIssue.createdAt, updatedAt: sampleIssue.createdAt }] }));
+  await expect.element(page.getByRole('link', { name: 'Open run', exact: true })).toHaveAttribute('href', '/runs/r84');
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect.element(search).toHaveValue('cursor');
+  expect([prReads, runReads]).toEqual([1, 2]);
+});
+
+it('ignores a failed lookup from a previous scope after loading the current association', async () => {
+  const stale = Promise.withResolvers<Response>();
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  let lookups = 0;
+  vi.stubGlobal('fetch', async (path: string) => {
+    if (path === '/api/connections') return Response.json({ items: connections });
+    if (path.startsWith('/api/runs?')) return ++lookups === 1 ? stale.promise : Response.json({ runs: [{
+      runId: 'new', connectionId: 'c1', state: 'working', pull: { number: 84, url: samplePull.url },
+      createdAt: sampleIssue.createdAt, updatedAt: sampleIssue.createdAt,
+    }] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context });
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
+  scope.current = 'r1';
+  await page.getByRole('button', { name: samplePull.title }).click();
+  const open = page.getByRole('link', { name: 'Open run', exact: true });
+  await expect.element(open).toHaveAttribute('href', '/runs/new');
+  stale.reject(new TypeError('Superseded'));
+  await new Promise(requestAnimationFrame);
+  await expect.element(open).toHaveAttribute('href', '/runs/new');
+  expect(target.textContent).not.toContain('Retry run lookup');
+});
+
 it('loads an optional ten-year runs overview without blocking pull requests', async () => {
   const stalledRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
@@ -202,7 +332,7 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
   expect(runsReads).toBe(1);
   stalledRuns.resolve(Response.json({ runs: [] }));
   await stalledRuns.promise;
@@ -211,12 +341,12 @@ it('loads an optional ten-year runs overview without blocking pull requests', as
 
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText('Implement cursor pagination')).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#84' })).toBeDisabled();
+  await expect.element(page.getByRole('button', { name: 'Retry run lookup' })).toBeVisible();
   await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
   expect(runsReads).toBe(2);
 });
 
-it('updates the run action when the overview arrives and disables it after a failed refresh', async () => {
+it('updates the run action when the overview arrives and explains a failed refresh', async () => {
   const delayedRuns = Promise.withResolvers<Response>();
   let runsReads = 0;
   vi.stubGlobal('fetch', vi.fn(async (url: string) => {
@@ -233,7 +363,7 @@ it('updates the run action when the overview arrives and disables it after a fai
 
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   const name = 'Open run for PR contoso/catalog-api#84';
-  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  await expect.element(page.getByText('Loading', { exact: true })).toBeVisible();
   delayedRuns.resolve(Response.json({ runs: [
     {
       runId: 'run-84', connectionId: 'c1', state: 'working',
@@ -245,8 +375,162 @@ it('updates the run action when the overview arrives and disables it after a fai
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
 
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
-  await expect.element(page.getByRole('button', { name })).toBeDisabled();
+  await expect.element(page.getByText('Unavailable', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name })).not.toBeInTheDocument();
   expect(runsReads).toBe(2);
+});
+
+it('anchors the inspected pull through a poll but drops it immediately on access loss', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  let checked = true;
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: checked ? [connections[0], other] : [other] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (url.includes('/c2/')) return Response.json({ freshness: 'syncing', items: null, nextCursor: null });
+    const items = [samplePull, { ...samplePull, key: '85', title: 'Next review' }];
+    return Response.json({ freshness: 'current', items: reads++ ? items.reverse() : items, nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await page.getByRole('button', { name: samplePull.title }).click();
+    const action = page.getByRole('button', { name: 'Copy branch' }).element() as HTMLButtonElement;
+    action.focus();
+    const top = action.getBoundingClientRect().top;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.poll(() => reads).toBe(2);
+    expect(document.activeElement).toBe(action);
+    expect(action.getBoundingClientRect().top).toBeCloseTo(top, 0);
+    checked = false;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.poll(() => action.isConnected).toBe(false);
+    expect(target.textContent).not.toContain(samplePull.title);
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['removed', 'partial', 'unavailable'])('distinguishes an inspected PR missing from a %s snapshot', async (state) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'other' };
+  const adjacent = { ...samplePull, key: '88', title: 'Adjacent review' };
+  let refreshed = false;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url === '/api/connections') return Response.json({ items: [...connections, other] });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (url.includes('/c2/')) return Response.json({ items: [adjacent], freshness: 'syncing', nextCursor: null });
+    if (refreshed && state === 'unavailable') return new Response(null, { status: 503 });
+    return Response.json({ items: refreshed ? [] : [samplePull], freshness: 'current', nextCursor: refreshed && state === 'partial' ? 'next' : null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    const pull = page.getByRole('button', { name: samplePull.title });
+    await pull.click();
+    refreshed = true;
+    await vi.advanceTimersByTimeAsync(4100);
+    if (state === 'partial') {
+      await expect.element(page.getByText(/Showing the previous snapshot/)).toBeVisible();
+      await expect.element(pull).toHaveAttribute('aria-expanded', 'true');
+    } else {
+      await expect.element(page.getByText(state === 'removed' ? /no longer in this queue/ : /inspected item could not be refreshed/)).toBeVisible();
+      await expect.element(pull).not.toBeInTheDocument();
+    }
+  } finally { vi.useRealTimers(); }
+});
+
+it.each(['unchanged', 'rebound'])('rechecks the next sync target after an in-flight poll returns an %s binding', async (binding) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  const poll = Promise.withResolvers<Response>(), first = Promise.withResolvers<Response>();
+  const writes: string[] = [];
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') {
+      if (++reads === 2) return poll.promise;
+      return Response.json({ items: [connections[0], other] });
+    }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (init?.method === 'POST') {
+      writes.push(url);
+      return writes.length === 1 ? first.promise : Response.json({ operationId: 'second' });
+    }
+    if (url.startsWith('/api/operations/')) return Response.json({ state: url.endsWith('/first') ? 'partial' : 'completed', problemCode: null });
+    if (url.includes('/c2/')) return Response.json({ items: [], freshness: reads === 1 ? 'not_synced' : 'current', nextCursor: null });
+    const item = reads === 1 ? samplePull : { ...samplePull, title: 'Refreshed review' };
+    return Response.json({ items: [item], freshness: 'current', nextCursor: null });
+  });
+  try {
+    instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+    await expect.element(page.getByRole('button', { name: samplePull.title })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(4100);
+    expect(reads).toBe(2);
+    const sync = page.getByRole('button', { name: 'Sync', exact: true });
+    await sync.click();
+    await expect.poll(() => writes).toEqual(['/api/connections/c1/sync']);
+    poll.resolve(Response.json({ items: [connections[0], binding === 'unchanged' ? other : { ...other, repoId: 'r3' }] }));
+    await expect.element(page.getByRole('button', { name: 'Refreshed review' })).toBeVisible();
+    first.resolve(Response.json({ operationId: 'first' }));
+    await expect.element(sync).toBeEnabled();
+    if (binding === 'unchanged') {
+      expect(writes).toEqual(['/api/connections/c1/sync', '/api/connections/c2/sync']);
+      await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+      await expect.poll(() => writes.slice(2)).toEqual(['/api/connections/c1/sync']);
+    } else expect(writes).toEqual(['/api/connections/c1/sync']);
+  } finally { vi.useRealTimers(); }
+});
+
+it('stops a reviewed retry if the scope changes during its CSRF read', async () => {
+  const scope = fromStore(writable<string | null>(null));
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
+  const held = Promise.withResolvers<Response>();
+  let reads = 0, writes = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return ++reads === 1 ? Response.json({ csrfToken: 'fixture' }) : held.promise;
+    if (init?.method === 'POST') { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    return Response.json({ items: [samplePull], freshness: 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  await page.getByRole('button', { name: 'Retry failed syncs (1)' }).click();
+  await expect.poll(() => reads).toBe(2);
+  scope.current = 'r1';
+  await new Promise(requestAnimationFrame);
+  held.resolve(Response.json({ csrfToken: 'fixture' }));
+  await expect.element(sync).toBeEnabled();
+  expect(writes).toBe(1);
+  expect(target.textContent).not.toContain('Retry failed syncs');
+});
+
+it('retries a refused sync but never an active, ambiguous or successful PR sync', async () => {
+  const repos = Array.from({ length: 4 }, (_, i) => ({ ...connections[0]!, id: `c${i + 1}`, repoId: `r${i + 1}`, name: `org/repo-${i + 1}` }));
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: repos });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.startsWith('/api/runs?')) return Response.json({ runs: [] });
+    if (init?.method === 'POST') {
+      writes.push(url);
+      if (url.includes('c2')) return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 });
+      if (url.includes('c3')) return new Response(null, { status: 504 });
+      return Response.json({ operationId: 'done' });
+    }
+    if (url.startsWith('/api/operations')) return Response.json({ state: 'completed', problemCode: null });
+    return Response.json({ items: [], freshness: url.includes('c4') ? 'syncing' : 'current', nextCursor: null });
+  });
+  instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  const again = page.getByRole('button', { name: 'Retry failed syncs (1)' });
+  await expect.element(again).toBeVisible();
+  expect(writes).toHaveLength(3);
+  writes.length = 0;
+  await again.click();
+  await expect.poll(() => writes).toEqual(['/api/connections/c2/sync']);
+  await page.getByRole('button', { name: 'Closed' }).click();
+  await expect.element(again).not.toBeInTheDocument();
 });
 
 it('single-flights stalled runs-overview reads across pull-request polls', async () => {
@@ -284,7 +568,7 @@ it('single-flights stalled runs-overview reads across pull-request polls', async
   }
 });
 
-it('opens the newest associated run and keeps unmatched pull requests disabled', async () => {
+it('opens the newest associated run and identifies unmatched pull requests without disabled actions', async () => {
   const fetchMock = vi.fn(async (url: string) => {
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url === '/api/runs?range=10y') return Response.json({ runs: [
@@ -307,11 +591,8 @@ it('opens the newest associated run and keeps unmatched pull requests disabled',
   const link = page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#84' });
   await expect.element(link).toHaveAttribute('href', '/runs/new%3Arun');
   await expect.element(page.getByRole('link', { name: 'Open run for PR contoso/catalog-api#86' })).toHaveAttribute('href', '/runs/other');
-  const disabled = page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' });
-  await expect.element(disabled).toBeDisabled();
-  await expect.element(disabled).toHaveAttribute('title', 'No Software Factory run is associated with this pull request');
-  const descriptionId = disabled.element().getAttribute('aria-describedby');
-  expect(descriptionId && document.getElementById(descriptionId)?.textContent).toBe('No Software Factory run is associated with this pull request.');
+  await expect.element(page.getByRole('button', { name: 'Open run for PR contoso/catalog-api#85' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('row', { name: /#85/ })).toMatchTextContent('No run');
   expect(target.querySelector('th')?.textContent).toBe('PR');
   expect(target.textContent).not.toContain('Failing checks');
   await expect.element(page.getByRole('columnheader', { name: 'Recorded checks' })).toBeVisible();

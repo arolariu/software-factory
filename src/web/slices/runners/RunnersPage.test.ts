@@ -14,6 +14,7 @@ import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry
 import '../../portal.css';
 import RunnersPage from './RunnersPage.svelte';
 import { readRunners } from './api.js';
+import { runnerReadiness } from './model.js';
 
 const RUNNER_1 = '11111111-1111-4111-8111-111111111111';
 const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
@@ -184,6 +185,65 @@ describe('RunnersPage', () => {
     app = undefined;
     await vi.advanceTimersByTimeAsync(20_000);
     expect(reads).toBe(2);
+  });
+
+  it('separates connectivity, missing approval, engine health and full capacity from admission', () => {
+    const assess = (change: Partial<RunnerSummaryDto>) => runnerReadiness(makeRunner(change)).label;
+    expect(assess({ online: false })).toBe('Offline');
+    expect(assess({ copilotGrantState: null })).toBe('Approval needed');
+    expect(assess({ copilotGrantState: 'needs_reauth' })).toBe('Approval expired');
+    expect(assess({})).toBe('Engine not reported');
+    expect(assess({ engineAvailable: false })).toBe('Engine unavailable');
+    expect(assess({ engineAvailable: true, linkPath: null })).toBe('Link not reported');
+    expect(assess({ engineAvailable: true, runningSessions: 4 })).toBe('Busy');
+  });
+
+  it('removes expired approval controls and ignores a late clipboard result', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const pending = Promise.withResolvers<void>();
+    const copy = vi.fn().mockReturnValue(pending.promise);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    const activeCopilotFlow: FlowStart = { flowId: FLOW_1, expiresAt: Date.now() + 1_500,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' } };
+    vi.stubGlobal('fetch', async () => Response.json(makePayload({
+      runners: [makeRunner({ state: 'needs_copilot', copilotGrantState: null, activeCopilotFlow })],
+    })));
+    try {
+      mountPage();
+      const button = page.getByRole('button', { name: 'Copy runner code' });
+      await button.click();
+      await vi.advanceTimersByTimeAsync(2_000);
+      pending.resolve();
+      await expect.element(button).not.toBeInTheDocument();
+      expect(target.querySelector('.device-code')).toBeNull();
+      await expect.element(page.getByRole('button', { name: 'Approve Copilot' })).toBeVisible();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
+  });
+
+  it('selects a runner code for manual copy on failure and drops the fallback when the runner disappears', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const flow: FlowStart = { flowId: FLOW_1, expiresAt: Date.now() + 60_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' } };
+    const runner = makeRunner({ state: 'needs_copilot', linkPath: null, copilotGrantState: null, activeCopilotFlow: flow });
+    let listed = true;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Copy denied'); } }, configurable: true });
+    vi.stubGlobal('fetch', async (url: string) => url === '/api/runners'
+      ? Response.json(makePayload({ runners: listed ? [runner] : [] })) : Response.json({ state: 'pending' }));
+    try {
+      mountPage();
+      await page.getByRole('button', { name: 'Copy runner code' }).click();
+      const manual = page.getByText(/Select the runner code/);
+      await expect.element(manual).toBeVisible();
+      expect(window.getSelection()?.containsNode(target.querySelector('.device-code')!, true)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).toBeVisible();
+      listed = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).not.toBeInTheDocument();
+      expect(target.querySelector('.device-code')).toBeNull();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
   });
 
   it('shows a reachable recovery when the gateway is missing', async () => {
@@ -1314,6 +1374,13 @@ describe('RunnersPage', () => {
 
     // Hydrates flow A and polls flow A
     await expect.element(page.getByText('FLOW-AAAA', { exact: true })).toBeVisible();
+    const copy = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    const copyButton = page.getByRole('button', { name: 'Copy runner code' });
+    await copyButton.click();
+    expect(copy).toHaveBeenCalledOnce();
+    expect(copy.mock.calls[0]?.[0] === flowA.browserInstructions.userCode).toBe(true);
+    await expect.element(page.getByText('Copied', { exact: true })).toBeVisible();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(flowAPolls).toBe(1);
     expect(flowBPolls).toBe(0);
@@ -1323,6 +1390,8 @@ describe('RunnersPage', () => {
     await vi.advanceTimersByTimeAsync(8_000);
     await expect.element(page.getByText('FLOW-BBBB', { exact: true })).toBeVisible();
     await expect.element(page.getByText('FLOW-AAAA', { exact: true })).not.toBeInTheDocument();
+    await expect.element(copyButton).toBeVisible();
+    await expect.element(page.getByText('Copied', { exact: true })).not.toBeInTheDocument();
 
     const flowAPollsAtReplacement = flowAPolls;
 
@@ -1333,6 +1402,7 @@ describe('RunnersPage', () => {
     expect(flowAPolls).toBe(flowAPollsAtReplacement);
     await expect.element(page.getByText('FLOW-BBBB', { exact: true })).not.toBeInTheDocument();
     expect(showToast).toHaveBeenCalledWith('Copilot approved for runner.');
+    Reflect.deleteProperty(navigator, 'clipboard');
   });
 
   it('pins draftSettingsVersion across background refreshes while the settings form is dirty', async () => {
@@ -1520,6 +1590,8 @@ describe('RunnersPage', () => {
     await expect.element(page.getByText('0 / 3 running · 1 parked')).toBeVisible();
     await expect.element(page.getByText('Engine ready', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Engine unavailable', { exact: true })).toBeVisible();
+    expect(target.textContent).toMatch(/not a guarantee|admission still depends/i);
+    expect(target.textContent).toMatch(/start .*engine/i);
 
     // Loopback-only remote-runner guidance banner appears when relayMode is 'none'
     const guidance = page.getByText(/Direct-only mode binds the gateway to loopback/);

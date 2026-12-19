@@ -16,6 +16,9 @@
   import type { Status } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
+  import { clock } from '../../shell/ui/clock.svelte.js';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
+  import { runnerReadiness } from './model.js';
   import {
     cancelRunnerCopilotGrant,
     cancelRunnerPairing,
@@ -54,7 +57,7 @@
   function runnerChip(runner: RunnerSummaryDto): Status {
     if (runner.state === 'needs_copilot') return { family: 'decision', label: 'Needs Copilot' };
     if (runner.online) {
-      return { family: 'ready', label: runner.linkPath === 'relay' ? 'Online · relay' : 'Online · direct' };
+      return { family: 'ready', label: runner.linkPath ? `Online · ${runner.linkPath}` : 'Online' };
     }
     return { family: 'waiting', label: 'Offline' };
   }
@@ -87,6 +90,15 @@
   let nowMs = $state(Date.now());
 
   let copilotFlows = $state<Record<string, FlowStart>>({});
+  let copyFailures = $state<Record<string, string>>({});
+  $effect(() => {
+    for (const [id, flow] of Object.entries(copilotFlows)) {
+      if (clock.now >= flow.expiresAt) {
+        removeCopilotFlow(id);
+        setCopilotError(id, 'Copilot approval expired. Try again.');
+      }
+    }
+  });
   let copilotErrors = $state<Record<string, string>>({});
 
   let runnerBusy = $state<string | null>(null);
@@ -136,6 +148,7 @@
 
   function removeCopilotFlow(runnerId: string) {
     clearCopilotTimer(runnerId);
+    delete copyFailures[runnerId];
     const { [runnerId]: _removed, ...rest } = copilotFlows;
     copilotFlows = rest;
   }
@@ -173,8 +186,12 @@
     if (onlineCountChanged) shell.refreshSummary?.();
 
     const nextFlows = { ...copilotFlows };
+    for (const id of Object.keys(nextFlows)) {
+      if (!data.runners.some((runner) => runner.id === id)) { clearCopilotTimer(id); delete nextFlows[id]; delete copyFailures[id]; }
+    }
     for (const runner of data.runners) {
       if (runner.activeCopilotFlow) {
+        if (runner.activeCopilotFlow.flowId !== nextFlows[runner.id]?.flowId) delete copyFailures[runner.id];
         nextFlows[runner.id] = runner.activeCopilotFlow;
         ensureCopilotPoll(runner.id, runner.activeCopilotFlow.flowId);
       } else if (runner.state === 'paired' && runner.id in nextFlows) {
@@ -220,6 +237,7 @@
         if (status.state === 'ready') {
           clearCopilotTimer(runnerId);
           await completeRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
+          if (copilotFlows[runnerId]?.flowId !== flowId) return;
           removeCopilotFlow(runnerId);
           clearCopilotError(runnerId);
           await refreshRunners();
@@ -261,6 +279,7 @@
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'flow.id': flowId,
     }, async () => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
+      if (copilotFlows[runnerId]?.flowId !== flowId) return;
       removeCopilotFlow(runnerId);
       clearCopilotError(runnerId);
       await refreshRunners();
@@ -512,6 +531,7 @@
         <ul class="runner-list">
           {#each runners as runner (runner.id)}
             {@const flow = copilotFlows[runner.id]}
+            {@const readiness = runnerReadiness(runner)}
             {@const flowError = copilotErrors[runner.id]}
             <li class="runner-row">
               <div class="row-head">
@@ -531,8 +551,12 @@
                 {/if}
               </div>
 
+              <div class="row-meta">
+                <strong>{readiness.label}:</strong> {readiness.next}
+                <span class="muted">Copilot: {runner.copilotGrantState?.replaceAll('_', ' ') ?? 'not approved'}</span>
+              </div>
               <div class="row-actions">
-                {#if runner.state === 'needs_copilot' && !flow}
+                {#if (runner.state === 'needs_copilot' || runner.copilotGrantState !== 'active') && !flow}
                   <button
                     class="primary"
                     type="button"
@@ -606,7 +630,8 @@
                 </div>
               {/if}
 
-              {#if flow}
+              {#if flow && flow.expiresAt > clock.now}
+                {#key flow.flowId}
                 <div class="copilot-card">
                   <div class="panel-head">
                     <h3>{`Approve Copilot for ${runner.name}`}</h3>
@@ -620,7 +645,13 @@
                   </div>
                   <p class="muted">Step 2: Authorize Runner Copilot grant. Enter this code on GitHub to authorize Copilot sessions for this runner.</p>
                   <div class="device-code-row">
-                    <code class="device-code">{flow.browserInstructions.userCode}</code>
+                    <code class="device-code" id={`approval-${runner.id}`}>{flow.browserInstructions.userCode}</code>
+                    <CopyButton label="Copy runner code" text={flow.browserInstructions.userCode}
+                      onError={() => {
+                        copyFailures[runner.id] = flow.flowId;
+                        const code = document.getElementById(`approval-${runner.id}`);
+                        if (code) window.getSelection()?.selectAllChildren(code);
+                      }} />
                     <a
                       class="control-link"
                       href={flow.browserInstructions.url}
@@ -630,8 +661,12 @@
                       Open GitHub device login
                     </a>
                   </div>
+                  {#if copyFailures[runner.id] === flow.flowId}
+                    <p role="alert">Could not copy. Select the runner code and copy it manually.</p>
+                  {/if}
                   <p class="muted" role="status">Waiting for GitHub approval…</p>
                 </div>
+                {/key}
               {/if}
 
               {#if flowError}

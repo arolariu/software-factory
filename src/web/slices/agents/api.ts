@@ -1,9 +1,12 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { AgentPage } from '../../../shared/slices/agents/schemas.js';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
+import type { SkillPage } from '../../../shared/slices/skills/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { triggerDownload } from '../../shell/ui/download.js';
+import { DEFAULT_LOADOUTS_PREVIEW_API_PATH, SKILLS_CATALOG_API_PATH } from '../loadouts/constants.js';
 import {
   AGENT_FIELD_MESSAGES,
   AGENTS_API_PATH,
@@ -19,6 +22,16 @@ export function listAgents(cursor: string | undefined, signal: AbortSignal, trac
 /** Performs a traced JSON GET against an agents store endpoint. */
 export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
   return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
+}
+
+export type ReferenceKind = 'skills' | 'tools';
+
+export async function referenceNames(kind: ReferenceKind, signal: AbortSignal): Promise<string[]> {
+  const names = kind === 'skills'
+    ? (await readStore<SkillPage>(SKILLS_CATALOG_API_PATH, signal)).items.filter((skill) => !skill.archived).map((skill) => skill.name)
+    : Object.values((await readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, signal)).roles)
+      .flatMap((role) => role.tools.filter((tool) => tool.source !== 'missing').map((tool) => tool.name));
+  return [...new Set(names.filter((name) => name.trim() && !/[,\r\n]/.test(name)))].sort();
 }
 
 /** Performs a CSRF-protected JSON mutation against an agents store endpoint, returning `undefined` on `204`. */

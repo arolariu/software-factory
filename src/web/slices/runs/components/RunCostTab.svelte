@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatCreditsCompact, type RunDetail } from '../control-room-client.js';
   import { costTableRows } from '../model.js';
-  import { formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
+  import { creditText, formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
 
   const { detail }: { detail: RunDetail } = $props();
@@ -47,7 +47,7 @@
             <td>{row.session.model}</td>
             <td>
               {#if row.aiCredits !== null}
-                {usd ? formatAiCreditsUsdEstimate(row.aiCredits) : fmt.format(row.aiCredits)}
+                {usd ? formatAiCreditsUsdEstimate(row.aiCredits) : creditText(row.aiCredits, 0)}
                 {#if total > 0}<span class="bar" style:width={`${row.aiCredits / total * 100}%`}></span>{/if}
               {:else}Unmeasured{/if}
             </td>

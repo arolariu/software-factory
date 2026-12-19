@@ -2,17 +2,17 @@
   import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
 
   type Detail = RunDetailDto;
-  let { detail, busy, pending, readonly = false, onretry }: {
+  let { detail, busy, pending, readonly = false, guidance = $bindable(''), onretry }: {
     detail: Detail;
     busy: boolean;
     pending: boolean;
     readonly?: boolean;
+    guidance?: string;
     onretry: (guidance: string, accepted: () => void) => void;
   } = $props();
 
   const uid = $props.id();
   let open = $state(false);
-  let guidance = $state('');
   const available = $derived(
     !readonly && detail.run.state === 'needs_attention' && detail.attention?.code.startsWith('CONFLICT_')
     && detail.pull !== null && detail.actions.retryConflicts?.available === true,
@@ -25,17 +25,17 @@
 
   function submit(event: SubmitEvent) {
     event.preventDefault();
-    if ((!available && !pending) || busy) return;
+    if (readonly || (!available && !pending) || busy) return;
     onretry(guidance.trim(), cancel);
   }
 </script>
 
-{#if available || pending || (detail.conflictAttempts?.length ?? 0) > 0}
+{#if available || (pending && !readonly) || (detail.conflictAttempts?.length ?? 0) > 0}
   <section class="conflict-recovery" aria-label="Conflict resolution">
-    {#if available || pending}
+    {#if available || (pending && !readonly)}
       <h3>Conflict resolution needs attention</h3>
       <p>{detail.attention?.note || 'Conflict resolution did not finish. You can re-launch it with additional instructions.'}</p>
-      {#if open || pending}
+      {#if open || pending || guidance}
         {#if pending}<p>The re-launch was not confirmed. Retry the same request before starting another.</p>{/if}
         <form onsubmit={submit}>
           <label for={`${uid}-guidance`}>Additional context for Copilot <span>(optional)</span></label>

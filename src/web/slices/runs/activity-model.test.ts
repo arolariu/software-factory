@@ -3,6 +3,7 @@ import type { RunActivityEventDto } from '../../../shared/slices/runs/schemas.js
 import {
   buildActivityTimeline,
   sortActivityEventsChronologically,
+  surroundingEvents,
   type FoldedActivityNode,
 } from './activity-model.js';
 
@@ -27,6 +28,14 @@ function makeEvent(
     ...overrides,
   };
 }
+
+it('includes two chronological neighbors and the scoped parent without duplicating events', () => {
+  const rows = Array.from({ length: 14 }, (_, i) => makeEvent(i + 1, i === 9 ? { parentEventId: 'sdk:evt-2' } : {}));
+  expect(surroundingEvents([rows[1]!, ...rows.toReversed()], 10).map((e) => e.seq)).toEqual([2, 8, 9, 10, 11, 12]);
+  expect(surroundingEvents(rows.slice(8), 10).map((e) => e.seq)).toEqual([9, 10, 11, 12]);
+  expect(surroundingEvents(rows, 1).map((e) => e.seq)).toEqual([1, 2, 3]);
+  expect(surroundingEvents(rows, 99)).toEqual([]);
+});
 
 function collectAllKeys(nodes: readonly FoldedActivityNode[]): string[] {
   const keys: string[] = [];

@@ -35,6 +35,20 @@
   } = $props();
 
   let role = $state<(typeof MCP_DECLARED_ROLES)[number] | null>(null);
+  let changesFor = $state<string>();
+  const filtered = $derived(!!pendingListing && changesFor === pendingListing.id);
+  const kinds = ['added', 'removed', 'changed'] as const;
+
+  function reviewRows(pending: ToolListing, accepted: ToolListing | null) {
+    const before = new Map(accepted?.tools.map((tool) => [tool.name, tool]));
+    const after = new Map(pending.tools.map((tool) => [tool.name, tool]));
+    return kinds.flatMap((kind) => pending.changes[kind].map((name, index) => ({
+      name, kind, id: `${panelId}-${kind}-${index}`, tool: (kind === 'removed' ? before : after).get(name),
+    })));
+  }
+
+  const rows = $derived(pendingListing ? reviewRows(pendingListing, acceptedListing) : []);
+  const byName = $derived(new Map(rows.map((row) => [row.name, row])));
 
   const schemaText = (schema: unknown) => JSON.stringify(schema, null, 2);
 
@@ -65,7 +79,8 @@
         {#each tools as tool (tool.name)}
           {@const isAdded = changes?.added.includes(tool.name) ?? false}
           {@const isChanged = changes?.changed.includes(tool.name) ?? false}
-          <tr class:row-changed={isAdded || isChanged}>
+          {@const target = changes && byName.get(tool.name)}
+          <tr class:row-changed={isAdded || isChanged} data-change={target?.kind} id={target?.id} tabindex={target ? -1 : undefined}>
             <td data-col="Tool">
               <div class="tool-cell">
                 <code>{tool.name}</code>
@@ -103,10 +118,15 @@
     <div class="listing review-listing">
       <h4>Listing to review</h4>
       <p class="muted">Listed <time datetime={pending.listedAt}>{new Date(pending.listedAt).toLocaleString()}</time></p>
+      <label><input type="checkbox" checked={filtered}
+        onchange={(event) => changesFor = event.currentTarget.checked ? pending.id : undefined} /> Changes only</label>
       <dl class="changes">
-        <dt>Added</dt><dd>{pending.changes.added.join(', ') || 'None'}</dd>
-        <dt>Removed</dt><dd>{pending.changes.removed.join(', ') || 'None'}</dd>
-        <dt>Changed</dt><dd>{pending.changes.changed.join(', ') || 'None'}</dd>
+        {#each kinds as kind}
+          <dt>{kind[0]!.toUpperCase() + kind.slice(1)}</dt>
+          <dd>{#each rows.filter((row) => row.kind === kind) as row, index (row.id)}{index ? ', ' : ''}<button
+            type="button" class="quiet-action" aria-label={`Review ${kind} tool ${row.name}`}
+            onclick={() => document.getElementById(row.id)?.focus()}>{row.name}</button>{:else}None{/each}</dd>
+        {/each}
       </dl>
       {#each definitionChanges(pending, acceptedListing) as change (change.name)}
         <div class="change">
@@ -122,8 +142,22 @@
           {/if}
         </div>
       {/each}
-      {@render toolTable(pending.tools, pending.changes)}
-      <button class="primary" type="button" disabled={busy} onclick={() => onaccept(pending.id)}>Accept listing</button>
+      {@render toolTable(filtered ? pending.tools.filter((tool) => byName.has(tool.name)) : pending.tools, pending.changes)}
+      {#each rows.filter((row) => row.kind === 'removed' || !row.tool) as row (row.id)}
+        <div class="change" data-change={row.kind} id={row.id} tabindex="-1">
+          <strong>{row.name} · {row.kind}</strong>
+          {#if row.tool}
+            <p>Previously accepted definition</p>
+            {#if row.tool.hiddenCharacters}<span class="chip flag">{hiddenCharactersLabel(row.tool.hiddenCharacters)}</span>{/if}
+            <pre class="schema">{definitionText(row.tool)}</pre>
+          {:else}
+            <p class="muted">Definition unavailable.</p>
+          {/if}
+        </div>
+      {/each}
+      <button class="primary" type="button" disabled={busy} onclick={() => onaccept(pending.id)}>
+        {filtered ? 'Accept entire listing' : 'Accept listing'}
+      </button>
     </div>
   {/if}
 
@@ -202,6 +236,8 @@
   .review-listing h4 { margin-top: 0; }
   .listing > p { margin: 0 0 .45rem; }
   .changes { margin-block-end: .65rem; }
+  .changes button { white-space: normal; overflow-wrap: anywhere; padding: 0; }
+  [data-change]:focus { outline: 2px solid var(--link); outline-offset: -2px; }
   .table-wrap { overflow-x: auto; }
   .tools {
     inline-size: 100%;

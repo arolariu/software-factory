@@ -6,7 +6,9 @@ import {
 } from '../../../shared/slices/insights/analytics.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Read } from '../../shell/http/pending.js';
+import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
+import { teamRunsSettingsHref } from './labels.js';
 import type {
   ControlRoomRun,
   PendingItem,
@@ -137,11 +139,6 @@ const PULL_NAMES: Record<NonNullable<ControlRoomRun['pull']>['status'], string> 
   closed: 'closed',
 };
 
-const numberFmt = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 2,
-  roundingMode: 'floor',
-});
-
 /** Formats a run `stage` identifier into its human-readable label. */
 export function stageLabel(stage: string): string {
   return STAGE_NAMES[stage as keyof typeof STAGE_NAMES] ?? 'Unknown';
@@ -171,9 +168,7 @@ export function formatCreditsCompact(usage: {
   measured: number | null;
   unmeasuredSessions: number;
 }): string {
-  if (usage.measured === null) return '—';
-  const value = numberFmt.format(usage.measured);
-  return usage.unmeasuredSessions > 0 ? `≥ ${value}` : value;
+  return creditText(usage.measured, usage.unmeasuredSessions);
 }
 
 /** Returns `true` when `state` is terminal (`completed`, `rejected`, `stopped`, `failed`). */
@@ -212,6 +207,16 @@ export interface PendingQueueEntry {
   external: boolean;
 }
 
+export function oldestPendingAt(run: ControlRoomRun): string | null {
+  let oldest: string | null = null;
+  let earliest = Infinity;
+  for (const { since } of run.pendingItems) {
+    const time = Date.parse(since);
+    if (time < earliest) { earliest = time; oldest = since; }
+  }
+  return oldest;
+}
+
 /** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
 export function pendingQueue(runs: readonly ControlRoomRun[]): PendingQueueEntry[] {
   const entries: PendingQueueEntry[] = [];
@@ -232,7 +237,7 @@ export function runPendingHref(
   item: PendingItem,
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
-  if (item.type === 'runs_disabled') return { href: '/settings/factory', external: false };
+  if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
   if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
   return {
     href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,

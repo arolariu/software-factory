@@ -5,8 +5,8 @@
   import { problemCode, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
-  import { reasonText, workModeLabel } from '../labels.js';
-  import { byocRunnerOptionLabel, defaultByocRunnerId, defaultRunLaunch, readRunOptions, safeRunId, startRun } from '../api.js';
+  import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
+  import { byocRunnerOptionLabel, defaultByocRunnerId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, safeRunId, startRun } from '../api.js';
 
   type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
@@ -34,6 +34,7 @@
   }));
   let models = $state<Options['models']['items']>([]);
   let loadFailed = $state(false);
+  let reading = false;
   let configuring = $state(false);
   let gear = $state<HTMLButtonElement>();
   let workMode = $state<WorkMode>('factory_managed');
@@ -94,13 +95,19 @@
   });
 
   async function loadOptions() {
+    if (reading || panel.signal.aborted || lifetime.aborted) return;
+    reading = true;
+    loadFailed = false;
+    const signal = AbortSignal.any([lifetime, panel.signal]);
+    const requested = connectionId;
     try {
-      const loaded = await readRunOptions(connectionId, null, panel.signal);
+      const loaded = await readRunOptions(requested, null, signal);
+      if (signal.aborted || requested !== connectionId) return;
       models = loaded.models.items;
       options = loaded;
     } catch (error) {
-      if (!panel.signal.aborted && !onAccessLost(error)) loadFailed = true;
-    }
+      if (!signal.aborted && requested === connectionId && !onAccessLost(error)) loadFailed = true;
+    } finally { reading = false; }
   }
 
   function toggleConfigure() {
@@ -108,8 +115,7 @@
     if (!configuring) return;
     const defaults = options?.defaults;
     const availableMode = (mode: string | undefined): mode is WorkMode =>
-      (mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc')
-      && options?.workModes[mode]?.available === true;
+      isWorkMode(mode) && options?.workModes[mode]?.available === true;
     workMode = availableMode(defaults?.workMode) ? defaults.workMode
       : supportedModes.find(([mode]) => availableMode(mode))?.[0] ?? supportedModes[0]?.[0] ?? 'github_managed';
     runnerId = defaultByocRunnerId(options?.byocRunners) ?? '';
@@ -169,7 +175,8 @@
 
 <div class="run-launch">
   {#if loadFailed}
-    <p role="alert">Could not check run options. Reopen this issue to try again.</p>
+    <p role="alert">Could not check run options.</p>
+    <button type="button" onclick={loadOptions}>Retry loading options</button>
   {:else if !options}
     <p class="muted" role="status">Checking run options...</p>
   {:else if attempt?.state === 'starting'}
@@ -180,17 +187,24 @@
     <button class="primary" type="button" onclick={() => void send(input)}>Retry start</button>
   {:else}
     {@const defaultLaunch = defaultRunLaunch(options)}
-    {@const startNote = !options.start.available ? reasonText(options.start.reasonCode)
-      : options.defaults ? '' : 'Choose models in Configure run.'}
+    {@const mode = options.defaults && isWorkMode(options.defaults.workMode) && options.workModes[options.defaults.workMode]}
+    {@const blocked = !options.start.available ? options.start.reasonCode : mode && !mode.available ? mode.reasonCode : null}
+    {@const fix = blocked && prerequisiteHref(blocked)}
+    {@const startNote = blocked ? reasonText(blocked) : defaultLaunch ? '' : 'Choose models in Configure run.'}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if !configuring}
-      <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : undefined}
+      {#if defaultLaunch}
+        <span class="note" id={`${fieldId}-preview`}>{launchFacts(defaultLaunch, options).slice(0, defaultLaunch.runnerId ? 3 : 2)
+          .map(({ label, value }) => `${label}: ${value}`).join(' · ')}</span>
+      {/if}
+      <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : `${fieldId}-preview`}
         onclick={() => defaultLaunch && begin(defaultLaunch)}>Start run</button>
     {/if}
     <button bind:this={gear} class="gear" type="button" aria-label="Configure run" aria-expanded={configuring} onclick={toggleConfigure}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="2.6" stroke-linecap="butt" d="M12 3.4V6m0 12v2.6M3.4 12H6m12 0h2.6M5.92 5.92l1.84 1.84m8.48 8.48 1.84 1.84M5.92 18.08l1.84-1.84m8.48-8.48 1.84-1.84"/></svg>
     </button>
     {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}
+    {#if fix}<a href={fix}>Open settings</a>{/if}
     <p class="note metadata-notice">Run metadata (including custom instructions and feedback) is synced to the repository's artifact branch and is visible to repository readers on public or shared repositories.</p>
     {#if configuring}
       <div class="configure" role="group" aria-labelledby={`${fieldId}-title`}>

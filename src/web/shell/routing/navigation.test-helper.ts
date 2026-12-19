@@ -68,8 +68,8 @@ export function testRouter() {
 }
 
 export function createNavigation(confirm?: (reasons: readonly string[]) => Promise<boolean>,
-  queues?: () => ReturnType<typeof createDrafts>['queues']) {
+  queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean) {
   const { router, sync } = testRouter();
-  return Object.assign(bindNavigation(router, confirm, queues), { sync });
+  return Object.assign(bindNavigation(router, confirm, queues, hasDrafts), { sync });
 }
 export type Navigation = ReturnType<typeof createNavigation>;

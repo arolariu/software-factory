@@ -1,7 +1,15 @@
 import { describe, expect, it } from 'vitest';
 import { informationMapNodes, informationRecords, informationSections } from './information-content.js';
+import { runtimeIds, runtimeInformation } from './runtime-information.js';
 
 describe('Information page content', () => {
+  it('Classic Git is a repository choice not a fourth runtime', () => {
+    expect(runtimeIds).toHaveLength(3);
+    expect(runtimeIds.filter((id) => runtimeInformation[id].repositorySupport.includes('Classic Git'))).toEqual(['factory']);
+    expect(informationRecords['runtime-contract'].summary).toMatch(/Classic Git.*Factory-managed only/i);
+    expect(informationRecords.destination.summary).toMatch(/Classic Git.*local pull request.*no hosted checks/i);
+  });
+
   it('describes live BYOC stages without claiming unsupported local stdio MCP or jobs', () => {
     for (const node of informationMapNodes.filter((node) => node.runtime === 'byoc' && node.kind === 'stage')) {
       const record = informationRecords[node.recordId];

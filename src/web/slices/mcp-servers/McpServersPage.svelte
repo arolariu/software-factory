@@ -51,7 +51,6 @@
   let search = $state('');
   let archived = $state(false);
   let servers = $state<McpServerRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let selected = $state<string>();
   let inspector = $state<ReturnType<typeof McpServerDetail>>();
@@ -62,6 +61,7 @@
   let preview = $state<ImportResult['servers']>();
   let kept = $state<KeptPlain[]>([]);
   const lifetime = bindRegister('mcp-servers', () => read, () => archived, applyPage, failed);
+  const loaded = $derived(lifetime.loaded);
   const { load } = lifetime;
   let acting = $state(false);
   const busy = $derived(acting || lifetime.pending);
@@ -113,7 +113,6 @@
   function applyPage(result: McpServerPage, append: boolean) {
     servers = append ? [...servers, ...result.items] : result.items;
     nextCursor = result.nextCursor;
-    loaded = true;
   }
 
   onMount(() => shell.guardLeave?.(() => !!panel));
@@ -365,7 +364,6 @@
             archived = next;
             servers = [];
             nextCursor = null;
-            loaded = false;
             selected = undefined;
             void perform(() => load());
           }} /> Archived</label>
@@ -407,13 +405,14 @@
               </p>
             </li>
           {:else}
-            {#if loaded}<li class="muted empty-row">{search ? 'No servers match this filter.' : archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
+            {#if loaded && !nextCursor}<li class="muted empty-row">{search ? 'No servers match this filter.' : archived ? 'No archived MCP servers.' : 'No MCP servers yet.'}</li>{/if}
           {/each}
         </ul>
 
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="rail-footer">
+            <span class="muted" data-numeric>{visible.length} {visible.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more servers</button>
           </div>
         {/if}

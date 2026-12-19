@@ -25,13 +25,17 @@ export interface ToastEntry extends ToastInput {
   remaining: number;
 }
 
-/** Reactive stacked toast queue supporting hover/focus pause and optional click activation. */
+type ToastHold = 'hidden' | 'modal';
+
+/** The host holds the whole queue; hover and focus pause individual entries. */
 export interface ToastQueue {
   readonly entries: readonly ToastEntry[];
   push(input: ToastInput): number;
   show(message: string, activate?: () => void): void;
   dismiss(id: number): void;
   runActivation(id: number): void;
+  hold(reason: ToastHold, active: boolean): void;
+  setConcealed(id: number, hidden: boolean): void;
   pause(id: number): void;
   resume(id: number): void;
   dispose(): void;
@@ -42,15 +46,29 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
   let nextId = 0;
   let entries = $state<ToastEntry[]>([]);
   const timers = new Map<number, { timer: ReturnType<typeof setTimeout>; expires: number }>();
+  const holds = new Set<ToastHold>();
+  const interacting = new Set<number>();
+  const concealed = new Set<number>();
+  const consumed = new WeakSet<() => void>();
+  const activation = (toast: ToastInput) => toast.action?.onAction ?? toast.activate;
 
   function stop(id: number) {
     clearTimeout(timers.get(id)?.timer);
     timers.delete(id);
   }
 
+  function remove(matches: (entry: ToastEntry) => boolean) {
+    entries = entries.filter((entry) => {
+      if (!matches(entry)) return true;
+      stop(entry.id);
+      interacting.delete(entry.id);
+      concealed.delete(entry.id);
+      return false;
+    });
+  }
+
   function dismiss(id: number) {
-    stop(id);
-    entries = entries.filter((toast) => toast.id !== id);
+    remove((entry) => entry.id === id);
   }
 
   function start(entry: ToastEntry) {
@@ -62,9 +80,28 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
     });
   }
 
+  function syncPause(entry: ToastEntry) {
+    const paused = holds.size > 0 || interacting.has(entry.id) || concealed.has(entry.id);
+    if (entry.paused === paused) return;
+    entry.paused = paused;
+    if (!paused) return start(entry);
+    entry.remaining = Math.max(0, timers.get(entry.id)!.expires - Date.now());
+    stop(entry.id);
+  }
+
+  function interact(id: number, active: boolean) {
+    const entry = entries.find((item) => item.id === id);
+    if (!entry) return;
+    if (active) interacting.add(id);
+    else interacting.delete(id);
+    syncPause(entry);
+  }
+
   function push(input: ToastInput) {
     const tone = input.tone ?? 'success';
     const duration = input.durationMs ?? (tone === 'error' ? TOAST_ERROR_DURATION_MS : durationMs);
+    const run = activation(input);
+    if (run && consumed.has(run)) input = { message: input.message };
     const last = entries.at(-1);
     if (last && last.tone === tone && last.message === input.message &&
         last.activate === input.activate && last.action?.onAction === input.action?.onAction) {
@@ -73,7 +110,7 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
       start(last);
       return last.id;
     }
-    const entry = { ...input, tone, id: ++nextId, repeatCount: 1, durationMs: duration, remaining: duration, paused: false };
+    const entry = { ...input, tone, id: ++nextId, repeatCount: 1, durationMs: duration, remaining: duration, paused: holds.size > 0 };
     entries.push(entry);
     start(entry);
     return entry.id;
@@ -81,9 +118,10 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
 
   function runActivation(id: number) {
     const toast = entries.find((entry) => entry.id === id);
-    const run = toast?.action?.onAction ?? toast?.activate;
+    const run = toast && activation(toast);
     if (!run) return;
-    dismiss(id);
+    consumed.add(run);
+    remove((entry) => activation(entry) === run);
     run();
   }
 
@@ -93,23 +131,28 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
     show(message, activate) { push({ message, ...(activate && { activate }) }); },
     dismiss,
     runActivation,
-    pause(id) {
-      const entry = entries.find((item) => item.id === id);
-      const running = timers.get(id);
-      if (!entry || !running) return;
-      entry.paused = true;
-      entry.remaining = Math.max(0, running.expires - Date.now());
-      stop(id);
+    hold(reason, active) {
+      if (holds.has(reason) === active) return;
+      if (active) holds.add(reason);
+      else holds.delete(reason);
+      entries.forEach(syncPause);
     },
-    resume(id) {
+    setConcealed(id, hidden) {
+      if (!hidden && !concealed.has(id)) return;
       const entry = entries.find((item) => item.id === id);
-      if (!entry?.paused) return;
-      entry.paused = false;
-      start(entry);
+      if (!entry || (entry.tone !== 'error' && !activation(entry))) return;
+      if (hidden) concealed.add(id);
+      else concealed.delete(id);
+      syncPause(entry);
     },
+    pause(id) { interact(id, true); },
+    resume(id) { interact(id, false); },
     dispose() {
       for (const { timer } of timers.values()) clearTimeout(timer);
       timers.clear();
+      // Session retirement reuses the host, so its document holds still apply.
+      interacting.clear();
+      concealed.clear();
       entries = [];
     },
   };

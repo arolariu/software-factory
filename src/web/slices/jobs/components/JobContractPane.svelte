@@ -1,8 +1,10 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { studioSave } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import CronSchedulePresets from './CronSchedulePresets.svelte';
+  import { jobGuidance, scheduleProblem } from '../contract-guidance.js';
   import {
     JOB_EFFORTS_LIST,
     JOB_POLICIES_LIST,
@@ -11,7 +13,9 @@
   import {
     describeCron,
     formatShortDate,
+    hasRunningExecution,
     healthMetaText,
+    isRepoReadyForJobs,
     outputPolicyHints,
     outputPolicyLabels,
     repoBranchLabel,
@@ -40,14 +44,12 @@
     initializableRepos = [],
     job = null,
     selectedJobRepo = null,
-    contract = null,
+    contract = $bindable(null),
     contractDirty = false,
     savedChanges = [],
     selectedTemplate = undefined,
     templateConnectionId = $bindable(''),
     newJob = $bindable(),
-    selectedJobBranchReady = false,
-    selectedJobRunning = false,
     nextUpcomingRun = undefined,
     confirmingDelete = $bindable(false),
     onKeepContract,
@@ -82,8 +84,6 @@
     selectedTemplate?: JobTemplate;
     templateConnectionId?: string;
     newJob?: NewJobFormState;
-    selectedJobBranchReady?: boolean;
-    selectedJobRunning?: boolean;
     nextUpcomingRun?: string | undefined;
     confirmingDelete?: boolean;
     onKeepContract?: () => void;
@@ -94,12 +94,21 @@
     onSubmitNewJob?: (event: SubmitEvent) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;
-    onRunNow?: () => void;
+    onRunNow?: () => Promise<void>;
     onTogglePause?: () => void;
     onConfirmDelete?: () => void;
     onOpenTemplates?: () => void;
     onOpenBlankJob?: () => void;
   } = $props();
+
+  let jobHeading = $state<HTMLHeadingElement>();
+  async function runNow(trigger: HTMLButtonElement) {
+    await onRunNow?.();
+    await tick();
+    if (trigger.isConnected && document.activeElement === document.body) {
+      (trigger.disabled ? jobHeading : trigger)?.focus();
+    }
+  }
 
   const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
   const modelOptions = $derived.by(() => {
@@ -125,10 +134,12 @@
 
 {#if mode === 'header' && job}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
+  {@const selectedJobBranchReady = !!selectedJobRepo && isRepoReadyForJobs(selectedJobRepo)}
+  {@const selectedJobRunning = hasRunningExecution([job])}
   <div class="inspector-head">
     <div class="title-block">
       <div class="title-line">
-        <h2>{job.name}</h2>
+        <h2 tabindex="-1" bind:this={jobHeading}>{job.name}</h2>
         <span class="chip mono">{`v${latestVersion}`}</span>
         <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
       </div>
@@ -136,7 +147,7 @@
     </div>
     <div class="head-actions">
       <button type="button" disabled={busy || selectedJobRunning || !selectedJobBranchReady}
-        {@attach tooltip(runNowTitle(selectedJobRunning, selectedJobBranchReady))} onclick={onRunNow}>Run now</button>
+        {@attach tooltip(runNowTitle(selectedJobRunning, selectedJobBranchReady))} onclick={(event) => runNow(event.currentTarget)}>Run now</button>
       <button type="button" disabled={busy} onclick={onTogglePause}>{job.status === 'active' ? 'Pause' : 'Resume'}</button>
       {#if confirmingDelete}
         <button type="button" class="confirm-delete" disabled={busy} onclick={onConfirmDelete}>Confirm delete</button>
@@ -149,9 +160,11 @@
   <div class="health-header">
     <span class="health-meta" data-numeric>{healthMetaText(job, nextUpcomingRun)}</span>
     {#if job.lastScheduleProblem}
+      {@const problem = scheduleProblem(job.lastScheduleProblem.code)}
       <p class="schedule-problem" role="status">
-        {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
+        Last scheduled slot skipped · {formatShortDate(job.lastScheduleProblem.at)}. {problem.message}
       </p>
+      {#if problem.detail}<details><summary>Schedule details</summary><code>{problem.detail}</code></details>{/if}
     {/if}
   </div>
 {:else if mode === 'empty'}
@@ -322,7 +335,7 @@
           <span class="field-label">Runtime</span>
           <div class="segmented" role="group" aria-label="New job runtime">
             {#each JOB_RUNTIMES_LIST as rt (rt)}
-              <button type="button" class:on={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
+              <button type="button" class:on={newJob.runtime === rt} aria-pressed={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
             {/each}
           </div>
         </div>
@@ -345,10 +358,11 @@
           <span class="field-label">Output policy</span>
           <div class="segmented" role="group" aria-label="New job output policy">
             {#each JOB_POLICIES_LIST as pol (pol)}
-              <button type="button" class:on={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
+              <button type="button" class:on={newJob.policy === pol} aria-pressed={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
             {/each}
           </div>
           <p class="field-hint">{outputPolicyHints[newJob.policy]}</p>
+          {#if jobGuidance(newJob.runtime, newJob.policy)}<p class="notice" role="status">{jobGuidance(newJob.runtime, newJob.policy)}</p>{/if}
         </div>
       </div>
 
@@ -417,6 +431,7 @@
           <button
             type="button"
             class:on={contract.reasoningEffort === effort}
+            aria-pressed={contract.reasoningEffort === effort}
             onclick={() => { contract.reasoningEffort = effort; }}
           >
             {effort.charAt(0).toUpperCase() + effort.slice(1)}
@@ -435,6 +450,7 @@
           <button
             type="button"
             class:on={contract.runtime === rt}
+            aria-pressed={contract.runtime === rt}
             onclick={() => { contract.runtime = rt; }}
           >
             {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
@@ -510,6 +526,7 @@
           <button
             type="button"
             class:on={contract.outputPolicy === pol}
+            aria-pressed={contract.outputPolicy === pol}
             onclick={() => { contract.outputPolicy = pol; }}
           >
             {outputPolicyLabels[pol]}
@@ -517,6 +534,7 @@
         {/each}
       </div>
       <p class="field-hint">{outputPolicyHints[contract.outputPolicy]}</p>
+      {#if jobGuidance(contract.runtime, contract.outputPolicy)}<p class="notice" role="status">{jobGuidance(contract.runtime, contract.outputPolicy)}</p>{/if}
     </div>
 
     <div class="contract-foot">
@@ -558,6 +576,7 @@
     gap: var(--space-3);
   }
   .inspector-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .inspector-head h2:focus { outline: 2px solid var(--link); outline-offset: 2px; }
   .inspector-head p { margin: var(--space-1) 0 0; }
   .title-block { flex: 1; min-inline-size: 200px; }
   .title-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -566,7 +585,7 @@
   .confirm-delete:hover:not(:disabled) { background: var(--danger); filter: brightness(0.92); }
   .health-header { padding: var(--space-3) var(--space-5); border-block-end: 1px solid var(--line); background: var(--quiet); display: flex; flex-direction: column; gap: var(--space-3); }
   .health-meta { color: var(--muted); font-size: var(--text-label); }
-  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent); background: var(--amber-fill); color: var(--amber-ink); font-size: var(--text-label); }
+  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); background: var(--slate-fill); color: var(--slate-ink); font-size: var(--text-label); }
   .inspector-empty { padding: var(--space-5); }
   .branch-guidance {
     padding: var(--space-3) var(--space-5);

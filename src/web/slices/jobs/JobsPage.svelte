@@ -12,8 +12,8 @@
   import {
     formatJobsError, loadDriftPages, JobsApiError,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
-    runResolveDraftAction, runReviewDriftAction, runSaveVersionAction, runSyncJobsAction,
-    runToggleJobAction, runTriggerJobAction, runUpdateContractAction,
+    runResolveDraftAction, runReviewDriftAction, runSaveVersionAction,
+    runToggleJobAction, runUpdateContractAction,
   } from './api.js';
   import BranchDriftDialog from './components/BranchDriftDialog.svelte';
   import JobContractPane from './components/JobContractPane.svelte';
@@ -26,13 +26,14 @@
     JOBS_POLL_INTERVAL_MS, MAX_CONTRACT_WIDTH, MAX_REGISTER_WIDTH, MIN_CONTRACT_WIDTH,
     MIN_OUTPUT_HEIGHT, MIN_REGISTER_WIDTH, SPLIT_WORKBENCH_MIN_WIDTH,
   } from './constants.js';
+  import { discardNewJobPrompt, includeJobRun, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, syncJobsForReview, UNKNOWN_RUN } from './job-confirmations.js';
   import {
     buildBlankJobCreateInput, buildTemplateCreateInput, canInitializeRepoBranch, cloneContract,
-    computeTotalMeasuredCredits, contractChanges, ContractDraft, contractsEqual,
-    createInitialNewJobForm, describeCron, filterJobsList, hasRunningExecution,
+    computeTotalMeasuredCredits, contractChanges, contractsEqual,
+    createInitialNewJobForm, filterJobsList, hasRunningExecution,
     isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
     loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
-    pendingDraftCount, readSavedContractDraft, readSavedInstructionDraft,
+    pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, restoreJobDrafts,
     starterTemplates, type DriftReviewState, type FilterMode, type JobContract, type JobDraftStore,
     type JobExecution, type JobRepositoryStatus, type JobTemplate, type LedgerFilter,
     type NewJobFormState, type RailMode, type ScheduledJob, type StudioTab,
@@ -40,7 +41,7 @@
 
   const { read }: { read: Source<JobsListResponse> } = $props();
   const uid = $props.id(), shell = useShell(), ownerDrafts = shell.drafts;
-  let drafts: JobDraftStore | undefined;
+  let drafts = $state.raw<ReturnType<typeof ownerDrafts.forConnection>>();
   let width = $state(0), register = $state(DEFAULT_REGISTER_WIDTH);
   let contractWidth = $state(DEFAULT_CONTRACT_WIDTH), outputHeight = $state(DEFAULT_OUTPUT_HEIGHT);
   let inspectorHeight = $state(DEFAULT_INSPECTOR_HEIGHT);
@@ -55,12 +56,15 @@
   const contractSplit = $derived(!editorExpanded && split && width - register - 10 >= CONTRACT_SPLIT_MIN_REMAINING_WIDTH);
   let selectedRunNumber = $state<number | null>(null), inspectedVersion = $state<number | null>(null);
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
-  let statusNotice = $state(''), errorNotice = $state(''), busy = $state(false), syncing = $state(false);
+  let statusNotice = $state(''), errorNotice = $state(''), syncing = $state(false), syncFailed = $state(false);
+  let operation = $state<'write' | 'guarded' | null>(null);
+  const busy = $derived(operation !== null);
   let driftReview = $state<DriftReviewState | null>(null);
   let listError = $state(''), listed = $state(false);
+  const staleJobs = new Set<string>();
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
-  let syncedBaseKey = '', syncedJobKey = '';
+  let syncedBaseKey = '', syncedJobKey = '', selectionVersion = 0;
   let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
@@ -78,23 +82,17 @@
   const filteredJobs = $derived(filterJobsList(jobs, filterText, filterStatus, filterRepository));
 
   const selectedJob = $derived(jobs.find((job) => jobKey(job) === selectedJobKey) ?? null);
+  const selectedJobRepo = $derived(repositories.find((repo) => repo.connectionId === selectedJob?.connectionId) ?? null);
   const selectedTemplate = $derived<JobTemplate>(starterTemplates.find((tpl) => tpl.id === selectedTemplateId)!);
-  const selectedRun = $derived.by<JobExecution | null>(() => {
-    if (!selectedJob || selectedJob.executions.length === 0) return null;
-    return selectedJob.executions.find((run) => run.number === selectedRunNumber) ?? selectedJob.executions.at(-1)!;
-  });
   const latestRun = $derived(selectedJob?.executions.at(-1));
+  const selectedRun = $derived(selectedJob?.executions.find((run) => run.number === selectedRunNumber) ?? latestRun ?? null);
   const anyRunning = $derived(hasRunningExecution(jobs));
   const docked = $derived(split && !creating && railMode === 'jobs' && !!selectedRun);
-  const upcomingRuns = $derived(
-    draftContract && describeCron(draftContract.cron).valid
-      ? nextScheduledRuns(draftContract.cron, draftContract.timezone) : [],
-  );
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
   const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
-  const savedChanges = $derived(
-    contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : [],
-  );
+  const reviewNeeded = $derived(contractDirty || instructionsDirty || !!changeNote || inspectedVersion !== selectedJob?.currentVersion);
+  $effect(() => drafts?.watch('Jobs', () => contractDirty || instructionsDirty || !!changeNote));
+  const savedChanges = $derived(contractDirty && syncedContract && selectedJob ? contractChanges(syncedContract, selectedJob.contract) : []);
 
   function syncContractFromJob(job: ScheduledJob) {
     draftContract = cloneContract(job.contract); syncedContract = cloneContract(job.contract);
@@ -109,13 +107,17 @@
   const preserveJob = () => parkJobDrafts(drafts, syncedBaseKey, inspectedVersion, draftInstructions, syncedInstructions, changeNote, draftContract, syncedContract);
   function openVersion(job: ScheduledJob, entry: ScheduledJob['versions'][number]) {
     inspectedVersion = entry.version; syncedInstructions = entry.instructions;
-    [draftInstructions, changeNote] = (drafts ? readSavedInstructionDraft(jobInstructionDraftKey(syncedBaseKey, entry.version), drafts) : undefined) ?? [entry.instructions, ''];
+    const key = jobInstructionDraftKey(syncedBaseKey, entry.version);
+    [draftInstructions, changeNote] = (drafts && readSavedInstructionDraft(key, drafts)) ?? [entry.instructions, ''];
+    drafts?.drop(key);
     if (entry.version < job.currentVersion) diffBaseVersion = entry.version;
   }
 
   function syncDraftFromJob(job: ScheduledJob | null, preserveUnsaved = false) {
+    selectionVersion++;
     if (!preserveUnsaved) preserveJob();
     if (!job) {
+      drafts = undefined;
       draftContract = null; draftInstructions = ''; changeNote = ''; inspectedVersion = null; diffBaseVersion = null;
       selectedRunNumber = null; syncedBaseKey = ''; syncedJobKey = ''; syncedContract = null; syncedInstructions = '';
       return;
@@ -130,15 +132,9 @@
     if (!preserveUnsaved) {
       const store = ownerDrafts.forConnection(job.connectionId);
       drafts = store; ledgerFilter = 'All';
-      const parked = job.versions.findLast(({ version }) => readSavedInstructionDraft(jobInstructionDraftKey(syncedBaseKey, version), store));
-      if (parked) openVersion(job, parked);
-      const saved = readSavedContractDraft(syncedBaseKey, store);
-      if (saved) {
-        store.drop(`job-contract:${syncedBaseKey}`);
-        if (!contractsEqual(saved.contract, job.contract)) {
-          draftContract = cloneContract(saved.contract); syncedContract = saved.baseline;
-        }
-      }
+      const { version, saved } = restoreJobDrafts(job, store);
+      if (version) openVersion(job, version);
+      if (saved) { draftContract = cloneContract(saved.contract); syncedContract = saved.baseline; }
     }
   }
 
@@ -155,6 +151,7 @@
 
   const list = bindRouteRead('factory:jobs', () => read, (result) => {
     if (result.ok) return applySnapshot(result.value);
+    selectionVersion++;
     const error = result.error;
     if (error instanceof JobsApiError && (error.status === 401 || error.status === 403)) {
       for (const repo of repositories) ownerDrafts.retireConnection(repo.connectionId);
@@ -164,11 +161,13 @@
       listError = 'Check your sign-in and repository access to load scheduled jobs.';
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
+  const { signal } = list;
 
   $effect(() => {
     if (!anyRunning) return;
     const timer = setInterval(() => {
-      if (!list.pending && !busy && !syncing) void list.refresh();
+      // A guarded command must still see changes while waiting for CSRF.
+      if (!list.pending && operation !== 'write' && !syncing) void list.refresh();
     }, JOBS_POLL_INTERVAL_MS);
     return () => clearInterval(timer);
   });
@@ -176,20 +175,14 @@
   function applySnapshot({ items: nextJobs, repositories: nextRepos }: JobsListResponse) {
     listError = ''; listed = true;
     jobs = nextJobs; repositories = nextRepos;
-    if (selectedJobKey === null || !nextJobs.some((job) => jobKey(job) === selectedJobKey)) {
-      selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
-    }
+    if (!nextJobs.some((job) => jobKey(job) === selectedJobKey)) selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
   }
   const replaceJob = (updated: ScheduledJob) => {
     const key = jobKey(updated); jobs = jobs.map((job) => (jobKey(job) === key ? updated : job));
   };
   function applySavedEdit(original: ScheduledJob, updated: ScheduledJob, store: JobDraftStore | undefined, submitted?: JobContract) {
     const before = jobRevisionKey(original), key = jobKey(original);
-    const parked = store ? readSavedContractDraft(key, store) : undefined;
-    if (store && submitted && parked && contractsEqual(parked.baseline, original.contract)) {
-      if (contractsEqual(parked.contract, submitted)) store.drop(`job-contract:${key}`);
-      else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated.contract)));
-    }
+    if (store && submitted) reconcileParkedContract(store, original, submitted, updated.contract);
     replaceJob(updated);
     if (selectedJobKey !== key || syncedJobKey !== before) return false;
     syncedJobKey = jobRevisionKey(updated);
@@ -198,10 +191,7 @@
   }
 
   async function leaveNewJob() {
-    if (creating && newJobEdited && !await shell.confirm?.({
-      title: 'Discard the new job?', message: `The unsaved instructions and schedule for ${newJob.name || 'this job'} will be lost.`,
-      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard job',
-    })) return false;
+    if (creating && newJobEdited && !await shell.confirm?.(discardNewJobPrompt(newJob.name))) return false;
     creating = false; return true;
   }
   const chooseRegister = async (next: RailMode) => { if (next !== railMode && await leaveNewJob()) railMode = next; };
@@ -210,20 +200,23 @@
     railMode = 'jobs'; selectedJobKey = key; studioTab = 'instructions'; statusNotice = ''; errorNotice = '';
   }
 
-  async function runAction(fallback: string, work: () => Promise<void>) {
-    list.cancel();
-    busy = true; errorNotice = '';
-    try { await work(); } catch (error) { errorNotice = formatJobsError(error, fallback); } finally { busy = false; }
+  async function runAction(fallback: string, work: () => Promise<void>, mode: 'write' | 'guarded' = 'write') {
+    if (mode === 'write') list.cancel();
+    const key = selectedJobKey; operation = mode; errorNotice = '';
+    try { await work(); } catch (error) {
+      if (key && error instanceof JobsApiError && ['JOB_CHANGED', 'JOB_RUN_ALREADY_ACTIVE'].includes(error.code)) staleJobs.add(key);
+      errorNotice = formatJobsError(error, fallback);
+    } finally { operation = null; }
   }
 
   async function handleSync() {
     syncing = true; errorNotice = '';
     try {
-      const result = await runSyncJobsAction();
-      list.cancel();
+      const result = await syncJobsForReview(ownerDrafts, signal);
+      list.cancel(); syncFailed = false; staleJobs.clear();
       applySnapshot(result);
       statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;
-    } catch (error) { errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
+    } catch (error) { syncFailed = true; errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
 
   function saveContract(job: ScheduledJob, contract: JobContract) {
@@ -262,19 +255,30 @@
     });
   }
 
-  function handleRunNow(job: ScheduledJob) {
+  async function handleRunNow(job: ScheduledJob) {
+    const version = selectionVersion, needsReview = reviewNeeded;
+    const stale = () => syncFailed || !!listError || staleJobs.has(jobKey(job));
+    const current = () => stale() || syncing || creating || railMode !== 'jobs' || selectionVersion !== version ||
+      (!needsReview && reviewNeeded) ? null : savedJobForReview(selectedJob, selectedJobRepo);
+    const guard = await reviewJobRun(shell, current, job, needsReview, signal);
+    if (signal.aborted || guard === 'cancel') return;
+    if (guard === 'unknown') { errorNotice = UNKNOWN_RUN; return; }
+    if (guard === 'changed' || busy || !guard.valid()) { errorNotice = stale() ? STALE_JOB : REVIEW_JOB; return; }
     return runAction(`Could not trigger a run for ${job.name}.`, async () => {
-      const execution = await runTriggerJobAction(job);
-      replaceJob({ ...job, executions: [...job.executions.filter((run) => run.runKey !== execution.runKey), execution] });
-      statusNotice = `Started run #${execution.number} for ${job.name}.`;
-    });
+      const execution = await guard.trigger();
+      if (execution === 'changed') { errorNotice = REVIEW_JOB; return; }
+      if (execution === 'unknown') { errorNotice = UNKNOWN_RUN; return; }
+      list.cancel(); jobs = includeJobRun(jobs, job, execution);
+      if (selectedJobKey === jobKey(job)) statusNotice = `${guard.retry ? 'Confirmed' : 'Started'} run #${execution.number} for ${job.name}.`;
+    }, 'guarded');
   }
 
-  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded') {
+  function resolveDraft(job: ScheduledJob, run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) {
     return runAction('Could not resolve draft.', async () => {
-      replaceJob(await runResolveDraftAction(job, run.runKey, draftId, resolution));
+      const updated = await runResolveDraftAction(job, run.runKey, draftId, resolution, guard);
+      list.cancel(); replaceJob(updated);
       statusNotice = resolution === 'published' ? 'Draft published to target repository.' : 'Draft discarded.';
-    });
+    }, guard ? 'guarded' : 'write');
   }
 
   function deleteSelectedJob(job: ScheduledJob) {
@@ -309,13 +313,13 @@
     event.preventDefault();
     const built = buildBlankJobCreateInput(newJob, jobs);
     if (!built.ok) { newJob.error = built.error; return; }
-    busy = true; newJob.error = '';
+    operation = 'write'; newJob.error = '';
     try {
       const created = await runCreateJobAction(newJob.connectionId, built.input);
       list.cancel();
       jobs = [created, ...jobs]; creating = false; selectedJobKey = jobKey(created);
       studioTab = 'instructions'; statusNotice = `Created scheduled job ${created.name} (v1).`;
-    } catch (error) { newJob.error = formatJobsError(error, 'Could not create scheduled job.'); } finally { busy = false; }
+    } catch (error) { newJob.error = formatJobsError(error, 'Could not create scheduled job.'); } finally { operation = null; }
   }
 
   function handleBranchMutation(repo: JobRepositoryStatus, action: 'initialize' | 'recheck') {
@@ -334,7 +338,7 @@
   }
   function handleLoadMoreDrift(review: DriftReviewState, all = false) {
     return runAction(`Could not load more drift files for ${review.repoName}.`, async () => {
-      const drift = await loadDriftPages(review.connectionId, review.drift, all, list.signal);
+      const drift = await loadDriftPages(review.connectionId, review.drift, all, signal);
       if (driftReview === review) driftReview = { ...review, drift };
     });
   }
@@ -347,7 +351,8 @@
   }
 
   function onWindowKeydown(event: KeyboardEvent) {
-    if (event.key !== 'Escape' || event.defaultPrevented || busy) return;
+    if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing || busy) return;
+    if (event.target instanceof Element && event.target.closest('dialog[open]')) return;
     if (driftReview) driftReview = null;
     else if (confirmingDelete) confirmingDelete = false;
     else if (creating) leaveNewJob();
@@ -355,7 +360,6 @@
   }
 
   onMount(() => {
-    const { signal } = list;
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
       skillCatalog = loaded.skills; mcpCatalog = loaded.mcpServers; modelCatalog = loaded.models;
@@ -386,7 +390,7 @@
   </PageHeader>
 
   {#if listError}
-    <NoticeBanner variant="alert" message={listError} actionLabel={list.pending ? '' : 'Retry jobs'} onAction={() => void list.refresh()} />
+    <NoticeBanner variant="alert" message={listError} actionLabel={list.pending || busy || syncing ? '' : 'Retry jobs'} onAction={() => void list.refresh()} />
   {:else if !listed}
     <p class="notice" role="status">Loading scheduled jobs...</p>
   {/if}
@@ -431,19 +435,16 @@
       {:else if selectedJob && draftContract}
         {@const job = selectedJob}
         {@const contract = draftContract}
-        {@const selectedJobRepo = repositories.find((repo) => repo.connectionId === job.connectionId) ?? null}
-        {@const selectedJobBranchReady = selectedJobRepo ? isRepoReadyForJobs(selectedJobRepo) : false}
-        {@const selectedJobRunning = job.executions.some((run) => run.outcome === 'running')}
-        <JobContractPane mode="header" {uid} {busy} {job} {selectedJobBranchReady} {selectedJobRunning}
-          nextUpcomingRun={upcomingRuns[0]} bind:confirmingDelete
-          onRunNow={() => void handleRunNow(job)} onTogglePause={() => void togglePause(job)}
+        <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo}
+          nextUpcomingRun={nextScheduledRuns(contract.cron, contract.timezone)[0]} bind:confirmingDelete
+          onRunNow={() => handleRunNow(job)} onTogglePause={() => void togglePause(job)}
           onConfirmDelete={() => void deleteSelectedJob(job)} />
 
         <div class="dual-body" class:expanded={editorExpanded} class:split={contractSplit}
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <JobContractPane mode="edit" {uid} {busy} split={contractSplit} {catalogsLoaded}
-              {modelCatalog} {skillCatalog} {mcpCatalog} {job} {selectedJobRepo} {contract} {contractDirty} {savedChanges}
+              {modelCatalog} {skillCatalog} {mcpCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
               onKeepContract={() => { syncedContract = cloneContract(job.contract); }}
               onRevertContract={() => { syncContractFromJob(job); statusNotice = 'Reverted unsaved contract changes.'; errorNotice = ''; }}
               onSaveContract={() => void saveContract(job, contract)} />
@@ -465,9 +466,9 @@
             <PaneDivider storageKey="jobs.output" label="Output height" axis="y" value={outputHeight} initial={DEFAULT_OUTPUT_HEIGHT} min={MIN_OUTPUT_HEIGHT}
               max={inspectorHeight - 332} endPane={`${uid}-output`} onResize={(n) => { outputHeight = n; }} />
           {/if}
-          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} {selectedRunNumber} {busy}
-            onFollowLatest={() => { selectedRunNumber = null; }}
-            onResolveDraft={(run, draftId, res) => void resolveDraft(job, run, draftId, res)} />
+          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} bind:selectedRunNumber {busy} {syncing}
+            unavailable={syncFailed || !!listError || selectedJobRepo?.repositoryId !== job.repositoryId}
+            onResolveDraft={(run, draftId, res, guard) => resolveDraft(job, run, draftId, res, guard)} />
         {/if}
       {:else}
         <JobContractPane mode="empty" {uid} {busy}

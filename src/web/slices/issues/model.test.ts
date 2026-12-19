@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { logIssuesSnapshotFailures } from './api.js';
+import { draftParts } from './edit-values.js';
 import {
   applyReconciledEdits,
   applySavedIssueOverlay,
@@ -17,6 +18,7 @@ import {
   extractExistingEffectId,
   extractReferencedReceipts,
   filterIssueRows,
+  imageMarkdown,
   formatAutomaticSyncProgressLabel,
   issueRowId,
   isValidWholeDraftResponse,
@@ -25,9 +27,17 @@ import {
   prevalidateAttachmentSelection,
   reconcileOpenEditedIssues,
   shouldPollIssuesPage,
+  similarOpenIssues,
   validateComposerFieldDraftResult,
 } from './model.js';
 import type { CreatedIssue, EditedIssue, IssueRow, IssuesData } from './types.js';
+
+it('keeps both halves of a supplementary character together at the AI context boundary', () => {
+  const prefix = 'x'.repeat(19_999);
+  expect(draftParts(`${prefix}\u{1F642}z`)).toEqual({ included: prefix, omitted: '\u{1F642}z' });
+  expect(draftParts('x'.repeat(21_000)).omitted).toHaveLength(1_000);
+  expect(draftParts(`\u{1F642}${'a'.repeat(19_998)}`).omitted).toBe('');
+});
 
 const connA: Connection = {
   id: 'c1',
@@ -64,6 +74,21 @@ const baseIssue: IssueRow = {
   createdInFactory: true,
 };
 
+it('ranks at most three open title matches in the checked target with stable ties', () => {
+  const row = (key: string, title: string, connection = connA) => ({ item: { ...baseIssue, key, title }, connection });
+  const rows = [
+    row('1', 'Retry failed deliveries for imports'),
+    row('2', 'RETRY  failed imports'), row('3', 'Retry: failed imports!'), row('4', 'Retry imports'),
+    row('5', 'Failed imports'), row('6', 'Retry failed imports', connB),
+    { connection: connA, item: { ...baseIssue, title: 'Retry failed imports', state: 'closed' as const } },
+    row('7', 'Retry failed imports', { ...connA, access: 'unchecked' }),
+  ];
+  expect(similarOpenIssues(' Retry failed imports ', 'c1', rows).map(({ item }) => item.key)).toEqual(['2', '3', '4']);
+  expect(similarOpenIssues('retry RETRY', 'c1', rows)).toEqual([]);
+  expect(similarOpenIssues(' ', 'c1', rows)).toEqual([]);
+  expect(similarOpenIssues('retry imports', 'c2', rows).map(({ item }) => item.key)).toEqual(['6']);
+});
+
 describe('issues web slice pure view-model helpers', () => {
   it('validates whole/field AI drafts, upload error messages, and markdown receipt extraction', () => {
     expect(issueRowId('c1', '10')).toBe('c1::10');
@@ -71,6 +96,7 @@ describe('issues web slice pure view-model helpers', () => {
     expect(composerSlotKey(connA)).toBe('["issue","r1","c1"]');
 
     const receiptUrl = `https://github.com/contoso/api/raw/${'a'.repeat(40)}/attachments/a.png`;
+    expect(imageMarkdown('title](![other]\ncaption', receiptUrl)).toBe(`![title\\](!\\[other\\] caption](${receiptUrl})`);
     const receipt = {
       id: 'att-1',
       url: receiptUrl,
