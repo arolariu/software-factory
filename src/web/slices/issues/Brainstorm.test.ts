@@ -316,10 +316,11 @@ it('keeps a ten-agent log navigable without canvas, including multiple objection
     await expect.element(page.getByRole('row', { name: /Check 6$/ })).toHaveAttribute('aria-current', 'true');
     await button('Objections (2)').click();
     await expect.element(page.getByRole('row', { name: /Check 9$/ })).toHaveAttribute('aria-current', 'true');
-    await button('Agent details').click();
+    const usage = button('Usage not measured');
+    await usage.click();
     await userEvent.keyboard('{Tab}');
     await expect.element(page.getByRole('region', { name: 'Agents' })).toHaveFocus();
-    await button('Agent details').click();
+    await usage.click();
     await tab(/Work item/).click();
     await userEvent.keyboard('{Tab}');
     await expect.element(page.getByRole('tabpanel')).toHaveFocus();
@@ -390,7 +391,7 @@ it('keeps the latest row and the owner controls in view through a narrow reflow,
     await expect.element(messages.getByRole('row', { name: /Check 24:/ })).toHaveAttribute('aria-current', 'true');
     log.scrollTop = 160;
     await new Promise(requestAnimationFrame);
-    await button('Agent details').click();
+    await button('Usage not measured').click();
     await new Promise(requestAnimationFrame);
     expect(log.scrollTop).toBe(160);
     await button('Back to latest').click();
@@ -680,8 +681,9 @@ it('marks partial usage for the board and only the affected peer even when both 
   }) : undefined;
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
-  await expect.element(page.getByText('2 measured credits (partial)')).toBeVisible();
-  await button('Agent details').click();
+  const usage = button('2 measured credits (partial)');
+  await expect.element(usage).toBeVisible();
+  await usage.click();
   await expect.element(page.getByText(/Agent 1.*1\.5 credits \(partial\)/)).toBeVisible();
   await expect.element(page.getByText(/Agent 2.*0\.5 credits$/)).toBeVisible();
 });
@@ -729,7 +731,7 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await button('Brainstorm with AI').click();
   await page.getByLabelText('What are you exploring?').fill('All orders');
   await button('Start brainstorming').click();
-  await expect.element(page.getByText('1.5 measured credits (partial)')).toBeVisible();
+  await expect.element(button('1.5 measured credits (partial)')).toBeVisible();
   const messages = page.getByRole('log', { name: 'Shared messages' });
   await expect.element(messages.getByText(/Agent 2.*claude/)).toBeVisible();
   await expect.element(messages.getByText(/Round 2.*Proposal/)).toBeVisible();
@@ -843,7 +845,7 @@ it('rejects a stale approval and shows the new direction without inventing votes
   await expect.element(page.getByText(/discussion changed/)).toBeVisible();
   await expect.element(page.getByText('No votes on the current direction yet.')).toBeVisible();
   await expect.element(page.getByText('Labels: None')).toBeVisible();
-  await expect.element(page.getByText('0.5 measured credits', { exact: true })).toBeVisible();
+  await expect.element(button('0.5 measured credits')).toBeVisible();
   await expect.element(approve).not.toBeInTheDocument();
   expect(writes).toHaveLength(2);
 });
