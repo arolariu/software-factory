@@ -156,7 +156,8 @@ it('expires a Classic Git review and ignores a late inspection until a new regis
   const refresh = page.getByRole('button', { name: 'Refresh list' });
   await repo.selectOptions('ticket-1');
   await expect.element(confirm).toBeVisible();
-  await vi.advanceTimersByTimeAsync(599_000);
+  vi.setSystemTime(Date.now() + 598_000);
+  await vi.advanceTimersByTimeAsync(1_000);
   expect(root.textContent).toContain('1s remaining');
   await vi.advanceTimersByTimeAsync(1_000);
   expect(confirm.query()).toBeNull();
@@ -164,7 +165,8 @@ it('expires a Classic Git review and ignores a late inspection until a new regis
   await refresh.click();
   await repo.selectOptions('ticket-2');
   await expect.poll(() => inspections).toBe(2);
-  await vi.advanceTimersByTimeAsync(600_000);
+  vi.setSystemTime(Date.now() + 599_000);
+  await vi.advanceTimersByTimeAsync(1_000);
   held.resolve(result());
   await expect.element(refresh).toBeEnabled();
   expect(confirm.query()).toBeNull();
@@ -942,6 +944,28 @@ it('saves the team runs mode and visual evidence toggle without a repository lis
   await expect.element(factoryLane).toBeChecked();
   await expect.element(visualEvidence).toBeChecked();
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
+});
+
+it('reviews only the changed phase defaults, resets, then saves a runtime without saving loadouts', async () => {
+  const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'gpt-5', reviewerModel: null, mergerModel: 'unavailable' };
+  const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : saved), {
+    accounts: { items: [copilotAccount('work')], defaultAccountId: 'work' },
+    catalog: () => json({ models: [catalogModel('gpt-5', 'GPT-5')], quota: [] }),
+  });
+  const root = mountSetup();
+  await click(root, 'Check Copilot catalog for work');
+  await page.getByRole('button', { name: 'Use for all phases' }).click();
+  const changes = () => [...root.querySelectorAll('[data-default-change]')].map((row) => row.textContent);
+  expect(changes()).toHaveLength(2);
+  expect(changes().join(' ')).toMatch(/Reviewer.*No default.*GPT-5.*Merger.*unavailable.*GPT-5/);
+  await page.getByRole('button', { name: 'Reset', exact: true }).click();
+  expect(changes()).toEqual([]);
+  await page.getByRole('combobox', { name: 'Work mode' }).selectOptions('factory_managed');
+  expect(changes()).toHaveLength(1);
+  expect(changes()[0]).toMatch(/GitHub-managed.*Factory-managed/);
+  await page.getByRole('button', { name: 'Save defaults' }).click();
+  await expect.poll(changes).toEqual([]);
+  expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
 });
 
 it("lists enabled models in run defaults and saves each role independently", async () => {
