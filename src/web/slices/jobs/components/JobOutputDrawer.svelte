@@ -13,17 +13,16 @@
   import JobComparison from './JobComparison.svelte';
   import JobRunEvidence from './JobRunEvidence.svelte';
 
-  const {
+  let {
     uid,
     split,
     outputHeight,
     job,
     selectedRun,
-    selectedRunNumber,
-    canCompare,
+    selectedRunNumber = $bindable(),
+    unavailable,
     busy,
-    stale,
-    onFollowLatest,
+    syncing,
     onResolveDraft,
   }: {
     uid: string;
@@ -32,13 +31,13 @@
     job: ScheduledJob;
     selectedRun: JobExecution;
     selectedRunNumber: number | null;
-    canCompare: boolean;
+    unavailable: boolean;
     busy: boolean;
-    stale: boolean;
-    onFollowLatest: () => void;
+    syncing: boolean;
     onResolveDraft: (run: JobExecution, draftId: string, resolution: 'published' | 'discarded', guard?: () => void) => Promise<void>;
   } = $props();
   const shell = useShell();
+  const stale = $derived(syncing || unavailable);
   const identity = $derived(JSON.stringify([jobKey(job), job.repositoryId, job.targetRepo, job.currentVersion,
     selectedRunNumber, selectedRun.number, selectedRun.runKey, selectedRun.version]));
   const selection = $derived({ identity, owner: shell.drafts, access: shell.accessVersion });
@@ -46,11 +45,11 @@
   const latest = $derived(job.executions.at(-1));
   let comparison = $state.raw<{ pin: string; pinned: JobExecution; latest: JobExecution }>();
   $effect.pre(() => {
-    if (comparison && (!canCompare || comparison.pin !== pin || selectedRunNumber === null)) comparison = undefined;
+    if (comparison && (unavailable || comparison.pin !== pin || selectedRunNumber === null)) comparison = undefined;
   });
 
   function compare() {
-    if (!canCompare || stale || !latest || selectedRunNumber === null || selectedRun.runKey === latest.runKey) return;
+    if (stale || !latest || selectedRunNumber === null || selectedRun.runKey === latest.runKey) return;
     comparison = { pin, pinned: comparison?.pinned ?? $state.snapshot(selectedRun), latest: $state.snapshot(latest) };
   }
   let retired = false;
@@ -84,10 +83,10 @@
           <button type="button" disabled={stale} onclick={compare}>Update comparison</button>
         {/if}
         <button type="button" class="quiet-action" onclick={() => comparison = undefined}>Close comparison</button>
-      {:else if canCompare && latest && latest.runKey !== selectedRun.runKey}
+      {:else if !unavailable && latest && latest.runKey !== selectedRun.runKey}
         <button type="button" disabled={stale} onclick={compare}>Compare with latest</button>
       {/if}
-      <button type="button" class="quiet-action" onclick={onFollowLatest}>Follow latest</button>
+      <button type="button" class="quiet-action" onclick={() => selectedRunNumber = null}>Follow latest</button>
     {/if}
   </div>
   {#if message}<p role="alert">{message}</p>{/if}

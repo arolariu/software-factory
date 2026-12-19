@@ -465,9 +465,8 @@
             <PaneDivider storageKey="jobs.output" label="Output height" axis="y" value={outputHeight} initial={DEFAULT_OUTPUT_HEIGHT} min={MIN_OUTPUT_HEIGHT}
               max={inspectorHeight - 332} endPane={`${uid}-output`} onResize={(n) => { outputHeight = n; }} />
           {/if}
-          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} {selectedRunNumber} {busy} stale={syncFailed || pollFailed || syncing || !selectedJobRepo}
-            canCompare={!syncFailed && !pollFailed && selectedJobRepo?.repositoryId === job.repositoryId}
-            onFollowLatest={() => { selectedRunNumber = null; }}
+          <JobOutputDrawer {uid} {split} {outputHeight} {job} {selectedRun} bind:selectedRunNumber {busy} {syncing}
+            unavailable={syncFailed || pollFailed || selectedJobRepo?.repositoryId !== job.repositoryId}
             onResolveDraft={(run, draftId, res, guard) => resolveDraft(job, run, draftId, res, guard)} />
         {/if}
       {:else}
