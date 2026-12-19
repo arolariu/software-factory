@@ -27,6 +27,42 @@ afterEach(async () => {
   target.remove();
 });
 
+it('keeps three visible during a burst without losing focused or concealed actions', async () => {
+  vi.useFakeTimers();
+  const undo = vi.fn();
+  const id = toasts.push({ message: 'Removed', action: { label: 'Undo', onAction: undo } });
+  await tick();
+  const action = page.getByRole('button', { name: 'Undo' }).element() as HTMLButtonElement;
+  action.focus();
+  toasts.push({ message: 'Failed', tone: 'error' });
+  for (let n = 1; n <= 4; n++) toasts.show(`Result ${n}`);
+  await tick();
+  const visible = () => [...target.querySelectorAll('[data-toast]:not([hidden])')];
+  expect(visible()).toHaveLength(3);
+  expect(document.activeElement).toBe(action);
+  const more = page.getByRole('button', { name: /More notifications.*3/ }).element() as HTMLButtonElement;
+  more.focus();
+  await tick();
+  expect(visible().map((row) => row.querySelector('p')?.textContent)).toEqual(['Result 2', 'Result 3', 'Result 4']);
+  expect(toasts.entries.slice(0, 3).map((entry) => entry.paused)).toEqual([true, true, false]);
+  await vi.advanceTimersByTimeAsync(4_000);
+  more.click();
+  await tick();
+  expect(visible()).toHaveLength(6);
+  expect(toasts.entries[0]?.remaining).toBe(toastDurationMs);
+  action.focus();
+  expect(document.activeElement).toBe(action);
+  action.click();
+  toasts.runActivation(id);
+  await tick();
+  expect(undo).toHaveBeenCalledOnce();
+  await expect.element(page.getByRole('button', { name: 'Show fewer notifications' })).toHaveFocus();
+  toasts.dispose();
+  await tick();
+  expect(visible()).toEqual([]);
+  expect(more.isConnected).toBe(false);
+});
+
 it('an Undo survives nested pauses', async ({ onTestFinished }) => {
   const previous = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
   const motion = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });

@@ -35,6 +35,7 @@ export interface ToastQueue {
   dismiss(id: number): void;
   runActivation(id: number): void;
   hold(reason: ToastHold, active: boolean): void;
+  setConcealed(id: number, hidden: boolean): void;
   pause(id: number): void;
   resume(id: number): void;
   dispose(): void;
@@ -47,6 +48,7 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
   const timers = new Map<number, { timer: ReturnType<typeof setTimeout>; expires: number }>();
   const holds = new Set<ToastHold>();
   const interacting = new Set<number>();
+  const concealed = new Set<number>();
   const consumed = new WeakSet<() => void>();
   const activation = (toast: ToastInput) => toast.action?.onAction ?? toast.activate;
 
@@ -60,6 +62,7 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
       if (!matches(entry)) return true;
       stop(entry.id);
       interacting.delete(entry.id);
+      concealed.delete(entry.id);
       return false;
     });
   }
@@ -78,7 +81,7 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
   }
 
   function syncPause(entry: ToastEntry) {
-    const paused = holds.size > 0 || interacting.has(entry.id);
+    const paused = holds.size > 0 || interacting.has(entry.id) || concealed.has(entry.id);
     if (entry.paused === paused) return;
     entry.paused = paused;
     if (!paused) return start(entry);
@@ -134,6 +137,14 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
       else holds.delete(reason);
       entries.forEach(syncPause);
     },
+    setConcealed(id, hidden) {
+      if (!hidden && !concealed.has(id)) return;
+      const entry = entries.find((item) => item.id === id);
+      if (!entry || (entry.tone !== 'error' && !activation(entry))) return;
+      if (hidden) concealed.add(id);
+      else concealed.delete(id);
+      syncPause(entry);
+    },
     pause(id) { interact(id, true); },
     resume(id) { interact(id, false); },
     dispose() {
@@ -141,6 +152,7 @@ export function createToastQueue(durationMs = toastDurationMs): ToastQueue {
       timers.clear();
       // Session retirement reuses the host, so its document holds still apply.
       interacting.clear();
+      concealed.clear();
       entries = [];
     },
   };
