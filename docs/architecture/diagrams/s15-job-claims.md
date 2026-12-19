@@ -21,6 +21,11 @@ sequenceDiagram
   A->>SDK: Run versioned instructions
   SDK-->>A: Proposed issue drafts
   A->>Branch: Record execution and drafts
+  opt Owner confirms discard of a pending draft
+    Owner->>A: Review repository, job, execution and draft title
+    A->>A: Recheck pinned execution and draft before dispatch
+    A->>Branch: Resolve only the confirmed draft
+  end
   opt Owner chooses to publish
     Owner->>A: Publish a staged issue
     A->>A: Reserve publication and create issue on GitHub

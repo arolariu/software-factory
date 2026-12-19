@@ -57,6 +57,21 @@ it('opens an exact record, searches local evidence and copies only the chosen re
   await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
 });
 
+it('explains a body-only search match and opens just its published topic', async () => {
+  history.replaceState(null, '', '/information?short=1');
+  app = mount(InformationPage, { target });
+  const search = page.getByRole('searchbox', { name: 'Search information' });
+  await search.fill('Loadout Read-only');
+  await expect.element(page.getByText(/No records match/)).toBeVisible();
+  await search.fill('loadout/plugin');
+  const results = page.getByRole('list', { name: 'Matching records' });
+  expect(results.element().querySelector('mark')?.textContent).toBe('loadout/plugin');
+  await results.getByRole('button', { name: /^BYOC implementation/ }).click();
+  await expect.element(page.getByRole('heading', { name: 'Runner containers implement each approved piece.' })).toHaveFocus();
+  expect(location.search).toBe('?record=byoc-implement&short=1');
+  await expect.element(search).toHaveValue('');
+});
+
 it('explains Classic Git on a short work item link and in the matching runtime record', async () => {
   history.replaceState(null, '', '/information?record=scope&short=1#information-report');
   app = mount(InformationPage, { target });

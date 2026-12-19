@@ -102,6 +102,18 @@ shared schema does not by itself make a capability available.
   cannot be shown. Both paths recheck the selected server and
   secret metadata after consent and after fetching CSRF. The DELETE takes no
   revision, so it cannot guard against a change the portal has not observed.
+- Agent, skill, plugin and MCP searches cover loaded pages. **Show more** keeps
+  the query. Information search shows the first matching passage without putting
+  the query in the topic address. Definition editors preview invisible characters
+  before removal. [Skill uploads](../../src/web/slices/skills/SkillsPage.svelte)
+  compare against the exact owner version before replacement. Plugin file Undo
+  belongs to one draft and cannot overwrite a reused path.
+- [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
+  phase defaults separately from unsaved loadouts. The role budget counts distinct
+  server/tool pairs; 25 is guidance, not a limit. Filtering a pending MCP listing
+  only changes the view. Acceptance still covers the complete listing ID.
+  Classic Git registration expires at the server's deadline. Runner readiness
+  describes observed capacity; copying an active runner code grants no access.
 - [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
   serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
   errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
@@ -372,8 +384,11 @@ In the [job workspace](../../src/web/slices/jobs/JobsPage.svelte), **Last Run** 
 the newest execution. **Last job runs** can pin an older result while the job
 continues to update. Output search and copy include both the execution summary
 and its report. Search and auto-follow belong to one connection, job and
-execution. Draft publication targets that execution, not whichever
-one happened to finish most recently. Reopening a job restores the newest
+execution. Publishing and discarding target that execution, not whichever
+one happened to finish most recently. Discard requires confirmation and rechecks
+the repository, job, execution and pending draft before dispatch. The editor
+explains unsupported combinations and the history identifies skipped slots.
+Reopening a job restores the newest
 instruction version with unsaved edits or a change note. The editor identifies
 that version as historical if another version has since been saved. The editor
 compares edits with the selected version and restores it on **Discard edits**.

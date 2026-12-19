@@ -11,6 +11,7 @@
     defaultRecordForSection,
     evidenceStepForRecord,
     informationHref,
+    matchingExcerpt,
     recordForEvidenceStep,
     runtimeForRecord,
     selectionForRecord,
@@ -19,14 +20,13 @@
 
   const shell = useShell();
   const records = Object.values(informationRecords);
-  const topics = records.map((record) => ({
-    record,
-    terms: [record.label, record.title, record.summary, ...record.evidence,
-      ...record.fields.flatMap(({ label, value }) => [label, value])].join(' ').toLowerCase(),
-  }));
   let query = $state('');
   const term = $derived(query.trim().toLowerCase());
-  const matches = $derived(topics.filter(({ terms }) => terms.includes(term)));
+  const matches = $derived(records.flatMap((record) => {
+    const excerpt = matchingExcerpt(record, term);
+    return excerpt || record.label.toLowerCase().includes(term) || record.title.toLowerCase().includes(term)
+      ? [{ record, excerpt }] : [];
+  }));
 
   function readAddress() {
     const params = new URLSearchParams(location.search);
@@ -90,11 +90,12 @@
 
   {#if term}
     <ul class="matches sheet" aria-label="Matching records">
-      {#each matches as { record } (record.id)}
+      {#each matches as { record, excerpt } (record.id)}
         <li>
           <button type="button" class="quiet-action" onclick={() => { selectRecord(record.id); query = ''; focusRecord(); }}>
             <strong><HighlightText text={record.label} {query} /></strong>
             <span><HighlightText text={record.title} {query} /></span>
+            {#if excerpt}<span class="excerpt"><HighlightText text={excerpt} {query} /></span>{/if}
           </button>
         </li>
       {:else}
@@ -146,6 +147,7 @@
   .matches li + li { border-block-start: 1px solid var(--line); }
   .matches button { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); width: 100%; text-align: start; }
   .matches span { color: var(--ink); font-weight: 400; }
+  .matches .excerpt { flex-basis: 100%; color: var(--muted); font-size: var(--text-label); overflow-wrap: anywhere; }
   .information-page {
     container-type: inline-size;
     container-name: information;
