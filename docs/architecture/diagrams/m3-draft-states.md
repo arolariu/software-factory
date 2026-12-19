@@ -4,7 +4,7 @@ When can peers work, when can the owner publish and what survives a restart?
 
 ```mermaid
 stateDiagram-v2
-  [*] --> discussing : Start with two or three peers
+  [*] --> discussing : Start with 2 to 20 peers
   discussing --> discussing : Objection or guidance with rounds left
   discussing --> paused : Limit, pause, error or restart
   discussing --> ready : All peers agree on current version and guidance
@@ -29,7 +29,8 @@ stateDiagram-v2
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
 - The owner can return through **Issues > Brainstorms**. The original
-  connection generation must still have access. Closing a view is not Pause.
+  connection generation must still have access. Closing a view or pausing
+  the Event horizon animation does not pause the discussion.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub
   marker evidence or the Classic Git operation receipt; it never sends a
   second create. A failed receipt for the original binding permits fresh

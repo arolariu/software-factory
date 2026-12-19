@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
-import type { BrainstormPost } from '../../../../shared/slices/issues/brainstorm.js';
-import { BRAINSTORM_CONTEXT_LIMIT } from '../../../../shared/slices/issues/constants.js';
+import {
+  BRAINSTORM_CONTEXT_LIMIT, BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_SLOTS,
+} from '../../../../shared/slices/issues/constants.js';
 import { classifyDraftFailure } from '../../../../shared/slices/issues/draft.js';
 import { DraftedIssueResponse, type DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { raceWithAbort } from '../../../core/copilot/runtime.js';
@@ -8,7 +9,7 @@ import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { DRAFT_PROBLEM_CODES } from '../constants.js';
 import type { DraftContext } from '../types.js';
 import type { PeerRequest } from './peer.js';
-import type { PeerLease } from './pool.js';
+import { forEachPeer, type PeerLease } from './pool.js';
 import type { BoardBinding, BrainstormStore, RoundKey } from './store.js';
 
 interface DiscussionInput {
@@ -26,15 +27,16 @@ export function discussionProblem(error: unknown): ProblemCode {
 }
 
 function roundContext({ store, binding, id, context }: DiscussionInput, key: RoundKey) {
-  const required: BrainstormPost[] = [];
-  const objections = new Map<number, BrainstormPost>();
-  const recent: BrainstormPost[] = [];
+  type Post = PeerRequest['posts'][number];
+  const required: Post[] = [];
+  const objections = new Map<number, Post>();
+  const recent: Post[] = [];
   let omitted = false;
   let cursor = 0;
   let page;
   do {
     page = store.read(binding, id, cursor);
-    for (const post of page.posts) {
+    for (const { at: _at, ...post } of page.posts) {
       if (post.kind === 'idea') continue; // Already supplied by the seed.
       if (post.kind === 'guidance' || post.round === key.round) required.push(post);
       else if (post.kind === 'object') objections.set(post.peer!, post);
@@ -48,9 +50,12 @@ function roundContext({ store, binding, id, context }: DiscussionInput, key: Rou
   } while (cursor);
   required.push(...objections.values());
   let length = JSON.stringify(required).length;
-  if (length > BRAINSTORM_CONTEXT_LIMIT) throw new ApiFailure('BRAINSTORM_CONTEXT_FULL');
+  // Extra peers may need both a current proposal and an unresolved objection.
+  // Never use that reserve to pad the prompt with older, optional posts.
+  const reserve = Math.max(0, page.roster.length - BRAINSTORM_SLOTS) * BRAINSTORM_EXPLANATION_LIMIT;
+  if (length > BRAINSTORM_CONTEXT_LIMIT + reserve) throw new ApiFailure('BRAINSTORM_CONTEXT_FULL');
   for (const post of recent.reverse()) {
-    length += JSON.stringify(post).length + 1;
+    length += JSON.stringify(post).length + Number(required.length > 0);
     if (length > BRAINSTORM_CONTEXT_LIMIT) { omitted = true; break; }
     required.push(post);
   }
@@ -87,7 +92,7 @@ async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSign
   };
   const all = (stage: 'contribute' | 'review') => {
     const request = { ...roundContext(input, key), stage };
-    return Promise.all(lease.peers.map((_, i) => ask(i + 1, request)));
+    return forEachPeer(lease.peers.length, i => ask(i + 1, request));
   };
   await all('contribute');
   const writer = (key.round - 1) % lease.peers.length + 1;
@@ -102,10 +107,11 @@ export async function runDiscussion(input: DiscussionInput, signal: AbortSignal)
       const key = store.beginRound(binding, id);
       if (!key) return;
       const turn = new AbortController();
-      const timer = setTimeout(() => turn.abort(new ApiFailure('DRAFT_TIMEOUT')), 180_000);
+      const extraGroups = Math.ceil(lease.peers.length / BRAINSTORM_SLOTS) - 1;
+      const timer = setTimeout(() => turn.abort(new ApiFailure('DRAFT_TIMEOUT')), 180_000 + extraGroups * 90_000);
       let redirected = false;
-      const unsubscribe = store.subscribe(id, notice => {
-        redirected = store.read(binding, id).guidanceSequence !== key.guidanceSequence;
+      const unsubscribe = store.subscribe(id, (notice, guidanceSequence) => {
+        redirected = guidanceSequence !== key.guidanceSequence;
         if (redirected || notice.state === 'paused' || notice.state === 'archived') turn.abort();
       });
       try {

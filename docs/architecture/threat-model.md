@@ -342,7 +342,10 @@ that they cannot change its rules or output schema. Retrieval metadata logs excl
 contents and tokens. Fencing and validation reduce prompt-injection risk; they do not make the text trusted.
 
 The [brainstorming pool](../../src/server/slices/issues/brainstorming/pool.ts)
-also uses B4. Warm clients have no account token until assignment. Only
+also uses B4. Warm clients have no account token until assignment. Each
+client is dedicated to one board and one Copilot account. On larger boards
+several distinct tool-free sessions share that client's process and temporary
+home, not a conversation. The client is retired with the lease. Only
 explicit, validated contributions cross between peers through the factory;
 neither private reasoning nor raw SDK history belongs on the board. Board
 reads are owner- and repository-bound. A changed connection generation retires

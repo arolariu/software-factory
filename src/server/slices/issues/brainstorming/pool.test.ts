@@ -39,7 +39,7 @@ it('reserves an entire team or none, then replaces used workers without idle mod
   const original = [...active];
   expect(pool.available()).toBe(0);
   await Promise.all([lease.release(), lease.release()]);
-  expect(pool.available()).toBe(3);
+  expect(pool.available()).toBe(20);
   const replacement = pool.acquire(3);
   await replacement.open(roster, 'test', new AbortController().signal, () => {});
   expect([...active].some(id => original.includes(id))).toBe(false);
@@ -56,8 +56,58 @@ it('tears down the other sessions if the last worker cannot join', async () => {
   const lease = pool.acquire(3);
   await expect(lease.open(roster, 'test', new AbortController().signal, () => {})).rejects.toThrow('session refused');
   expect(active.size).toBe(0);
-  expect(pool.available()).toBe(3);
+  expect(pool.available()).toBe(20);
   await pool.close();
+});
+
+it.each([false, true])('bounds a 20-session lease to three clients and disconnects every opened session (refusal: %s)', async refuse => {
+  let clients = 0, opened = 0, disconnected = 0;
+  let concurrentOpen = false;
+  const pool = createBrainstormPool(createSdkWorkerFactory(async () => {
+    clients++;
+    let opening = false;
+    return {
+      async start() {}, async ping() {}, async forceStop() {},
+      async createSession() {
+        if (opening) concurrentOpen = true;
+        opening = true;
+        await Promise.resolve();
+        opening = false;
+        if (refuse && opened === 17) throw new Error('Session refused');
+        opened++;
+        return {
+          async sendAndWait() { throw new Error('No idle turns'); },
+          async disconnect() { disconnected++; },
+          rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+        };
+      },
+    };
+  }));
+  try {
+    await pool.warm();
+    expect(clients).toBe(3);
+    expect(opened).toBe(0);
+    expect(() => pool.acquire(21)).toThrow('INVALID_REQUEST');
+    const team = rosterFor({ requestId: 'large', accountId: 'a', seed: { title: 'Export' }, agents: 20, primary: { model: 'm' } });
+    const lease = pool.acquire(20);
+    expect(pool.available()).toBe(0);
+    expect(() => pool.acquire(2)).toThrow('BRAINSTORM_BUSY');
+    const opening = lease.open(team, 'test', new AbortController().signal, () => {});
+    if (refuse) {
+      await expect(opening).rejects.toThrow('Session refused');
+      expect(lease.peers).toHaveLength(0);
+      expect(opened).toBe(17);
+    } else {
+      await opening;
+      expect(new Set(lease.peers).size).toBe(20);
+      expect(opened).toBe(20);
+      expect(clients).toBe(3);
+    }
+    await lease.release();
+    expect(concurrentOpen).toBe(false);
+    expect(disconnected).toBe(opened);
+    expect(pool.available()).toBe(20);
+  } finally { await pool.close(); }
 });
 
 it('does not refill a slot whose previous process could not be stopped', async () => {

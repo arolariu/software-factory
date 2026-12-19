@@ -13,7 +13,7 @@ stay together in the repository.
 1. **Choose the work.** Triage issues and pull requests across connected repositories.
    Write an issue yourself, ask Copilot for a quick draft, or use
    [Brainstorm with AI](docs/operations.md#brainstorm-a-work-item) to steer
-   two or three peers toward an agreed draft.
+   2 to 20 peers toward an agreed draft, with up to three working at a time.
    Publishing an issue and starting a run are separate actions.
 2. **Review the plan.** Start a run on an open issue. Read the plan on the draft
    pull request, request changes, reject it or approve implementation.

@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-work-issuespage-svelte"
 primary_target: "src/web/work/IssuesPage.svelte"
-related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte"]
+related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte","src/web/slices/issues/components/BrainstormBoard.svelte","src/web/slices/issues/components/BrainstormHorizon.svelte","src/web/slices/issues/components/BrainstormDialog.svelte"]
 ---
 
 # Issues: Inline work order
@@ -21,6 +21,20 @@ editing, publication and launch separate.
 **FIRST VIEWPORT:** Keep Open, Closed, Archived, Sync and New work item above search, facets and count. Align issue number, wrapping title, repository, run or PR, assignees and age. Open the description and recent comments beneath the row with configuration alongside, stacking on narrow screens.
 
 **FORM:** Inline work order, structure 4, first card, `seed:29ed8b43a5028152`. Selected local sketch: `issues-inline.html`.
+
+**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+
+### Brainstorm with AI: Event horizon
+
+**THESIS:** See each agent's contribution enter a shared discussion. The text log is the record, not a simulated exchange.
+
+**OWN-WORLD:** A dark star field, rose disk and luminous rim inside the light, ruled Issues dialog. Keep the portal's type, status colors and approval actions.
+
+**STORY:** The owner can follow incoming posts, inspect an agent or objection, steer the next revision and review the exact work item.
+
+**FIRST VIEWPORT:** Topic, agreement and usage above the two tabs. Agents flank the black hole above a scrollable message table. Keep the composer and discussion controls within reach.
+
+**FORM:** Event horizon, `seed: none (pinned)`. "The event horizon design looks incredible. Let's go with that and make sure that it scales, works efficiently and looks as such."
 
 **FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
 

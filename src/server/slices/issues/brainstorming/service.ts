@@ -4,7 +4,7 @@ import { modelProvider } from '../../../../shared/slices/insights/analytics.js';
 import type {
   BrainstormAcceptedDto, BrainstormCommandDto, BrainstormNoticeDto, BrainstormOptionsDto, StartBrainstormDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
-import { BRAINSTORM_SLOTS } from '../../../../shared/slices/issues/constants.js';
+import { BRAINSTORM_MAX_AGENTS } from '../../../../shared/slices/issues/constants.js';
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { deadline } from '../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -66,16 +66,17 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
   async function optionsFor(owner: Requester, binding: BoardBinding, pinned?: string): Promise<BrainstormOptionsDto> {
     const account = accountFor(owner, pinned);
     const result: BrainstormOptionsDto = {
-      accountId: account?.id ?? null, available: 0, total: BRAINSTORM_SLOTS, models: [],
+      accountId: account?.id ?? null, available: 0, total: BRAINSTORM_MAX_AGENTS, models: [],
       availability: { available: false, reasonCode: account ? 'MODELS_UNAVAILABLE' : 'COPILOT_REAUTH_REQUIRED' },
     };
     if (!account || !catalog) return result;
     const { models } = await catalog(owner, account.id);
     checkBinding(binding);
     result.models = (models ?? []).filter(m => m.policy === 'enabled' && m.id.length <= 128 &&
-      !/^(auto|unknown)$/i.test(m.id)).map(({ id, name, reasoning, defaultReasoning }) => {
+      !/^(auto|unknown)$/i.test(m.id)).map(({ id, name, reasoning, defaultReasoning, tokenPricing }) => {
       const family = modelProvider(id);
-      return { id, name, reasoning, defaultReasoning, family: family === 'unknown' || family === 'other' ? null : family };
+      return { id, name, reasoning, defaultReasoning, ...(tokenPricing && { tokenPricing }),
+        family: family === 'unknown' || family === 'other' ? null : family };
     });
     if (!result.models.length) return result;
     await pool.warm();
@@ -176,7 +177,7 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
         const choice = ({ model, reasoningEffort }: typeof roster[number]) =>
           ({ model, ...(reasoningEffort && { reasoningEffort }) });
         return launchCommand(owner, binding, id, input, {
-          requestId: input.requestId, seed, accountId, agents: roster.length === 2 ? 2 : 3,
+          requestId: input.requestId, seed, accountId, agents: roster.length,
           primary: choice(roster[0]!),
           ...(roster[1]!.model !== roster[0]!.model && { secondary: choice(roster[1]!) }),
         });

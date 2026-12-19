@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import { pathToFileURL } from 'node:url';
+
+const server = pathToFileURL(`${process.cwd()}/dist/server/`);
+const { openDatabase } = await import(new URL('core/persistence/open.js', server).href) as typeof import('../persistence/open.js');
+const { createBrainstormStore } = await import(new URL('slices/issues/brainstorming/store.js', server).href) as
+  typeof import('../../slices/issues/brainstorming/store.js');
+const db = openDatabase('/data/factory.sqlite');
+try {
+  const boards = createBrainstormStore(db);
+  const binding = {
+    ownerId: 'smoke-user', connectionId: 'smoke-connection', generation: 1, provider: 'github', repositoryId: '42',
+  } as const;
+  switch (process.argv[2]) {
+    case 'seed': {
+      const { DEFAULT_GITHUB_CLIENT_ID } = await import(new URL('core/constants.js', server).href) as typeof import('../constants.js');
+      const { createRegistry } = await import(new URL('slices/identity/module.js', server).href) as typeof import('../../slices/identity/module.js');
+      const { createSetupStore } = await import(new URL('slices/settings/module.js', server).href) as typeof import('../../slices/settings/module.js');
+      const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: DEFAULT_GITHUB_CLIENT_ID }]);
+      // A populated but unclaimed database is rejected on restart.
+      const setup = createSetupStore(db);
+      setup.grantNativeClaim('smoke');
+      setup.claimOwner('smoke', {
+        provider: 'github', host: 'github.com', subject: '42',
+        registrationId: registry.registration('github.com', 'portal').binding,
+      });
+      db.exec(`
+        INSERT INTO users(id) VALUES ('smoke-user');
+        INSERT INTO identities(id, user_id, provider, issuer, subject)
+          VALUES ('smoke-identity', 'smoke-user', 'github', 'portal:github.com', '42');
+        INSERT INTO repositories(id, provider, canonical_host, provider_scope, provider_repo_id, canonical_url)
+          VALUES ('smoke-repo', 'github', 'github.com', 'test', '42', 'https://github.com/example/fixture');
+        INSERT INTO repo_connections(id, repo_id, user_id, identity_id, connected_at)
+          VALUES ('smoke-connection', 'smoke-repo', 'smoke-user', 'smoke-identity', 1);
+      `);
+      const { id } = boards.start(binding, {
+        requestId: 'smoke-start', accountId: 'smoke-account', agents: 20,
+        primary: { model: 'smoke-model' }, seed: { title: 'Restore a discussion' },
+      });
+      const round = boards.beginRound(binding, id);
+      assert.ok(round);
+      assert.ok(boards.record(round, { kind: 'proposal', peer: 20, text: 'Check recovery.' }));
+      break;
+    }
+    case 'check': {
+      assert.ok(db.prepare("SELECT 1 FROM repo_connections WHERE id = 'smoke-connection'").get());
+      const [saved] = boards.list(binding).items;
+      assert.ok(saved);
+      const board = boards.read(binding, saved.id);
+      assert.equal(board.state, 'paused');
+      assert.equal(board.problem, 'DRAFT_CANCELLED');
+      assert.equal(board.roster.length, 20);
+      assert.equal(board.posts.at(-1)?.peer, 20);
+      assert.equal(board.publication, null);
+      break;
+    }
+    case 'backup':
+      await db.backup('/backup/factory.sqlite');
+      break;
+    default:
+      throw new Error('Expected seed, check, or backup.');
+  }
+} finally {
+  db.close();
+}

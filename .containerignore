@@ -34,6 +34,7 @@ src/server/core/composition/**
 !src/server/core/composition/management-runtime.test.ts
 !src/server/core/composition/management-runtime.ts
 !src/server/core/composition/portal-hydration.test.ts
+!src/server/core/composition/portal.image.test.ts
 !src/server/core/composition/portal-routes.test.ts
 !src/server/core/composition/portal-routes.ts
 !src/server/core/composition/portal.test.ts
@@ -65,7 +66,6 @@ src/server/core/persistence/**
 !src/server/core/persistence/instance-lock.ts
 !src/server/core/persistence/migrations.test.ts
 !src/server/core/persistence/migrations.ts
-!src/server/core/persistence/open.image.test.ts
 !src/server/core/persistence/open.test.ts
 !src/server/core/persistence/open.ts
 !src/server/core/persistence/test-db.test-helper.ts
@@ -122,6 +122,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217100200-identity-linked-authorization.sql
 !src/server/core/persistence/migrations/20261217210100-runs-local-history.sql
 !src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql
+!src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -1083,6 +1084,7 @@ src/web/slices/issues/**
 !src/web/slices/issues/AiAssistance.test.ts
 !src/web/slices/issues/api.ts
 !src/web/slices/issues/brainstorm-api.ts
+!src/web/slices/issues/brainstorm-horizon.ts
 !src/web/slices/issues/Brainstorm.e2e.test.ts
 !src/web/slices/issues/Brainstorm.test.ts
 !src/web/slices/issues/ChoicePicker.svelte
@@ -1106,6 +1108,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
 !src/web/slices/issues/components/BrainstormBoard.svelte
 !src/web/slices/issues/components/BrainstormDialog.svelte
+!src/web/slices/issues/components/BrainstormHorizon.svelte
 !src/web/slices/issues/components/CharacterCount.svelte
 !src/web/slices/issues/components/MarkdownField.svelte
 !src/web/slices/issues/components/IssueComposerPanel.svelte
@@ -1229,6 +1232,7 @@ src/web/slices/runs/components/**
 !src/web/slices/runs/components/RunActivityTab.svelte
 !src/web/slices/runs/components/RunActivityTab.test.ts
 !src/web/slices/runs/components/RunCostTab.svelte
+!src/web/slices/runs/components/RunDetailTabs.svelte
 !src/web/slices/runs/components/RunFiles.svelte
 !src/web/slices/runs/components/RunHeader.svelte
 !src/web/slices/runs/components/RunLaunch.svelte

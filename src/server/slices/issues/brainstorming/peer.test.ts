@@ -13,6 +13,9 @@ const options = {
 
 it('requires enabled, supported, distinct families and gives all seats to peers', () => {
   expect(resolveRoster(options, input).map(p => p.model)).toEqual(['gpt-5', 'claude', 'gpt-5']);
+  expect(resolveRoster(options, { ...input, agents: 5 }).map(p => [p.model, p.reasoningEffort])).toEqual([
+    ['gpt-5', 'high'], ['claude', null], ['gpt-5', 'high'], ['claude', null], ['gpt-5', 'high'],
+  ]);
   for (const secondary of [{ model: 'gpt-4' }, { model: 'custom' }, { model: 'off' }, { model: 'claude', reasoningEffort: 'low' }]) {
     expect(() => resolveRoster(options, { ...input, secondary })).toThrow('INVALID_REQUEST');
   }
@@ -40,8 +43,8 @@ it('warms an isolated client, confines the session and accepts only the requeste
       async createSession(choice) {
         expect(choice).toMatchObject({ model: 'gpt-5', reasoningEffort: 'high', availableTools: [], enableSkills: false, enableConfigDiscovery: false });
         expect(choice.onPermissionRequest().kind).toBe('reject');
-        return { sendAndWait: send, async disconnect() {}, async abort() {},
-          rpc: { usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: 500_000_000 }) } } };
+        return { sendAndWait: send, async disconnect() {},
+          rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => ({ aiCreditsStatus: 'complete', totalNanoAiu: 500_000_000 }) } } };
       },
     };
   });
@@ -79,8 +82,8 @@ it('disconnects a session that finishes opening after a cancelled lease has alre
       connected = true;
       return {
         async sendAndWait() { throw new Error('no turns allowed'); },
-        async disconnect() { connected = false; }, async abort() {},
-        rpc: { usage: { getMetrics: async () => null } },
+        async disconnect() { connected = false; },
+        rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
       };
     },
   }));
@@ -105,16 +108,24 @@ it.each(['confirmed', 'failed', 'revoked'])('rechecks authorization after the pr
           if (++sends === 1) await aborted.promise;
           return { data: { content: '{"text":"Use all pages."}' } };
         },
-        async disconnect() {}, async abort() { await aborted.promise; if (outcome === 'failed') throw new Error('No acknowledgement'); },
-        rpc: { usage: { getMetrics: async () => null } },
+        async disconnect() {},
+        rpc: {
+          async abort() {
+            await aborted.promise;
+            if (outcome === 'failed') throw new Error('No acknowledgement');
+            return { success: true };
+          },
+          usage: { getMetrics: async () => null },
+        },
       };
     },
   }));
   const worker = await factory();
   try {
     const end = new AbortController(), redirect = new AbortController();
-    const peer = await worker.open({ peer: 1, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', end.signal,
+    const open = (peer: number) => worker.open({ peer, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', end.signal,
       () => { if (!authorized) throw new Error('Access lost'); });
+    const peer = await open(1);
     const request: PeerRequest = {
       context: { repoName: 'sample', input: input.seed, recentIssues: [] },
       stage: 'contribute', posts: [], current: null, round: 1, omitted: false,
@@ -131,6 +142,55 @@ it.each(['confirmed', 'failed', 'revoked'])('rechecks authorization after the pr
     else await expect(next).rejects.toThrow('DRAFT_CANCELLED');
     expect(sends).toBe(outcome === 'confirmed' ? 2 : 1);
   } finally { await worker.close(); }
+});
+
+it.each(['drained', 'refused', 'stuck'])('does not start another session on an interrupted client until confirmed and drained (%s)', async outcome => {
+  const pending = Promise.withResolvers<void>();
+  let sends = 0;
+  const factory = createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      return {
+        async sendAndWait() {
+          if (++sends === 1) await pending.promise;
+          return { data: { content: '{"text":"Check all pages."}' } };
+        },
+        async disconnect() {},
+        rpc: {
+          abort: async () => ({ success: outcome !== 'refused' }),
+          usage: { getMetrics: async () => null },
+        },
+      };
+    },
+  }));
+  const worker = await factory();
+  vi.useFakeTimers();
+  try {
+    const live = new AbortController().signal, redirect = new AbortController();
+    const open = (peer: number) => worker.open({ peer, model: 'gpt-5', reasoningEffort: null, credits: null }, 'fixture', live, () => {});
+    const fourth = await open(4), first = await open(1);
+    const request: PeerRequest = {
+      context: { repoName: 'sample', input: input.seed, recentIssues: [] },
+      stage: 'contribute', posts: [], current: null, round: 1, omitted: false,
+    };
+    const old = fourth.ask(request, redirect.signal);
+    redirect.abort();
+    await expect(old).rejects.toMatchObject({ name: 'AbortError' });
+    const next = Promise.allSettled([first.ask({ ...request, round: 2 }, live)]);
+    await vi.advanceTimersByTimeAsync(100);
+    const beforeDrain = sends;
+    if (outcome !== 'stuck') pending.resolve();
+    await vi.advanceTimersByTimeAsync(5_000);
+    const [result] = await next;
+    if (outcome === 'drained') expect(result).toMatchObject({ status: 'fulfilled', value: { text: 'Check all pages.' } });
+    else expect(result).toMatchObject({ status: 'rejected', reason: { code: 'DRAFT_CANCELLED' } });
+    expect(beforeDrain).toBe(1);
+    expect(sends).toBe(outcome === 'drained' ? 2 : 1);
+  } finally {
+    pending.resolve();
+    vi.useRealTimers();
+    await worker.close();
+  }
 });
 
 it('cleans the isolated home even when SDK startup fails before the first session', async () => {
