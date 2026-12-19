@@ -72,6 +72,7 @@ sequenceDiagram
       Runner->>Platform: Push review doc via token.get + git.pushed
       Engine->>Platform: Verify only the assigned file changed and validate the verdict for the code head
       Engine->>Platform: Observe complete checks on the published review head and verify that head again
+      Note over Engine,Platform: Evidence refresh rechecks the review-only diff and the published verdict
       alt Changes requested and rounds remaining
         Engine->>Byoc: Enqueue fix_piece lease (implementer)
         Byoc->>Runner: lease.offer (fix_piece)

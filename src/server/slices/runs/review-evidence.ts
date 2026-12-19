@@ -6,9 +6,10 @@ import { publicHttpsUrl } from '../../core/provider/http.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { touchesWorkflows } from './checks.js';
 import { reviewPath } from './instructions/document-contracts.js';
+import { bindScope } from './instructions/phase-contract.js';
 import { nonBlankString, repoRelativePathSchema, shaSchema } from './instructions/primitives.js';
-import { validateReviewDocument, validateReviewVerdict, verdictV2Limits } from './instructions/verdict-v2.js';
-import { stillAtHead, validPull } from './phase-handoffs.js';
+import { validateReviewDocument, validateReviewVerdict, verdictV2Limits, type VerdictV2 } from './instructions/verdict-v2.js';
+import { compareTurn, stillAtHead, validPull } from './phase-handoffs.js';
 import { observeChecks, type Checks } from './pull-checks.js';
 import type {
   CopilotReviewFeedback, CopilotReviewObservation, FailureIdentity, GitHubPort, PieceRecord, RoundRecord, RunRecord, Verdict,
@@ -41,6 +42,12 @@ const feedbackSchema = Type.Array(Type.Object({
 const canonical = (rows: readonly unknown[][]) => rows.map((row) => JSON.stringify(row)).sort();
 const feedbackRows = (items: readonly CopilotReviewFeedback[]) =>
   canonical(items.map(({ source, path, line, body }) => [source, path, line, body]));
+const verdictRows = (verdict: VerdictV2) => [
+  verdict.verdict,
+  canonical(verdict.findings.map(({ severity, criterionIndex, path, line, summary, suggestion }) =>
+    [severity, criterionIndex, path, line, summary, suggestion])),
+  canonical(verdict.criteriaChecks.map(({ index, status, evidence }) => [index, status, evidence])),
+];
 
 /** Fits the round's existing 80-character reason code; a count alone cannot detect an edit before a deferred dispatch. */
 export function nativeFeedbackBinding(pullNumber: number, review: CompletedReview): string {
@@ -57,14 +64,15 @@ async function nativeFeedback(
   github: GitHubPort, pullNumber: number, headSha: string, round: RoundRecord,
 ): Promise<CopilotReviewFeedback[] | NotCurrent> {
   const { apiReviewStatus, apiReviewHeadSha, apiReviewProviderRef: providerRef, apiReviewFindingCount } = round;
+  if (apiReviewHeadSha !== null && apiReviewHeadSha !== headSha) return stale('NATIVE_REVIEW_CHANGED');
   if (apiReviewStatus !== 'completed') {
     if (apiReviewStatus === 'pending' || apiReviewFindingCount) return unavailable('NATIVE_REVIEW_INCOMPLETE');
     return [];
   }
   if (!apiReviewHeadSha || !providerRef || providerRef === 'pending' || !/^\S{1,200}$/.test(providerRef) ||
       apiReviewFindingCount === null) return unavailable('NATIVE_REVIEW_INCOMPLETE');
-  if (apiReviewHeadSha !== headSha) return stale('NATIVE_REVIEW_CHANGED');
   const result = await github.observeCopilotReview({ pullNumber, headSha: apiReviewHeadSha, providerRef });
+  if (result.status === 'retry') throw new ApiFailure(result.reason, result.retryAfter);
   if (result.status !== 'completed' || !Value.Check(feedbackSchema, result.feedback)) {
     return unavailable('NATIVE_REVIEW_UNAVAILABLE');
   }
@@ -73,25 +81,40 @@ async function nativeFeedback(
 
 async function recordedVerdict(
   github: GitHubPort, issueNumber: number, headSha: string, piece: PieceRecord, round: RoundRecord,
-) {
+): Promise<VerdictV2 | NotCurrent> {
   const { verdict } = round;
   const expected = {
     pieceId: piece.pieceId, round: round.attempt, headSha: round.headSha, acceptanceCheckCount: piece.acceptanceChecks.length,
   };
-  // Earlier native reviews overwrote the verdict with an empty placeholder. Recover only from the exact review document.
-  if (round.apiReviewStatus === 'completed' && verdict?.verdict === 'changes_requested' &&
-      verdict.schemaVersion === undefined && verdict.findings.length === 0) {
-    const text = await github.fileAt(reviewPath(issueNumber, piece.pieceId, round.attempt), headSha);
-    return validateReviewDocument({ text, expected }, 'history');
+  if (!verdict || Buffer.byteLength(JSON.stringify(verdict)) > verdictV2Limits.maxBlockBytes) {
+    return unavailable('VERDICT_UNAVAILABLE');
   }
-  if (!verdict || Buffer.byteLength(JSON.stringify(verdict)) > verdictV2Limits.maxBlockBytes) return null;
-  return validateReviewVerdict(verdict, expected);
+  const stored = validateReviewVerdict(verdict, expected);
+  if (round.apiReviewStatus === 'completed') {
+    // Native correlation independently pins the publication head. Older rounds may contain only a placeholder.
+    if (stored.ok) return stored.verdict;
+    if (verdict.verdict !== 'changes_requested' || verdict.schemaVersion !== undefined ||
+        !Array.isArray(verdict.findings) || verdict.findings.length !== 0) {
+      return unavailable('VERDICT_UNAVAILABLE');
+    }
+  } else {
+    if (!stored.ok) return unavailable('VERDICT_UNAVAILABLE');
+    const scope = bindScope({ pass: 'review_piece', issueNumber, pieceId: piece.pieceId, round: round.attempt });
+    const diff = await compareTurn(github, scope, round.headSha, headSha);
+    if (diff.kind === 'incomplete') return unavailable('REVIEW_DIFF_INCOMPLETE');
+    if (diff.kind !== 'ok') return stale('REVIEW_CHANGED');
+  }
+  const text = await github.fileAt(reviewPath(issueNumber, piece.pieceId, round.attempt), headSha);
+  const published = validateReviewDocument({ text, expected }, 'history');
+  if (!published.ok) return unavailable('VERDICT_UNAVAILABLE');
+  if (stored.ok && !isDeepStrictEqual(verdictRows(stored.verdict), verdictRows(published.verdict))) return stale('REVIEW_CHANGED');
+  return published.verdict;
 }
 
 function diagnosticRows(items: readonly FailureIdentity[], includeRunId = false) {
-  return canonical(items.map(({ name, appId, path, location, diagnosticDigest, checkRunId }) => [
+  return canonical(items.map(({ name, appId, path, location, diagnosticDigest, checkRunId, sourceRule }) => [
     name, appId, path, location.startLine, location.endLine, location.startColumn, location.endColumn, diagnosticDigest,
-    includeRunId ? checkRunId : null,
+    sourceRule, includeRunId ? checkRunId : null,
   ]));
 }
 
@@ -107,18 +130,26 @@ function matchingFailures(observation: Observation, before: readonly FailureIden
     const current = after.filter((item) => item.name === name);
     const beforeId = previous[0]?.checkRunId;
     if (!beforeId || beforeId === job.id || previous.some((item) => item.checkRunId !== beforeId) ||
-        current.some((item) => item.checkRunId !== job.id || item.appId !== job.appId || !/^[a-f0-9]{64}$/.test(item.diagnosticDigest)) ||
+        current.some((item) => !item.sourceRule || item.checkRunId !== job.id || item.appId !== job.appId ||
+          !/^[a-f0-9]{64}$/.test(item.diagnosticDigest)) ||
         !isDeepStrictEqual(diagnosticRows(previous), diagnosticRows(current))) return [];
     return [{ failure, beforeId, afterId: job.id, current }];
   });
 }
 
-function coversLocation(lines: string[], { startLine, endLine, startColumn, endColumn }: FailureIdentity['location']) {
-  if (!Number.isSafeInteger(startLine) || !Number.isSafeInteger(endLine) ||
-      startLine < 1 || startLine > endLine || endLine > lines.length) return false;
-  if (startColumn === null) return endColumn === null;
-  return startLine === endLine && endColumn !== null && startColumn >= 1 && startColumn <= endColumn &&
-    endColumn <= lines[startLine - 1]!.length;
+// A wrapper or assertion may be unchanged while its dependencies change. Only prove conditions visible in the file itself.
+function provesDiagnostic(lines: string[], finalNewline: boolean, { location, sourceRule }: FailureIdentity) {
+  const { startLine, endLine, startColumn, endColumn } = location;
+  if (!Number.isSafeInteger(startLine) || startLine !== endLine || startLine < 1 || startLine > lines.length) return false;
+  const line = lines[startLine - 1]!;
+  const validColumns = startColumn === null ? endColumn === null :
+    endColumn !== null && startColumn >= 1 && startColumn <= endColumn && endColumn <= line.length;
+  if (!validColumns) return false;
+  if (sourceRule === 'trailing_whitespace') {
+    return startColumn === null ? /[ \t]$/.test(line) : /^[ \t]+$/.test(line.slice(startColumn - 1));
+  }
+  return sourceRule === 'missing_final_newline' && !finalNewline && startLine === lines.length &&
+    (endColumn === null || endColumn === line.length);
 }
 
 async function attributeFailures(
@@ -136,19 +167,23 @@ async function attributeFailures(
     const diff = await github.compare(startSha, headSha);
     if (touchesWorkflows(diff)) return after;
     const changed = new Set(diff.files.flatMap(({ path, previousPath }) => [path, previousPath]));
-    const paths = new Set(pairs.flatMap(({ current }) => current.map((item) => item.path)));
+    const candidates = pairs.flatMap(({ current }) => current);
+    const paths = new Set(candidates.map((item) => item.path));
     if (paths.size > 10) return after;
-    const unchanged = new Set<string>();
+    const verified = new Set<FailureIdentity>();
     for (const path of paths) {
       if (changed.has(path) || !Value.Check(repoRelativePathSchema, path)) continue;
       const [before, now] = await Promise.all([github.fileForScan(path, startSha), github.fileForScan(path, headSha)]);
       if (before.status === 'text' && now.status === 'text' && before.text && before.text === now.text) {
-        const lines = now.text.replace(/\n$/, '').split(/\r?\n/);
-        if (after.every((item) => item.path !== path || coversLocation(lines, item.location))) unchanged.add(path);
+        const lines = now.text.replace(/\r?\n$/, '').split(/\r?\n/);
+        const finalNewline = /[\r\n]$/.test(now.text);
+        for (const item of candidates) {
+          if (item.path === path && provesDiagnostic(lines, finalNewline, item)) verified.add(item);
+        }
       }
     }
     for (const { failure, beforeId, afterId, current } of pairs) {
-      if (current.every(({ path }) => unchanged.has(path))) {
+      if (current.every((item) => verified.has(item))) {
         failure.unrelated = { beforeRef: `${startSha}:${beforeId}`, afterRef: `${headSha}:${afterId}` };
       }
     }
@@ -171,9 +206,8 @@ export async function readReviewEvidence(
     const pull = await github.pull(number);
     if (!pull) return unavailable('PULL_UNAVAILABLE');
     if (!validPull(run, pull) || pull.headSha !== headSha) return stale('PULL_CHANGED');
-    const read = await recordedVerdict(github, run.parentIssueNumber, headSha, piece, round);
-    if (!read?.ok) return unavailable('VERDICT_UNAVAILABLE');
-    const { verdict } = read;
+    const verdict = await recordedVerdict(github, run.parentIssueNumber, headSha, piece, round);
+    if ('kind' in verdict) return verdict;
     const feedback = await nativeFeedback(github, number, headSha, round);
     if (!Array.isArray(feedback)) return feedback;
     const observation = await observeChecks(github, headSha);
@@ -191,10 +225,7 @@ export async function readReviewEvidence(
     const onlyUnrelatedFailures = checks.state === 'failed' && unrelated.length === checks.failing.length &&
       verdict.verdict === 'approve' && feedback.length === 0;
     const digest = sha256Hex(JSON.stringify([
-      run.id, piece.pieceId, number, round.attempt, round.headSha, headSha, verdict.verdict,
-      canonical(verdict.findings.map(({ severity, criterionIndex, path, line, summary, suggestion }) =>
-        [severity, criterionIndex, path, line, summary, suggestion])),
-      canonical(verdict.criteriaChecks.map(({ index, status, evidence }) => [index, status, evidence])),
+      run.id, piece.pieceId, number, round.attempt, round.headSha, headSha, ...verdictRows(verdict),
       round.apiReviewStatus, round.apiReviewProviderRef, round.apiReviewHeadSha, feedbackRows(feedback),
       checks.state, canonical(checkRuns.map(({ id, appId, name, status, conclusion, url }) => [id, appId, name, status, conclusion, url])),
       canonical(statuses.map(({ id, context, state, url }) => [id, context, state, url])),

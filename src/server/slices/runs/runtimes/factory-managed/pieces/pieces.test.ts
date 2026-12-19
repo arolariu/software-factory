@@ -156,7 +156,7 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
       requestCopilotReview: forbiddenCall('github.requestCopilotReview'),
       observeCopilotReview: forbiddenCall('github.observeCopilotReview'),
       closingIssueNumbers: forbiddenCall('github.closingIssueNumbers'),
-      fileAt: forbiddenCall('github.fileAt'),
+      fileAt: fakePorts.github.fileAt,
       fileForScan: forbiddenCall('github.fileForScan'),
       previewPullFile: forbiddenCall('github.previewPullFile'),
       compare: fakePorts.github.compare,
@@ -267,6 +267,11 @@ function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeo
         pushError = null;
         throw err;
       }
+      const previous = fakePorts.state.branchHeads.get(branchName);
+      if (previous) {
+        fakePorts.state.ancestry.set(expectedSha, new Set([previous, ...(fakePorts.state.ancestry.get(previous) ?? [])]));
+      }
+      fakePorts.state.files.set(expectedSha, new Map(committedTrees.get(expectedSha)));
       fakePorts.state.branchHeads.set(branchName, expectedSha);
       const existingPull = fakePorts.state.pulls.find((p) => p.headRef === branchName);
       if (existingPull) {

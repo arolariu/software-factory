@@ -203,19 +203,30 @@ conclusions needed to recalculate them.
 
 The [review evidence reader](../../src/server/slices/runs/review-evidence.ts)
 keeps the verdict's code commit separate from the PR head that contains the
-review document. It checks the PR before and after collection, reads complete
-check, status and workflow listings, and retrieves completed native feedback
-by PR, head and provider reference. A missing or changed finding is not a
-clean result. The reader neither requests a review nor approves a workflow.
-Only the normal engine tick can approve eligible workflows.
+review document. Without a completed native review pinning that head, it
+verifies the review-only diff from the code commit and matches the published
+verdict to the stored one. It checks the PR before and after collection and
+requires complete check, status and workflow listings. Each combined status
+page must identify the requested commit.
+
+The reader retrieves completed native feedback by PR, head and provider
+reference and preserves the provider's rate-limit delay. Missing, changed or
+oversized feedback is not a clean result. A review with more feedback than
+the factory can collect waits for **Retry review**. An unrelated provider
+failure before feedback is established can still skip the fallback. The reader
+neither requests a review nor approves a workflow. Only the normal engine
+tick can approve eligible workflows.
 
 For a failed GitHub check, the reader can compare bounded failure annotations
 on the piece's recorded start commit and the current head. It requires the
 same app, unique job name, diagnostic digests and locations, a complete
 ancestry-based comparison, no workflow changes and unchanged readable files
-at every reported location. It retains the two check references, not logs or
-annotation text. A commit status, matching name alone, ambiguous job or missing
-proof leaves the failure unclassified. This comparison does not waive a check.
+at every reported location. Each diagnostic must also be reproducible from
+the file itself: currently trailing whitespace or a missing final newline.
+An unchanged wrapper or assertion cannot prove its inputs stayed the same.
+The reader retains the two check references, not logs or annotation text.
+A commit status, matching name alone, ambiguous job or missing proof leaves
+the failure unclassified. This comparison does not waive a check.
 
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.

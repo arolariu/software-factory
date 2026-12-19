@@ -4,7 +4,7 @@ import { classifyFrontendWorkItem } from '../../instructions/visual-evidence-pol
 import { legacyPlanV1Schema, planDocumentV2Schema } from '../../instructions/plan-v2.js';
 import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import type { PiecePatch } from '../../store/store.js';
-import { copilotReviewSubject, copilotReviewWaitMs, proceed } from '../../effects-runner.js';
+import { copilotReviewSubject, copilotReviewWaitMs, proceed, recordIncompleteReview } from '../../effects-runner.js';
 import { decisionComment } from '../../instructions/shared-instructions.js';
 import type { Phase, PhaseContext } from '../../phase.js';
 import { bindScope } from '../../instructions/phase-contract.js';
@@ -665,16 +665,26 @@ async function fallbackApiReview(ctx: PhaseContext, piece: PieceRecord, round: R
   if (observed.status === 'skipped') {
     return skipApiReview(ctx, piece, stored, observed.reason);
   }
-  if (observed.status !== 'completed') return true;
-  if (stored.apiReviewStatus === 'completed' && (observed.providerRef !== providerRef || observed.headSha !== headSha ||
-      (stored.apiReviewFindingCount !== null && !matchesNativeReview(pull.number, stored, observed)))) {
+  if (observed.status !== 'completed' && observed.status !== 'incomplete') return true;
+  if (observed.headSha !== headSha || (providerRef !== 'pending' && observed.providerRef !== providerRef)) {
+    return stored.apiReviewStatus === 'completed' ? skipApiReview(ctx, piece, stored, 'UNAVAILABLE') : true;
+  }
+  if (observed.status === 'completed' && stored.apiReviewStatus === 'completed' &&
+      ((stored.apiReviewFindingCount !== null && !matchesNativeReview(pull.number, stored, observed)) ||
+       (stored.apiReviewReason === 'REVIEW_FEEDBACK_TOO_LARGE' && observed.feedback.length === 0))) {
     return skipApiReview(ctx, piece, stored, 'UNAVAILABLE');
   }
-  if (observed.headSha !== headSha || (providerRef !== 'pending' && observed.providerRef !== providerRef)) return true;
   const livePull = await github.pull(pull.number);
   if (livePull === null || livePull.state !== 'open') return true;
   if (!sameReviewHead(run, pull, livePull)) {
     if (await canStartPiece(ctx, piece, livePull)) discard(ctx, piece, stored, livePull);
+    return true;
+  }
+  if (observed.status === 'incomplete') {
+    store.atomic(() => {
+      recordIncompleteReview(ctx, piece.pieceId, observed);
+      holdApiFeedback(ctx, piece, observed.reason);
+    });
     return true;
   }
   if (stored.apiReviewStatus !== 'completed' || stored.apiReviewFindingCount === null) {

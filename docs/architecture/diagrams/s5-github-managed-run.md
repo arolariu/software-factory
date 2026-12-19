@@ -32,6 +32,7 @@ sequenceDiagram
     opt Clean mention verdict
       Factory->>GitHub: Request native Copilot review for this head
       Factory->>Factory: Preserve the verdict separately from the native reference and feedback digest
+      Note over Factory,Owner: Oversized feedback holds the piece for Retry review, not a clean result
       Note over Factory,GitHub: Refresh reads the saved review and checks without approving workflows or requesting work
     end
     opt Actionable findings within budget

@@ -793,7 +793,7 @@ it('preserves known feedback when a deferred launch cannot reread the review', a
   expect(piece().state).toBe('revising');
 });
 
-it.each(['removed item', 'edited item', 'different reference', 'unavailable'] as const)(
+it.each(['removed item', 'edited item', 'different reference', 'unavailable', 'oversized'] as const)(
   'does not replace or silently reduce established feedback on a deferred fix (%s)', async (cause) => {
     const f = fixture();
     await f.implemented();
@@ -816,6 +816,8 @@ it.each(['removed item', 'edited item', 'different reference', 'unavailable'] as
     if (cause === 'different reference') vi.spyOn(f.ports.github, 'observeCopilotReview')
       .mockResolvedValue({ status: 'completed', ...review, providerRef: 'RR_other' });
     if (cause === 'unavailable') f.ports.state.copilotReviews.length = 0;
+    if (cause === 'oversized') vi.spyOn(f.ports.github, 'observeCopilotReview')
+      .mockResolvedValue({ status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', headSha: f.head(), providerRef: 'RR_feedback' });
     const evidence = await readReviewEvidence(f.ports.github, f.current(), f.piece(), saved,
       f.store.reviewControl(f.run.id, 'a')!.pieceStartSha);
     expect(evidence.kind).not.toBe('current');
@@ -1179,6 +1181,54 @@ it('fails open when observing the API review fails', async () => {
   expect(piece()).toMatchObject({ state: 'ready', openFindings: 0 });
   expect(rounds()[0]).toMatchObject({ state: 'concluded', apiReviewStatus: 'skipped', apiReviewReason: 'PROVIDER_ERROR' });
   expect(notes()[0]?.[0]).toContain('Copilot API review: skipped (PROVIDER_ERROR)');
+});
+
+it('holds oversized first-time feedback across the fallback deadline and a failed or empty reread', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  const count = f.ports.state.comments.length;
+  const review = { headSha: f.head(), providerRef: 'RR_large' };
+  vi.mocked(f.ports.github.requestCopilotReview).mockResolvedValueOnce({ status: 'already_pending', providerRef: 'pending' });
+  const observe = vi.spyOn(f.ports.github, 'observeCopilotReview')
+    .mockResolvedValueOnce({ status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', ...review })
+    .mockResolvedValueOnce({ status: 'skipped', reason: 'PROVIDER_ERROR' })
+    .mockResolvedValueOnce({ status: 'completed', ...review, findings: [], feedback: [] });
+  await f.tick();
+  expect(f.current().state).toBe('needs_attention');
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.rounds()[0]).toMatchObject({
+    state: 'posted', apiReviewStatus: 'completed', apiReviewFindingCount: null, apiReviewProviderRef: review.providerRef,
+    apiReviewReason: 'REVIEW_FEEDBACK_TOO_LARGE',
+  });
+  f.clock.now += copilotReviewWaitMs;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    f.retry('retry_review');
+    await f.tick();
+    expect(observe).toHaveBeenLastCalledWith({ pullNumber: 43, ...review });
+    expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  }
+  expect(f.ports.state.comments).toHaveLength(count);
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
+});
+
+it('keeps oversized feedback discovered while reconciling a lost native review acknowledgement', async () => {
+  const f = fixture();
+  await f.implemented();
+  await f.reviewed(approved);
+  f.ports.fault('github.requestCopilotReview', 'lose');
+  await f.tick();
+  const { providerRef, headSha } = f.ports.state.copilotReviews[0]!;
+  vi.spyOn(f.ports.github, 'observeCopilotReview')
+    .mockResolvedValueOnce({ status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', providerRef, headSha })
+    .mockResolvedValueOnce({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  f.clock.now += reconcileDelayMs;
+  expect(await f.runner.settle(f.ctx())).toEqual([]);
+  f.clock.now += copilotReviewWaitMs;
+  await f.tick();
+  expect(f.piece()).toMatchObject({ state: 'in_review', blocker: 'reviewer_failed', roundsUsed: 0 });
+  expect(f.rounds()[0]).toMatchObject({ apiReviewStatus: 'completed', apiReviewProviderRef: providerRef, apiReviewFindingCount: null });
+  expect(f.ports.github.requestCopilotReview).toHaveBeenCalledOnce();
 });
 
 it('acts on the verdict read on the tick that records the head it was read at', async () => {

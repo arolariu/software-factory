@@ -355,7 +355,7 @@ export interface RoundRecord {
   apiReviewProviderRef: string | null;
   apiReviewRequestedAt: number | null;
   apiReviewCompletedAt: number | null;
-  /** Skip reason, or a FEEDBACK_ digest binding a completed native review to its original feedback. */
+  /** Skip or incomplete-evidence reason, or a FEEDBACK_ digest binding a completed review to its original feedback. */
   apiReviewReason: string | null;
   apiReviewFindingCount: number | null;
 }
@@ -549,6 +549,8 @@ export interface FailureIdentity {
   appId: number;
   name: string;
   diagnosticDigest: string;
+  /** A file-local condition the reader can independently verify. A location alone does not identify all inputs. */
+  sourceRule?: 'trailing_whitespace' | 'missing_final_newline';
   path: string;
   location: { startLine: number; endLine: number; startColumn: number | null; endColumn: number | null };
 }
@@ -615,6 +617,7 @@ export interface CopilotReviewFeedback {
 }
 export type CopilotReviewObservation =
   | { status: 'absent' | 'pending'; headSha: string; providerRef: string | null }
+  | { status: 'incomplete'; headSha: string; providerRef: string; reason: 'REVIEW_FEEDBACK_TOO_LARGE' }
   | {
       status: 'completed';
       headSha: string;

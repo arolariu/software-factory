@@ -84,8 +84,11 @@ still checks for pending controls on existing tasks.
 - `run_review_rounds.verdict_json` retains the structured piece verdict when native
   feedback arrives. On completed reviews with feedback, `api_review_reason` stores
   `FEEDBACK_` plus the SHA-256 digest of the PR, head, provider reference and ordered
-  feedback identities. Skipped reviews keep their skip reason. Older rows have no
-  such digest. A count alone cannot recover a missing review.
+  feedback identities. If feedback exceeds the collection limits before it can
+  be bound, the completed review keeps its head and provider reference with
+  `REVIEW_FEEDBACK_TOO_LARGE` and a null count, not zero. Skipped reviews keep
+  their skip reason. Older rows have no such digest. A count alone cannot
+  recover a missing review.
 - `run_piece_decisions` is the append-only choice history. Both decision and request IDs
   are unique within a run. Each choice records the control version, ownership epoch,
   review attempt, reviewed code and branch commits, evidence digest, reason, action and

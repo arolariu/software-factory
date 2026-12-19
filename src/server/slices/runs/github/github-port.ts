@@ -119,6 +119,10 @@ const annotations = Type.Array(Type.Object({
   annotation_level: Type.Literal('failure'), path: repoRelativePathSchema, start_line: databaseId, end_line: databaseId,
   start_column: column, end_column: column, message: nonBlankString(4_096), title: diagnosticText, raw_details: diagnosticText,
 }), { maxItems: maxAnnotations });
+const sourceRules = new Map<string, NonNullable<FailureIdentity['sourceRule']>>([
+  ['Trailing spaces not allowed.', 'trailing_whitespace'],
+  ['Newline required at end of file but not found.', 'missing_final_newline'],
+]);
 const statuses = Type.Array(Type.Object({
   id: Type.Optional(databaseId), context: Type.String(), state: Type.Enum(['error', 'failure', 'pending', 'success']),
   target_url: nullableText,
@@ -226,7 +230,7 @@ const changedFile = (file: { filename: string; previous_filename?: string }): Pu
 function validAnnotation(item: Static<typeof annotations>[number]): boolean {
   const { path, start_line, end_line, start_column, end_column } = item;
   if (path !== path.trim() || path.split('/').some((part) => !part || /^\.git(?:hub)?$/i.test(part))) return false;
-  if (/^(?:error|failed|failure|(?:process completed with )?exit code \d+)\.?$/i.test(item.message.trim())) return false;
+  if (/^(?:error|failed|failure)\.?$|\bexit code \d+\.?$/i.test(item.message.trim())) return false;
   if (start_line > end_line) return false;
   if (start_column == null) return end_column == null;
   return end_column != null && start_line === end_line && end_column >= start_column;
@@ -260,15 +264,17 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     return { items: payload(schema, items), complete };
   }
 
-  async function checkList<T extends TArray>(schema: T, path: string, key: string, query: Query = {}) {
-    const { items, complete } = await rest.paginate(path, { key, query, maxPages: 3, verifyTotal: true });
+  async function checkList<T extends TArray>(
+    schema: T, path: string, key: string, options: { query?: Query; expectedSha?: string } = {},
+  ) {
+    const { items, complete } = await rest.paginate(path, { ...options, key, maxPages: 3, verifyTotal: true });
     if (!complete || items.length > 300) throw new ApiFailure('PROVIDER_ERROR');
     return payload(schema, items);
   }
 
   async function latestChecks(sha: string) {
     const runs = await checkList(listedChecks, `${base}/commits/${encodeURIComponent(sha)}/check-runs`, 'check_runs',
-      { filter: 'latest' });
+      { query: { filter: 'latest' } });
     const ids = runs.flatMap(({ id }) => id === undefined ? [] : [id]);
     if (new Set(ids).size !== ids.length || runs.some((run) => run.head_sha !== undefined && run.head_sha !== sha)) {
       throw new ApiFailure('PROVIDER_ERROR');
@@ -293,8 +299,10 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
       if (!complete || items.length !== output.annotations_count ||
           !Value.Check(annotations, items) || !items.every(validAnnotation)) continue;
       for (const item of items) {
+        const sourceRule = sourceRules.get(item.message.trim());
         evidence.push({
           checkRunId: id, appId: app.id, name, path: item.path,
+          ...(sourceRule && { sourceRule }),
           location: {
             startLine: item.start_line, endLine: item.end_line,
             startColumn: item.start_column ?? null, endColumn: item.end_column ?? null,
@@ -437,7 +445,6 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           apiVersion: '2026-03-10', maxPages: 3,
         });
         if (!Value.Check(pullReviews, reviewPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
-        if (!reviewPage.complete) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         const reviews = reviewPage.items;
         const matching = reviews.filter((review) => review.is_copilot_code_review === true &&
           (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) &&
@@ -445,6 +452,9 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           .findLast((review) => review.state === 'PENDING') ?? reviews.findLast((review) =>
             review.is_copilot_code_review === true &&
             (review.node_id === providerRef || ((providerRef === 'pending' || providerRef === null) && review.commit_id === headSha)));
+        // A partial listing cannot identify the latest review, but can still contain the exact recorded one.
+        if (!reviewPage.complete && (!matching || matching.node_id !== providerRef ||
+            matching.commit_id !== headSha || !matching.body?.trim())) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
         if (!matching) {
           return { status: providerRef === 'pending' ? 'pending' : 'absent', headSha, providerRef };
         }
@@ -453,6 +463,11 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         }
         if (matching.state === 'DISMISSED') return { status: 'skipped', reason: 'UNAVAILABLE' };
         if (matching.commit_id !== headSha) return { status: 'absent', headSha, providerRef: null };
+        const oversized = {
+          status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', headSha, providerRef: matching.node_id,
+        } as const;
+        const reviewBody = matching.body?.trim();
+        if (!reviewPage.complete || (reviewBody && Array.from(reviewBody).length > maxReviewText)) return oversized;
         if (!matching.submitted_at || !matching.user) return { status: 'skipped', reason: 'MALFORMED' };
         const submittedAt = Date.parse(matching.submitted_at);
         if (!Number.isFinite(submittedAt)) return { status: 'skipped', reason: 'MALFORMED' };
@@ -470,21 +485,19 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           apiVersion: '2026-03-10', maxPages: 3,
         });
         if (!Value.Check(reviewComments, commentPage.items)) return { status: 'skipped', reason: 'MALFORMED' };
-        if (!commentPage.complete || commentPage.items.length > maxReviewComments) {
-          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-        }
-        const inline = commentPage.items.filter((comment) =>
+        const inline = commentPage.items.slice(0, maxReviewComments).filter((comment) =>
           comment.is_copilot_code_review === true && comment.pull_request_review_id === matching.id &&
           comment.commit_id === headSha && comment.body.trim().length > 0 &&
           !(comment.line === null && typeof comment.original_line === 'number'));
+        if (!commentPage.complete || commentPage.items.length > maxReviewComments) {
+          return reviewBody || inline.length ? oversized : { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        }
         const hiddenThreads = new Set<number>();
         if (inline.length > 0) {
           const threads = payload(reviewThreadState, await rest.graphql(reviewThreadsQuery, {
             owner, name, number: pullNumber,
           })).repository.pullRequest.reviewThreads;
-          if (threads.pageInfo.hasNextPage || threads.nodes.some((thread) => thread.comments.pageInfo.hasNextPage)) {
-            return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-          }
+          if (threads.pageInfo.hasNextPage || threads.nodes.some((thread) => thread.comments.pageInfo.hasNextPage)) return oversized;
           for (const thread of threads.nodes) {
             if (!thread.isResolved && !thread.isOutdated) continue;
             for (const comment of thread.comments.nodes) {
@@ -493,7 +506,8 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           }
         }
         const activeInline = inline.filter((comment) => !hiddenThreads.has(comment.id));
-        if (activeInline.length > maxReviewFindings) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        if (activeInline.length > maxReviewFindings ||
+            activeInline.some(({ body }) => Array.from(body.trim()).length > maxReviewText)) return oversized;
         const findings = activeInline.map((comment) => ({
           severity: comment.copilot_code_review_severity ?? 'medium',
           path: comment.path,
@@ -502,7 +516,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           suggestion: 'Address the Copilot code review finding.',
         }));
         const feedback: CopilotReviewFeedback[] = [
-          ...(matching.body?.trim() ? [{ source: 'review_body' as const, body: matching.body.trim() }] : []),
+          ...(reviewBody ? [{ source: 'review_body' as const, body: reviewBody }] : []),
           ...activeInline.map((comment) => ({
             source: 'inline_comment' as const, body: comment.body.trim(), path: comment.path,
             ...(typeof comment.line === 'number' ? { line: comment.line } : {}),
@@ -515,10 +529,7 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
         if (!Value.Check(pullIssueComments, pullComments.items)) {
           return { status: 'skipped', reason: 'MALFORMED' };
         }
-        if (!pullComments.complete || pullComments.items.length > maxReviewComments) {
-          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
-        }
-        for (const comment of pullComments.items) {
+        for (const comment of pullComments.items.slice(0, maxReviewComments)) {
           if (!comment.body || !comment.user ||
             comment.user.login.toLowerCase() !== matching.user.login.toLowerCase()) continue;
           const createdAt = Date.parse(comment.created_at);
@@ -526,11 +537,11 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
           if (createdAt < submittedAt || createdAt >= nextReviewAt) continue;
           const body = comment.body.trim();
           if (!body) continue;
-          if (feedback.length >= maxReviewFindings + 1) return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+          if (feedback.length >= maxReviewFindings + 1 || Array.from(body).length > maxReviewText) return oversized;
           feedback.push({ source: 'pull_comment', body });
         }
-        if (feedback.some(({ body }) => Array.from(body).length > maxReviewText)) {
-          return { status: 'skipped', reason: 'PROVIDER_ERROR' };
+        if (!pullComments.complete || pullComments.items.length > maxReviewComments) {
+          return feedback.length ? oversized : { status: 'skipped', reason: 'PROVIDER_ERROR' };
         }
         return { status: 'completed', headSha, providerRef: matching.node_id, findings, feedback };
       } catch (error) {
@@ -673,14 +684,14 @@ export function createGitHubPort({ rest, owner, name, repoId }: {
     },
     async statuses(sha) {
       // Only the per-context statuses count: the combined state reads "pending" on Actions-only repositories.
-      const items = await checkList(statuses, `${base}/commits/${encodeURIComponent(sha)}/status`, 'statuses');
+      const items = await checkList(statuses, `${base}/commits/${encodeURIComponent(sha)}/status`, 'statuses', { expectedSha: sha });
       if (new Set(items.map(({ context }) => context)).size !== items.length) throw new ApiFailure('PROVIDER_ERROR');
       return items.map(({ id, context, state, target_url }) => ({
         ...(id !== undefined && { id }), context, state, url: publicHttpsUrl(target_url),
       }));
     },
     async workflowRuns(sha) {
-      const items = await checkList(listedWorkflows, `${base}/actions/runs`, 'workflow_runs', { head_sha: sha });
+      const items = await checkList(listedWorkflows, `${base}/actions/runs`, 'workflow_runs', { query: { head_sha: sha } });
       if (new Set(items.map(({ id }) => id)).size !== items.length || items.some((run) => run.head_sha !== sha)) {
         throw new ApiFailure('PROVIDER_ERROR');
       }

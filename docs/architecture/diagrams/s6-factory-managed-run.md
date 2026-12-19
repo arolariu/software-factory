@@ -26,6 +26,7 @@ sequenceDiagram
     Engine->>Workspace: Validate only the assigned review file and its verdict for the code head
     Note over Engine,Workspace: Reset only unpublished work in the private clone on a scope violation
     Engine->>Repo: Publish review document and observe complete checks on the published head
+    Note over Engine,Repo: Evidence refresh verifies the review-only diff and the published verdict
     Note over Engine,Repo: Classic Git has no hosted checks
   end
   Engine->>Repo: Verify the final PR target and reviewed head

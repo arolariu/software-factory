@@ -17,12 +17,12 @@ afterEach(() => {
 });
 
 const path = 'tests/legacy.test.ts';
-const source = 'test();\nexpect(result).toBe(1);\n';
+const source = 'import { value } from "../src/export";\nexpect(value).toBe(1);  \n';
 const failed: CheckRun = {
   id: 71, appId: 5, name: 'legacy', status: 'completed', conclusion: 'failure', url: 'https://github.com/org/repo/runs/71',
 };
 const diagnostic: FailureIdentity = {
-  checkRunId: 71, appId: 5, name: 'legacy', diagnosticDigest: 'd'.repeat(64), path,
+  checkRunId: 71, appId: 5, name: 'legacy', diagnosticDigest: 'd'.repeat(64), path, sourceRule: 'trailing_whitespace',
   location: { startLine: 2, endLine: 2, startColumn: null, endColumn: null },
 };
 const baseline = { ...diagnostic, checkRunId: 40 };
@@ -34,7 +34,9 @@ function fixture() {
   const { id } = seedRun(db, store, { workMode: 'github_managed' });
   const ports = createFakePorts();
   const { github, copilot, state } = ports;
-  const { pullNumber } = copilot.openPull({ closes: 42, files: { [path]: source, 'src/legacy.ts': 'export const result = 0;' } });
+  const { pullNumber } = copilot.openPull({ closes: 42, files: {
+    [path]: source, 'src/legacy.ts': 'export const result = 0;', 'src/export.ts': 'export const value = 0;',
+  } });
   const pull = state.pulls[0]!;
   const start = pull.headSha;
   const code = copilot.commit(pullNumber, { 'src/export.ts': 'export const value = 2;' });
@@ -122,7 +124,10 @@ it.each([
 it('requires every implicated input and diagnostic, not one shared annotation in a changing set', async () => {
   const f = fixture();
   f.fail();
-  const second = { ...diagnostic, path: 'src/legacy.ts', location: { ...diagnostic.location, startLine: 1, endLine: 1 } };
+  const second: FailureIdentity = {
+    ...diagnostic, path: 'src/legacy.ts', sourceRule: 'missing_final_newline',
+    location: { ...diagnostic.location, startLine: 1, endLine: 1 },
+  };
   f.state.failureEvidence.set(f.head, [second, diagnostic]);
   expect(current(await f.read()).onlyUnrelatedFailures).toBe(false);
   f.state.failureEvidence.set(f.start, [baseline, { ...second, checkRunId: 40 }]);
@@ -130,13 +135,31 @@ it('requires every implicated input and diagnostic, not one shared annotation in
   expect(proof.onlyUnrelatedFailures).toBe(true);
   f.state.failureEvidence.get(f.head)!.reverse();
   expect(current(await f.read()).digest).toBe(proof.digest);
-  f.state.files.get(f.head)!.set(second.path, 'export const result = 3;');
+  for (const sha of [f.code, f.head]) f.state.files.get(sha)!.set(second.path, 'export const result = 3;');
   expect(current(await f.read()).onlyUnrelatedFailures).toBe(false);
+});
+
+it('requires independent source proof for every diagnostic, including its precise line and columns', async () => {
+  const f = fixture();
+  f.fail();
+  const proof = async (item: FailureIdentity) => {
+    f.state.failureEvidence.set(f.start, [{ ...item, checkRunId: 40 }]);
+    f.state.failureEvidence.set(f.head, [item]);
+    return current(await f.read()).onlyUnrelatedFailures;
+  };
+  const unknown = { ...diagnostic };
+  delete unknown.sourceRule;
+  expect(await proof(unknown)).toBe(false);
+  expect(await proof({ ...diagnostic, sourceRule: 'missing_final_newline' })).toBe(false);
+  expect(await proof({ ...diagnostic, location: { ...diagnostic.location, startLine: 1, endLine: 1 } })).toBe(false);
+  expect(await proof({ ...diagnostic, location: { ...diagnostic.location, startColumn: 1, endColumn: 2 } })).toBe(false);
+  expect(await proof({ ...diagnostic, location: { ...diagnostic.location, startColumn: 23, endColumn: 24 } })).toBe(true);
 });
 
 it('does not infer a baseline from unavailable, partial, stale or ambiguous proof', async () => {
   const f = fixture();
   f.fail();
+  f.native([]);
   const noProof = async () => expect(current(await f.read()).onlyUnrelatedFailures).toBe(false);
   expect(current(await f.read(null)).onlyUnrelatedFailures).toBe(false);
   expect(current(await f.read(f.head)).onlyUnrelatedFailures).toBe(false);
@@ -211,9 +234,9 @@ it('does not silently pass an unknown result or disclose only part of an oversiz
 it('will not prove a changed assertion or an ambiguous or invalid location even for a matching app', async () => {
   const f = fixture();
   f.fail();
-  f.state.files.get(f.head)!.set(path, 'changed();\nexpect(result).toBe(1);');
+  for (const sha of [f.code, f.head]) f.state.files.get(sha)!.set(path, 'changed();\nexpect(value).toBe(2);  \n');
   expect(current(await f.read()).onlyUnrelatedFailures).toBe(false);
-  f.state.files.get(f.head)!.set(path, source);
+  for (const sha of [f.code, f.head]) f.state.files.get(sha)!.set(path, source);
   for (const location of [
     { ...diagnostic.location, startLine: 0 }, { ...diagnostic.location, endLine: 7 },
     { ...diagnostic.location, startColumn: 999, endColumn: 1_000 },
@@ -279,7 +302,7 @@ it('reads native feedback on the API head and the verdict on the code head with 
 
 it.each([
   'no review', 'pending', 'missing item', 'more items', 'wrong head', 'wrong reference', 'blank feedback',
-  'missing head', 'missing reference', 'unknown count', 'skipped', 'retry', 'malformed',
+  'missing head', 'missing reference', 'unknown count', 'skipped', 'malformed',
 ] as const)('a native count is not proof: %s', async (cause) => {
   const f = fixture();
   const feedback: CopilotReviewFeedback[] = [{ source: 'review_body', body: 'Check A.' }, { source: 'pull_comment', body: 'Check B.' }];
@@ -297,9 +320,16 @@ it.each([
   if (cause === 'missing reference') f.round.apiReviewProviderRef = null;
   if (cause === 'unknown count') f.round.apiReviewFindingCount = null;
   if (cause === 'skipped') observe.mockResolvedValueOnce({ status: 'skipped', reason: 'UNAVAILABLE' });
-  if (cause === 'retry') observe.mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED' });
   if (cause === 'malformed') f.round.apiReviewStatus = 'skipped';
   expect((await f.read()).kind).not.toBe('current');
+  expect(f.ports.calls).not.toContain('github.requestCopilotReview');
+});
+
+it('propagates native review rate limits and the provider backoff instead of losing them as missing evidence', async () => {
+  const f = fixture();
+  f.native([]);
+  vi.spyOn(f.github, 'observeCopilotReview').mockResolvedValueOnce({ status: 'retry', reason: 'RATE_LIMITED', retryAfter: 93 });
+  await expect(f.read()).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 93 });
   expect(f.ports.calls).not.toContain('github.requestCopilotReview');
 });
 
@@ -369,6 +399,35 @@ it('recovers the validated original document for an older native placeholder, ne
   expect((await f.read()).kind).toBe('unavailable');
 });
 
+it.each(['posted', 'concluded'] as const)('rejects a %s review when the saved and live heads include later code', async (state) => {
+  const f = fixture();
+  f.store.updateRound(f.run.id, f.piece.pieceId, 1, { state });
+  const headSha = f.ports.copilot.commit(f.pull.number, { 'src/export.ts': 'export const value = 3;' });
+  f.store.setPull(f.run.id, { number: f.pull.number, url: f.pull.url, headSha });
+  const result = await readReviewEvidence(f.github, f.store.run(f.run.id)!, f.piece,
+    f.store.rounds(f.run.id, f.piece.pieceId)[0]!, f.start);
+  expect(result.kind).toBe('stale');
+  expect(f.ports.calls).not.toContain('github.checkRuns');
+});
+
+it('requires a complete review-only handoff with the original verdict when no native head was saved', async () => {
+  const f = fixture();
+  const file = reviewPath(42, 'export', 1);
+  vi.spyOn(f.github, 'compareAncestry').mockResolvedValueOnce('diverged');
+  expect((await f.read()).kind).toBe('unavailable');
+  vi.spyOn(f.github, 'compare')
+    .mockResolvedValueOnce({ complete: false, files: [{ path: file, previousPath: null }] })
+    .mockResolvedValueOnce({ complete: true, files: [{ path: file, previousPath: 'src/export.ts' }] });
+  expect((await f.read()).kind).toBe('unavailable');
+  expect((await f.read()).kind).toBe('stale');
+  vi.spyOn(f.github, 'fileAt').mockResolvedValueOnce(null);
+  expect((await f.read()).kind).toBe('unavailable');
+  f.round.verdict!.criteriaChecks!.reverse();
+  expect((await f.read()).kind).toBe('current');
+  f.round.verdict!.criteriaChecks![0]!.evidence = 'Different result.';
+  expect((await f.read()).kind).toBe('stale');
+});
+
 it('checks the live PR before and after all observations, including the optional baseline read', async () => {
   const f = fixture();
   f.fail();
@@ -401,8 +460,15 @@ it('distinguishes incomplete checks from rate limits, lost grants and unexpected
   await expect(f.read()).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
 });
 
-it('proves matching diagnostics through the repository-grant HTTP adapter without asking for logs', async () => {
+it.each([
+  { message: 'Trailing spaces not allowed.', verified: true },
+  { message: 'Newline required at end of file but not found.', file: 'src/legacy.ts', verified: true },
+  { message: 'Command failed with exit code 1', verified: false },
+  { message: 'Test suite did not pass.', verified: false },
+  { message: 'Expected 1; received 0.', verified: false },
+])('uses repository-grant HTTP evidence only for verifiable inputs, not unchanged wrappers (%#)', async ({ message, file, verified }) => {
   const f = fixture();
+  const review = reviewPath(42, 'export', 1);
   const fetcher = vi.fn<typeof fetch>(async (url, options) => {
     if (options?.method !== 'GET') throw new Error('Unexpected provider mutation');
     const { pathname, searchParams } = new URL(String(url));
@@ -412,26 +478,32 @@ it('proves matching diagnostics through the repository-grant HTTP adapter withou
       base: { ref: 'main' },
     });
     if (pathname.endsWith('/actions/runs')) return Response.json({ workflow_runs: [], total_count: 0 });
-    if (pathname.endsWith('/status')) return Response.json({ statuses: [], total_count: 0 });
+    if (pathname.endsWith('/status')) return Response.json({ sha: f.head, statuses: [], total_count: 0 });
     if (pathname.endsWith('/check-runs')) return Response.json({ total_count: 1, check_runs: [{
       id: before ? 40 : 71, name: 'legacy', status: 'completed', conclusion: 'failure', app: { id: 5 },
       head_sha: before ? f.start : f.head, output: { annotations_count: 1 },
     }] });
     if (pathname.endsWith('/annotations')) return Response.json([{
-      path, start_line: 2, end_line: 2, message: 'Expected 1; received 0.', annotation_level: 'failure',
+      path: file ?? path, start_line: file ? 1 : 2, end_line: file ? 1 : 2, message, annotation_level: 'failure',
     }]);
-    if (pathname.endsWith(`/compare/${f.start}...${f.head}`)) return Response.json({
-      status: 'ahead', files: [{ filename: 'src/export.ts' }, { filename: reviewPath(42, 'export', 1) }],
+    if (pathname.endsWith(`/compare/${f.code}...${f.head}`)) return Response.json({
+      status: 'ahead', files: [{ filename: review }],
     });
-    if (pathname.endsWith(`/contents/${path}`) && [f.start, f.head].includes(searchParams.get('ref')!)) {
-      return Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(source).toString('base64') });
+    if (pathname.endsWith(`/compare/${f.start}...${f.head}`)) return Response.json({
+      status: 'ahead', files: [{ filename: 'src/export.ts' }, { filename: review }],
+    });
+    for (const target of [review, file ?? path]) {
+      const text = f.state.files.get(searchParams.get('ref')!)?.get(target);
+      if (text && pathname.endsWith(`/contents/${target}`)) {
+        return Response.json({ type: 'file', encoding: 'base64', content: Buffer.from(text).toString('base64') });
+      }
     }
     throw new Error('Unexpected provider read');
   });
   const github = createGitHubPort({ rest: createGitHubRest({ token: 'offline', fetcher }), owner: 'org', name: 'repo', repoId: '7' });
   const result = current(await readReviewEvidence(github, f.run, f.piece, f.round, f.start));
-  expect(result.onlyUnrelatedFailures).toBe(true);
-  expect(result.checks.failing[0]?.unrelated).toEqual({ beforeRef: `${f.start}:40`, afterRef: `${f.head}:71` });
-  expect(JSON.stringify(result).includes('received 0.')).toBe(false);
+  expect(result.onlyUnrelatedFailures).toBe(verified);
+  expect(result.checks.failing[0]?.unrelated).toEqual(verified ? { beforeRef: `${f.start}:40`, afterRef: `${f.head}:71` } : undefined);
+  expect(JSON.stringify(result).includes(message)).toBe(false);
   expect(fetcher.mock.calls.some(([url]) => String(url).includes('/logs'))).toBe(false);
 });

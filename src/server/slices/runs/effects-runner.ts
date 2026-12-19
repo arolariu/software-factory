@@ -7,8 +7,8 @@ import { isCopilotLogin } from './evidence.js';
 import { marker } from './instructions/shared-instructions.js';
 import type { PhaseContext } from './phase.js';
 import {
-  RunAccessLost, terminalRunStates, type AccessLostCode, type EffectKind, type EffectRecord, type GitHubPort,
-  type RunState,
+  RunAccessLost, terminalRunStates, type AccessLostCode, type CopilotReviewObservation, type EffectKind, type EffectRecord,
+  type GitHubPort, type RunState,
 } from './types.js';
 
 export type EffectResult = { status: 'confirmed'; ref: string } | { status: 'uncertain'; effect: EffectRecord }
@@ -112,8 +112,23 @@ export function proceed(ctx: PhaseContext, result: EffectResult): string | null 
   return result.status === 'confirmed' ? result.ref : null;
 }
 
-// Looks the effect up on the provider: its ref when present, null when proven absent. Anything else throws.
-async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string | null> {
+type IncompleteReview = Extract<CopilotReviewObservation, { status: 'incomplete' }>;
+
+// A completed review can first surface during reconciliation. Preserve the reference without inventing a finding count.
+export function recordIncompleteReview(ctx: PhaseContext, pieceId: string, observed: IncompleteReview): void {
+  const { run, store } = ctx;
+  const round = store.rounds(run.id, pieceId).at(-1);
+  if (round?.state !== 'posted' || round.apiReviewHeadSha !== observed.headSha || round.apiReviewFindingCount !== null) return;
+  const ref = round.apiReviewProviderRef;
+  if (ref && ref !== 'pending' && ref !== observed.providerRef) return;
+  store.updateRound(run.id, pieceId, round.attempt, {
+    apiReviewStatus: 'completed', apiReviewProviderRef: observed.providerRef,
+    apiReviewCompletedAt: round.apiReviewCompletedAt ?? ctx.now(), apiReviewReason: observed.reason,
+  });
+}
+
+// Return the provider reference (and any evidence hold) or null when proven absent. Anything else throws.
+async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string | IncompleteReview | null> {
   const { run, store, ports: { github, tasks, sessions } } = ctx;
   const [prefix, first, second] = effect.subject.split(':') as [string, string, string];
   const piece = (pieceId: string) => known(store.pieces(run.id).find((candidate) => candidate.pieceId === pieceId));
@@ -158,6 +173,7 @@ async function lookup(ctx: PhaseContext, effect: EffectRecord): Promise<string |
       }
       const observed = await github.observeCopilotReview({ pullNumber, headSha: second, providerRef: effect.providerRef });
       if (observed.status === 'completed' || observed.status === 'pending') return observed.providerRef ?? 'pending';
+      if (observed.status === 'incomplete') return observed;
       if (observed.status === 'absent') return null;
       if (observed.status === 'retry') {
         throw new ApiFailure(observed.reason, observed.retryAfter);
@@ -293,7 +309,7 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
       recordEffectOutcome(effect.kind, 'abandoned');
       return 'absent';
     }
-    let ref: string | null;
+    let ref: Awaited<ReturnType<typeof lookup>>;
     try {
       ref = await lookup(ctx, effect);
     } catch (error) {
@@ -314,8 +330,10 @@ export function createEffectsRunner(deps: { effects: RunEffects; store: RunStore
     let abandoned = false;
     store.atomic(() => {
       if (isSteppedDown(ctx)) throw new RunStopping();
-      if (ref !== null) confirmed(ctx, effect, ref);
-      else if (effect.attempts >= maxUncertainAttempts) {
+      if (ref !== null) {
+        if (typeof ref !== 'string' && effect.pieceId !== null) recordIncompleteReview(ctx, effect.pieceId, ref);
+        confirmed(ctx, effect, typeof ref === 'string' ? ref : ref.providerRef);
+      } else if (effect.attempts >= maxUncertainAttempts) {
         effects.abandon(effect.id, 'PROVIDER_ERROR');
         abandoned = true;
       } else effects.release(effect.id);

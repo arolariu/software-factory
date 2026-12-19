@@ -501,7 +501,7 @@ it('normalizes review-data rate limits and incomplete or malformed comment pages
   })).resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 });
 
-it('does not report a partial feedback collection as completed when the bounded payload overflows', async () => {
+it('identifies incomplete native feedback rather than skipping excessive pull or inline comments', async () => {
   const review = {
     id: 71, node_id: 'RR_done', state: 'COMMENTED', is_copilot_code_review: true, commit_id: 'abc',
     body: 'Review summary', submitted_at: '2026-12-05T10:00:00Z',
@@ -512,8 +512,9 @@ it('does not report a partial feedback collection as completed when the bounded 
     created_at: '2026-12-05T10:01:00Z',
   }));
   const { port } = github(Response.json([review]), Response.json([]), Response.json(comments));
+  const incomplete = { status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', headSha: 'abc', providerRef: 'RR_done' };
   await expect(port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
-    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+    .resolves.toEqual(incomplete);
   const inline = Array.from({ length: 21 }, (_, id) => ({
     id: id + 1, pull_request_review_id: 71, path: 'src/page.ts', line: 1, original_line: 1, commit_id: 'abc',
     body: `Finding ${id}`, is_copilot_code_review: true, copilot_code_review_severity: 'high',
@@ -523,7 +524,15 @@ it('does not report a partial feedback collection as completed when the bounded 
   } } } } };
   const tooManyInline = github(Response.json([review]), Response.json(inline), Response.json(threads));
   await expect(tooManyInline.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
-    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+    .resolves.toEqual(incomplete);
+  const cappedInline = github(Response.json([review]), Response.json(inline, linked('/more')),
+    Response.json([], linked('/more')), Response.json([], linked('/more')));
+  await expect(cappedInline.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual(incomplete);
+  const cappedPull = github(Response.json([{ ...review, body: null }]), Response.json([]), Response.json(comments, linked('/more')),
+    Response.json([], linked('/more')), Response.json([], linked('/more')));
+  await expect(cappedPull.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_done' }))
+    .resolves.toEqual(incomplete);
 });
 
 it('reads a pull request and returns null when it is missing', async () => {
@@ -816,7 +825,7 @@ it('lists the latest check runs for a commit', async () => {
 });
 
 it('reads commit statuses and ignores the combined state', async () => {
-  const { fetcher, port } = github(Response.json({ state: 'pending', statuses: [
+  const { fetcher, port } = github(Response.json({ sha: 'abc123', state: 'pending', statuses: [
     { context: 'ci/external', state: 'success', target_url: 'https://ci.example/build/1' },
     { context: 'deploy', state: 'failure', target_url: 'javascript:alert(1)' },
     { context: 'audit', state: 'pending', target_url: null },
@@ -850,9 +859,9 @@ it('lists the workflow runs for a head SHA', async () => {
 it('includes failures from later status pages and rejects missing or foreign-head check evidence', async () => {
   const status = { id: 11, context: 'external', state: 'failure', target_url: 'https://ci.example/11' };
   const { port } = github(
-    Response.json({ total_count: 2, statuses: [{ context: 'first', state: 'success' }] }, linked('/status?page=2')),
-    Response.json({ total_count: 2, statuses: [status] }),
-    Response.json({ total_count: 2, statuses: [status] }),
+    Response.json({ sha: 'abc123', total_count: 2, statuses: [{ context: 'first', state: 'success' }] }, linked('/status?page=2')),
+    Response.json({ sha: 'abc123', total_count: 2, statuses: [status] }),
+    Response.json({ sha: 'abc123', total_count: 2, statuses: [status] }),
     Response.json({ total_count: 1, check_runs: [] }),
     Response.json({ total_count: 1, workflow_runs: [] }),
     Response.json({ check_runs: [{ name: 'unit', status: 'completed', conclusion: 'success', head_sha: 'other' }] }),
@@ -867,9 +876,22 @@ it('includes failures from later status pages and rejects missing or foreign-hea
   await expect(port.checkRuns('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
 });
 
+it('rejects combined status pages without the requested commit, including later pages', async () => {
+  const status = { context: 'external', state: 'success' };
+  const { port } = github(
+    Response.json({ sha: 'other', total_count: 0, statuses: [] }),
+    Response.json({ sha: 'abc123', total_count: 2, statuses: [status] }, linked('/status?page=2')),
+    Response.json({ sha: 'other', total_count: 2, statuses: [{ ...status, context: 'lint' }] }),
+    Response.json({ total_count: 1, statuses: [status] }),
+  );
+  await expect(port.statuses('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.statuses('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+  await expect(port.statuses('abc123')).rejects.toMatchObject({ code: 'PROVIDER_ERROR' });
+});
+
 it.each([
   ['checkRuns', { check_runs: [] }],
-  ['statuses', { statuses: [] }],
+  ['statuses', { sha: 'abc123', statuses: [] }],
   ['workflowRuns', { workflow_runs: [] }],
 ] as const)('does not call a capped %s listing complete', async (method, page) => {
   const { fetcher, port } = github();
@@ -885,7 +907,7 @@ it('does not count overlapping pages or another head’s workflows as a complete
   const { port } = github(
     Response.json({ check_runs: [job], total_count: 2 }, linked('/jobs?page=2')),
     Response.json({ check_runs: [job], total_count: 2 }),
-    Response.json({ statuses: [status, status], total_count: 2 }),
+    Response.json({ sha: 'abc', statuses: [status, status], total_count: 2 }),
     Response.json({ workflow_runs: [run, run], total_count: 2 }),
     Response.json({ workflow_runs: [run], total_count: 1 }),
   );
@@ -912,16 +934,17 @@ it('reads only failed checks and complete annotation pages, returning identities
       { ...failedRun, id: 799, name: 'docs', status: 'queued', conclusion: null },
     ] }, linked('/check-runs?page=2')),
     Response.json({ total_count: 3, check_runs: [{ ...failedRun, output: { annotations_count: 2 } }] }),
-    Response.json([annotation], linked('/annotations?page=2')),
+    Response.json([{ ...annotation, message: 'Trailing spaces not allowed.' }], linked('/annotations?page=2')),
     Response.json([{ ...annotation, message: 'Expected 5, received 2.', start_column: null, end_column: null }]),
   );
   const results = await port.failureEvidence!(checkHead);
   expect(results).toHaveLength(2);
   expect(results[0]).toEqual({
-    name: 'unit', appId: 55, checkRunId: 801, path: annotation.path,
+    name: 'unit', appId: 55, checkRunId: 801, path: annotation.path, sourceRule: 'trailing_whitespace',
     location: { startLine: 8, endLine: 8, startColumn: 2, endColumn: 14 },
     diagnosticDigest: expect.stringMatching(/^[a-f0-9]{64}$/),
   });
+  expect(results[1]?.sourceRule).toBeUndefined();
   expect(results[0]!.diagnosticDigest).not.toBe(results[1]!.diagnosticDigest);
   expect(JSON.stringify(results).includes('Expected')).toBe(false);
   expect(sent(fetcher)).toEqual([
@@ -943,7 +966,7 @@ it.each([
 
 it.each([
   { annotation_level: 'warning' }, { path: '../other' }, { path: 'missing//name' }, { path: '.github/workflows/ci.yml' },
-  { message: 'Process completed with exit code 1.' }, { message: 'failure' },
+  { message: 'Process completed with exit code 1.' }, { message: 'Command failed with exit code 1' }, { message: 'failure' },
   { message: ' ' }, { message: 'x'.repeat(65_537) }, { start_line: 0 }, { end_line: 7 }, { end_column: 1 },
   { start_column: null }, { end_line: 9 },
 ])('does not treat malformed, generic or non-failure annotations as proof (%#)', async (patch) => {
@@ -982,14 +1005,20 @@ it('does not fan out on many failing jobs, exceed the diagnostic budget, or igno
   await expect(port.failureEvidence!(checkHead)).rejects.toMatchObject({ code: 'RATE_LIMITED' });
 });
 
-it('does not present an overlong native review as complete by clipping its evidence', async () => {
+it('identifies an overlong native review without skipping it or clipping its evidence', async () => {
   const review = {
     id: 72, node_id: 'RR_large', is_copilot_code_review: true, state: 'COMMENTED', commit_id: checkHead,
     user: { login: 'reviewer' }, submitted_at: '2026-12-05T10:00:00Z', body: 'x'.repeat(4_001),
   };
-  const { port } = github(Response.json([review]), Response.json([]), Response.json([]));
-  expect(await port.observeCopilotReview({ pullNumber: 15, headSha: checkHead, providerRef: 'RR_large' }))
-    .toMatchObject({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+  const { port } = github(Response.json([review]), new Response(null, { status: 500 }));
+  const incomplete = { status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', headSha: checkHead, providerRef: 'RR_large' };
+  expect(await port.observeCopilotReview({ pullNumber: 15, headSha: checkHead, providerRef: 'pending' }))
+    .toEqual(incomplete);
+  const capped = github(
+    Response.json([review], linked('/more')), Response.json([], linked('/more')), Response.json([], linked('/more')),
+  );
+  expect(await capped.port.observeCopilotReview({ pullNumber: 15, headSha: checkHead, providerRef: 'RR_large' }))
+    .toEqual(incomplete);
 });
 
 it('approves a held workflow run and expects 201', async () => {
@@ -1055,7 +1084,7 @@ it('reads at most 10 pages of repositories for each installation', async () => {
 it('rejects malformed provider payloads as PROVIDER_ERROR', async () => {
   const { port } = github(
     Response.json({ login: 'requester', id: '42' }),
-    Response.json({ state: 'pending', statuses: [{ context: 'ci', state: 'unknown', target_url: null }] }),
+    Response.json({ sha: 'abc123', state: 'pending', statuses: [{ context: 'ci', state: 'unknown', target_url: null }] }),
     Response.json({ installations: [{ id: 1, permissions: { issues: 1 } }] }),
     Response.json({ data: { repository: null } }),
   );
@@ -1250,7 +1279,7 @@ it('handles malformed review timestamps, paginated threads, and null thread comm
   await expect(missingMeta.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
     .resolves.toEqual({ status: 'skipped', reason: 'MALFORMED' });
 
-  // 2. Paginated reviewThreads GraphQL response -> PROVIDER_ERROR
+  // 2. A truncated thread listing cannot clear feedback already correlated with this review.
   const paginatedThreads = github(
     Response.json([baseReview]),
     Response.json([inlineComment]),
@@ -1265,7 +1294,7 @@ it('handles malformed review timestamps, paginated threads, and null thread comm
     }),
   );
   await expect(paginatedThreads.port.observeCopilotReview({ pullNumber: 15, headSha: 'abc', providerRef: 'RR_1' }))
-    .resolves.toEqual({ status: 'skipped', reason: 'PROVIDER_ERROR' });
+    .resolves.toEqual({ status: 'incomplete', reason: 'REVIEW_FEEDBACK_TOO_LARGE', headSha: 'abc', providerRef: 'RR_1' });
 
   // 3. Multiple subsequent Copilot reviews + resolved thread comment with null databaseId -> completed
   const multiReviews = github(
