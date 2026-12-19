@@ -2314,6 +2314,22 @@ it('surfaces older runs with pending drafts beyond the latest 10 tiles and opens
   await expect.element(page.getByRole('button', { name: 'Discard' })).toBeVisible();
 });
 
+it('explains unsupported outputs without replacing a saved or new job choice', async () => {
+  const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const runtime = page.getByRole('group', { name: 'Execution runtime' });
+  await expect.element(runtime.getByRole('button', { name: 'BYOC' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByText(/BYOC is definition only/)).toBeVisible();
+  await runtime.getByRole('button', { name: 'GitHub' }).click();
+  await expect.element(page.getByRole('button', { name: 'Draft issues' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByText(/GitHub-managed.*choose Draft PR/i)).toBeVisible();
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByRole('group', { name: 'New job runtime' }).getByRole('button', { name: 'Factory-managed' }).click();
+  await page.getByRole('button', { name: 'Draft PR' }).click();
+  await expect.element(page.getByText(/Factory-managed.*choose Report only/i)).toBeVisible();
+  expect(calls.filter((call) => call.method === 'PATCH')).toHaveLength(0);
+});
+
 it('displays lastScheduleProblem inline inside the health header and safely handles empty versions', async () => {
   const base = makeSeededJobs()[0]!;
   const problematicJob: JobDto = {
@@ -2331,7 +2347,8 @@ it('displays lastScheduleProblem inline inside the health header and safely hand
   installMockApi({ jobs: [problematicJob], repositories: [makeRepo()] });
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'sched-problem-job', level: 2 })).toBeVisible();
-  await expect.element(page.getByText(/Last scheduled slot skipped \(CAPABILITY_UNAVAILABLE · .*UTC\)/)).toBeVisible();
+  await expect.element(page.getByText(/Last scheduled slot skipped.*UTC.*Check the artifact branch and runtime/)).toBeVisible();
+  expect(target.textContent).not.toContain('CAPABILITY_UNAVAILABLE');
   expect(getComputedStyle(page.getByText(/Last scheduled slot skipped/).element()).backgroundColor).not.toBe('rgb(255, 240, 215)');
   await expect.element(page.getByRole('tab', { name: 'Instructions (v0)' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Save as v1' })).toBeDisabled();

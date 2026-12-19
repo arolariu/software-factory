@@ -4,6 +4,7 @@
   import { studioSave } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import CronSchedulePresets from './CronSchedulePresets.svelte';
+  import { jobGuidance, scheduleProblem } from '../contract-guidance.js';
   import {
     JOB_EFFORTS_LIST,
     JOB_POLICIES_LIST,
@@ -159,9 +160,11 @@
   <div class="health-header">
     <span class="health-meta" data-numeric>{healthMetaText(job, nextUpcomingRun)}</span>
     {#if job.lastScheduleProblem}
+      {@const problem = scheduleProblem(job.lastScheduleProblem.code)}
       <p class="schedule-problem" role="status">
-        {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
+        Last scheduled slot skipped · {formatShortDate(job.lastScheduleProblem.at)}. {problem.message}
       </p>
+      {#if problem.detail}<details><summary>Schedule details</summary><code>{problem.detail}</code></details>{/if}
     {/if}
   </div>
 {:else if mode === 'empty'}
@@ -332,7 +335,7 @@
           <span class="field-label">Runtime</span>
           <div class="segmented" role="group" aria-label="New job runtime">
             {#each JOB_RUNTIMES_LIST as rt (rt)}
-              <button type="button" class:on={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
+              <button type="button" class:on={newJob.runtime === rt} aria-pressed={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
             {/each}
           </div>
         </div>
@@ -355,10 +358,11 @@
           <span class="field-label">Output policy</span>
           <div class="segmented" role="group" aria-label="New job output policy">
             {#each JOB_POLICIES_LIST as pol (pol)}
-              <button type="button" class:on={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
+              <button type="button" class:on={newJob.policy === pol} aria-pressed={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
             {/each}
           </div>
           <p class="field-hint">{outputPolicyHints[newJob.policy]}</p>
+          {#if jobGuidance(newJob.runtime, newJob.policy)}<p class="notice" role="status">{jobGuidance(newJob.runtime, newJob.policy)}</p>{/if}
         </div>
       </div>
 
@@ -427,6 +431,7 @@
           <button
             type="button"
             class:on={contract.reasoningEffort === effort}
+            aria-pressed={contract.reasoningEffort === effort}
             onclick={() => { contract.reasoningEffort = effort; }}
           >
             {effort.charAt(0).toUpperCase() + effort.slice(1)}
@@ -445,6 +450,7 @@
           <button
             type="button"
             class:on={contract.runtime === rt}
+            aria-pressed={contract.runtime === rt}
             onclick={() => { contract.runtime = rt; }}
           >
             {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
@@ -520,6 +526,7 @@
           <button
             type="button"
             class:on={contract.outputPolicy === pol}
+            aria-pressed={contract.outputPolicy === pol}
             onclick={() => { contract.outputPolicy = pol; }}
           >
             {outputPolicyLabels[pol]}
@@ -527,6 +534,7 @@
         {/each}
       </div>
       <p class="field-hint">{outputPolicyHints[contract.outputPolicy]}</p>
+      {#if jobGuidance(contract.runtime, contract.outputPolicy)}<p class="notice" role="status">{jobGuidance(contract.runtime, contract.outputPolicy)}</p>{/if}
     </div>
 
     <div class="contract-foot">
