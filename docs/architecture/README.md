@@ -188,9 +188,17 @@ shows the applied suggestion separately from later manual edits.
 The [issue editor](../../src/web/slices/issues/IssueEditDialog.svelte) can apply
 a reviewed draft or a single-field suggestion. Undo restores only the fields
 that suggestion changed. It asks before discarding later edits to those fields
-and never saves the issue.
+and never saves the issue. The editor can cancel a pending generation locally.
+Only the first 20,000 UTF-16 units, ending at a character boundary, are available
+for description context. [Draft review](../../src/web/slices/issues/components/DraftReview.svelte)
+preserves the omitted suffix unless the owner explicitly replaces it; HTML is
+never spliced. A definitive save conflict can be compared against a new host
+revision without writing. An uncertain save still requires the original request.
 Creating an issue and starting a run are separate operations: a start failure does not
 undo the issue. Uploading screenshots can write artifacts **before** issue publication.
+Pasted and dropped files stay in a [local review](../../src/web/slices/issues/components/ScreenshotReview.svelte)
+until confirmed. The file picker remains a direct upload. A confirmed receipt can be
+reinserted without uploading again. Only images referenced by the description are submitted.
 
 ### Plan, implement, review and merge
 

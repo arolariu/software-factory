@@ -13,6 +13,7 @@
   } = $props();
   let width = $state(0);
   let split = $state(false);
+  let composing = false;
   const sideBySide = $derived(!preview && width >= 720 && split);
   const update = (next: string) => { value = next; };
 </script>
@@ -40,7 +41,9 @@
         onkeydown={(event) => {
           if (!applyMarkdownKeydown(event, event.currentTarget, update)) submitKey(event, onSubmit);
         }}
+        oncompositionstart={() => { composing = true; }} oncompositionend={() => { composing = false; }}
         onpaste={(event) => {
+          if (composing || disabled) return;
           const files = event.clipboardData?.files;
           if (onFiles && files?.length) { event.preventDefault(); onFiles(files); }
           else applyMarkdownUrlPaste(event, event.currentTarget, update);
@@ -48,7 +51,7 @@
         ondragover={(event) => { if (onFiles && event.dataTransfer?.types.includes('Files')) event.preventDefault(); }}
         ondrop={(event) => {
           const files = event.dataTransfer?.files;
-          if (onFiles && files?.length) { event.preventDefault(); onFiles(files); }
+          if (!composing && !disabled && onFiles && files?.length) { event.preventDefault(); onFiles(files); }
         }}></textarea>
     {/if}
     {#if preview || sideBySide}

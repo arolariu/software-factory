@@ -11,8 +11,13 @@ sequenceDiagram
   participant Repo as GitHub or Classic Git
   Owner->>Portal: Enter idea or edit fields
   opt Upload screenshots
+    opt Paste or drop
+      Portal->>Owner: Preview locally and identify repository and readers
+      Owner->>Portal: Confirm selected images
+    end
     Portal->>Factory: Upload attachments
     Factory->>Repo: Write validated artifacts
+    Factory-->>Portal: Per-image receipt or recovery status
   end
   opt Generate or enhance
     Portal->>Factory: Request issue or field suggestion
@@ -20,6 +25,9 @@ sequenceDiagram
     Factory->>SDK: Send fenced context
     SDK-->>Factory: Structured suggestion
     Factory-->>Portal: Validated result or explicit problem
+    opt Long description
+      Portal->>Owner: Review included text and omitted suffix before applying
+    end
     opt Whole-draft or single-field suggestion applied
       Portal->>Portal: Keep original and applied values for changed fields
     end
@@ -52,6 +60,11 @@ sequenceDiagram
     Factory->>Repo: Create or update issue
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
+    opt Confirmed edit conflict
+      Owner->>Portal: Compare with latest
+      Portal->>Factory: Read editable fields and revision
+      Portal->>Owner: Resolve competing changes before a separate save
+    end
   end
 ```
 

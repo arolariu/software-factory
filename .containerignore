@@ -1092,6 +1092,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/IssueConflict.svelte
 !src/web/slices/issues/components/IssueDetailPane.svelte
 !src/web/slices/issues/components/IssuesQueueList.svelte
+!src/web/slices/issues/components/ScreenshotReview.svelte
 !src/web/slices/jobs/
 src/web/slices/jobs/**
 !src/web/slices/jobs/api.test.ts

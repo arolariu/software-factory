@@ -458,11 +458,12 @@
           <MarkdownField id={`${uid}-body`} label="Description (Markdown)" describedBy={`${uid}-upload-note`}
             bind:input={bodyInput} bind:value={composer.body} bind:preview={bodyPreview} images={imagePreviews}
             disabled={aiBusy || composer.createBusy || fieldBusy.description || runStartBusy}
-            onFiles={(files) => attachmentStrip!.uploadFiles(files)} onSubmit={() => void createWorkItem(undefined, false)} />
+            onFiles={(files) => attachmentStrip?.reviewFiles(files)} onSubmit={() => void createWorkItem(undefined, false)} />
           {#if aiBusy}<span class="draft-shimmer" data-testid="draft-loading-description" aria-hidden="true"></span>{/if}
         </div>
         <AttachmentStrip bind:this={attachmentStrip} {uid} {selectedCreateConn} {lifetime} {aiBusy} {bodyPreview}
           {referencedReceipts} getSelection={selection}
+          restoreSelection={({ start, end }) => { bodyInput?.focus(); bodyInput?.setSelectionRange(start, end); }}
           bind:composer bind:attachmentError bind:attachmentStatus />
         {#key selectedCreateConn.id}
           <AiAssistance mode="field" field="description" context={fieldContext} disabled={aiBusy || composer.createBusy}

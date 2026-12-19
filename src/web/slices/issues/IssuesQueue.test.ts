@@ -808,6 +808,7 @@ it('surfaces automatic background sync failures, supports composer field AI/labe
   const transfer = new DataTransfer();
   transfer.items.add(file);
   desc.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await page.getByRole('button', { name: 'Upload screenshots' }).click();
   await vi.waitFor(() => expect(desc.value).toContain(pinned));
   await expect.element(page.getByLabelText('Repository')).toBeDisabled();
 });

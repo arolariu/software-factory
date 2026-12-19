@@ -414,6 +414,84 @@ it('recovers a single named screenshot among duplicate filenames and reuses only
   expect(calls).toHaveLength(3);
 });
 
+it('keeps pasted and dropped images local until confirmation, restores selection and frees previews', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const body = page.getByLabelText('Description (Markdown)');
+  await body.fill('Before and after');
+  const input = body.element() as HTMLTextAreaElement;
+  input.setSelectionRange(7, 10);
+  const transfer = new DataTransfer();
+  transfer.items.add(screenshot());
+  transfer.items.add(screenshot());
+  const revoke = vi.spyOn(URL, 'revokeObjectURL');
+  try {
+    input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    const modal = page.getByRole('dialog', { name: 'Review screenshots' });
+    await expect.element(modal).toMatchTextContent('contoso/catalog-api');
+    await expect.element(modal).toMatchTextContent('Repository readers can see these images before you publish the issue.');
+    await expect.element(button('Upload screenshots')).toBeEnabled();
+    expect(writes).toEqual([]);
+    expect(input.value).toBe('Before and after');
+    await modal.getByRole('button', { name: 'Cancel' }).click();
+    await expect.element(body).toHaveFocus();
+    expect([input.selectionStart, input.selectionEnd]).toEqual([7, 10]);
+    expect(revoke).toHaveBeenCalledTimes(2);
+    expect(writes).toEqual([]);
+    input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+    await expect.element(button('Upload screenshots')).toBeEnabled();
+    expect(writes).toEqual([]);
+    await button('Upload screenshots').click();
+    await expect.poll(() => writes.length).toBe(2);
+    expect(revoke).toHaveBeenCalledTimes(4);
+    expect(input.value).not.toContain('blob:');
+  } finally { revoke.mockRestore(); }
+});
+
+it('blocks unreadable images, supports removal and rejects a review if the draft changed', async () => {
+  const writes: string[] = [];
+  await openDraft(shellContext({}), writes);
+  const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
+  const transfer = new DataTransfer();
+  transfer.items.add(new File(['bad'], 'broken.png', { type: 'image/png' }));
+  transfer.items.add(screenshot());
+  input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await expect.element(page.getByText(/cannot preview/i)).toBeVisible();
+  await expect.element(button('Upload screenshots')).toBeDisabled();
+  await page.getByRole('button', { name: /Remove.*broken.png/ }).click();
+  await expect.element(button('Upload screenshots')).toBeEnabled();
+  input.value = 'Newer';
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  await button('Upload screenshots').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/description changed/i);
+  expect(writes).toEqual([]);
+  expect(input.value).toBe('Newer');
+});
+
+it('retires local screenshot bytes when scope changes during decoding', async () => {
+  const pending = Promise.withResolvers<ArrayBuffer>();
+  const scope = new SvelteMap<string, string | null>([['value', null]]);
+  const context = shellContext({});
+  Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.get('value') });
+  const writes: string[] = [];
+  await openDraft(context, writes);
+  const file = screenshot();
+  const bytes = await file.arrayBuffer();
+  const read = vi.spyOn(file, 'arrayBuffer').mockReturnValue(pending.promise);
+  const transfer = new DataTransfer();
+  transfer.items.add(file);
+  page.getByLabelText('Description (Markdown)').element().dispatchEvent(
+    new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await expect.poll(() => read.mock.calls.length).toBe(1);
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).toBeVisible();
+  scope.set('value', 'r2');
+  await expect.element(page.getByRole('dialog', { name: 'Review screenshots' })).not.toBeInTheDocument();
+  pending.resolve(bytes);
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('');
+});
+
 it('uploads screenshots at the cursor and preserves concurrent edits on failure', async () => {
   const pending = Promise.withResolvers<Response>();
   const pinned = `https://github.com/contoso/catalog-api/raw/${'a'.repeat(40)}/attachments/a.png`;
@@ -453,6 +531,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   transfer.items.add(file);
   textarea.setSelectionRange(7, 7);
   textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
@@ -467,6 +546,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   const current = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
   current.setSelectionRange(0, 7);
   current.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('alert')).toHaveTextContent('Screenshot upload failed. Your description has been preserved.');
   expect(current.value).toBe(`before ![screenshot](${pinned})after edited`);
   const picker = target.querySelector('input[type=file]') as HTMLInputElement;
@@ -552,6 +632,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   for (const pattern of expectedPatterns) {
     textarea.setSelectionRange(12, 12);
     textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('alert').element().textContent).toMatch(pattern));
     // Placeholder removed, all surrounding user text intact, no recovery buttons spawned
     expect(textarea.value).toBe('Keep before  and after');
@@ -561,6 +642,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
   // Subsequent upload succeeds with attachments/<uuid>.png, renders authenticated same-origin preview, and submits receipts
   textarea.setSelectionRange(12, 12);
   textarea.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(textarea.value).toBe(`Keep before ![screenshot](${uuidUrl}) and after`));
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
@@ -609,6 +691,7 @@ it('recovers a lost upload response using the original command and can cancel a 
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
   expect(input.value).toBe('original');
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
@@ -620,6 +703,7 @@ it('recovers a lost upload response using the original command and can cancel a 
   expect(rechecks).toBe(1);
   expect(requests[0]).toEqual(requests[2]);
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
   await expect.element(page.getByRole('alert'))
@@ -694,6 +778,7 @@ it('keeps a successful upload when repository scope changes during the request',
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   scope.set('value', 'r2');
   await vi.waitFor(() => expect(page.getByText('contoso/other').elements().length).toBeGreaterThan(0));
@@ -731,6 +816,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   for (let i = 1; i <= ATTACHMENT_MAX_COUNT; i++) {
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i));
   }
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -739,6 +825,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
   (page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()[0] as HTMLButtonElement).click();
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(ATTACHMENT_MAX_COUNT - 1));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(ATTACHMENT_MAX_COUNT + 1));
   expect(input.value).toBe('body');
 });
@@ -772,6 +859,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
   const transfer = new DataTransfer();
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeVisible();
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByRole('button', { name: 'Recheck screenshot' })).toBeDisabled();
@@ -781,12 +869,14 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
   await page.getByRole('button', { name: 'Recheck screenshot' }).click();
   await vi.waitFor(() => expect(input.value).toContain(`![screenshot](${pinned})`));
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await expect.element(page.getByRole('button', { name: 'Cancel screenshot upload' })).toBeVisible();
   await page.getByRole('button', { name: 'Cancel screenshot upload' }).click();
   await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(0));
   expect(input.value).toContain(`![screenshot](${pinned})`);
   for (let i = 0; i < ATTACHMENT_MAX_COUNT - 2; i++) {
     input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+    await button('Upload screenshots').click();
     await vi.waitFor(() => expect(page.getByRole('button', { name: 'Cancel screenshot upload' }).elements()).toHaveLength(i + 1));
   }
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
@@ -820,6 +910,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
   transfer.items.add(new File([bytes], 'screen.png', { type: 'image/png' }));
   input.setSelectionRange(0, 0);
   input.dispatchEvent(new ClipboardEvent('paste', { clipboardData: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(uploads).toBe(1));
   input.value = 'owner edits';
   input.dispatchEvent(new Event('input', { bubbles: true }));
@@ -829,6 +920,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
   expect(input.value).toBe('owner edits');
   input.setSelectionRange(6, 6);
   input.dispatchEvent(new DragEvent('drop', { dataTransfer: transfer, bubbles: true, cancelable: true }));
+  await button('Upload screenshots').click();
   await vi.waitFor(() => expect(input.value).toBe(`owner ![screenshot](${pinned})edits`));
 });
 

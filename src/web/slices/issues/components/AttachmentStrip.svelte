@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tick } from 'svelte';
+  import ScreenshotReview from './ScreenshotReview.svelte';
   import {
     preflightAttachmentImage,
     sanitizeAttachmentDisplayName,
@@ -37,6 +39,7 @@
     bodyPreview: boolean;
     referencedReceipts: readonly AttachmentUploadResponse[];
     getSelection: () => { start: number; end: number };
+    restoreSelection: (range: { start: number; end: number }) => void;
     composer: ComposerDraftState;
     attachmentError: string;
     attachmentStatus: string;
@@ -50,6 +53,7 @@
     bodyPreview,
     referencedReceipts,
     getSelection,
+    restoreSelection,
     composer = $bindable(),
     attachmentError = $bindable(),
     attachmentStatus = $bindable(),
@@ -92,13 +96,13 @@
     }
   }
 
-  /** Validates selected image files, inserts upload placeholders at `range`, and uploads them to the artifact branch. */
-  export function uploadFiles(files: FileList | File[], range = getSelection()): void {
-    const conn = selectedCreateConn;
-    if (!conn || aiBusy || composer.createBusy || !files.length) return;
-    const candidates = Array.from(files);
+  const destination = $derived({ id: selectedCreateConn?.id, repo: selectedCreateConn?.repoId, batch: composer.batch });
+  let review = $state.raw<{ files: File[]; target: typeof destination; body: string; range: ReturnType<typeof getSelection> }>();
+  $effect.pre(() => { if (review && review.target !== destination) review = undefined; });
+
+  function validate(connectionId: string, candidates: File[]) {
     const check = prevalidateAttachmentSelection({
-      connectionId: conn.id,
+      connectionId,
       attachmentConnectionId: composer.connectionId,
       uploadsPending: composer.uploadsPending,
       referencedReceiptsCount: referencedReceipts.length,
@@ -110,6 +114,39 @@
       attachmentError = check.error;
       return;
     }
+    return check;
+  }
+
+  export function reviewFiles(files: FileList) {
+    if (!selectedCreateConn || review || lifetime.aborted || aiBusy || composer.createBusy || !files.length) return;
+    const candidates = Array.from(files);
+    if (!validate(selectedCreateConn.id, candidates)) return;
+    attachmentError = '';
+    review = { files: candidates, target: destination, body: composer.body, range: getSelection() };
+  }
+
+  async function finishReview(files?: File[]) {
+    const pending = review;
+    review = undefined;
+    if (!pending || lifetime.aborted || pending.target !== destination) return;
+    if (files) {
+      if (pending.body !== composer.body || bodyPreview || aiBusy || composer.createBusy) {
+        attachmentError = 'The editor or description changed. Review the screenshots again.';
+        return;
+      }
+      uploadFiles(files, pending.range);
+    } else {
+      await tick();
+      if (!lifetime.aborted && pending.target === destination) restoreSelection(pending.range);
+    }
+  }
+
+  export function uploadFiles(files: FileList | File[], range = getSelection()): void {
+    const conn = selectedCreateConn;
+    if (!conn || lifetime.aborted || aiBusy || composer.createBusy || !files.length) return;
+    const candidates = Array.from(files);
+    const check = validate(conn.id, candidates);
+    if (!check) return;
     if (check.resetBatch) {
       composer.receipts = [];
       composer.uploads = [];
@@ -263,7 +300,11 @@
 
 <input bind:this={fileInput} type="file" accept="image/png,image/jpeg,image/gif,image/webp" multiple hidden
   onchange={(event) => { const input = event.currentTarget; if (input.files) uploadFiles(input.files, pickerSelection); input.value = ''; }} />
-<span id={`${uid}-upload-note`}>Pasting, dropping or attaching a screenshot uploads it to the artifact branch. Repository readers can see it before you publish the issue.</span>
+<span id={`${uid}-upload-note`}>Paste or drop to preview first. Attach screenshot uploads directly to the artifact branch. Repository readers can see it before you publish the issue.</span>
+{#if review && selectedCreateConn && review.target === destination}
+  <ScreenshotReview files={review.files} repository={selectedCreateConn.name}
+    onUpload={(files) => void finishReview(files)} onCancel={() => void finishReview()} />
+{/if}
 <button type="button" aria-describedby={`${uid}-upload-note`} disabled={aiBusy || composer.createBusy || bodyPreview}
   onclick={() => { pickerSelection = getSelection(); fileInput?.click(); }}>Attach screenshot</button>
 {#if images.length}
