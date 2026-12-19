@@ -68,6 +68,8 @@
   let addingFile = $state(false);
   let newFilePath = $state('');
   let addFileError = $state('');
+  let removed = $state.raw<{ file: PluginFile; index: number; base: PluginRevision; pluginId: string }>();
+  let removalNotice = $state('');
   let secretInputs = $state<Record<string, string>>({});
   let mcpHeading = $state<HTMLHeadingElement>();
   let gutterEl = $state<HTMLDivElement>();
@@ -271,14 +273,53 @@
     onSelectTab('edit');
   }
 
+  const removalProblem = $derived.by(() => {
+    if (!removed) return '';
+    if (readonly || removed.pluginId !== detail.plugin.id || removed.base !== shown) {
+      return 'The package changed. File removal can no longer be undone.';
+    }
+    const path = removed.file.path.toLowerCase();
+    return draftFiles.some((file) => file.path.toLowerCase() === path)
+      ? `${removed.file.path} is already in use. Undo would overwrite that file.` : '';
+  });
+
+  $effect(() => {
+    if (removalProblem) {
+      removalNotice = removalProblem;
+      removed = undefined;
+    }
+  });
+
   function removeSelectedFile() {
-    if (readonly || !selectedFile || draftFiles.length <= 1) return;
-    const next = draftFiles.filter((f) => f.path !== selectedFile.path);
-    onUpdateDraft(next);
+    if (readonly || busy || !selectedFile || draftFiles.length <= 1 || selectedFile.path === 'plugin.json') return;
+    const index = draftFiles.findIndex((file) => file.path === selectedFile.path);
+    removed = { file: { ...selectedFile }, index, base: shown, pluginId: detail.plugin.id };
+    removalNotice = `Removed ${selectedFile.path} from this draft.`;
+    onUpdateDraft(draftFiles.toSpliced(index, 1));
+  }
+
+  function undoRemoval() {
+    if (!removed || busy || removalProblem) return;
+    const { file, index } = removed;
+    removed = undefined;
+    onUpdateDraft(draftFiles.toSpliced(index, 0, file));
+    selectedPath = file.path;
+    onSelectTab('edit');
+    removalNotice = `Restored ${file.path}.`;
+  }
+
+  function discard() {
+    removed = undefined;
+    removalNotice = '';
+    onDiscard();
   }
 
   async function handleSave() {
-    if (await onSave(versionNote.trim())) versionNote = '';
+    if (await onSave(versionNote.trim())) {
+      removed = undefined;
+      removalNotice = '';
+      versionNote = '';
+    }
   }
 
   function secretKey(serverId: string, name: string) {
@@ -560,6 +601,16 @@
       {/if}
     </div>
 
+    {#if removalNotice && !readonly}
+      <div class="ed-footer recovery" role="status">
+        <span>{removalNotice}</span>
+        {#if removed}
+          <button type="button" disabled={busy} onclick={undoRemoval}>Undo removal</button>
+        {:else}
+          <button type="button" class="quiet-action" onclick={() => removalNotice = ''}>Dismiss</button>
+        {/if}
+      </div>
+    {/if}
     {#if activeTab === 'edit'}
       <div class="ed-footer">
         <span class="norm-path" title={deliveryHint}>{deliveryHint}</span>
@@ -572,7 +623,7 @@
         />
         <button type="button" class="compact-btn danger-action" disabled={!selectedFile || readonly || busy || draftFiles.length <= 1 || selectedPath === 'plugin.json'}
           onclick={removeSelectedFile}>Remove file</button>
-        <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={onDiscard}>Discard</button>
+        <button type="button" class="compact-btn" disabled={readonly || busy || (!dirty && !versionNote)} onclick={discard}>Discard</button>
         {#if staleBase}
           <button type="button" class="compact-btn primary" disabled={busy} onclick={() => onSelectTab('diff')}>
             {`Review against v${shown.version}`}
@@ -589,7 +640,7 @@
           {`Save on top of v${shown.version}`}
         </button>
         <button type="button" class="compact-btn" disabled={busy} onclick={() => onSelectTab('edit')}>Keep editing</button>
-        <button type="button" class="compact-btn" disabled={busy} onclick={onDiscard}>Discard draft</button>
+        <button type="button" class="compact-btn" disabled={busy} onclick={discard}>Discard draft</button>
       </div>
     {/if}
   </div>
@@ -747,6 +798,7 @@
   .loadout-box { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
   .loadout-box-hd { padding: 7px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); font-size: var(--text-label); font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
 
+  .recovery { overflow-wrap: anywhere; }
   .ed-footer {
     padding: 7px 10px;
     background: var(--quiet);

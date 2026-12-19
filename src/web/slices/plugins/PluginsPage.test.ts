@@ -300,6 +300,54 @@ it('reopens a changed file after closing all tabs without removing it from the d
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
+it('undoes a plugin draft removal without replacing sibling edits, executable mode, order or binary bytes', async () => {
+  const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json({ ...v2Files, files: [...v2Files.files, binary] }),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'POST /api/settings/plugins/p1/versions': (body) => { bodies.push(body); return problem(422, 'INVALID_PLUGIN'); },
+  });
+  const root = mountPlugins();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const remove = button('Remove file');
+  const undo = button('Undo removal');
+  const script = page.getByLabelText('Edit scripts/check.sh');
+  await button('scripts/check.sh').click();
+  await script.fill('Edited script');
+  await remove.click();
+  expect(root.textContent).toContain('Removed scripts/check.sh');
+  const planner = page.getByLabelText('Edit com.github.copilot/agents/planner.md');
+  await planner.fill('Edited sibling');
+  await undo.click();
+  await expect.element(script).toHaveValue('Edited script');
+  await button('data.bin').click();
+  await remove.click();
+  await undo.click();
+  expect(bodies).toEqual([]);
+  await button('Save as v3').click();
+  await vi.waitFor(() => expect(bodies).toEqual([{ baseVersion: 2, files: [
+    { path: 'com.github.copilot/agents/planner.md', mode: '100644', text: 'Edited sibling' },
+    { path: 'skills/semver/SKILL.md', mode: '100644', text: v2Files.files[1]!.text },
+    { path: 'mcp.json', mode: '100644', text: '{"mcpServers":{}}\n' },
+    { path: 'scripts/check.sh', mode: '100755', text: 'Edited script' },
+    { path: 'plugin.json', mode: '100644', text: '{"name":"acme-kit"}\n' },
+    { path: 'data.bin', mode: '100644', base64: 'AAECAw==' },
+  ] }]));
+  await button('scripts/check.sh').click();
+  await remove.click();
+  await button('+ File').click();
+  await page.getByLabelText('New file path').fill('Scripts/Check.sh');
+  await button('Add file').click();
+  await expect.element(undo).not.toBeInTheDocument();
+  expect(root.textContent).toContain('already in use');
+  await remove.click();
+  await button('Discard').click();
+  await expect.element(undo).not.toBeInTheDocument();
+});
+
 it('returns to the package draft and its note without leaking input into the other package', async () => {
   const other = makeDetail('unset', false, { id: 'p2', name: 'build-kit' });
   const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
