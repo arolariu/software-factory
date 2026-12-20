@@ -30,6 +30,13 @@ it('puts the title, the controls, the context and the actions in one row, with t
   expect(Math.round(parts.at(-1)?.box.right ?? 0)).toBe(Math.round(row.getBoundingClientRect().right));
 });
 
+it('keeps the parent destination and adjacent work beside a detail title', () => {
+  app = mount(PageHeader, { target, props: { title: 'Issue', breadcrumbs: [{ label: 'Runs', href: '/runs' }, { label: 'Repo' }],
+    stepper: snippet('<button>Next run</button>') } });
+  expect(target.querySelector('nav a')?.getAttribute('href')).toBe('/runs');
+  expect(target.querySelector('button')?.textContent).toBe('Next run');
+});
+
 it('wraps a long context line instead of scrolling sideways at 320 CSS px', async () => {
   await page.viewport(320, 640);
   document.body.append(target);

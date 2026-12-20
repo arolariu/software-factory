@@ -1,7 +1,7 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { copilotReviewSubject, createEffectsRunner, describeEffect, reconcileDelayMs, RunStopping } from './effects-runner.js';
@@ -32,10 +32,8 @@ const draftPull = (number: number): FakePull => ({
 });
 
 function fixture(mode: WorkMode = 'factory_managed') {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);

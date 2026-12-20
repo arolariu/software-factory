@@ -1,9 +1,14 @@
 import { expect, it } from 'vitest';
-import { formatAiCredits, formatAiCreditsUsdEstimate, formatUsage, hiddenCharactersLabel, USD_PER_AI_CREDIT } from './units.js';
+import { creditText, formatAiCredits, formatAiCreditsUsdEstimate, formatUsage, hiddenCharactersLabel, USD_PER_AI_CREDIT } from './units.js';
 
 it('labels single and multiple hidden characters in customization files', () => {
   expect(hiddenCharactersLabel(1)).toBe('1 hidden character');
   expect(hiddenCharactersLabel(2)).toBe('2 hidden characters');
+});
+
+it('distinguishes small positive credits from zero without rounding lower bounds up', () => {
+  expect([0, 0.004, 0.04, null].map((amount) => creditText(amount, 0))).toEqual(['0', '< 0.01', '0.04', '—']);
+  expect([0, 0.004, 1.239, null].map((amount) => creditText(amount, 1))).toEqual(['≥ 0', '> 0', '≥ 1.23', '—']);
 });
 
 it('shows nano-AIU as AI credits, to two decimals', () => {

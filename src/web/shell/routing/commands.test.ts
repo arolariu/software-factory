@@ -1,10 +1,11 @@
 import { expect, it } from 'vitest';
-import { buildCommands, matchCommands } from './commands.js';
+import { buildCommands, matchCommands, type Command } from './commands.js';
 import type { RailId } from './routes.js';
 import type { Connection } from './scope.js';
 
 const hrefs: Record<RailId, string> = {
   overview: '/overview', runs: '/active-sessions', issues: '/connections/a/issues?state=open',
+  brainstorming: '/issues/brainstorming',
   'pull-requests': '/connections/a/pull-requests?state=active', insights: '/statistics',
   information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins', skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers',
   runners: '/settings/runners', settings: '/settings',
@@ -24,6 +25,7 @@ it('builds pages, repositories, and actions in order, marking the current scope 
     ['page:overview', 'Pages', null],
     ['page:runs', 'Pages', null],
     ['page:issues', 'Pages', null],
+    ['page:brainstorming', 'Pages', null],
     ['page:pull-requests', 'Pages', null],
     ['page:insights', 'Pages', null],
     ['page:information', 'Pages', null],
@@ -47,6 +49,29 @@ it('builds pages, repositories, and actions in order, marking the current scope 
   expect(underAll.filter(({ group }) => group === 'Actions').map(({ id }) => id)).toEqual(['connect', 'shortcuts']);
 });
 
+it('navigates to the next decision and settings without running any writes', () => {
+  const run = { runId: 'run1', repoId: 'ra', repoName: 'catalog', title: 'Sync data', state: 'working',
+    workItemKey: '24', decisionLabel: 'Review', href: '/runs/run1#pending-1' };
+  const commands = buildCommands({ hrefs, connections: [catalog], scope: null, activeRuns: [run], nextDecision: run });
+  expect(matchCommands(commands, '#24')[0]?.group).toBe('Needs You');
+  expect(matchCommands(commands, 'next decision')[0]?.action).toEqual({ kind: 'navigate', href: run.href });
+  expect(matchCommands(commands, 'agentic runs')[0]?.action).toEqual({ kind: 'navigate', href: '/settings#agentic' });
+  expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
+  expect(matchCommands(commands, 'pair a byoc')[0]?.action).toEqual({ kind: 'navigate', href: '/settings/runners' });
+});
+
+it('distinguishes work in progress from owner actions and respects disabled key hints', () => {
+  const active = { runId: 'abc', workItemKey: '5', repoId: 'ra', repoName: 'catalog', title: 'Compile', state: 'working',
+    decisionLabel: null, href: '/runs/abc' };
+  const commands = buildCommands({ hrefs, connections: [catalog], scope: 'ra', railCollapsed: true, mode: 'off',
+    activeRuns: [active, { ...active, runId: 'def', title: 'Reconnect', since: '2026-12-01', href: '/runs/def' }] });
+  expect(matchCommands(commands, 'compile')[0]?.group).toBe('Runs');
+  expect(matchCommands(commands, 'reconnect')[0]?.group).toBe('Needs You');
+  expect(matchCommands(commands, 'sidebar')[0]?.detail).toBe('Expand');
+  expect(matchCommands(commands, 'new work item')[0]?.action).toEqual({ kind: 'navigate', href: '/issues?new=1&repo=ra' });
+  expect(commands.some((item) => item.shortcut)).toBe(false);
+});
+
 it('matches and ranks commands by prefix, word prefix, keywords, and order', () => {
   const commands = buildCommands({ hrefs, connections: [catalog, portal], scope: null });
   expect(matchCommands(commands, '   ')).toEqual(commands);
@@ -54,4 +79,24 @@ it('matches and ranks commands by prefix, word prefix, keywords, and order', () 
   expect(matchCommands(commands, 'web portal').map(({ id }) => id)).toEqual(['scope:b:1']);
   expect(matchCommands(commands, 'statistics').map(({ id }) => id)).toEqual(['page:insights']);
   expect(matchCommands(commands, 'zzz')).toEqual([]);
+});
+
+it('prefixes restrict groups before ranking', () => {
+  const commands: Command[] = [
+    { id: 'run:1', group: 'Runs', label: 'Update catalog', detail: null, keywords: '', action: { kind: 'navigate', href: '/runs/1' } },
+    { id: 'scope:a', group: 'Repositories', label: 'Catalog', detail: null, keywords: '', action: { kind: 'scope', repoId: 'ra' } },
+    { id: 'run:2', group: 'Needs You', label: 'Catalog', detail: null, keywords: 'review', action: { kind: 'navigate', href: '/runs/2' } },
+    { id: 'connect', group: 'Actions', label: 'Connect a repository', detail: null, keywords: 'settings', action: { kind: 'navigate', href: '/settings' } },
+    { id: 'page', group: 'Pages', label: 'Catalog run: history', detail: null, keywords: '', action: { kind: 'navigate', href: '/runs' } },
+  ];
+  const ids = (query: string) => matchCommands(commands, query).map(({ id }) => id);
+  expect(ids('>')).toEqual(['connect']);
+  expect(ids('  > settings  ')).toEqual(['connect']);
+  expect(ids('run:')).toEqual(['run:1', 'run:2']);
+  expect(ids('  RUN:  catalog ')).toEqual(['run:2', 'run:1']);
+  expect(ids('run:review')).toEqual(['run:2']);
+  expect(ids('repo:')).toEqual(['scope:a']);
+  expect(ids('repo:catalog')).toEqual(['scope:a']);
+  expect(ids('catalog run:')).toEqual(['page']);
+  expect(ids('catalog')).toEqual(['scope:a', 'run:2', 'page', 'run:1']);
 });

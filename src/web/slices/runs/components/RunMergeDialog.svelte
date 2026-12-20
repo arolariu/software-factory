@@ -1,8 +1,12 @@
 <script lang="ts">
   import { icons } from '../../../shell/ui/icons.js';
+  import CopyButton from '../../../shell/ui/CopyButton.svelte';
+  import GlossaryTerm from '../../../shell/ui/GlossaryTerm.svelte';
+  import { preferences } from '../../../shell/ui/preferences.svelte.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import type { PendingItem, RunDetail } from '../control-room-client.js';
-  import { mergeHeadSha, mergeSummaryText, pendingCopy, type LivePull } from '../model.js';
+  import { mergeHeadSha, mergeSummaryText, pendingCopy, runMergeLabel, type LivePull } from '../model.js';
   import type { MergeMethod } from '../types.js';
 
   let {
@@ -32,6 +36,7 @@
   } = $props();
 
   const pull = $derived(detail.pull!);
+  const local = $derived(detail.localGit);
   const mergeSha = $derived(mergeHeadSha(detail, livePull));
 </script>
 
@@ -41,23 +46,40 @@
       <StatusChip
         status={{
           family: 'decision',
-          label: `${mergeSha ? 'Ready to merge' : 'Review required'} · PR #${pull.number}`,
+          label: `${runMergeLabel(detail, livePull)} · PR #${pull.number}`,
         }}
       />
       <p class="plan-summary">{livePull ? livePull.title : `Pull request #${pull.number}`}</p>
     </div>
+    {#if !local}
     <a class="control-link" href={pull.url} target="_blank" rel="noreferrer">
       <span>Open on GitHub</span>
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
+    {/if}
   </div>
   <p class="consequence muted">
-    {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
+    {#if local}
+      No hosted checks. Merge in Git or confirm a merge commit here. The target
+      <code>{local.targetRef}</code> must not be checked out in any worktree.
+      {#if !mergeSha}Refresh and review the complete comparison before merging.{/if}
+    {:else}
+      {livePull ? mergeSummaryText(livePull) : pendingCopy(item, detail.attention?.note ?? null)}
+    {/if}
   </p>
   {#if !mirrored && detail.actions.merge?.available && mergeSha}
-    {#if confirming === 'merge' && confirmMergeSha}
+    {#if confirming === 'merge' && confirmMergeSha === mergeSha}
       <div class="inline-confirm">
-        <p>{`Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+        <p {@attach tooltip(confirmMergeSha)}>{local
+          ? `Merge ${confirmMergeSha.slice(0, 8)} into ${local.targetRef} at ${livePull?.baseSha?.slice(0, 8)}? The issue stays open.`
+          : `Merge PR #${pull.number} at ${confirmMergeSha.slice(0, 7)} using ${mergeMethod}?`}</p>
+        {#if livePull && !local}
+          <span>{livePull.draft ? 'Mark the draft ready and merge into' : 'Merge into'} <code>{livePull.baseRef}</code>.</span>
+        {/if}
+        <div class="inline-actions">
+          <GlossaryTerm term="reviewed_head" />
+          <CopyButton text={confirmMergeSha} label="Copy reviewed head" quiet />
+        </div>
         <div class="inline-actions">
           <button type="button" class="primary" onclick={onConfirmMerge} disabled={busy}>Confirm merge</button>
           <button
@@ -72,12 +94,18 @@
       </div>
     {:else}
       <div class="inline-actions">
-        <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
-        <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}>
-          <option value="squash">Squash and merge</option>
-          <option value="merge">Create a merge commit</option>
-          <option value="rebase">Rebase and merge</option>
-        </select>
+        {#if !local}
+          <label class="sr-only" for={`${uid}-merge-method`}>Merge method</label>
+          <select id={`${uid}-merge-method`} bind:value={mergeMethod} disabled={busy}
+            onchange={(event) => {
+              const method = event.currentTarget.value;
+              if (method === 'squash' || method === 'merge' || method === 'rebase') preferences.setMergeMethod(detail.meta?.repoId ?? null, method);
+            }}>
+            <option value="squash">Squash and merge</option>
+            <option value="merge">Create a merge commit</option>
+            <option value="rebase">Rebase and merge</option>
+          </select>
+        {/if}
         <button
           type="button"
           class="primary"

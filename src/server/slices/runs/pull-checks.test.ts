@@ -1,6 +1,6 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import { createEffectsRunner } from './effects-runner.js';
@@ -23,10 +23,8 @@ const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 function fixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const now = () => 1_000_000;
   const store = createRunStore(db, now);
   const effects = createRunEffects(db, now);

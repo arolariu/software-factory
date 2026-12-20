@@ -28,19 +28,27 @@ export const SyncRequestSchema = strictObject({
   trigger: Type.Optional(names(...SYNC_TRIGGERS)),
 });
 
-/** Wire schema for a single connected repository summary item. */
-export const ConnectionItemSchema = strictObject({
+const connectionFields = {
   id,
   repoId: id,
+  generation: Type.Optional(Type.Integer({ minimum: 1 })),
   name: nonempty,
-  provider,
-  host: nonempty,
-  repositoryUrl: urlSchema,
   accountLabel: nonempty,
   state: names(...CONNECTION_STATES),
   access: names(...CONNECTION_ACCESS_STATES),
   artifactBranch: Type.Optional(nullable(ArtifactBranchStatus)),
-});
+};
+
+/** Local connections link to the portal's repository scope, never a host path. */
+export const ConnectionItemSchema = Type.Union([
+  strictObject({ ...connectionFields, provider, host: nonempty, repositoryUrl: urlSchema }),
+  strictObject({
+    ...connectionFields, provider: Type.Literal('local_git'), host: Type.Literal('local'),
+    repositoryId: Type.Optional(id),
+    repositoryUrl: Type.String({ pattern: '^/issues\\?repo=[a-zA-Z0-9_-]{1,128}$' }),
+    targetBranch: Type.Optional(nonempty),
+  }),
+]);
 
 /** Response schema for `GET /api/connections` and `POST /api/access-checks`. */
 export const ConnectionsResponse = listOf(ConnectionItemSchema);

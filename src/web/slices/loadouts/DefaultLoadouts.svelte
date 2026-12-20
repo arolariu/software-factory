@@ -25,7 +25,7 @@
 
 <script lang="ts">
   import { onMount } from 'svelte';
-  import { TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
+  import LoadoutBudgetBar, { type ToolBudget } from './LoadoutBudgetBar.svelte';
   import type {
     LoadoutPreview,
     RoleLoadout,
@@ -79,6 +79,7 @@
   interface Server {
     id: string;
     name: string;
+    local: boolean;
     reason: string | undefined;
     underReview: readonly string[];
     offers: Offer[];
@@ -109,10 +110,10 @@
   interface ToolGroup {
     id: string;
     name: string;
+    local?: boolean;
     choices: ToolChoice[];
   }
 
-  const meterSegments = Array.from({ length: TOOL_WARNING_THRESHOLD }, (_, index) => index);
   const lifetime = new AbortController();
   const shell = useShell();
   const uid = $props.id();
@@ -143,7 +144,7 @@
     }
     const roleSummary = (role: Role): RoleLoadoutSummary => ({
       skills: chosen![role].skills.length,
-      tools: chosen![role].tools.length,
+      tools: new Set(chosen![role].tools.map(toolKey)).size,
       ready: preview!.roles[role].ready,
     });
     const planner = roleSummary('planner');
@@ -177,6 +178,7 @@
     return {
       id: server.id,
       name: server.name,
+      local: server.transport === 'local',
       reason: server.incomplete
         ? 'Set its secrets first'
         : server.listingNeeded
@@ -241,6 +243,7 @@
     const groups = servers.map((server): ToolGroup => ({
       id: server.id,
       name: server.name,
+      local: server.local,
       choices: server.offers
         .filter((offer) => offer.roles?.includes(role) ?? true)
         .map((offer): ToolChoice => {
@@ -265,7 +268,11 @@
     }));
     for (const tool of resolved.tools) {
       const group = groups.find((entry) => entry.id === tool.serverId);
-      if (group?.choices.some((choice) => choice.name === tool.name)) continue;
+      const choice = group?.choices.find((entry) => entry.name === tool.name);
+      if (choice) {
+        choice.source = tool.source;
+        continue;
+      }
       const kept: ToolChoice = {
         name: tool.name,
         source: tool.source,
@@ -277,7 +284,25 @@
       if (group) group.choices.push(kept);
       else groups.push({ id: tool.serverId, name: tool.serverName, choices: [kept] });
     }
-    return groups.filter((group) => group.choices.length > 0);
+    return groups.filter((group) => group.local || group.choices.length > 0);
+  }
+
+  function toolBudget(tools: Tool[], groups: ToolGroup[]): ToolBudget {
+    const choices = new Map(groups.flatMap((group) => group.choices.map((choice) =>
+      [toolKey({ serverId: group.id, name: choice.name }), choice] as const)));
+    const names = new Map(groups.map((group) => [group.id, group.name]));
+    const totals = new Map<string, number>();
+    const budget: ToolBudget = { required: 0, optional: 0, unresolved: 0, servers: [] };
+    for (const [key, tool] of new Map(tools.map((tool) => [toolKey(tool), tool]))) {
+      const choice = choices.get(key);
+      if (previewStale || !choice || choice.source === 'missing') budget.unresolved++;
+      else if (choice.required) budget.required++;
+      else budget.optional++;
+      totals.set(tool.serverId, (totals.get(tool.serverId) ?? 0) + 1);
+    }
+    budget.servers = [...totals].map(([id, count]) => ({ name: names.get(id) ?? id, count }))
+      .sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)).slice(0, 3);
+    return budget;
   }
 
   function namesOf(
@@ -534,27 +559,14 @@
     <form onsubmit={save}>
       {#each LOADOUT_ROLE_LABELS as { role, label } (role)}
         {@const resolved = resolution.roles[role]}
-        {@const count = selection[role].tools.length}
-        {@const overBudget = count > TOOL_WARNING_THRESHOLD}
         {@const skillOptions = skillChoices(resolved)}
         {@const pluginOptions = pluginChoices(resolved)}
+        {@const groups = toolGroups(role, held[role].tools, resolved)}
         <fieldset class="role" disabled={busy} hidden={activeRole !== role}>
           <legend>{label}</legend>
 
-          <div class="meter" class:over={overBudget}>
-            <span class="meter-label">Tool count</span>
-            <div class="segments" aria-hidden="true">
-              {#each meterSegments as segment (segment)}
-                <span class="segment" class:filled={segment < count} class:over={overBudget && segment < count}></span>
-              {/each}
-            </div>
-            <p class="count" data-numeric>{count === 1 ? '1 tool' : `${count} tools`}</p>
-            <span class="threshold muted" data-numeric>Warn above {TOOL_WARNING_THRESHOLD}</span>
-          </div>
-
-          {#if overBudget}
-            <p class="warning">Consider reducing this role to {TOOL_WARNING_THRESHOLD} tools or fewer, including required tools.</p>
-          {/if}
+          <LoadoutBudgetBar budget={toolBudget(selection[role].tools, groups)}
+            unsaved={JSON.stringify(selection[role].tools) !== JSON.stringify(held[role].tools)} />
 
           <div class="matrix">
             <fieldset class="part matrix-row">
@@ -605,9 +617,13 @@
             <fieldset class="part tools-part">
               <legend>Tools</legend>
               <div class="server-list">
-                {#each toolGroups(role, held[role].tools, resolved) as group, g (group.id)}
+                {#each groups as group, g (group.id)}
                   <fieldset class="server matrix-row">
                     <legend>{group.name}</legend>
+                    {#if group.local}
+                      <p class="muted"><span class="status" data-family="action">Unavailable: SANDBOX_UNAVAILABLE</span>
+                        Local stdio cannot run here. Use a remote HTTPS server for BYOC.</p>
+                    {/if}
                     <div class="rack">
                       {#each group.choices as choice, c (choice.name)}
                         {@const tool = { serverId: group.id, name: choice.name }}
@@ -757,43 +773,6 @@
     font-size: var(--text-body);
     font-weight: 700;
     color: var(--ink);
-  }
-  .meter {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-2) var(--space-3);
-    padding: 6px 10px;
-    border-top: 1px solid var(--line);
-    border-bottom: 1px solid var(--line);
-    background: var(--canvas);
-  }
-  .meter.over { border-color: var(--danger); background: var(--danger-surface); }
-  .meter-label { font-size: var(--text-label); font-weight: 700; color: var(--ink); }
-  .segments {
-    flex: 1 1 12rem;
-    display: grid;
-    grid-auto-flow: column;
-    grid-auto-columns: minmax(0, 1fr);
-    gap: 2px;
-    block-size: 8px;
-    border-radius: var(--radius);
-    overflow: hidden;
-  }
-  .segment { background: var(--quiet); border: 1px solid color-mix(in srgb, var(--line) 75%, transparent); }
-  .segment.filled { background: var(--action); border-color: var(--action); }
-  .segment.over { background: var(--danger); border-color: var(--danger); }
-  .count { margin: 0; font-family: var(--mono); font-size: var(--text-label); font-weight: 700; color: var(--ink); }
-  .threshold { font-family: var(--mono); font-size: var(--text-label); }
-  .warning {
-    margin: 0;
-    padding: 6px 10px;
-    border: 1px solid var(--danger);
-    border-radius: var(--radius);
-    color: var(--danger);
-    background: var(--danger-surface);
-    font-size: var(--text-label);
-    font-weight: 600;
   }
   .matrix {
     display: grid;

@@ -11,7 +11,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, describe, expect, it, type OnTestFinishedHandler } from 'vitest';
 import { nullHooksPath, runGit, type GitAuth, type GitRunner } from '../git-exec.js';
 import {
   assertValidRemoteUrl,
@@ -28,20 +28,19 @@ const authorEnv = {
   GIT_COMMITTER_EMAIL: 'seed@example.test',
 };
 
-const tempDirs: string[] = [];
+type RegisterCleanup = (fn: OnTestFinishedHandler) => void;
 
-function makeTempDir(prefix: string): string {
-  const dir = mkdtempSync(join(tmpdir(), prefix));
-  tempDirs.push(dir);
-  return dir;
+function removeTempDir(dir: string): void {
+  rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 }
 
-afterEach(() => {
-  while (tempDirs.length > 0) {
-    const dir = tempDirs.pop()!;
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
-  }
-});
+function makeTempDir(prefix: string, registerCleanup: RegisterCleanup): string {
+  const dir = mkdtempSync(join(tmpdir(), prefix));
+  registerCleanup(() => {
+    removeTempDir(dir);
+  });
+  return dir;
+}
 
 interface RepoTemplate {
   root: string;
@@ -91,11 +90,10 @@ interface TestFixture {
   port: GitWorkspacePort;
 }
 
-function createRepoFixture(): TestFixture {
+function buildRepoFixture(root: string): TestFixture {
   if (repoTemplate === null) {
     throw new Error('Repo template not initialized.');
   }
-  const root = makeTempDir('factory-workspace-fixture-');
   const bareRemote = join(root, 'remote.git');
   const workspacesRoot = join(root, 'workspaces');
   const seedDir = join(root, 'seed');
@@ -106,6 +104,20 @@ function createRepoFixture(): TestFixture {
 
   const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
   return { root, bareRemote, workspacesRoot, seedDir, initialSha: repoTemplate.initialSha, port };
+}
+
+function createRepoFixture(registerCleanup: RegisterCleanup): TestFixture {
+  const root = makeTempDir('factory-workspace-fixture-', registerCleanup);
+  return buildRepoFixture(root);
+}
+
+export async function withRepoFixture<T>(fn: (fixture: TestFixture) => Promise<T>): Promise<T> {
+  const root = mkdtempSync(join(tmpdir(), 'factory-workspace-fixture-'));
+  try {
+    return await fn(buildRepoFixture(root));
+  } finally {
+    removeTempDir(root);
+  }
 }
 
 async function pushRemoteCommit(
@@ -146,16 +158,44 @@ describe('runBranchName', () => {
   });
 });
 
-describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
-  it('clones defaultBranch, creates run branch, disables hooks & submodules, and refuses unsafe runId or non-HTTPS remote in strict mode', async () => {
-    const fixture = createRepoFixture();
+describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
+  it('stops before checkout when local refs change during refresh or the workspace was replaced', async ({ onTestFinished }) => {
+    const { initialSha, port, seedDir, workspacesRoot } = createRepoFixture(onTestFinished);
+    const runId = 'local_12345678';
+    const branchName = runBranchName(1, runId);
+    const working = join(workspacesRoot, runId);
+    const changed = 'f'.repeat(40);
+    const auth = {
+      head: async () => initialSha,
+      refresh: async (_dir: string, ref: string) => ref === 'main' ? initialSha : changed,
+      cloneInto: async () => { throw new Error('Unexpected clone'); },
+      publishBranch: async () => { throw new Error('Unexpected publish'); },
+    };
+    const input = { runId, branchName, expectedHeadSha: initialSha, defaultBranch: 'main', auth, remoteUrl: null };
+    await expect(port.ensureWorkspace({ ...input, auth: { username: 'owner', token: 'unused' } }))
+      .rejects.toThrow('Missing remote URL');
+    mkdirSync(working);
+    writeFileSync(join(working, '.git'), 'not a private checkout');
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('WORKSPACE_ESCAPE');
+    rmSync(join(working, '.git'));
+    cpSync(seedDir, working, { recursive: true });
+    await expect(port.ensureWorkspace(input)).rejects.toThrow('Run branch changed');
+    await expect(port.ensureWorkspace({ ...input, auth: { ...auth, refresh: async () => changed } }))
+      .rejects.toThrow('Target branch changed');
+    expect((await runGit(['rev-parse', 'HEAD'], { cwd: working })).stdout.trim()).toBe(initialSha);
+  });
+
+  it('rejects non-HTTPS remotes in strict mode and unsafe runId values without cloning', async ({ onTestFinished }) => {
+    const root = makeTempDir('factory-workspace-strict-inputs-', onTestFinished);
+    const workspacesRoot = join(root, 'workspaces');
+    const localPath = join(root, 'local.git');
+    mkdirSync(workspacesRoot, { recursive: true });
     const runId = 'run_1234567890abcdef';
     const branchName = runBranchName(42, runId);
 
-    // Strict default port rejects non-HTTPS remotes (including local paths, http://, ssh://, ext::, embedded creds)
-    const strictPort = createGitWorkspacePort({ workspacesRoot: fixture.workspacesRoot });
+    const strictPort = createGitWorkspacePort({ workspacesRoot });
     for (const badRemote of [
-      fixture.bareRemote,
+      localPath,
       'http://github.com/owner/repo.git',
       'ssh://git@github.com/owner/repo.git',
       'git@github.com:owner/repo.git',
@@ -174,18 +214,24 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
       ).rejects.toThrow(/HTTPS|remote/i);
     }
 
-    // Invalid runId rejected (path traversal, too short, dots)
+    const localPort = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
     for (const badRunId of ['../escape', 'short', 'run.with.dots', 'run/slash', 'run\\backslash']) {
       await expect(
-        fixture.port.ensureWorkspace({
+        localPort.ensureWorkspace({
           runId: badRunId,
-          remoteUrl: fixture.bareRemote,
+          remoteUrl: localPath,
           defaultBranch: 'main',
           branchName,
           auth: testAuth,
         }),
       ).rejects.toThrow(/runId/i);
     }
+  });
+
+  it('clones defaultBranch, creates run branch, and disables hooks & submodules', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
+    const runId = 'run_1234567890abcdef';
+    const branchName = runBranchName(42, runId);
 
     const ensured = await fixture.port.ensureWorkspace({
       runId,
@@ -221,8 +267,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(gitConfig).not.toContain(testAuth.token);
   });
 
-  it('Review Focus #1: rejects .github/workflows/**, .git/** tampering, and symlink/junction escapes in validateChanges and readFile', async () => {
-    const fixture = createRepoFixture();
+  it('Review Focus #1: rejects .github/workflows/**, .git/** tampering, and symlink/junction escapes in validateChanges and readFile', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_focus1_security_check';
     const branchName = runBranchName(42, runId);
     const { workspacePath, headSha } = await fixture.port.ensureWorkspace({
@@ -345,8 +391,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(await fixture.port.readFile(workspacePath, 'src/missing.ts', headSha)).toBeNull();
   });
 
-  it('commits owner-authored changes with Software-Factory-Run trailer, diffs files including renames, and returns null when clean', async () => {
-    const fixture = createRepoFixture();
+  it('commits owner-authored changes with Software-Factory-Run trailer, diffs files including renames, and returns null when clean', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_commit_test_123456';
     const branchName = runBranchName(10, runId);
     const { workspacePath, baseSha } = await fixture.port.ensureWorkspace({
@@ -400,8 +446,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(diffed).toEqual(committed!.files);
   });
 
-  it('Review Focus #3: fast-forwards linear remote commits, flags diverged commits without clobbering, and refuses non-fast-forward push', async () => {
-    const fixture = createRepoFixture();
+  it('Review Focus #3: fast-forwards linear remote commits, flags diverged commits without clobbering, and refuses non-fast-forward push', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_focus3_divergence_01';
     const branchName = runBranchName(42, runId);
 
@@ -501,8 +547,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(remoteHead.stdout).toContain(remoteShaD);
   });
 
-  it('Review Focus #4: resetToHead aborts an active merge, restores tracked modifications, and cleans untracked files', async () => {
-    const fixture = createRepoFixture();
+  it('Review Focus #4: resetToHead aborts an active merge, restores tracked modifications, and cleans untracked files', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_focus4_dirty_reset';
     const branchName = runBranchName(42, runId);
 
@@ -555,8 +601,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(await fixture.port.readFile(workspacePath, 'src/app.ts')).toBe('export const value = 1;\n');
   });
 
-  it('detects clean merges, real merge conflicts, conflict markers, and ancestry', async () => {
-    const fixture = createRepoFixture();
+  it('detects clean merges, real merge conflicts, conflict markers, and ancestry', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_merge_and_cleanup_1';
     const branchName = runBranchName(99, runId);
 
@@ -659,8 +705,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     await fixture.port.abortMergeIfActive(workspacePath);
   });
 
-  it('safely cleans up direct workspace children and refuses paths outside workspacesRoot', async () => {
-    const fixture = createRepoFixture();
+  it('safely cleans up direct workspace children and refuses paths outside workspacesRoot', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_cleanup_safety_01';
     const branchName = runBranchName(98, runId);
 
@@ -682,8 +728,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     await fixture.port.cleanup(workspacePath);
   });
 
-  it('freshly clones an existing remote run branch when workspace does not exist locally yet', async () => {
-    const fixture = createRepoFixture();
+  it('freshly clones an existing remote run branch when workspace does not exist locally yet', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_fresh_remote_branch';
     const branchName = runBranchName(55, runId);
 
@@ -709,8 +755,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(await fixture.port.readFile(ensured.workspacePath, 'docs/plans/issue-55/plan.md')).toBe('# Plan\n');
   });
 
-  it('validates remote URLs, ref names, commit SHAs, and missing-root cleanup targets strictly', async () => {
-    const root = makeTempDir('factory-workspace-validation-');
+  it('validates remote URLs, ref names, commit SHAs, and missing-root cleanup targets strictly', async ({ onTestFinished }) => {
+    const root = makeTempDir('factory-workspace-validation-', onTestFinished);
     const workspacesRoot = join(root, 'workspaces');
     const bareDir = join(root, 'fake-remote');
     mkdirSync(bareDir, { recursive: true });
@@ -752,8 +798,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     );
   });
 
-  it('recovers partial non-git directories and re-syncs existing workspaces before remote branch exists', async () => {
-    const fixture = createRepoFixture();
+  it('recovers partial non-git directories and re-syncs existing workspaces before remote branch exists', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_recover_partial_01';
     const branchName = runBranchName(77, runId);
 
@@ -784,8 +830,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(existsSync(join(ensured.workspacePath, 'untracked.txt'))).toBe(false);
   });
 
-  it('detects cold-start .git/config tampering, unset security keys, and deleted .git/config as FORBIDDEN_PATH_MODIFIED', async () => {
-    const fixture = createRepoFixture();
+  it('detects cold-start .git/config tampering, unset security keys, and deleted .git/config as FORBIDDEN_PATH_MODIFIED', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_cold_config_check1';
     const branchName = runBranchName(78, runId);
 
@@ -857,8 +903,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     });
   });
 
-  it('handles deleted tracked files, staged renames, intra-workspace links, and dangling escape symlinks', async () => {
-    const fixture = createRepoFixture();
+  it('handles deleted tracked files, staged renames, intra-workspace links, and dangling escape symlinks', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_files_and_links_01';
     const branchName = runBranchName(79, runId);
 
@@ -914,8 +960,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     }
   });
 
-  it('deduplicates commit trailers and preserves ahead local commits on ensureWorkspace', async () => {
-    const fixture = createRepoFixture();
+  it('deduplicates commit trailers and preserves ahead local commits on ensureWorkspace', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_ahead_and_trailer1';
     const branchName = runBranchName(80, runId);
 
@@ -985,8 +1031,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(aheadSyncOmitted.headSha).toBe(c2!.sha);
   });
 
-  it('flags unexpected expectedHeadSha as diverged on ahead, linear, and fresh-clone ensureWorkspace', async () => {
-    const fixture = createRepoFixture();
+  it('flags unexpected expectedHeadSha as diverged on ahead, linear, and fresh-clone ensureWorkspace', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_expected_sha_div01';
     const branchName = runBranchName(83, runId);
     const badExpectedSha = '0'.repeat(40);
@@ -1041,8 +1087,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(aheadDiverged.diverged).toBe(true);
   });
 
-  it('commits active conflict merges even when resolved identically to HEAD (ours)', async () => {
-    const fixture = createRepoFixture();
+  it('commits active conflict merges even when resolved identically to HEAD (ours)', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_ours_merge_commit1';
     const branchName = runBranchName(81, runId);
 
@@ -1101,8 +1147,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(await fixture.port.validateChanges(workspacePath)).toEqual({ ok: true, files: [] });
   });
 
-  it('handles clean startConflictMerge, unknown isAncestor SHAs, and aborted signals', async () => {
-    const fixture = createRepoFixture();
+  it('handles clean startConflictMerge, unknown isAncestor SHAs, and aborted signals', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_abort_and_clean_01';
     const branchName = runBranchName(82, runId);
 
@@ -1155,8 +1201,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     ).rejects.toThrow();
   });
 
-  it('passes author and committer identity env vars to git merge in startConflictMerge so it succeeds without global/local git user config', async () => {
-    const fixture = createRepoFixture();
+  it('passes author and committer identity env vars to git merge in startConflictMerge so it succeeds without global/local git user config', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_merge_author_env_1';
     const branchName = runBranchName(84, runId);
 
@@ -1240,8 +1286,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     expect(realStarted.conflictedFiles).toEqual(['src/app.ts']);
   });
 
-  it('allows unchanged inherited .github/workflows/** from MERGE_HEAD during conflict validation and commitAll', async () => {
-    const fixture = createRepoFixture();
+  it('allows unchanged inherited .github/workflows/** from MERGE_HEAD during conflict validation and commitAll', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_inherit_workflows1';
     const branchName = runBranchName(85, runId);
 
@@ -1342,8 +1388,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     });
   });
 
-  it('rejects resolver edits to workflows, created workflows, and .git/** during conflict resolution even with allowInheritedFromMergeHead', async () => {
-    const fixture = createRepoFixture();
+  it('rejects resolver edits to workflows, created workflows, and .git/** during conflict resolution even with allowInheritedFromMergeHead', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_reject_wf_tamper1';
     const branchName = runBranchName(87, runId);
 
@@ -1455,8 +1501,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     rmSync(hookFile);
   });
 
-  it('rejects unmerged workflow conflicts even when allowInheritedFromMergeHead is true', async () => {
-    const fixture = createRepoFixture();
+  it('rejects unmerged workflow conflicts even when allowInheritedFromMergeHead is true', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_unmerged_workflow1';
     const branchName = runBranchName(86, runId);
 
@@ -1490,8 +1536,8 @@ describe('createGitWorkspacePort', { timeout: 60_000 }, () => {
     });
   });
 
-  it('ensureDirectory creates nested workspace directories safely and refuses symlinks, traversal, and protected paths', async () => {
-    const fixture = createRepoFixture();
+  it('ensureDirectory creates nested workspace directories safely and refuses symlinks, traversal, and protected paths', async ({ onTestFinished }) => {
+    const fixture = createRepoFixture(onTestFinished);
     const runId = 'run_ensure_dir_safe_01';
     const branchName = runBranchName(87, runId);
 

@@ -3,7 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import PiecesBar from './components/PiecesBar.svelte';
 import {
-  conflictStageLabel, formatCreditsCompact, isRunTerminal, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
+  conflictStageLabel, formatCreditsCompact, isRunTerminal, oldestPendingAt, pendingFamily, pendingQueue, pullStatusChip, runPendingHref,
   resolvePullRequestRun, runProgressRank, scopeOverview, stageLabel, stageOccupancy, timeRangeLabel, timeRanges,
   type ControlRoomRun, type RunsOverview, type TimeRange,
 } from './control-room-client.js';
@@ -55,6 +55,8 @@ it('formats credits, stages, pull status chips, pending families, and progress r
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 0 })).toBe('12.5');
   expect(formatCreditsCompact({ measured: 12.5, unmeasuredSessions: 1 })).toBe('≥ 12.5');
   expect(formatCreditsCompact({ measured: 12.599, unmeasuredSessions: 1 })).toBe('≥ 12.59');
+  expect(formatCreditsCompact({ measured: 0.004, unmeasuredSessions: 1 })).toBe('> 0');
+  expect(formatCreditsCompact({ measured: 0.004, unmeasuredSessions: 0 })).toBe('< 0.01');
   expect(stageLabel('review')).toBe('Reviewing');
   expect(stageLabel('resolve_conflicts')).toBe('Resolving conflicts');
   expect(stageLabel('unknown_stage')).toBe('Unknown');
@@ -164,9 +166,11 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   const r2 = makeRun({ runId: 'r2', repoId: 'repo-2', state: 'completed', usage: { measured: 6.4, unmeasuredSessions: 0, premiumRequests: 2 } });
   const r3 = makeRun({ runId: 'r3', repoId: 'repo-2', pendingItems: [extItem] });
 
+  expect(oldestPendingAt({ ...r1, pendingItems: [{ ...actionItem, since: '' }, decisionItem, actionItem] })).toBe(actionItem.since);
+  expect(oldestPendingAt(r2)).toBeNull();
   expect(runPendingHref(r1, decisionItem)).toEqual({ href: '/runs/r1#pending-plan', external: false });
   expect(runPendingHref(r3, extItem)).toEqual({ href: 'https://github.com/org/catalog-api/pull/84', external: true });
-  expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings/factory', external: false });
+  expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings#runtimes', external: false });
   expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/settings/repository', external: false });
 
   const queue = pendingQueue([r1, r3]);
@@ -205,7 +209,7 @@ it('builds pending queues sorted decisions-first and computes scoped overview to
   expect(mergeReasonText('ACCESS_DENIED')).toContain('pull_requests: write');
   expect(mergeReasonText('INVALID_REQUEST')).toContain('branch protection');
   expect(mergeReasonText('PULL_HEAD_CHANGED')).toBe(reasonText('PULL_HEAD_CHANGED'));
-  expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings/factory', external: false });
+  expect(runPendingHref(r1, { ...actionItem, type: 'runs_disabled' })).toEqual({ href: '/settings#runtimes', external: false });
   expect(runPendingHref(r1, { ...actionItem, type: 'reconnect' })).toEqual({ href: '/settings/repository', external: false });
   expect(runPendingHref(r1, extItem)).toEqual({ href: extItem.externalUrl, external: true });
 });

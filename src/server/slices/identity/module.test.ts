@@ -7,9 +7,10 @@ import { sha256Hex } from '../../core/security/digest.js';
 import { fallbackOwnerAliasFromHash } from '../../../shared/slices/artifacts/manifest.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { openCredentialVault } from './credentials.js';
-import { createIdentity } from './module.js';
+import { createIdentity, type IdentityOptions } from './module.js';
 import { createRegistry } from './github-hosts.js';
 import { RepositoryAuthorizationDenied, type VerifiedAuthorization } from './oauth.js';
 
@@ -34,11 +35,11 @@ let now: number;
 const redeem = vi.fn(async (): Promise<VerifiedAuthorization> => authorization);
 const refresh = vi.fn(async () => authorization.tokens);
 const fetchProfileLogin = vi.fn(async (): Promise<{ login: string | null }> => ({ login: null }));
+const verifyIdentity: IdentityOptions['verifyIdentity'] = async (_registration, tokens) => ({ ...authorization, tokens });
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-identity-'));
-  db = openDatabase(join(directory, 'factory.sqlite'));
-  migrate(db);
+  db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
   vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
   now = 1_000;
   redeem.mockReset().mockResolvedValue(authorization);
@@ -53,7 +54,7 @@ afterEach(() => {
 });
 
 function service(hosts = [github, enterprise]) {
-  return createIdentity({ db, vault, origin, registry: createRegistry(hosts), redeem, refresh, fetchProfileLogin, now: () => now });
+  return createIdentity({ db, vault, origin, registry: createRegistry(hosts), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now });
 }
 
 async function signIn(identity = service(), hostId = 'github.com') {
@@ -176,6 +177,7 @@ it('does not promote delegated identities to portal principals and never rebinds
   await start(identity, signed, open)();
   const connection = identity.connections(signed.requester).items[0];
   if (!connection) throw new Error('Missing connection');
+  expect(connection).toMatchObject({ generation: 1 });
   redeem.mockResolvedValueOnce(other);
   await start(identity, signed, open)();
   expect(identity.connections(signed.requester).items.map(({ id }) => id)).toEqual([connection.id]);
@@ -189,6 +191,7 @@ it('does not promote delegated identities to portal principals and never rebinds
   await expect(start(identity, signed, reconnect)()).rejects.toMatchObject({ code: 'CONNECTION_ACCOUNT_CONFLICT' });
   redeem.mockResolvedValueOnce(other);
   await start(identity, signed, reconnect)();
+  expect(identity.connections(signed.requester).items).toMatchObject([{ id: connection.id, generation: 3 }]);
   expect(identity.markConnectionDenied(connection.id, signed.requester, 1)).toBe(false);
   expect(identity.readGrant(connection.id, signed.requester, now)).toBe('valid');
   expect(identity.readGrant(connection.id, signed.requester, now - 1)).toBe('unverified');
@@ -386,7 +389,7 @@ it('preserves v1 connection ownership after exact portal proof without adopting 
     `);
     migrate(legacyDb);
     const identity = createIdentity({
-      db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, now: () => now,
+      db: legacyDb, vault, origin, registry: createRegistry([github]), redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
     });
     const signed = await signIn(identity);
     expect(signed.requester.id).toBe('legacy-owner');
@@ -403,7 +406,7 @@ it('rejects device-flow authorization redirects, unbound persistence, missing va
   const deviceIdentity = createIdentity({
     db, vault, origin,
     registry: createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'device-app', copilotEnabled: true }]),
-    redeem, refresh, fetchProfileLogin, now: () => now,
+    redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
   });
   const anon = deviceIdentity.csrf(undefined);
   expect(() => deviceIdentity.beginAuthorization('github', { intent: 'sign_in', hostId: 'github.com' }, anon.sessionId!, null))
@@ -412,7 +415,7 @@ it('rejects device-flow authorization redirects, unbound persistence, missing va
   const azureIdentity = createIdentity({
     db, vault, origin,
     registry: createRegistry([github], { tenantId: 'aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', registration: reg('entra') }),
-    redeem, refresh, fetchProfileLogin, now: () => now,
+    redeem, refresh, fetchProfileLogin, verifyIdentity, now: () => now,
   });
   const signed = await signIn(azureIdentity);
   expect(azureIdentity.isRequesterSession(sha256Hex(signed.session), signed.requester)).toBe(true);

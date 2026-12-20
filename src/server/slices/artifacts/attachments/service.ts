@@ -15,7 +15,7 @@ import {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { GIT_SHA_40_PATTERN, SHA256_HEX_64_PATTERN } from '../constants.js';
-import type { ArtifactGitHubService } from '../github/types.js';
+import type { ArtifactGitHubService, PutArtifactInput } from '../github/types.js';
 import {
   ArtifactRequestIdReuseError,
   type ArtifactEffect,
@@ -24,12 +24,17 @@ import {
 } from '../types.js';
 import { validateAttachmentImage } from './image-validation.js';
 
+type MediaReceipt = { effect: ArtifactEffect; connection: Pick<ArtifactRepositoryAccess, 'target' | 'repositoryId'> };
+
+export interface ArtifactMediaPort extends Pick<ArtifactGitHubService,
+  'readArtifactBlob' | 'abandonEffect' | 'abandonAttachmentBatch'> {
+  putArtifact(owner: Requester, connectionId: string, input: PutArtifactInput): Promise<MediaReceipt>;
+  recheckEffect(owner: Requester, connectionId: string, effectId: string): Promise<MediaReceipt>;
+}
+
 /** Dependencies required to construct {@link createArtifactAttachmentService}. */
 export interface ArtifactAttachmentServiceOptions {
-  artifacts: Pick<
-    ArtifactGitHubService,
-    'putArtifact' | 'readArtifactBlob' | 'recheckEffect' | 'abandonEffect' | 'abandonAttachmentBatch'
-  >;
+  artifacts: ArtifactMediaPort;
   effects: Pick<ArtifactEffectStore, 'get' | 'findByKey'>;
 }
 
@@ -100,7 +105,16 @@ function validateUploadInput(input: UploadInput): Buffer {
   return bytes;
 }
 
-function toReceipt(effect: ArtifactEffect, connection: ArtifactRepositoryAccess): AttachmentUploadResponse {
+export function mediaUrl(effect: ArtifactEffect, connection: MediaReceipt['connection']): string {
+  if (effect.host === 'local') {
+    const extension = effect.repositoryPath.split('.').at(-1);
+    return `/api/connectors/local/attachments/${connection.repositoryId}/${effect.commitSha}/${effect.blobSha}/${effect.contentDigest}.${extension}`;
+  }
+  const { host, scope, name } = connection.target;
+  return `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${pathEncode(effect.repositoryPath)}`;
+}
+
+function toReceipt(effect: ArtifactEffect, connection: MediaReceipt['connection']): AttachmentUploadResponse {
   if (
     effect.namespace !== 'attachments' ||
     !sha40(effect.commitSha) ||
@@ -109,10 +123,9 @@ function toReceipt(effect: ArtifactEffect, connection: ArtifactRepositoryAccess)
   ) {
     throw new Error('Invalid attachment receipt');
   }
-  const { host, scope, name } = connection.target;
   return {
     id: effect.id,
-    url: `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}/raw/${effect.commitSha}/${pathEncode(effect.repositoryPath)}`,
+    url: mediaUrl(effect, connection),
     previewUrl: `/api/connections/${encodeURIComponent(effect.connectionId)}/attachments/${encodeURIComponent(effect.id)}/preview`,
     mimeType: effect.mimeType,
     sizeBytes: effect.sizeBytes,

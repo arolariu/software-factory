@@ -1,5 +1,4 @@
 <script lang="ts">
-  import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
     ByocSettingsDto,
@@ -9,13 +8,17 @@
     RunnerSummaryDto,
   } from '../../../shared/slices/runners/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { requestVersion } from '../../shell/http/client.js';
+  import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
+  import { supersedeGet } from '../../shell/http/shared-get.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import type { Status } from '../../shell/ui/status-families.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import When from '../../shell/ui/When.svelte';
+  import { clock } from '../../shell/ui/clock.svelte.js';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
+  import { runnerReadiness } from './model.js';
   import {
     cancelRunnerCopilotGrant,
     cancelRunnerPairing,
@@ -23,7 +26,6 @@
     createRunnerPairing,
     readRunnerCopilotGrant,
     readRunnerPairing,
-    readRunners,
     RunnerApiError,
     startRunnerCopilotGrant,
     unpairRunner,
@@ -40,23 +42,10 @@
     RUNNERS_TELEMETRY_COMPONENT,
   } from './constants.js';
   import RelaySettings from './RelaySettings.svelte';
-
-  interface ActivePairing {
-    pairingId: string;
-    ticket: string;
-    expiresAt: number;
-    expired: boolean;
-  }
+  import RunnerPairingPanel, { type ActivePairing } from './RunnerPairingPanel.svelte';
 
   function shortEndpointId(id: string): string {
     return id.length <= ENDPOINT_SHORT_MAX_LENGTH ? id : `${id.slice(0, 4)}…${id.slice(-4)}`;
-  }
-
-  function formatCountdown(msRemaining: number): string {
-    const totalSeconds = Math.ceil(Math.max(0, msRemaining) / 1000);
-    const minutes = String(Math.floor(totalSeconds / 60)).padStart(2, '0');
-    const seconds = String(totalSeconds % 60).padStart(2, '0');
-    return `${minutes}:${seconds}`;
   }
 
   function gatewayChip(current: GatewayStatusDto): Status {
@@ -68,7 +57,7 @@
   function runnerChip(runner: RunnerSummaryDto): Status {
     if (runner.state === 'needs_copilot') return { family: 'decision', label: 'Needs Copilot' };
     if (runner.online) {
-      return { family: 'ready', label: runner.linkPath === 'relay' ? 'Online · relay' : 'Online · direct' };
+      return { family: 'ready', label: runner.linkPath ? `Online · ${runner.linkPath}` : 'Online' };
     }
     return { family: 'waiting', label: 'Offline' };
   }
@@ -87,8 +76,7 @@
   }
 
   const shell = useShell();
-  const lifetime = new AbortController();
-  const runnerReads = requestVersion();
+  const { read }: { read: Source<RunnersResponseDto> } = $props();
 
   let loadError = $state('');
   let gateway = $state<GatewayStatusDto | null>(null);
@@ -100,9 +88,17 @@
   let activePairing = $state<ActivePairing | null>(null);
   const hasActivePairing = $derived(activePairing !== null && !activePairing.expired);
   let nowMs = $state(Date.now());
-  let copied = $state<'ticket' | 'command' | null>(null);
 
   let copilotFlows = $state<Record<string, FlowStart>>({});
+  let copyFailures = $state<Record<string, string>>({});
+  $effect(() => {
+    for (const [id, flow] of Object.entries(copilotFlows)) {
+      if (clock.now >= flow.expiresAt) {
+        removeCopilotFlow(id);
+        setCopilotError(id, 'Copilot approval expired. Try again.');
+      }
+    }
+  });
   let copilotErrors = $state<Record<string, string>>({});
 
   let runnerBusy = $state<string | null>(null);
@@ -152,6 +148,7 @@
 
   function removeCopilotFlow(runnerId: string) {
     clearCopilotTimer(runnerId);
+    delete copyFailures[runnerId];
     const { [runnerId]: _removed, ...rest } = copilotFlows;
     copilotFlows = rest;
   }
@@ -189,8 +186,12 @@
     if (onlineCountChanged) shell.refreshSummary?.();
 
     const nextFlows = { ...copilotFlows };
+    for (const id of Object.keys(nextFlows)) {
+      if (!data.runners.some((runner) => runner.id === id)) { clearCopilotTimer(id); delete nextFlows[id]; delete copyFailures[id]; }
+    }
     for (const runner of data.runners) {
       if (runner.activeCopilotFlow) {
+        if (runner.activeCopilotFlow.flowId !== nextFlows[runner.id]?.flowId) delete copyFailures[runner.id];
         nextFlows[runner.id] = runner.activeCopilotFlow;
         ensureCopilotPoll(runner.id, runner.activeCopilotFlow.flowId);
       } else if (runner.state === 'paired' && runner.id in nextFlows) {
@@ -201,20 +202,28 @@
     copilotFlows = nextFlows;
   }
 
-  async function refreshRunners(showErrors = false, traceContext?: Context) {
-    const ticket = runnerReads.next();
-    await guarded(async () => {
-      const data = await readRunners(lifetime.signal, traceContext);
-      if (runnerReads.current(ticket) && !lifetime.signal.aborted) applyResponse(data);
-    }, (error) => {
-      if (!runnerReads.current(ticket)) return;
-      const accessLost = error instanceof RunnerApiError && (error.status === 401 || error.status === 403);
-      if (accessLost) settings = null;
-      if (showErrors || accessLost) {
-        gateway = null;
-        loadError = messageFor(error, 'Runners could not be loaded.');
-      }
-    });
+  let showLoadErrors = true;
+  const lifetime = bindRouteRead('factory:runners', () => read, (result) => {
+    if (result.ok) return applyResponse(result.value);
+    const error = result.error;
+    const accessLost = error instanceof RunnerApiError && (error.status === 401 || error.status === 403);
+    if (accessLost) {
+      settings = null;
+      runners = [];
+      stopPairingTimers();
+      activePairing = null;
+      for (const id of copilotTimers.keys()) removeCopilotFlow(id);
+    }
+    if (showLoadErrors || accessLost) {
+      gateway = null;
+      loadError = messageFor(error, 'Runners could not be loaded.');
+    }
+  });
+
+  function refreshRunners(reason: 'changed' | 'poll' | 'manual' = 'changed') {
+    if (reason !== 'poll') supersedeGet('/api/runners');
+    showLoadErrors = reason === 'manual';
+    return lifetime.refresh();
   }
 
   async function pollCopilotFlow(runnerId: string, flowId: string) {
@@ -228,6 +237,7 @@
         if (status.state === 'ready') {
           clearCopilotTimer(runnerId);
           await completeRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
+          if (copilotFlows[runnerId]?.flowId !== flowId) return;
           removeCopilotFlow(runnerId);
           clearCopilotError(runnerId);
           await refreshRunners();
@@ -267,11 +277,12 @@
     clearCopilotTimer(runnerId);
     await withRunner(runnerId, () => trackAction('ui.action.runner.grant_cancel', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'flow.id': flowId,
-    }, async (ctx) => {
+    }, async () => {
       await cancelRunnerCopilotGrant(runnerId, flowId, lifetime.signal);
+      if (copilotFlows[runnerId]?.flowId !== flowId) return;
       removeCopilotFlow(runnerId);
       clearCopilotError(runnerId);
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       setCopilotError(runnerId, messageFor(error, 'Could not cancel Copilot approval.'));
     });
@@ -317,7 +328,6 @@
     if (pairingBusy || gateway?.state !== 'ready' || hasActivePairing) return;
     pairingBusy = true;
     pairingError = '';
-    copied = null;
     try {
       await guarded(() => trackAction('ui.action.runner.pair_start', {
         'ui.component': RUNNERS_TELEMETRY_COMPONENT,
@@ -363,18 +373,6 @@
     }
   }
 
-  async function copyText(text: string, kind: 'ticket' | 'command') {
-    try {
-      if (!navigator.clipboard?.writeText) throw new Error('Clipboard unavailable');
-      await navigator.clipboard.writeText(text);
-      pairingError = '';
-      copied = kind;
-    } catch {
-      copied = null;
-      pairingError = 'Could not copy to clipboard. Copy the text manually.';
-    }
-  }
-
   function startRename(runner: RunnerSummaryDto) {
     renamingId = runner.id;
     renameDraft = runner.name;
@@ -386,10 +384,10 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'operation.name': 'rename',
-    }, async (ctx) => {
+    }, async () => {
       await updateRunner(runnerId, { name: renameDraft.trim() }, lifetime.signal);
       renamingId = null;
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       runnerError = messageFor(error, 'Could not rename runner.');
     });
@@ -399,9 +397,9 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.edit', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId, 'operation.name': 'set_default',
-    }, async (ctx) => {
+    }, async () => {
       await updateRunner(runnerId, { isDefault: true }, lifetime.signal);
-      await refreshRunners(false, ctx);
+      await refreshRunners();
     }), (error) => {
       runnerError = messageFor(error, 'Could not set default runner.');
     });
@@ -411,11 +409,11 @@
     runnerError = '';
     await withRunner(runnerId, () => trackAction('ui.action.runner.delete', {
       'ui.component': RUNNERS_TELEMETRY_COMPONENT, 'runner.id': runnerId,
-    }, async (ctx) => {
+    }, async () => {
       await unpairRunner(runnerId, lifetime.signal);
       removeCopilotFlow(runnerId);
       confirmingUnpairId = null;
-      await refreshRunners(false, ctx);
+      await refreshRunners();
       shell.refreshSession?.();
       shell.showToast('Runner unpaired.');
     }), (error) => {
@@ -424,12 +422,10 @@
   }
 
   onMount(() => {
-    void refreshRunners(true);
     listTimer = setInterval(() => {
-      if (!document.hidden) void refreshRunners();
+      if (!document.hidden && !lifetime.pending) void refreshRunners('poll');
     }, RUNNERS_POLL_INTERVAL_MS);
     return () => {
-      lifetime.abort();
       clearInterval(listTimer);
       stopPairingTimers();
       for (const entry of copilotTimers.values()) clearInterval(entry.timer);
@@ -456,7 +452,7 @@
     {#if loadError}
       <div>
         <p class="notice" role="alert">{loadError}</p>
-        <button type="button" onclick={() => void refreshRunners(true)}>Retry</button>
+        <button type="button" onclick={() => void refreshRunners('manual')}>Retry</button>
       </div>
     {:else if !gateway || !settings}
       <p class="notice" role="status">Loading runners…</p>
@@ -491,14 +487,14 @@
             Pairing and BYOC runs stay disabled until the gateway is ready.
           {/if}
         </p>
-        <button type="button" onclick={() => void refreshRunners(true)}>Check gateway</button>
+        <button type="button" onclick={() => void refreshRunners('manual')}>Check gateway</button>
       {:else if gateway.state === 'ready'}
         <p class="muted">Pair a machine, then approve Copilot access separately. Online runners with an active Copilot grant and working container engine can execute BYOC issue runs when Team runs is set to all.</p>
       {/if}
       </div>
     {/if}
     {#if settings}
-      <RelaySettings {settings} stale={!gateway} onSaved={async (next, ctx) => { settings = next; await refreshRunners(false, ctx); }} />
+      <RelaySettings {settings} stale={!gateway} onSaved={async (next) => { settings = next; await refreshRunners(); }} />
     {/if}
   </div>
 
@@ -509,38 +505,10 @@
 
     {#if activePairing}
       {@const pairing = activePairing}
-      {@const command = `factory-runner pair ${pairing.ticket}`}
-      <div class="group pairing-panel">
-        <div class="panel-head">
-          <h2>Pair a new runner</h2>
-          <span class="chip" data-numeric>
-            {pairing.expired ? 'Expired' : `expires in ${formatCountdown(pairing.expiresAt - nowMs)}`}
-          </span>
-          <button type="button" disabled={pairingBusy} onclick={() => void handleCancelPairing(pairing)}>Cancel</button>
-        </div>
-        <p class="muted">
-          Shown once — paste this ticket into <code>factory-runner</code> on your compute host, or run the command below.
-        </p>
-        <div class="copy-row">
-          <code class="ticket">{pairing.ticket}</code>
-          <button type="button" onclick={() => void copyText(pairing.ticket, 'ticket')}>
-            {copied === 'ticket' ? 'Copied ticket' : 'Copy ticket'}
-          </button>
-        </div>
-        <div class="copy-row">
-          <code class="ticket">{command}</code>
-          <button type="button" onclick={() => void copyText(command, 'command')}>
-            {copied === 'command' ? 'Copied command' : 'Copy command'}
-          </button>
-        </div>
-        {#if pairing.expired}
-          <p class="notice inline-notice" role="alert">
-            This pairing ticket expired. {gateway.state === 'ready' ? 'Click Add runner to issue a new ticket.' : 'Wait for a ready gateway before starting again.'}
-          </p>
-        {:else}
-          <p class="muted" role="status">Waiting for runner to connect…</p>
-        {/if}
-      </div>
+      {#key pairing.pairingId}
+        <RunnerPairingPanel {pairing} {nowMs} busy={pairingBusy} ready={gateway.state === 'ready'}
+          onCancel={() => void handleCancelPairing(pairing)} onRenew={() => void startPairing()} />
+      {/key}
     {/if}
 
     <div class="group">
@@ -563,6 +531,7 @@
         <ul class="runner-list">
           {#each runners as runner (runner.id)}
             {@const flow = copilotFlows[runner.id]}
+            {@const readiness = runnerReadiness(runner)}
             {@const flowError = copilotErrors[runner.id]}
             <li class="runner-row">
               <div class="row-head">
@@ -582,8 +551,12 @@
                 {/if}
               </div>
 
+              <div class="row-meta">
+                <strong>{readiness.label}:</strong> {readiness.next}
+                <span class="muted">Copilot: {runner.copilotGrantState?.replaceAll('_', ' ') ?? 'not approved'}</span>
+              </div>
               <div class="row-actions">
-                {#if runner.state === 'needs_copilot' && !flow}
+                {#if (runner.state === 'needs_copilot' || runner.copilotGrantState !== 'active') && !flow}
                   <button
                     class="primary"
                     type="button"
@@ -646,7 +619,7 @@
                   <div class="row-actions">
                     <button
                       type="button"
-                      class="danger-action"
+                      class="danger-solid"
                       disabled={runnerBusy === runner.id}
                       onclick={() => void confirmUnpair(runner.id)}
                     >
@@ -657,7 +630,8 @@
                 </div>
               {/if}
 
-              {#if flow}
+              {#if flow && flow.expiresAt > clock.now}
+                {#key flow.flowId}
                 <div class="copilot-card">
                   <div class="panel-head">
                     <h3>{`Approve Copilot for ${runner.name}`}</h3>
@@ -669,9 +643,15 @@
                       Cancel approval
                     </button>
                   </div>
-                  <p class="muted">Enter this code on GitHub to authorize Copilot sessions for this runner.</p>
+                  <p class="muted">Step 2: Authorize Runner Copilot grant. Enter this code on GitHub to authorize Copilot sessions for this runner.</p>
                   <div class="device-code-row">
-                    <code class="device-code">{flow.browserInstructions.userCode}</code>
+                    <code class="device-code" id={`approval-${runner.id}`}>{flow.browserInstructions.userCode}</code>
+                    <CopyButton label="Copy runner code" text={flow.browserInstructions.userCode}
+                      onError={() => {
+                        copyFailures[runner.id] = flow.flowId;
+                        const code = document.getElementById(`approval-${runner.id}`);
+                        if (code) window.getSelection()?.selectAllChildren(code);
+                      }} />
                     <a
                       class="control-link"
                       href={flow.browserInstructions.url}
@@ -681,8 +661,12 @@
                       Open GitHub device login
                     </a>
                   </div>
+                  {#if copyFailures[runner.id] === flow.flowId}
+                    <p role="alert">Could not copy. Select the runner code and copy it manually.</p>
+                  {/if}
                   <p class="muted" role="status">Waiting for GitHub approval…</p>
                 </div>
+                {/key}
               {/if}
 
               {#if flowError}
@@ -721,21 +705,8 @@
   }
   .field { display: grid; gap: var(--space-1); color: var(--muted); font-size: var(--text-label); font-weight: 650; flex: 1 1 16rem; }
   .inline-notice { border: 1px solid var(--line); border-radius: var(--radius); margin-block: var(--space-2); }
-  .pairing-panel { background: var(--quiet); }
   .panel-head { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-3); margin-block-end: var(--space-2); }
   .panel-head button { margin-inline-start: auto; }
-  .copy-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-block-end: var(--space-2); }
-  .ticket {
-    flex: 1 1 20rem;
-    padding: .35rem .6rem;
-    border: 1px solid var(--stroke);
-    border-radius: var(--radius);
-    background: var(--surface);
-    font-family: var(--mono);
-    font-size: var(--text-label);
-    user-select: all;
-    overflow-wrap: anywhere;
-  }
   .empty-state { padding-block: var(--space-3); }
   .runner-list { margin: 0; padding: 0; list-style: none; }
   .runner-row { display: grid; gap: var(--space-2); padding-block: var(--space-4); border-top: 1px solid var(--line); max-inline-size: none; }

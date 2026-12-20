@@ -1,55 +1,114 @@
 <script lang="ts">
+  import { onMount, tick } from 'svelte';
+  import { useShell } from '../../shell/context.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
   import { DEFAULT_INFORMATION_RECORD, EVIDENCE_CHAIN_STEPS } from './constants.js';
   import InformationReport from './InformationReport.svelte';
   import RuntimeSwitchyard from './RuntimeSwitchyard.svelte';
-  import type { InformationRecordId, InformationSectionId } from './information-content.js';
+  import { informationRecords, type InformationRecordId, type InformationSectionId } from './information-content.js';
   import {
     defaultRecordForSection,
     evidenceStepForRecord,
+    informationHref,
+    matchingExcerpt,
     recordForEvidenceStep,
     runtimeForRecord,
     selectionForRecord,
     type EvidenceChainStepId,
   } from './information-model.js';
 
-  let selectedRecord = $state<InformationRecordId>(DEFAULT_INFORMATION_RECORD);
-  let short = $state(false);
+  const shell = useShell();
+  const records = Object.values(informationRecords);
+  let query = $state('');
+  const term = $derived(query.trim().toLowerCase());
+  const matches = $derived(records.flatMap((record) => {
+    const excerpt = matchingExcerpt(record, term);
+    return excerpt || record.label.toLowerCase().includes(term) || record.title.toLowerCase().includes(term)
+      ? [{ record, excerpt }] : [];
+  }));
+
+  function readAddress() {
+    const params = shell.url.searchParams;
+    return {
+      record: records.find(({ id }) => id === params.get('record'))?.id ?? DEFAULT_INFORMATION_RECORD,
+      short: params.get('short') === '1',
+    };
+  }
+
+  const initial = readAddress();
+  let selectedRecord = $state<InformationRecordId>(initial.record);
+  let short = $state(initial.short);
   const selection = $derived(selectionForRecord(selectedRecord));
   const selectedRuntime = $derived(runtimeForRecord(selectedRecord));
   const activeStep = $derived(evidenceStepForRecord(selectedRecord));
 
   const evidenceChain = EVIDENCE_CHAIN_STEPS;
 
+  function focusRecord() {
+    void tick().then(() => document.querySelector<HTMLElement>('#information-report article:not([inert]) h2')?.focus());
+  }
+
+  onMount(() => {
+    if (location.hash === '#information-report' && new URLSearchParams(location.search).has('record')) focusRecord();
+  });
+
+  $effect(() => {
+    const next = readAddress();
+    selectedRecord = next.record;
+    short = next.short;
+  });
+
   function selectRecord(record: InformationRecordId): void {
     selectedRecord = record;
+    shell.replaceView(informationHref(record, short) + location.hash);
   }
 
   function selectSection(section: InformationSectionId): void {
-    selectedRecord = defaultRecordForSection(section);
+    selectRecord(defaultRecordForSection(section));
   }
 
   function selectStep(step: EvidenceChainStepId): void {
-    selectedRecord = recordForEvidenceStep(step, selectedRuntime);
+    selectRecord(recordForEvidenceStep(step, selectedRuntime));
   }
 </script>
 
 <div class="information-page">
   <PageHeader
     title="Information"
-    context="How Software Factory turns a GitHub issue into a reviewed pull request."
+    context="How Software Factory turns an issue into a reviewed pull request."
   >
+    {#snippet controls()}
+      <input type="search" aria-label="Search information" placeholder="Search information" bind:value={query} />
+    {/snippet}
     {#snippet actions()}
-      <button type="button" onclick={() => { short = !short; }}>{short ? 'Full descriptions' : 'Short descriptions'}</button>
+      <button type="button" onclick={() => { short = !short; selectRecord(selectedRecord); }}>{short ? 'Full descriptions' : 'Short descriptions'}</button>
     {/snippet}
   </PageHeader>
+
+  {#if term}
+    <ul class="matches sheet" aria-label="Matching records">
+      {#each matches as { record, excerpt } (record.id)}
+        <li>
+          <button type="button" class="quiet-action" onclick={() => { selectRecord(record.id); query = ''; focusRecord(); }}>
+            <strong><HighlightText text={record.label} {query} /></strong>
+            <span><HighlightText text={record.title} {query} /></span>
+            {#if excerpt}<span class="excerpt"><HighlightText text={excerpt} {query} /></span>{/if}
+          </button>
+        </li>
+      {:else}
+        <li class="muted">No records match. Try a runtime or a stage.</li>
+      {/each}
+    </ul>
+  {/if}
 
   <section class="sheet thesis" aria-labelledby="information-thesis">
     <div class="thesis-copy">
       <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        Start with an open GitHub.com issue. Copilot can work on GitHub, on your factory host or on a paired BYOC runner.
-        Follow the plan, commits and reviews on one pull request.
+        For GitHub.com issues, choose GitHub-managed, Factory-managed or BYOC.
+        Choose Classic Git for a trusted repository on the factory host. It supports Factory-managed only.
+        Each Classic Git run uses a separate clone. You review a local pull request with no hosted checks.
       </p>
     </div>
     <ol class="evidence-chain" aria-label="Software Factory evidence chain">
@@ -81,6 +140,12 @@
 </div>
 
 <style>
+  input { max-inline-size: 100%; min-inline-size: 0; }
+  .matches { list-style: none; margin: 0; padding: var(--space-2); max-block-size: 40dvh; overflow: auto; }
+  .matches li + li { border-block-start: 1px solid var(--line); }
+  .matches button { display: flex; flex-wrap: wrap; gap: var(--space-1) var(--space-3); width: 100%; text-align: start; }
+  .matches span { color: var(--ink); font-weight: 400; }
+  .matches .excerpt { flex-basis: 100%; color: var(--muted); font-size: var(--text-label); overflow-wrap: anywhere; }
   .information-page {
     container-type: inline-size;
     container-name: information;

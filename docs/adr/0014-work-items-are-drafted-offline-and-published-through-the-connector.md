@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: ["0004"]
-amended_by: []
+amended_by: ["0035"]
 ---
 
 # Work items are drafted in offline sessions and published through the connector
@@ -12,7 +12,8 @@ amended_by: []
 > **Proposal.** “Offline” refers to the session having no repository tools, not to
 > network access. [S4](../architecture/diagrams/s4-draft-and-publish-a-work-item.md)
 > shows the current composer, including optional documentation reads and attachment
-> writes before publication. Persistent conversations are not implemented.
+> writes before publication. Only [brainstorms](0035-work-item-brainstorms-use-a-private-message-board.md)
+> currently persist a discussion, not ordinary drafts.
 
 The owner writes a new work item in the factory with Copilot's help, as a draft that lives only in the factory. The draft talks to factory-managed offline local sessions that have no tools and no customizations; everything they know arrives in the prompt, from the sync snapshot and from the owner. Every accepted edit, by the owner or by the session, is a new version. When the owner clicks **Create**, the factory publishes that version through the connector as one effect in the effect ledger, so the work item is created exactly once, even across a restart.
 
@@ -76,7 +77,19 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Diagrams
 
-- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Draft states](../architecture/diagrams/m3-draft-states.md)
+- [S4 · Draft and publish a work item](../architecture/diagrams/s4-draft-and-publish-a-work-item.md) · [M3 · Brainstorm states](../architecture/diagrams/m3-draft-states.md)
+
+## Amendments
+
+- 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  for **Brainstorm with AI** only, rules 4, 6, 7 and 8 allow concurrent
+  tool-free peers within one round, individual contributions and votes,
+  versioned consensus and resumable private archives. A board post is not
+  itself a publishable version. The existing one-shot composer is unchanged.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  in new rounds, peers judge the idea in fresh sessions before one writer
+  drafts. The owner reviews and approves the exact saved version. A retry
+  completes missing work; it does not authorize publication.
 
 ## References
 

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { DEFAULT_DIFF_MAX_CHARS } from '../../../../shared/core/constants.js';
   import { lineDiff, type DiffLine } from '../../../../shared/core/line-diff.js';
   import type {
     SkillFile,
@@ -10,6 +11,7 @@
 
   interface FileChange {
     path: string;
+    kind: 'Added' | 'Removed' | 'Modified';
     lines: DiffLine[] | null | 'binary' | 'endings';
   }
 
@@ -38,13 +40,17 @@
     const old = byPath(before);
     const next = byPath(after);
     return [...new Set([...old.keys(), ...next.keys()])].sort().flatMap((filePath): FileChange[] => {
-      const sides = [old.get(filePath), next.get(filePath)];
-      if (JSON.stringify(sides[0]) === JSON.stringify(sides[1])) return [];
-      const texts = sides.map((file) => (file === undefined ? '' : 'text' in file ? file.text : undefined));
-      if (texts.includes(undefined)) return [{ path: filePath, lines: 'binary' }];
-      const lines = lineDiff(texts[0]!, texts[1]!);
-      const endings = !sides.includes(undefined) && lines?.every((line) => line.kind === 'same');
-      return [{ path: filePath, lines: endings ? 'endings' : lines }];
+      const left = old.get(filePath), right = next.get(filePath);
+      const kind = !left ? 'Added' : !right ? 'Removed' : 'Modified';
+      if ((left && 'base64' in left) || (right && 'base64' in right)) {
+        if (left && right && 'base64' in left && 'base64' in right && left.base64 === right.base64) return [];
+        return [{ path: filePath, kind, lines: 'binary' }];
+      }
+      if (left?.text === right?.text) return [];
+      const a = left?.text ?? '', b = right?.text ?? '';
+      const lines = Math.max(a.length, b.length) > DEFAULT_DIFF_MAX_CHARS ? null : lineDiff(a, b);
+      const endings = left && right && lines?.every((line) => line.kind === 'same');
+      return [{ path: filePath, kind, lines: endings ? 'endings' : lines }];
     });
   }
 </script>
@@ -53,6 +59,7 @@
   {#each fileChanges(before, after) as change (change.path)}
     <div class="change">
       <h4>{change.path}</h4>
+      <span class="chip">{change.kind}</span>
       {#if change.lines === 'binary'}
         <p class="muted">Binary file changed.</p>
       {:else if change.lines === 'endings'}
@@ -67,6 +74,8 @@
         </div>
       {/if}
     </div>
+  {:else}
+    <p class="muted">No file changes.</p>
   {/each}
 {/snippet}
 

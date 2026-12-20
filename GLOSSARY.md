@@ -15,6 +15,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Portal** | The Svelte application the owner uses in a browser or desktop window. |
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
+| **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
 | **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. Runner Copilot grants are separate again. |
 | **Owner grant** | **Proposed:** one grant serving the first three purposes ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
 | **Organization grant** | **Proposed:** delegated Entra access to an Azure DevOps organization. |
@@ -27,10 +28,24 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 |---|---|
 | **Platform** | A repository host. Managed setup connects GitHub.com. There is also Azure DevOps provider code. |
 | **Connector** | Platform-specific integration. A shared read/write connector port is the design in [ADR 0015](docs/adr/0015-one-connector-per-platform-and-azure-devops-writes.md). |
+| **Connector profile** | Public connector kind, allowed hostname and App/client registration metadata. It is not a principal or a grant. |
+| **Grant binding** | The immutable registration and authenticated principal associated with a purpose-specific grant. |
+| **Authorization binding** | A grant binding pinned to a repository connection generation and connector profile. |
 | **Connection** | The binding between an instance, a repository and authorized access. Its generation distinguishes reconnects. |
+| **Classic Git** | A Git repository on the **factory** host. Its **artifact branch** holds the issue tracker and run history without a hosting service. |
+| **Local pull request** | A review record comparing a **run** branch with a target branch in a **Classic Git** repository. |
+| **Tracker adoption** | The **owner** accepts an existing **Classic Git** tracker as data for this installation. Adoption does not authorize a **mirrored run** to resume. |
 | **Sync** | Refreshing local snapshots of repository data. An unavailable source, a source still syncing and an empty current result are different. |
 | **Work item** | A unit of work on a platform, such as a GitHub issue. |
 | **Draft** | Editable work-item content before publication. Generating text is not publishing. A draft pull request is a separate GitHub object. |
+| **Brainstorm** | A private discussion between the **owner** and Copilot peers to shape one new **work item**. It is not a **run**. |
+| **Brainstorm peer** | One numbered agent that proposes an approach and gives an independent **idea verdict**. |
+| **Idea verdict** | A peer's agreement or concrete objection to the owner's direction, not approval of the eventual wording. |
+| **Round recap** | The shared summary of the goal, changes and open questions, with each peer's proposal and verdict and the resulting **draft**. |
+| **Message board** | The posts shared by the **owner** and peers in one **brainstorm**, separate from repository comments. |
+| **Event horizon** | The visual part of the **message board** that links each shared post to its author. |
+| **Consensus** | Every peer agrees on the idea in the same round under the latest **owner** guidance. Earlier brainstorms recorded agreement on a specific draft instead. Only the owner can approve the text for publication. |
+| **Archived brainstorm** | A saved, inactive **brainstorm** that the owner can reopen. It is not an archived issue. |
 | **Publish** | An explicit action to create a work item on the platform, including from a staged job result. |
 | **Visual evidence** | Labeled before and after images showing a frontend change. A capture placeholder in a draft is not completion evidence. |
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
@@ -60,8 +75,10 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Merger**, **resolver** | The model setting and the session role used to resolve conflicts. Neither authorizes the final merge. |
 | **Conflict attempt** | One automatic or owner-guided pass at resolving conflicts on the run's PR. A retry is not a new run. |
 | **Needs you** | The portal's pending decisions and actions, such as approving a plan, retrying a piece or confirming a merge. |
+| **Run pulse** | The portal-wide summary of active **runs**, **Needs you** items and credit usage over the last seven days. Unlike **Activity** or a historical report, it does not list past events or completed runs. |
 | **Stage totals** | A snapshot of **runs** in flight in the selected repositories, grouped by current stage. **Held** means the run has no current production stage. These are not cumulative milestones. |
 | **Reviewed head** | The specific pull request revision the **owner** is inspecting. New commits make the previous review insufficient for a merge. |
+| **Viewed this revision** | The **owner**'s local mark for a changed file at one base and **reviewed head**. It is not approval to merge. |
 | **Blocker**, **resume state** | What prevents work from continuing and where it can return after the hold clears. |
 | **Retry target** | The part to try again, for example planning, a piece, review, conflicts or visual evidence. **Recheck** looks for evidence. |
 | **Request ID**, **receipt** | The identifier for a command and the recorded outcome used to answer a repeat. |
@@ -69,6 +86,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Effect ledger** | The record of external writes by kind and subject. An uncertain outcome must be reconciled rather than blindly retried. |
 | **Activity** | The run's recorded lifecycle and session events. The Activity tab can replay and stream these by sequence. Not the process telemetry log. |
 | **Cost checkpoint** | A durable measurement of usage for a run stage or session. Missing measurements do not mean zero cost. |
+| **Run checkpoint** | A published point in a **Classic Git** run that links its progress, decisions and reviews to the commits needed for recovery. |
 | **Selected contribution** | The part of a **run**'s usage that matches all active Insights filters together. **Range** covers the reporting window; **Whole run** covers all recorded history for that run. |
 | **Mirrored run** | A run hydrated from the artifact branch and owned elsewhere. It is not advanced locally. |
 | **Run takeover**, **ownership epoch** | Explicitly claiming a mirrored run and incrementing the ownership counter so the previous instance can step down. |
@@ -102,7 +120,8 @@ permissions, limits and model selection.
 | **Plugin** | A versioned bundle of agent configuration and resources delivered to BYOC sessions in `/loadout/plugin` (hooks and LSPs stripped). The factory also ships its own read-only role packages in [agents/](agents/). |
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
 | **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/slices/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
-| **Loadout** | The [skills, plugins and tools](docs/architecture/diagrams/l5-plugin-install-to-session.md) selected for a role. The factory pins them at BYOC run start. The runner mounts files read-only under `/loadout` and registers tools separately. |
+| **Loadout** | The selection of skills, plugins and tools for a role. The factory pins them per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`); the runner mounts plugin files read-only under `/loadout/plugin` and registers tools separately ([diagram](docs/architecture/diagrams/l5-plugin-install-to-session.md)). |
+| **Tool budget** | An advisory count of distinct **MCP server** and tool pairs in a role's **loadout**. Required and unresolved selections count too. |
 | **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/slices/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
 | **Runner** | `factory-runner`, the Rust program installed on the owner's compute. |
 | **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's `iroh 1.5.0` QUIC connection. A relay (`n0` or self-hosted `iroh-relay`) carries traffic when a direct path is unavailable. |

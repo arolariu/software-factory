@@ -11,10 +11,10 @@ const publicOrigin = 'https://factory-trial.localhost:3444';
 const input = { terminal: true, clientId: 'Iv1.test', publicOrigin, repositoryId: '63', userId: '42' };
 const confirmation = '63:42';
 
-it('resolves the compiled dist artifact root four levels above slices/tasks/trials', () => {
+it('resolves the compiled dist artifact root from both dist and src entrypoints', () => {
   const distEntrypoint = pathToFileURL(resolve('dist/server/slices/tasks/trials/copilot-portal-trial.js')).href;
   expect(resolve(defaultPortalTrialArtifactDir(distEntrypoint))).toBe(resolve('dist'));
-  expect(resolve(defaultPortalTrialArtifactDir())).toBe(resolve('src'));
+  expect(resolve(defaultPortalTrialArtifactDir())).toBe(resolve('dist'));
 });
 
 it.each([

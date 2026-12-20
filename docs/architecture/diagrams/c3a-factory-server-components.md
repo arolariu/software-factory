@@ -15,7 +15,12 @@ flowchart TB
     http --> byoc["runners slice (leases, scheduler & token broker)"]
     http --> telemetry["core/telemetry"]
     management --> identity
+    http --> profiles["repo-connectors profile metadata"]
+    profiles -->|Injected public descriptors| identity
+    identity -->|Host and name validation constants| connectorContract["shared repo-connectors<br/>URL inspection & non-secret DTOs"]
     repos --> drafts["issues/drafting"]
+    repos --> boards["issues/brainstorming<br/>Boards, peers and publication"]
+    boards -->|Read context| drafts
     identity --> drafts
     runs --> cloud["GitHub-managed phases"]
     runs --> local["Factory-managed phases"]
@@ -35,11 +40,20 @@ flowchart TB
     jobs --> artifacts
     byoc --> artifacts
     runs --> artifacts
+    repos --> classic["Classic Git connector"]
+    runs --> classic
+    evidence -->|Committed files| classic
+    artifacts -->|Local checkpoint outbox| classic
   end
   identity --> vault[("Credential vault")]
   stores --> vault
   mcpGw --> vault
-  repos --> db[("Application SQLite (v45)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  repos --> db[("Application SQLite (v53)<br/>issue_brainstorms, issue_brainstorm_rounds,<br/>run_loadout_blobs, byoc_leases, byoc_questions, byoc_tool_audit")]
+  boards --> db
+  classic --> db
+  classic --> localRepo["Host-approved Git repository"]
+  identity --> db
+  profiles --> db
   stores --> db
   byoc --> db
   mcpGw --> db
@@ -47,10 +61,12 @@ flowchart TB
   activity --> db
   ledger --> db
   jobs --> db
-  local --> sdk["Local SDK and Git workspace"]
+  local --> sdk["Local Copilot SDK"]
   drafts --> sdk
+  boards -->|Isolated tool-free sessions| sdk
   jobs --> sdk
   cloud --> github["GitHub.com"]
+  identity -->|Pinned linked device flow and identity proof| githubAuth["GitHub.com or configured GHE cloud"]
   byocPhases -->|Compare & PR API| github
   evidence -->|Check base and head, read listed file at immutable head| github
   repos --> github
@@ -61,8 +77,9 @@ flowchart TB
   telemetry --> sink["NDJSON and optional OTLP"]
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
-  class portal,http,management,identity,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
-  class github,sdk,remoteMcp,sink external
+  class portal,http,management,identity,profiles,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
+  class classic,boards internal
+  class github,githubAuth,sdk,remoteMcp,sink,localRepo external
 ```
 
 Blue denotes factory components and storage; grey denotes execution and output destinations.
@@ -70,10 +87,17 @@ Arrows show principal dependencies, not every call. The local SDK uses a reposit
 workspace for factory-managed issue runs, not for drafting. `factory-gateway` handles
 the `iroh 1.5.0` QUIC runner link over private stdio NDJSON pipes, while `slices/mcp-gateway/`
 inside Node authorizes and calls remote HTTPS MCP servers with vault secrets (local stdio
-servers return `SANDBOX_UNAVAILABLE`). The [BYOC bridge](../../../src/server/slices/runs/byoc-bridge.ts)
-normalizes runner observations into [run activity](s3-poll-event-log-live-update.md).
+servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward SDK event types into
+unified `run_activity_events` (`runtime_source = 'byoc'`).
+The [BYOC bridge](../../../src/server/slices/runs/byoc-bridge.ts) normalizes runner
+observations into [run activity](s3-poll-event-log-live-update.md).
+The shared connector contract provides local URL inspection and public registration
+schemas; it does not register enterprise authorization or make outbound requests.
+Identity consumes public profile descriptors for its durable linked-device operations;
+connector routes and the portal do not expose those operations yet.
 
 Sources: [management runtime](../../../src/server/core/composition/management-runtime.ts),
+[shared connector contract](../../../src/shared/slices/repo-connectors/),
 [portal composition](../../../src/server/core/composition/portal.ts),
 [portal workers](../../../src/server/core/composition/workers.ts), [module map](../README.md#building-blocks),
 [ADR 0003](../../adr/0003-backend-one-node-process-fastify-modular-monolith.md),

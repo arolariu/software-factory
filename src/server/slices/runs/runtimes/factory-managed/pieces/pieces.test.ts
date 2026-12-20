@@ -1,11 +1,11 @@
 import { mkdir, mkdtemp, rm } from 'node:fs/promises';
 import { join, resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import type { PlanV2 } from '../../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../../instructions/verdict-v2.js';
-import { migrate } from '../../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
@@ -320,10 +320,8 @@ interface FixtureOptions {
 }
 
 function fixture(options: FixtureOptions = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 2_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);

@@ -1,6 +1,6 @@
 # Software Factory architecture
 
-One owner uses a Svelte portal to manage GitHub repositories and supervise Copilot work.
+One owner uses a static SvelteKit portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
 One Fastify process serves the portal and API, owns the local databases, and advances work
 even when the browser is closed. It does not need a public webhook receiver, message broker
 or separate database server.
@@ -15,27 +15,155 @@ shared schema does not by itself make a capability available.
 
 ## From the browser to the server
 
-- [AppShell](../../src/web/shell/AppShell.svelte) selects a [route](../../src/web/shell/routing/routes.ts)
-  from the URL. Overview, Runs, Issues, Pull requests and Insights can narrow to a repository.
-  Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
-  have their own pages. The old `/statistics` URL opens Insights. The separate
+- SvelteKit resolves [file-based routes](../../src/web/routes/) in the browser.
+  A [reroute hook](../../src/web/hooks.ts) keeps old links such as `/statistics`
+  working without redirecting. [Parameter matchers](../../src/web/params.ts)
+  check run IDs and workbench paths before loading a page. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [root layout](../../src/web/routes/+layout.svelte) keeps one
+  [AppShell](../../src/web/shell/AppShell.svelte) around the current page.
+  Its [loader](../../src/web/routes/+layout.ts) starts build, owner, account and
+  connection reads in parallel. Page loaders start a slice read or provide a typed
+  operation that the mounted view calls with its restored scope and filters.
+  [Read bindings](../../src/web/shell/http/route-read.svelte.ts) invalidate only
+  the relevant `factory:` dependency and cancel superseded reads. Matching
+  [in-flight GETs](../../src/web/shell/http/shared-get.ts) share transport in the
+  same tab until the response body has arrived. Leaving one view does not cancel
+  another subscriber's read. Leaving the last subscriber or retiring the session
+  cancels the download. Hover can preload code, not data or commands.
+- [Settings](../../src/web/slices/settings/api.ts) can reuse the initial layout
+  reads once. Later visits read fresh account and connection data. A failed
+  lookup offers a retry without hiding a usable sign-in or unrelated controls.
+  The repository workbench keeps its Active runs check across list refreshes
+  but cancels it on access loss. Jobs distinguishes an unavailable list from
+  an authorized empty list; retrying the read does not run Sync.
+- The [scope picker](../../src/web/shell/layout/ScopePicker.svelte) shows runs
+  needing the owner and runs in flight separately. An unchecked repository or an
+  unavailable count is not a zero. **Only repositories needing me** intersects
+  the name filter without selecting a scope. On a narrowed page, [Elsewhere](../../src/web/shell/ui/CrossScopeNotice.svelte)
+  lists waiting runs from the [shared summary](../../src/web/shell/shell-pulse.svelte.ts)
+  that the page can still verify. It flags incomplete lists and leaves the
+  queue and its totals alone. **Show all repositories** widens the scope.
+- Under **All repositories**, [Check remaining repositories](../../src/web/shell/ui/Coverage.svelte)
+  takes the unchecked connections shown at the time of the click, skips busy
+  ones and [checks](../../src/web/shell/routing/access.ts) one at a time. The shell
+  keeps progress across queue remounts, not across sessions. It rechecks the
+  live binding after fetching CSRF. Only returned access can confirm a check.
+  The shell collapses duplicate connection rows and tracks binding and access
+  revisions only in the current and in-flight snapshots. A delayed unchecked row
+  cannot undo a later confirmation, even if access expired and was checked again
+  during the request. A denial still takes effect. An unconfirmed repository
+  keeps its individual recovery action. A check never reconnects a repository.
+- The [command palette](../../src/web/shell/feedback/CommandPalette.svelte)
+  searches the shell's [commands](../../src/web/shell/routing/commands.ts) in memory.
+  Start with `run:` for active runs including Needs You, `repo:` for repository
+  scopes or `>` for actions. Refreshes keep the selected command by ID. If it
+  disappears, Enter does nothing until the owner chooses again or edits the search.
+- The [shortcut reference](../../src/web/shell/feedback/ShortcutsDialog.svelte)
+  lists commands for the current queue, editor or Files tab first. The dialog
+  uses the current shortcut policy and the shell's [destination map](../../src/web/shell/ui/keys.ts).
+  The same map supplies a temporary guide after **G**, without taking focus.
+  Help, navigation and the mode selector remain available before sign-in.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
-  selections in memory. History records scope and an opaque return key, not
+  selections in memory. Kit owns history; the [navigation adapter](../../src/web/shell/routing/navigation.svelte.ts)
+  records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
-  original entry without changing the stack. Back re-reads the queue and focuses
-  its originating link if still available. A confirmed owner change or sign-out
+  original entry without changing the stack. Back re-reads the queue and restores
+  the page and expanded **Elsewhere** list to their separate scroll positions.
+  The original link regains focus if it still exists and the owner hasn't moved
+  focus. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
-  Losing repository access retires that connection's drafts and shared
-  queue snapshots without remounting unrelated settings editors.
+  Losing repository access or observing a new connection generation retires
+  that connection's drafts, private views and shared queue snapshots without
+  remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
-- [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
-  serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
-  errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
-  `/api/build` identifies the artifact.
+- [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
+  for an unconfirmed write first, then connection health, then build updates.
+  Unchanged polls leave the notices in place. **Reload when ready** checks active
+  leave guards and both live and parked drafts. If the first account read
+  fails, the shell still guards live edits without exposing parked work.
+  [Review drafts](../../src/web/shell/feedback/ReloadReview.svelte)
+  lists work areas, not draft contents or queue bookmarks. **Stay** keeps the
+  update notice. Only the accepted reload skips a second browser prompt;
+  normal navigation and closing the tab still protect unsaved work.
+- The shell owns [confirmation and notifications](../../src/web/shell/feedback/),
+  [tooltips, copy controls and view recovery](../../src/web/shell/ui/).
+  Confirmations describe the short consequence separately from longer details.
+  Help closes when its anchor leaves the scroll area. Native scrollbars and
+  system-color borders distinguish selection, focus and unsaved files in contrast
+  themes. A splitter saves only the final size of a completed drag.
+  [Notification countdowns](../../src/web/shell/feedback/ToastHost.svelte)
+  pause while the tab is hidden or any modal is open, even for new arrivals.
+  Hover and keyboard focus pause just that notification. Its action runs at most once.
+  **More notifications** reveals overflow beyond three. Concealed actions and
+  errors keep their remaining time.
+  Copy failures inside a modal are announced in that dialog, not behind it.
+  A screenshot viewer handles arrow keys only in its own dialog.
+  [Compare](../../src/web/shell/ui/ImageComparison.svelte) uses distinct images
+  from the same allowed gallery and maps scroll progress between them. The
+  document outline tracks the current heading separately from the jump origin.
+  [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
+  Kit can keep numeric viewport offsets and router bookkeeping in `sessionStorage`.
+  Search terms, draft text, queue filters and selected file paths stay in memory.
+  Run links can name a tab by fragment. Information links use a published
+  `record` identifier and optional `short=1`, not the text used to find it.
+- While online with a connected repository, the shell keeps its
+  30-second [run pulse](../../src/server/slices/runs/pulse.ts) active in a background tab for decision badges.
+  **While you were away** compares stages and pending requests at departure
+  and return for runs observed under the same connection. It does not infer
+  completion from absence or fetch extra history.
+- [Overview](../../src/web/slices/overview/OverviewPage.svelte) separates current
+  requests and runs from period metrics, qualifying totals by repository coverage.
+  Its decision stepper counts requests but visits each run once. The
+  [Runs queue](../../src/web/slices/runs/RunsPage.svelte) can sort by oldest pending
+  request. Copied views exclude searches and selections. A bulk stop reports each
+  request as accepted, refused, unconfirmed or not sent, never as proof that a run
+  stopped. A refresh reads state without retrying the command.
+- Issues and pull requests [hold row order](../../src/web/slices/workbench/queue-inspection.svelte.ts)
+  during inspection, not on a scope or access change. Filter Undo belongs to
+  that view. Missing rows in partial results are not evidence of removal.
+  [Discussion pages](../../src/web/slices/issues/discussion.svelte.ts) and PR run
+  associations retry independently. A Classic Git conflict requires review and
+  a new explicit post. **Retry failed syncs** targets only checked, idle repositories
+  with confirmed failures in the latest manual batch, including a failed source in
+  a partial sync. It checks both connection and repository IDs, never retrying an
+  uncertain request.
+- **Remove** in MCP servers and **Clear** in Plugins use the same
+  [secret removal confirmation](../../src/web/slices/mcp-servers/secret-removal.ts).
+  It names the reference, server, remote origin or local transport, and known
+  setting keys, never their values. It warns when some or all matching keys
+  cannot be shown. Both paths recheck the selected server and
+  secret metadata after consent and after fetching CSRF. The DELETE takes no
+  revision, so it cannot guard against a change the portal has not observed.
+- Agent, skill, plugin and MCP searches cover loaded pages. **Show more** keeps
+  the query. Information search shows the first matching passage without putting
+  the query in the topic address. Definition editors preview invisible characters
+  before removal. [Skill uploads](../../src/web/slices/skills/SkillsPage.svelte)
+  compare against the exact owner version before replacement. A skill draft keeps
+  its saved files as the comparison baseline even while viewing history. Plugin file Undo
+  belongs to one draft and cannot overwrite a reused path.
+- [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
+  phase defaults separately from unsaved loadouts. The role budget counts distinct
+  server/tool pairs; a declared tool that the preview marks missing counts as
+  unresolved. The 25-tool threshold is guidance, not a limit. Filtering a pending MCP listing
+  only changes the view. Acceptance still covers the complete listing ID.
+  [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
+  skill page or saved loadout preview on demand. Entering a name grants no access.
+  Classic Git registration expires at the server's deadline. Runner readiness
+  describes observed capacity; copying an active runner code grants no access.
+- [Vite and the static adapter](../../vite.config.ts) write `dist/web/index.html`
+  and `dist/web/assets/`. TypeScript builds the server separately. Ship both
+  outputs together; neither a Kit server nor a backend-for-frontend starts.
+  [Fastify](../../src/server/core/app.ts) revalidates HTML and `assets/version.json`;
+  only fingerprinted files under `assets/immutable/` receive immutable caching.
+  The [navigation fallback](../../src/server/core/http/navigation.ts) never
+  captures `/api`, `/auth`, `/assets` or `/healthz` errors.
+  `/healthz` checks schema readiness and drain state;
+  `/api/build` identifies the artifact. The portal compares revisions against
+  the first known build for the loaded document, even after a session refresh.
 - The [TypeScript build](../../tsconfig.build.json) starts from the server,
   desktop sidecar and development CLIs. Test fixtures and the architecture
-  scanner stay out of the compiled application. [Build artifacts](../../scripts/build-artifacts.sh)
+  scanner stay out of the compiled application. [Build artifacts](../../scripts/build-artifacts.mjs)
   include migrations, bundled agent packages and build metadata.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
@@ -60,51 +188,216 @@ GitHub approval. Sign-in, repository access and Copilot linking have **separate 
 The desktop supervisor supplies the native setup and vault-key channel. The normal CLI
 rejects legacy file-configured identity.
 
-Connecting can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
+The shared [repository URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts)
+recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Services
+repository URLs, including supported legacy aliases. It validates raw input before
+normalization and returns possible connector kinds, never a selected authorization profile.
+The [profile input schema](../../src/shared/slices/repo-connectors/schemas.ts) accepts only
+public registration metadata. [Profile storage](../../src/server/slices/repo-connectors/profiles-store.ts)
+keeps generation-checked profile versions and immutable connection authorization.
+[Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) pin the
+registration and principal, with automatic backfill limited to proven public-device
+GitHub.com grants. Legacy Azure grants lack validated Entra object mapping and do not
+become connector bindings. Identity's [linked-device operations](../../src/server/slices/identity/linked-authorization.ts)
+authorize a selected GitHub profile without changing the portal owner, pin device
+requests and refresh to its host/App, and verify the immutable principal. Durable
+intents fence cancellation, expiry, logout and profile changes; device codes and
+tokens stay in the vault. Composition supplies current public profile descriptors.
+These operations are not yet exposed through connector routes or the portal;
+Entra authorization and required live proofs remain outstanding. Managed bootstrap
+still registers GitHub.com only. See
+[ADR 0033](../adr/0033-enterprise-repository-connectors.md).
+
+Connecting a GitHub repository can start both a read-only [Sync](../../src/server/slices/repositories/sync.ts)
 and a **write**: initialization of the owner-scoped artifact branch on a writable repository.
 Sync publishes a source snapshot only after the fetch succeeds. An unavailable source can
 schedule recovery through the same queue without delaying the read. The queue admits one
 pending or running Sync per connection generation. A fresh pull-request snapshot does
 not renew access to a different source.
 
+[Classic Git](../operations.md#classic-git) uses a [host selection](../../src/server/slices/repo-connectors/local-git/selection.ts),
+not the URL inspector. The desktop picker or operator registers an exact repository
+root for ten minutes. The owner confirms the target and artifact refs. The
+[connector](../../src/server/slices/repo-connectors/local-git/connector.ts) creates
+or adopts an orphan tracker, binds the repository UUID and filesystem identity
+to the connection generation, and schedules Sync without a repository grant.
+Sync can record a proven manual merge before refreshing the local issue and PR lists.
+
+[Settings](../../src/web/slices/settings/SettingsPage.svelte) asks the owner to
+confirm a [repository disconnect](diagrams/s2-connect-a-repository-and-sync.md).
+It rechecks the owner and connection before revoking access. A changed binding
+requires another review. This guards against observed changes, not an unseen
+concurrent reconnect: the API takes a connection ID, not a generation.
+
 ### Draft and publish
 
-The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) can generate or enhance an
-issue before the owner publishes it. The server selects bounded excerpts from `docs/`,
-`adr/` and `adrs/` on the default branch via [GitHub REST](../../src/server/slices/repositories/documentation/github-documentation.ts).
-It fences these as untrusted input. No checkout is needed. Missing or slow documentation
-does not prevent drafting from the idea alone.
+The [Issues composer](../../src/web/slices/issues/IssuesPage.svelte) suggests up to three
+similar titles among loaded open issues in the checked target. Typing does not
+send a search query or block publication. The composer can generate or enhance an
+issue before the owner publishes it. **Minimize draft** cancels pending suggestions
+and keeps the editor available. The [draft store](../../src/web/slices/issues/composer-drafts.svelte.ts)
+parks editable fields and confirmed upload receipts per connection, never pending
+upload bytes. A Classic Git retry reuses the creation request ID when the submitted
+fields match, even after undoing edits or navigating away. **Discard draft** asks before removing
+nonempty work and requests screenshot cleanup only for the confirmed draft.
+
+The server selects bounded excerpts from `docs/`,
+`adr/` and `adrs/` via [GitHub REST](../../src/server/slices/repositories/documentation/github-documentation.ts)
+or from the [committed local target](../../src/server/slices/repo-connectors/local-git/source.ts).
+It fences these as untrusted input. No checkout is needed.
 
 The [drafting session](../../src/server/slices/issues/drafting/drafter.ts) has no repository
 tools; it still calls Copilot over the network. The portal checks the result before
-replacing fields. Editing an existing issue can request a suggestion for one field.
+replacing fields. The [composer comparison](diagrams/s4-draft-and-publish-a-work-item.md)
+shows the applied suggestion separately from later manual edits.
+The [issue editor](../../src/web/slices/issues/IssueEditDialog.svelte) can apply
+a reviewed draft or a single-field suggestion. Undo restores only the fields
+that suggestion changed. It asks before discarding later edits to those fields
+and never saves the issue. The editor can cancel a pending generation locally.
+Only the first 20,000 UTF-16 units, ending at a character boundary, are available
+for description context. [Draft review](../../src/web/slices/issues/components/DraftReview.svelte)
+preserves the omitted suffix unless the owner explicitly replaces it; HTML is
+never spliced. A change to a description with omitted text requires a fresh
+suggestion or keeping the manual description. A definitive save conflict can be compared against a new host
+revision without writing. A format change requires review even if the text matches.
+An uncertain save still requires the original request.
 Creating an issue and starting a run are separate operations: a start failure does not
-undo the issue. Uploading screenshots can write artifacts **before** issue publication.
+undo the issue. Retrying an unconfirmed start reuses the resolved inputs, not
+new defaults. Custom instructions belong only to the current issue draft.
+A Classic Git comment survives an access check on another repository; sending
+waits for a verified binding. Uploading screenshots can write artifacts **before** issue publication.
+Pasted and dropped files stay in a [local review](../../src/web/slices/issues/components/ScreenshotReview.svelte)
+until confirmed. The file picker remains a direct upload. A confirmed receipt can be
+reinserted without uploading again. Only images referenced by the description are submitted.
+
+**Brainstorm with AI** is a separate, text-only path for new GitHub.com
+and Classic Git work items. The [Issues route](../../src/web/routes/issues/+page.ts)
+loads the queue, not the private board. The [composer session](../../src/web/slices/issues/composer-session.svelte.ts)
+hands the seed to inline setup in the [library](../../src/web/slices/issues/BrainstormingPage.svelte)
+at `/issues/brainstorming` through owner-scoped memory. The [workspace](../../src/web/slices/issues/BrainstormPage.svelte)
+at `/issues/brainstorming/:brainstormId` opens by ID. Both routes expand
+**Issues** in the rail and select its **Brainstorming** child. Toggling the
+chevron alone does not navigate. Both [reads](../../src/server/slices/issues/brainstorming/routes.ts)
+check the owner, grant and connection generation before returning a name,
+count or discussion. Leaving detaches the stream, not the server job.
+Returning does not restart the discussion or replay approval.
+The session library signs each original time and ID boundary against the
+authorized connections and filters. It restarts at page one if that scope
+changes. Live updates defer reordering while the list has focus or the
+pointer is over it. Archive and Resume results apply only to the originating
+view. An unconfirmed Start keeps its request ID, inputs and draft origin
+in connection-bound memory. Opening the matching workspace reconciles its
+Start receipt without another command. The owner can explicitly forget a
+pending start without cancelling any accepted work. A successful issue detail
+read keeps the created row in the checked Issues queue for that binding
+until the repository snapshot contains it.
+The board distinguishes unavailable or stale recent issues and failed
+documentation or label reads from empty results. It flags gaps in measured usage.
+The portal compares complete catalog prices for its initial model suggestion;
+the owner can override it. The server validates the requested choices again.
+The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
+leases up to three isolated SDK processes for 2 to 20 peers.
+Each process serves one board and dispatches one turn at a time. Redirection
+preserves roster slots and drains cancelled opens and resets before reuse.
+The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
+runs independent proposals, then fresh tool-free verdict sessions. Each
+reviewer sees the ordered proposals except its own and no current verdicts.
+The rotating writer sees both sets. Its recap and version commit together.
+Only required posts
+can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
+The [checkpoints](../../src/server/slices/issues/brainstorming/round-store.ts)
+protect completed work during an owner-confirmed retry. One peer's network
+failure does not cancel the others in its stage. Recovery validates only
+the remaining models and efforts, including the writer, and checks the
+context again after session setup. Changed or unverifiable context requires
+a fresh review. A malformed response gets at
+most one correction, three per round. Timeouts, sensitive text and oversized
+replies do not automatically retry.
+The browser reads the private board after post-commit notices. If the
+stream fills, the server waits for it to drain and rechecks access before
+sending the latest cursor. A single cursor can cover many posts. If the
+read fails, the portal polls from the last applied sequence, not the last event ID.
+[Event horizon](../../src/web/slices/issues/components/BrainstormHorizon.svelte)
+visualizes committed posts with a bounded animation queue independent of the
+log. The last live batch drains even if it arrives with the final state,
+unless motion is disabled. Inspecting history stops following, not motion. Neither inspection nor
+pausing the animation sends a command. Peers judge the idea, not the final
+wording; guidance invalidates their verdicts. Retries of unconfirmed
+guidance reuse the original command and sequence. Pause and Archive can stop an
+active round even if a peer posted since the last read. An unconfirmed
+stop holds both its pool slot and the session's model-work lock until the
+SDK confirms shutdown, even if confirmation arrives after the deadline. Cleanup
+does not invalidate consensus. Only owner approval invokes the
+[publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
+See [states and recovery](diagrams/m3-draft-states.md) and
+[proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).
 
 ### Plan, implement, review and merge
 
-1. [Admission](../../src/server/slices/runs/capabilities.ts) checks the connection,
-   permissions, Copilot account, requested runtime and open GitHub.com issue.
-   [Start](../../src/server/slices/runs/commands/start.ts) records the run in `planning`
-   and the request receipt together. For BYOC the same transaction binds the runner
-   and pins the owner's role loadouts. See [requirements by runtime](runtime-capability-matrix.md#admission-and-defaults).
-2. All three runtimes use one draft pull request. The planner writes
+The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before starting
+an existing issue. A failed options read can be retried without a write. Typed
+runner answers require **Send** after inserting or replacing a suggestion.
+[Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
+its revision and conflict instructions to an attempt. While access or scope is
+unverified, retained run data is for inspection only. Plan decisions, retries,
+skips and stops recheck the current target, ownership and availability after
+fetching CSRF. An unconfirmed conflict
+retry retains its request ID and payload. The portal checks that the same
+attempt still owns the request after fetching CSRF. An owner can inspect downstream pieces
+without confirming a skip. The [file viewer](../../src/web/slices/runs/components/RunFiles.svelte)
+searches loaded evidence, rendering 500 lines at a time. A jump from a finding
+requires the same pull, head and exact listed path with signed preview inputs.
+Operational warnings use neutral labels, reserving amber for decisions.
+
+1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
+   connection, permissions, Copilot account and selected runtime. GitHub.com
+   supports `github_managed`, `factory_managed` and `byoc`. Classic Git offers
+   only `factory_managed`. For BYOC it also checks Team runs `all`, an online
+   paired runner with an active Copilot grant and working container engine, and valid
+   default loadouts without local stdio MCP tools. The
+   [run store](../../src/server/slices/runs/store/store.ts) records the selection (and
+   bound `runner_id` for BYOC) and starts the run in `planning`.
+2. All three launchable runtimes use one draft pull request in v1. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
    check the plan and per-piece review documents.
-3. The [engine](../../src/server/slices/runs/engine/engine.ts) dispatches each phase
-   to the selected runtime: [GitHub tasks and mentions](diagrams/s5-github-managed-run.md),
-   [local SDK turns](diagrams/s6-factory-managed-run.md) or
-   [BYOC leases](diagrams/s8-byoc-run.md). All three use the same
+3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
+   [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
+   [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
+   [BYOC](../../src/server/slices/runs/runtimes/byoc/) phases. On BYOC, the factory schedules leases to
+   the bound Rust `factory-runner` over an end-to-end encrypted `iroh 1.5.0` QUIC link
+   (direct, hole-punched or `n0`/self-hosted `iroh-relay` fallback) up to runner
+   capacity and `account_session_limit`. The runner executes hardened session containers
+   (`ghcr.io/github/copilot-cli:1.0.117`, `bollard`, `copilot-sdk 2.0.4`), mounts pinned
+   owner skills and [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md)
+   plugins read-only at `/loadout/plugin` (hooks/LSPs stripped), routes remote HTTPS MCP
+   calls through the [Factory MCP Gateway](../../src/server/slices/mcp-gateway/) while vault
+   secrets stay on the factory, enforces scoped planner/reviewer writes (`WriteScope`)
+   and pushes from an isolated host `push.git` after `push_branch` effect reservation.
+   The factory re-verifies pushed paths via the GitHub compare API with zero local `git`
+   or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
+   visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
+   (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
+   a run for owner action. All runtimes use the same
    [piece order and approved plan](../../src/server/slices/runs/piece-context.ts)
-   and [review policy](../../src/server/slices/runs/review-policy.ts).
-   Implementation and review proceed one piece at a time on the same branch.
-   Checks, visual evidence (GitHub-managed and factory-managed), runner questions
-   (BYOC) and conflicts can require owner action.
-4. `ready_for_review` is a run state, not proof that GitHub has marked the PR ready.
-   The owner may merge on GitHub or explicitly confirm **Merge pull request** in the
-   portal. The server checks the expected head and marks a draft ready when necessary
+   and [review policy](../../src/server/slices/runs/review-policy.ts);
+   implementation and review proceed one piece at a time on the same branch.
+4. `ready_for_review` is a run state. A `merge_ready` item is a request for the
+   owner's decision, not proof that the PR can merge. Run detail shows the
+   [live PR status](../../src/web/slices/runs/reviewed-pull.svelte.ts) and checks
+   separately. If the live read fails, a recorded **Merged** or **Closed** outcome
+   remains visible without granting merge permission. A known head alone does not mean **Ready to merge**.
+   The owner may merge on GitHub or choose **Merge pull request** in the portal and
+   confirm the reviewed head and method. Before dispatch the portal rechecks
+   consent, access and the last observed comparison, including the base. A failed
+   run read withdraws the merge action. The server checks the expected head and
+   marks a draft ready when necessary
    ([ADR 0026](../adr/0026-owner-initiated-in-portal-pull-request-merge.md)).
+   For a [local pull request](../../src/server/slices/repo-connectors/local-git/pulls.ts),
+   the factory publishes from a private clone, never to a configured upstream.
+   A [portal merge](../../src/server/slices/repo-connectors/local-git/merge.ts)
+   checks the reviewed base, final head, ownership epoch and worktree occupancy.
+   A manual merge requires the exact reviewed commit in the target's ancestry.
 
 [Run actions](../../src/server/slices/runs/states.ts) depend on live state, blockers and
 ownership. Request receipts deduplicate owner commands. The [effect ledger](../../src/server/slices/runs/store/run-effects.ts)
@@ -113,11 +406,36 @@ the engine looks for evidence instead of assuming failure and repeating the writ
 [Stopping a run](diagrams/s11-stop-and-recovery.md) does not promise that a remote
 cloud agent stopped or that its PR was deleted.
 
+After a scope change, access change or failed read, the portal requires a
+[successful refresh](../../src/web/slices/runs/page-loader.svelte.ts) before
+offering bulk or duplicate-run stops. Retained rows alone are not enough.
+**Issues** needs both its issue list and its separate run overview for the current scope and access.
+
+On **Runs**, **Stop runs** lists the repository, issue and attempt for each
+[eligible selection](../../src/web/slices/runs/stop-review.ts), including those
+hidden by filters. **Keep visible only** narrows the selection without sending a stop.
+After confirmation the portal [requests stops one at a time](diagrams/s11-stop-and-recovery.md).
+It rechecks the remaining attempts, ownership, scope and access against the latest
+overview before and after each CSRF read, even when the displayed queue is paused.
+An observed change requires another review; it cannot undo a request already sent.
+
+For duplicate active runs, **Issues** and **run detail** use the same
+[confirmation](../../src/web/slices/runs/stop-review.ts). It identifies the attempt
+to stop and the one left alone, with device names when known. The portal rechecks
+both IDs, observed ownership and access after confirmation and after fetching CSRF.
+An owned attempt uses **Stop local run**. A mirrored attempt uses the
+[remote stop](diagrams/s11-stop-and-recovery.md) with `intent: 'stop'` and the
+previewed epoch, never a local stop or an implicit resume. Both attempts can be mirrors.
+
 ### Observe and recover
 
 The Runs stage map shows current positions, not proof of completed checks. The
 [run workspace](../../src/web/slices/runs/RunDetailPage.svelte) separates Overview,
-Pieces, Plan, Files, Sessions, Activity and Cost. Live and newly recorded
+Pieces, Plan, Files, Sessions, Activity and Cost. The detailed plan comparison
+includes piece dependencies. Polling the same revisions preserves the owner's
+expanded or collapsed view and keyboard focus. Only [plan feedback](diagrams/s10-needs-you.md)
+is tied to the plan revision; unanswered questions and retries keep their own drafts.
+Live and newly recorded
 [check counts](../../src/server/slices/runs/checks.ts) count only successes as passed.
 Skipped and neutral checks are non-blocking and remain in the total. Older
 piece counts can include both as passes; the stored totals lack the individual
@@ -126,20 +444,41 @@ conclusions needed to recalculate them.
 **Files** calls `GET /api/runs/:id/pull/file` with the reviewed head, an opaque
 snapshot of the base branch and commit, and a signed file identifier.
 The [run module](../../src/server/slices/runs/module.ts) rechecks access and revision
-around the [GitHub read](../../src/server/slices/runs/github/github-port.ts), even if
+around the [GitHub read](../../src/server/slices/runs/github/github-port.ts) or
+[local object read](../../src/server/slices/repo-connectors/local-git/source.ts), even if
 the selected path disappears from the listing. An unchanged revision returns
 `NOT_FOUND` for a missing path. A changed revision returns `SNAPSHOT_CHANGED`
-and invalidates the cached live PR. The portal clears both the
-preview and any open merge confirmation when the revision changes. See the
+and invalidates the cached live PR. A failed read withdraws the preview and
+merge confirmation. Local file marks survive a transient outage only for
+files still verified at the same base and head. A revision change or confirmed
+loss of access clears them. Source and Diff align only on an exact new-side line number.
+No mark authorizes a merge. See the
 [evidence boundary](threat-model.md#boundaries).
 
-The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
+The [shell](../../src/web/shell/shell-pulse.svelte.ts) reads `GET /api/run-pulse`
+with connected repositories and every 30 seconds while online, even in a background tab.
+The [pulse](../../src/server/slices/runs/pulse.ts) projects checked bindings,
+unchecked repository IDs and visible active runs. Each run includes its stage,
+decision count and pending IDs for comparisons, but only the first pending item
+has a label, kind and timestamp. Its seven UTC days of credits include
+finished sessions and unmeasured usage. An indexed window selects candidates
+before attribution. This is not the historical `GET /api/runs` report used by
+Overview, Runs and the work queues. A badge tick does not reload the current page.
+
+The Activity tab (`RunActivityTab`) separately reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
 using server-sent events across all three runtimes. The
 [activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence.
 [Activity](diagrams/s3-poll-event-log-live-update.md) is a normalized history, not
 a raw SDK transcript or the [telemetry stream](../telemetry.md). There is no
 factory-wide `/api/events` route.
+
+**Freeze view** pins the [bounded activity window](../../src/web/slices/runs/activity-window.svelte.ts)
+and counts matching arrivals without retaining them. Resume reads a fresh tail.
+Local search can show adjacent loaded events and a parent without changing the
+matches or adding context-only rows to the timestamped JSONL export. Incoming
+events update the open context until the search changes or the inspected
+event leaves the loaded window.
 
 [Cost checkpoints](../../src/server/slices/runs/costs.ts) preserve measured usage. A bounded
 [startup pass](../../src/server/slices/runs/hydrate-costs.ts) can fill gaps without blocking
@@ -150,7 +489,20 @@ drill-down returns the selected contribution, range usage and whole-run usage
 separately. Provider flows sum credits, not overlapping counts of runs or
 sessions. For **Exclude Unknown**, the summary groups known allocations
 by stage within each run before counting runs or calculating averages.
-The evidence grid totals only loaded rows. Missing usage is not zero.
+The evidence grid totals only loaded rows. Missing usage is not zero. Run Cost
+counts a session with both reported and missing credit checkpoints once, as
+partly measured.
+The [portal](../../src/web/slices/insights/InsightsPage.svelte) defers background
+refresh during inspection. **Apply refresh** retains the filters and reloads
+the first page. CSV and JSON downloads contain either the summary attribution
+tables or the loaded run rows; a nonfinal page is marked `loaded_rows_only`.
+Each sparkline has one keyboard entry point. Cost bands open the paged run list;
+dots are a sample. Selected, range and whole-run credits overlap. Tiny measured
+amounts and incomplete lower bounds remain distinct from zero.
+[Compare](../../src/web/slices/insights/components/RunComparison.svelte) holds two
+loaded rows in the same result, including across page appends. Changing the
+query or replacing the snapshot clears the comparison. Differences require
+complete readings with the same session count.
 
 ### Share state across the owner's installations
 
@@ -160,6 +512,11 @@ coalesces writes, checks remote changes and hydrates run snapshots. A mirrored r
 read-only. **Take over** verifies ownership and advances the ownership epoch with a
 conditional write; the prior instance checks ownership before further writes.
 See [artifact data and recovery](data-model.md#artifact-branch).
+
+Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
+reference immutable plan, decision and verdict records. [Recovery](../../src/server/slices/runs/local-recovery.ts)
+verifies commits and prior writes before an explicit claim or retirement. Separate
+copies cannot coordinate writers. Stop the earlier instance first.
 
 ### Schedule a job
 
@@ -171,13 +528,41 @@ staged issue is a separate owner action. A [GitHub-managed job](../../src/server
 instead opens a tracking issue with the job instructions and assigns it to Copilot
 to request a draft PR. It does not wait for a separate **Publish** action.
 BYOC is a valid contract value, not an available scheduled-job executor yet.
+The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
+formats the same three occurrences in job and browser time, including each
+instant's offset. An identical zone appears once.
 
 In the [job workspace](../../src/web/slices/jobs/JobsPage.svelte), **Last Run** follows
 the newest execution. **Last job runs** can pin an older result while the job
-continues to update. Draft publication targets that execution, not whichever
-one happened to finish most recently. Reopening a job restores the newest
+continues to update. **Compare with latest** holds both observed executions.
+A newer execution offers **Update comparison** without moving the pin.
+Output search and copy include both the execution summary
+and its report. Search and auto-follow belong to one connection, job and
+execution. Publishing and discarding target that execution, not whichever
+one happened to finish most recently. Discard requires confirmation and rechecks
+the repository, job, execution and pending draft before dispatch. The editor
+explains unsupported combinations and the history identifies skipped slots.
+Reopening a job restores the newest
 instruction version with unsaved edits or a change note. The editor identifies
-that version as historical if another version has since been saved.
+that version as historical if another version has since been saved. The editor
+compares edits with the selected version and restores it on **Discard edits**.
+Saving from a historical version creates a new version.
+
+**Run now** uses the latest saved job. If the contract, instructions or change note
+has unsaved edits, or the owner is inspecting an older version, the portal
+[reviews the last observed definition](../../src/web/slices/jobs/job-confirmations.ts):
+repository, branch, instruction version, runtime and output, including any tracking
+issue. **Run saved job** leaves the edits in place. The portal rechecks the
+selection, access, saved revision and availability after confirmation and after
+fetching CSRF. The trigger takes a request ID, not a version lock. If the outcome
+is unknown, leaving Jobs and returning does not allow another launch. The portal
+keeps the original request ID for that job and connection in session memory.
+**Sync** never triggers a run. It cannot release an in-flight request or
+substitute another execution for an acknowledged run key. If the response
+was lost, check **Last job runs** after a successful Sync. **Run now** then
+offers **Retry original request** with the same ID, not a fresh launch.
+This can start the saved job if the scheduler has no record of accepting it.
+See [manual and scheduled job claims](diagrams/s15-job-claims.md).
 
 ## Building blocks
 
@@ -187,17 +572,28 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 
 | Code | Responsibility |
 |---|---|
+| [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
+| [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
-| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, role defaults and [pinned per-run loadouts](diagrams/l5-plugin-install-to-session.md) |
-| [mcp-gateway](../../src/server/slices/mcp-gateway/) | [Remote HTTPS tool calls](diagrams/s9-mcp-tool-call.md), schema checks, vault secret resolution and metadata-only audit |
-| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner grants, worker metadata, [lease scheduling](diagrams/m4-runner-and-lease-states.md), token broker, built-in tools, questions, Rust gateway and [runner session manager](../../src-byoc/runner/src/session_manager.rs) |
-| [server/core/persistence](../../src/server/core/persistence/) | [Migrations](data-model.md#migrations), instance lock and SQLite database lifecycle |
-| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
+| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts), [loadout diagram](diagrams/l5-plugin-install-to-session.md)) |
+| [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS tool calls ([sequence](diagrams/s9-mcp-tool-call.md)): 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret resolution and metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
+| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry and grants, worker metadata, durable `byoc_leases` and [lease scheduling](diagrams/m4-runner-and-lease-states.md), token broker, built-in tools and questions, Rust gateway and [runner session manager](../../src-byoc/runner/src/session_manager.rs) (`gitoxide` + `push.git`) |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
+| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
+
+[Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
+before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
+registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flow.md)).
+The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
+before the first layout and route reads. Navigation events use route templates, not raw URLs.
+The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
+reuse compiled schemas for exact matches without sharing mutable schema bytes
+between callers ([S13](diagrams/s13-artifact-sync.md)).
 
 ## Deployment
 
@@ -233,6 +629,6 @@ executes remote HTTPS MCP calls with vault secrets.
   It is a proposed amendment, not a change to the acceptance status of ADR 0010.
 - The stored Team runs policy and automatic Sync settings exist even though
   [ADR 0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) directs new
-  work away from switches. The single owner grant, persistent drafting conversations,
+  work away from switches. The single owner grant, persistence for all ordinary drafts,
   unified factory-wide event hub and migration ledger are proposals, not operational
   dependencies.

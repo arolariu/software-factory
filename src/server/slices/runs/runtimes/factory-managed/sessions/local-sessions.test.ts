@@ -3,10 +3,10 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { context, logs, metrics, propagation, ROOT_CONTEXT, trace } from '@opentelemetry/api';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
-import { migrate } from '../../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
 import { createRunStore, type NewRun, type RunStore } from '../../../store/store.js';
 import { createActivityEventBus, type ActivityStreamMessage } from '../../../activity/bus.js';
 import { createActivityIngest } from '../../../activity/ingest.js';
@@ -76,10 +76,8 @@ const newRun = (issue: number, patch: Partial<NewRun> = {}): NewRun => ({
 });
 
 function createTestStore() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject)

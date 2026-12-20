@@ -43,6 +43,8 @@ import {
   rebindManagedOwner,
 } from './slices/settings/module.js';
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
+import { registerLocalRepository } from './slices/repo-connectors/module.js';
+import { ApiFailure } from './core/http/problems.js';
 import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
@@ -91,6 +93,7 @@ const startupFailureCodes: Readonly<Record<string, string>> = {
   'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
+  'Local repository registration requires a terminal.': 'LOCAL_GIT_TERMINAL_REQUIRED',
   'Owner rebind requires an interactive operator terminal.': 'REBIND_TERMINAL_REQUIRED',
 };
 export const desktopOrigin = DESKTOP_ORIGIN;
@@ -109,6 +112,7 @@ function isDataDirFsError(error: unknown): boolean {
 
 /** Maps a known startup exception or invariant failure to its machine-readable reason code. */
 export function classifyStartupFailureCode(error: unknown): string | undefined {
+  if (error instanceof ApiFailure) return error.code;
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
@@ -356,6 +360,12 @@ export async function runCli(
     if (args[2] === 'setup-code') {
       const code = issueOperatorCode(dataDir, publicOrigin, process.stdout.isTTY === true);
       process.stdout.write(`${code.code}\n`);
+      return undefined;
+    }
+    if (args[2] === 'register-local-repo') {
+      if (!process.stdout.isTTY) throw new Error('Local repository registration requires a terminal.');
+      await registerLocalRepository(dataDir, process.cwd());
+      process.stdout.write('Repository available for 10 minutes in Settings > Connections > Classic Git.\n');
       return undefined;
     }
     if (args[2] === 'rebind-github-app') {

@@ -86,7 +86,7 @@ function countLines(content: string): number {
 }
 
 function isTestFile(fileName: string): boolean {
-  return /\.test\.[cm]?[jt]sx?$/.test(fileName);
+  return /\.(?:test|test-helper)\.[cm]?[jt]sx?$/.test(fileName);
 }
 
 function isCodeFile(fileName: string): boolean {

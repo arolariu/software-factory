@@ -1,12 +1,12 @@
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { InMemorySpanExporter, SimpleSpanProcessor } from '@opentelemetry/sdk-trace';
 import { afterEach, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
-import { migrate } from '../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects, type RunEffects } from '../store/run-effects.js';
 import { createRunStore, type RunStore } from '../store/store.js';
 import type { RunCapabilities } from '../capabilities.js';
@@ -58,10 +58,8 @@ const task = (id: string, state: AgentTask['state']): AgentTask => ({
 });
 
 function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -1206,6 +1204,42 @@ it('holds an owner merge of an externally merged pull until visual evidence is c
   expect(store.run(run.id)?.state).toBe('completed');
 });
 
+it('binds a reviewed-ref merge to both tips and the ownership epoch before reserving an effect', async () => {
+  const { run, store, ports, effects, engine } = fixture();
+  const { pullNumber } = ports.copilot.openPull({ closes: 42, files: { 'README.md': 'ok' } });
+  const pull = ports.state.pulls[0]!;
+  const headSha = pull.headSha;
+  const base = fakeBaseMainSha;
+  pull.baseSha = base;
+  pull.draft = false;
+  store.setPull(run.id, { number: pullNumber, url: pull.url, headSha, draft: false });
+  store.transition(run.id, ['planning'], 'ready_for_review');
+  store.startConflictStage(run.id, headSha);
+  store.updateConflictStage(run.id, { outcome: 'skipped', expectedHeadSha: headSha, expectedBaseSha: base });
+  ports.github.reviewedMerge = {
+    pin: async () => {}, observe: async () => {},
+    merge: async () => { throw new ApiFailure('LOCAL_GIT_CHECKED_OUT'); },
+  };
+  const input = { method: 'merge' as const, requestId: 'reviewed', expectedHeadSha: headSha,
+    expectedBaseSha: base, expectedEpoch: run.ownershipEpoch };
+  await expect(engine.mergeRun('alice', run.id, { ...input, method: 'squash' }))
+    .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+  await expect(engine.mergeRun('alice', run.id, { ...input, expectedBaseSha: 'old' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  await expect(engine.mergeRun('alice', run.id, { ...input, expectedEpoch: run.ownershipEpoch + 1 }))
+    .rejects.toMatchObject({ code: 'RUN_STATE_CHANGED' });
+  expect(effects.unsettled(run.id)).toHaveLength(0);
+  await expect(engine.mergeRun('alice', run.id, input)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(store.run(run.id)?.state).toBe('ready_for_review');
+  expect(effects.find(run.id, 'merge_pull', `merge:${pullNumber}:${headSha}:${base}:${run.ownershipEpoch}`)?.state).toBe('failed');
+  expect(pull.merged).toBe(false);
+  pull.baseSha = 'moved-after-review';
+  await expect(engine.mergeRun('alice', run.id, { ...input, requestId: 'moved' }))
+    .rejects.toMatchObject({ code: 'PULL_HEAD_CHANGED' });
+  expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+  expect(pull.merged).toBe(false);
+});
+
 it('merges a ready_for_review pull request through the ledger, guards stale sha, retries refusals, and reconciles uncertain merges', async () => {
   const { db, clock, store, effects, ports, engine, run: factory } = fixture({ githubWatch });
   store.transition(factory.id, ['planning'], 'stopped');
@@ -1908,10 +1942,8 @@ it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', 
 });
 
 it('supports conflict resolution by default, serializes refreshes and expires conflicts after opening', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -1974,10 +2006,8 @@ it('supports conflict resolution by default, serializes refreshes and expires co
 });
 
 it('exercises openRepository merge paths, generation reconnects, mark_ready failures/uncertainties, and merge edge guards', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -2353,10 +2383,8 @@ it('automatically triggers one bounded @copilot visual-evidence pass, handles fa
 });
 
 it('immediately unblocks held VISUAL_EVIDENCE_INVALID runs without posting @copilot when visualEvidenceEnabled is false', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -2533,10 +2561,8 @@ function localFixture(
     verifyOwnershipBeforeWrite?: (run: RunRecord, signal?: AbortSignal) => Promise<'owned' | 'stepped_down'>;
   },
 ) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -3046,10 +3072,8 @@ it('aborts live factory_managed local sessions when ownership steps down or canc
 });
 
 it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun mutations, aborting cleanly on step-down and failing open on errors', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3239,10 +3263,8 @@ it('runs pre-write ownership guard before runNext, refreshRun, and mergeRun muta
 });
 
 it('cancels in-flight work on step-down mid-open and mid-phase read, blocking effects and recover() mutations', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3311,10 +3333,8 @@ it('cancels in-flight work on step-down mid-open and mid-phase read, blocking ef
 });
 
 it('cancels in-flight executeMerge on step-down while github.pull() is awaiting I/O and throws RUN_MIRRORED without mark_ready or merge_pull', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3373,10 +3393,8 @@ it('cancels in-flight executeMerge on step-down while github.pull() is awaiting 
 });
 
 it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualEvidenceEnabled=false, and preserves active BYOC turns across recoverInterrupted', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const store = createRunStore(db, () => clock.now);
   const effects = createRunEffects(db, () => clock.now);
@@ -3457,10 +3475,8 @@ it('drives BYOC runs through byocPhaseFor, revokes leases on stop, keeps visualE
 });
 
 it('mirrors engine lifecycle observations, immediately finalizes mergeRun/ACCESS_LOST/ISSUE_GONE/factory_managed, and drains deferred github_managed finalizations with 5s/15s/30s backoff', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 10_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -3927,10 +3943,8 @@ it('prunes debug and trace activity events after 30 days while retaining error, 
 });
 
 it('persists terminal engine.state_changed before setting activity_finalized_at or notifying done across async workspace cleanup', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 20_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -4110,9 +4124,8 @@ it('persists terminal engine.state_changed before setting activity_finalized_at 
 });
 
 it('classifies local git/workspace failures separately from GitHub PROVIDER_ERROR and escalates to WORKSPACE_ERROR after bounded retries', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  migrate(db);
   const store = createRunStore(db);
   const effects = createRunEffects(db);
   const ports = createFakePorts();
@@ -4288,9 +4301,8 @@ it('classifies local git/workspace failures separately from GitHub PROVIDER_ERRO
 });
 
 it('handles rejected revokeRunLeases during cancelRun for BYOC runs without unhandled rejection', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  migrate(db);
   const store = createRunStore(db);
   const effects = createRunEffects(db);
   const ports = createFakePorts();

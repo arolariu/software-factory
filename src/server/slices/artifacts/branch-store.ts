@@ -29,7 +29,7 @@ type Row = {
   updated_at: number;
 };
 
-const isValidHost = (host: string) => host === 'localhost' || ARTIFACT_HOST_PATTERN.test(host);
+const isValidHost = (host: string) => host === 'local' || host === 'localhost' || ARTIFACT_HOST_PATTERN.test(host);
 const isValidSha = (value: string) => GIT_SHA_40_64_PATTERN.test(value);
 
 const toRecord = (row: Row): ArtifactBranchRecord => ({

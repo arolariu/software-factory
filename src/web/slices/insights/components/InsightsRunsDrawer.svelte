@@ -3,9 +3,12 @@
   import { modelProvider, type CostBucketId } from '../../../../shared/slices/insights/analytics.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
+  import { triggerDownload } from '../../../shell/ui/download.js';
+  import { exportCoverage, runsToCsv } from '../export-data.js';
   import { plural } from '../../workbench/scope-sync.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { INSIGHTS_DRAWER_INITIAL_HEIGHT_PX } from '../constants.js';
+  import RunComparison from './RunComparison.svelte';
   import {
     formatCredits,
     formatCreditsCompact,
@@ -22,6 +25,7 @@
   } from '../model.js';
 
   let {
+    queryRevision,
     open,
     summary,
     filter,
@@ -40,6 +44,7 @@
     onRetry,
     onRefreshSnapshot,
   }: {
+    queryRevision: number;
     open: boolean;
     summary: InsightsSummary;
     filter: InsightsFilter;
@@ -64,6 +69,19 @@
   let height = $state<number>(INSIGHTS_DRAWER_INITIAL_HEIGHT_PX);
   let viewport = $state(720);
   let expandedRun = $state<string | null>(null);
+  let compared = $state.raw<string[]>([]);
+  const left = $derived(items.find((run) => run.runId === compared[0]));
+  const right = $derived(items.find((run) => run.runId === compared[1]));
+  $effect.pre(() => {
+    void queryRevision;
+    void stale;
+    compared = [];
+  });
+
+  function toggleComparison(id: string) {
+    if (compared.includes(id)) compared = compared.filter((other) => other !== id);
+    else if (compared.length < 2) compared = [...compared, id];
+  }
   let staleRefresh = $state<HTMLButtonElement>();
   let loadMoreButton = $state<HTMLButtonElement>();
   let clearButton = $state<HTMLButtonElement>();
@@ -134,7 +152,7 @@
   <aside class="drawer" class:folded aria-labelledby={`${uid}-runs`} aria-busy={loading}
     style:block-size={folded ? 'auto' : `${height}px`}>
     {#if !folded}
-      <PaneDivider label="Resize evidence" axis="y" value={height} initial={INSIGHTS_DRAWER_INITIAL_HEIGHT_PX} min={Math.min(196, viewport / 2)}
+      <PaneDivider storageKey="insights.drawer" label="Resize evidence" axis="y" value={height} initial={INSIGHTS_DRAWER_INITIAL_HEIGHT_PX} min={Math.min(196, viewport / 2)}
         max={Math.floor(viewport * .68)} endPane={`${uid}-grid`} onResize={(size) => { height = size; }} />
     {/if}
     <header class="drawer-head">
@@ -272,6 +290,16 @@
         {/if}
         {#if hasPage && orderedItems.length === 0}<p class="empty-copy">No matching runs.</p>{/if}
         {#if orderedItems.length > 0}
+          {#if left && right}
+            <RunComparison {left} {right} onClear={() => compared = []} />
+          {:else}
+            <p class="muted" data-numeric>Choose two loaded runs to compare ({compared.length} of 2).</p>
+          {/if}
+          <details class="credit-scopes">
+            <summary>How credit totals overlap</summary>
+            <p>Selected uses the current filters. Range includes all work in the reporting period. Whole run includes work outside it.
+              For example: 2 selected, 5 in range, 8 whole run. These amounts overlap. Do not add them.</p>
+          </details>
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard access to scrollable evidence.) -->
           <div class="table-wrap" tabindex="0" role="region" aria-label="Contribution grid" use:keyboardScroll>
           <table class="run-list" data-numeric aria-label="Run contributions">
@@ -290,8 +318,14 @@
                 <td><strong>{run.selection ? formatCredits(run.selection.credits, run.selection.unmeasuredSessions) : 'Unavailable'}</strong></td>
                 <td>{formatCredits(run.credits, run.unmeasuredSessions)}</td>
                 <td>{run.wholeRun ? formatCredits(run.wholeRun.credits, run.wholeRun.unmeasuredSessions) : 'Unavailable'}</td>
-                <td><button type="button" class="quiet-action" aria-expanded={expandedRun === run.runId}
-                  onclick={() => { expandedRun = expandedRun === run.runId ? null : run.runId; }}>Breakdown</button></td>
+                <td>
+                  <label class="compare">
+                    <input type="checkbox" aria-label={`Compare ${run.title || run.workItemKey}`} checked={compared.includes(run.runId)}
+                      disabled={compared.length === 2 && !compared.includes(run.runId)} onchange={() => toggleComparison(run.runId)} /> Compare
+                  </label>
+                  <button type="button" class="quiet-action" aria-expanded={expandedRun === run.runId}
+                    onclick={() => { expandedRun = expandedRun === run.runId ? null : run.runId; }}>Breakdown</button>
+                </td>
               </tr>
               {#if expandedRun === run.runId}
                 <tr><td colspan="7">
@@ -322,6 +356,17 @@
             }
           }}>Load more runs</button>
         {#if nextCursor === null}<span class="muted">No more runs.</span>{/if}
+        {#if orderedItems.length}
+          <div class="exports" role="group" aria-label="Export matching runs">
+            {#if nextCursor !== null}<span class="muted" data-numeric>Loaded rows ({orderedItems.length})</span>{/if}
+            <button type="button" disabled={loading} onclick={() =>
+              triggerDownload('matching-runs.csv', 'text/csv;charset=utf-8', runsToCsv(orderedItems, nextCursor !== null))}>Export CSV</button>
+            <button type="button" disabled={loading} onclick={() =>
+              triggerDownload('matching-runs.json', 'application/json', JSON.stringify({
+                coverage: exportCoverage(nextCursor !== null), range: summary.range, filter, runs: orderedItems,
+              }, null, 2))}>Export JSON</button>
+          </div>
+        {/if}
       </footer>
     {/if}
     {/if}
@@ -390,6 +435,7 @@
   .drawer-scroll { display: flex; flex-direction: column; flex: 1; overflow-y: auto; min-block-size: 0; }
   .drawer-scroll > * { flex: none; }
   .run-results { order: -1; }
+  .compare { display: inline-flex; align-items: center; gap: var(--space-1); min-block-size: var(--target); }
   .breakdown { border-block-end: 1px solid var(--line); }
   .breakdown-note { margin: 0; padding: var(--space-3) var(--space-4); border-block-end: 1px solid var(--line); font-size: var(--text-label); }
   .subsection-head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-2) var(--space-4); background: var(--surface); border-block-end: 1px solid var(--line); }
@@ -402,6 +448,9 @@
   .drill-error { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-end: 1px solid color-mix(in srgb, var(--red-ink) 35%, transparent); background: var(--red-fill); color: var(--red-ink); }
   .drill-error p { margin: 0; }
   .empty-copy { margin: 0; padding: var(--space-4); color: var(--muted); }
+  .credit-scopes { padding: var(--space-1) var(--space-4); font-size: var(--text-label); }
+  .credit-scopes summary { cursor: pointer; color: var(--link); min-block-size: var(--target); }
+  .credit-scopes p { max-inline-size: 70ch; margin: var(--space-2) 0; }
   .run-list :is(td, th) { white-space: normal; overflow-wrap: anywhere; padding-block: 3px; }
   .run-list :is(td, th):nth-child(n+4) { text-align: end; white-space: nowrap; }
   .run-list td[colspan] { background: var(--canvas); }
@@ -417,7 +466,9 @@
   .pill-slate { background: var(--slate-fill); color: var(--slate-ink); }
   .pill-amber { background: var(--amber-fill); color: var(--amber-ink); }
   .pill-red { background: var(--red-fill); color: var(--red-ink); }
-  .drawer-foot { display: flex; align-items: center; justify-content: space-between; gap: var(--space-3); padding: var(--space-3) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
+  .drawer-foot, .exports { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .drawer-foot { padding: var(--space-2) var(--space-4); border-block-start: 1px solid var(--line); background: var(--surface); }
+  .exports { margin-inline-start: auto; font-size: var(--text-label); }
   .drawer-foot button[aria-disabled='true'] { color: var(--muted); background: var(--quiet); cursor: not-allowed; }
   @media (max-width: 680px), (max-height: 510px) {
     .filter-rail { grid-template-columns: repeat(2, minmax(0, 1fr)); }

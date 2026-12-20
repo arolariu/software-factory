@@ -26,6 +26,9 @@ jobs:
         with:
           toolchain: 1.95.0
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
       - run: npm install --global npm@12.2.3
       - name: Install native dependencies
         run: |
@@ -38,7 +41,6 @@ jobs:
       - run: npm ci --ignore-scripts --strict-peer-deps
       - run: npm exec -- playwright install --with-deps chromium
       - run: npm run check
-      - run: npm test -- --run
       - run: npm run coverage
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml --all -- --check
       - run: cargo test --locked --manifest-path src-tauri/Cargo.toml --all-targets
@@ -79,6 +81,9 @@ jobs:
         with:
           toolchain: 1.95.0
           targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          workspaces: "src-tauri -> target"
       - run: npm install --global npm@12.2.3
       - name: Install Linux native dependencies
         if: runner.os == 'Linux'

@@ -1,24 +1,28 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved } from '../../../shared/slices/skills/schemas.js';
+  import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { type PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { hiddenCharactersLabel } from '../../shell/ui/units.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import HighlightText from '../../shell/ui/HighlightText.svelte';
   import {
-    fieldMessage, pickSkillFiles, readSelection, selectionProblem, toSkillFiles,
+    droppedSkillFolder, fieldMessage, pickSkillFiles, readSelection, selectionProblem, toSkillFiles,
     type PickedFile,
   } from './api.js';
   import { SKILLS_API_PATH } from './constants.js';
+  import SkillVersionDiff from './components/SkillVersionDiff.svelte';
   import { summarizeStore } from './infographic.js';
   import SkillDetail from './SkillDetail.svelte';
   import SkillEditor from './SkillEditor.svelte';
 
-  interface Conflict { skill: SkillRow; files: SkillFile[]; note: string }
+  interface Conflict { skill: SkillRow; files: SkillFile[]; note: string; base: SkillVersionFiles }
   type OriginFilter = 'all' | 'builtin' | 'owner';
 
   const template = '---\nname: \ndescription: \n---\n\n';
@@ -49,19 +53,22 @@
     },
   ] as const;
 
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<SkillPage> } = $props();
   const shell = useShell();
   let width = $state(0);
   let indexWidth = $state(246);
   let archived = $state(false);
   let originFilter = $state<OriginFilter>('all');
   let skills = $state<SkillRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let selected = $state<string>();
   let creating = $state(false);
-  let conflict = $state<Conflict>();
-  let busy = $state(false);
+  let conflict = $state.raw<Conflict>();
+  const lifetime = bindRegister('skills', () => read, () => archived, applyPage, failed);
+  const loaded = $derived(lifetime.loaded);
+  const { load } = lifetime;
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let status = $state('');
   let alert = $state('');
   let fields = $state<string[]>([]);
@@ -70,39 +77,37 @@
   const noted = (note: string) => note ? { note } : {};
 
   const store = $derived(summarizeStore(skills));
-  const visibleSkills = $derived(
-    originFilter === 'all' ? skills : skills.filter((entry) => entry.origin === originFilter),
-  );
+  let search = $state('');
+  const term = $derived(search.trim().toLowerCase());
+  const visibleSkills = $derived(skills.filter((entry) =>
+    (originFilter === 'all' || entry.origin === originFilter) &&
+    (!term || entry.name.toLowerCase().includes(term) || entry.description.toLowerCase().includes(term))));
+
+  function failed(error: unknown) {
+    alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
+    fields = problemFields(error).map((field) => fieldMessage(field, sent));
+  }
 
   async function perform(action: () => Promise<void>) {
-    busy = true;
+    acting = true;
     status = '';
     alert = '';
     fields = [];
     try {
       await action();
     } catch (error) {
-      alert = problems[problemCode(error) ?? ''] ?? 'That action could not be completed. Check your session or try again.';
-      fields = problemFields(error).map((field) => fieldMessage(field, sent));
+      failed(error);
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
-  async function load(cursor?: string, traceContext?: Context) {
-    const query = new URLSearchParams({ archived: String(archived) });
-    if (cursor) query.set('cursor', cursor);
-    const result = await readStore<SkillPage>(`${SKILLS_API_PATH}?${query}`, lifetime.signal, traceContext);
-    skills = cursor ? [...skills, ...result.items] : result.items;
+  function applyPage(result: SkillPage, append: boolean) {
+    skills = append ? [...skills, ...result.items] : result.items;
     nextCursor = result.nextCursor;
-    loaded = true;
   }
 
-  onMount(() => {
-    void perform(() => load());
-    const release = shell.guardLeave?.(() => creating || !!conflict);
-    return () => { release?.(); lifetime.abort(); };
-  });
+  onMount(() => shell.guardLeave?.(() => creating || !!conflict));
 
   async function finish({ detail, version, created }: SkillSaved, traceContext?: Context) {
     creating = false;
@@ -116,8 +121,18 @@
   async function offerVersion(existingId: string | undefined, files: SkillFile[], note: string) {
     const holder = existingId === undefined
       ? undefined : await readStore<Detail>(`${SKILLS_API_PATH}/${encodeURIComponent(existingId)}`, lifetime.signal);
-    if (holder?.skill.origin === 'owner') conflict = { skill: holder.skill, files, note };
-    else alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
+    if (holder?.skill.origin !== 'owner') {
+      alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
+      return;
+    }
+    const { skill } = holder;
+    const base = await readStore<SkillVersionFiles>(
+      `${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions/${skill.latestVersion}`, lifetime.signal);
+    if (skill.id !== existingId || base.version !== skill.latestVersion) {
+      alert = problems['SKILL_CHANGED']!;
+      return;
+    }
+    if (!lifetime.signal.aborted) conflict = { skill, files, note, base };
   }
 
   async function create(files: SkillFile[], note: string) {
@@ -135,13 +150,15 @@
     await finish(saved);
   }
 
-  function addVersion({ skill, files, note }: Conflict) {
+  function addVersion(review: Conflict) {
+    if (busy || review !== conflict) return;
+    const { skill, files, note, base } = review;
     conflict = undefined;
     void perform(() => trackAction('ui.action.capability.skill_edit', {
       'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'edit', 'skill.id': skill.id,
     }, async (ctx) => {
       sent = files;
-      const body = { baseVersion: skill.latestVersion, files, ...noted(note) };
+      const body = { baseVersion: base.version, files, ...noted(note) };
       await finish((await sendStore<SkillSaved>(`${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
         lifetime.signal, ctx))!, ctx);
     }));
@@ -149,6 +166,11 @@
 
   // A selection over the skill limits is refused as the server would refuse it, before any file is read.
   async function upload(picked: PickedFile[]) {
+    conflict = undefined;
+    if (!picked.length) {
+      alert = 'Choose a skill folder containing SKILL.md.';
+      return;
+    }
     const limit = selectionProblem(picked);
     if (limit !== undefined) {
       alert = problems['INVALID_SKILL']!;
@@ -159,11 +181,9 @@
   }
 
   // A single file is the skill's SKILL.md, whatever its name on disk.
-  function uploadSkillMd(input: HTMLInputElement) {
-    const [file] = input.files!;
-    input.value = '';
+  function uploadSkillMd(file: File) {
     selected = undefined;
-    void perform(() => upload([{ path: 'SKILL.md', file: file! }]));
+    void perform(() => upload([{ path: 'SKILL.md', file }]));
   }
 
   function uploadFolder(input: HTMLInputElement) {
@@ -174,16 +194,21 @@
   }
 
   function canSwitch() {
-    return !creating || window.confirm('Discard the new skill and switch views?');
+    return !creating || shell.confirm?.({
+      title: 'Discard the new skill?', message: 'Switching views will discard this unsaved skill and its files.',
+      tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard skill',
+    });
   }
 
-  function selectSkill(id: string) {
-    if (!canSwitch()) return;
+  async function selectSkill(id: string) {
+    if (busy || !await canSwitch()) return;
+    conflict = undefined;
     creating = false;
     selected = id;
   }
 
   function startNewSkill() {
+    conflict = undefined;
     selected = undefined;
     creating = true;
   }
@@ -198,10 +223,21 @@
   <PageHeader title={pageTitles.skills} context="Versioned playbooks mounted read-only at /loadout/skills on BYOC runs. Every save adds a version, and built-in skills are read-only.">
     {#snippet actions()}
       {#if !creating}
-        <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
-          onchange={(event) => uploadSkillMd(event.currentTarget)} /></label>
-        <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
-          onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+        <div class="controls intake" {@attach fileDrop({
+          extension: '.md', disabled: busy, onFile: uploadSkillMd,
+          onFolder: (folder) => { selected = undefined; void perform(async () => upload(await droppedSkillFolder(folder))); },
+          onReject: (message) => { selected = undefined; conflict = undefined; alert = message; fields = []; },
+        })}>
+          <span class="muted">Drop here or</span>
+          <label class="control-link upload">Upload SKILL.md<input type="file" accept=".md" disabled={busy}
+            onchange={({ currentTarget }) => {
+              const file = currentTarget.files?.[0];
+              currentTarget.value = '';
+              if (file) uploadSkillMd(file);
+            }} /></label>
+          <label class="control-link upload">Upload folder…<input type="file" webkitdirectory multiple disabled={busy}
+            onchange={(event) => uploadFolder(event.currentTarget)} /></label>
+        </div>
         <button class="primary" type="button" disabled={busy} onclick={startNewSkill}>New skill</button>
       {/if}
     {/snippet}
@@ -217,8 +253,13 @@
     {/if}
     {#if conflict}
       {@const current = conflict}
-      <div class="sheet notice conflict" role="status">
-        <p>{`A skill named ${current.skill.name} already exists.`}</p>
+      <div class="sheet notice conflict">
+        <p role="status">{`A skill named ${current.skill.name} already exists.`}</p>
+        <h3>Changes from v{current.base.version}</h3>
+        <!-- svelte-ignore a11y_no_noninteractive_tabindex (Keyboard-scrollable comparison.) -->
+        <div class="changes" role="region" aria-label="Uploaded skill changes" tabindex="0">
+          <SkillVersionDiff before={current.base.files} after={current.files} />
+        </div>
         <div class="controls">
           <button class="primary" type="button" disabled={busy} onclick={() => addVersion(current)}>{`Add as version ${current.skill.latestVersion + 1}`}</button>
           <button type="button" onclick={() => (conflict = undefined)}>Cancel</button>
@@ -230,6 +271,10 @@
   <div class="manual" bind:clientWidth={width} style:grid-template-columns={width >= 708 ? `${indexWidth}px 8px minmax(0, 1fr)` : undefined}>
     <aside class="binder" aria-label="Skill manual index">
       <div class="binder-controls">
+        <div class="search">
+          <input type="search" aria-label="Search skills" placeholder="Search skills" bind:value={search} />
+          {#if search}<button type="button" class="quiet-action" aria-label="Clear search" onclick={() => (search = '')}>Clear</button>{/if}
+        </div>
         <div class="origin-pills" role="group" aria-label="Filter skills by origin">
           <button type="button" class="pill-filter" class:active={originFilter === 'all'} aria-pressed={originFilter === 'all'}
             onclick={() => (originFilter = 'all')}>{`All (${store.total})`}</button>
@@ -238,9 +283,14 @@
           <button type="button" class="pill-filter" class:active={originFilter === 'owner'} aria-pressed={originFilter === 'owner'}
             onclick={() => (originFilter = 'owner')}>{`Custom (${store.owner})`}</button>
         </div>
-        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={(event) => {
-          if (!canSwitch()) { event.currentTarget.checked = archived; return; }
-          archived = event.currentTarget.checked;
+        <label class="toggle"><input type="checkbox" checked={archived} disabled={busy && !lifetime.paging} onchange={async (event) => {
+          const next = event.currentTarget.checked;
+          event.currentTarget.checked = archived;
+          if (!await canSwitch()) return;
+          archived = next;
+          conflict = undefined;
+          skills = [];
+          nextCursor = null;
           selected = undefined;
           creating = false;
           void perform(() => load());
@@ -253,19 +303,19 @@
             <span class="punch" aria-hidden="true"></span>
             <div class="tab-content">
               <div class="row-head">
-                <button type="button" class="skill-name" onclick={() => selectSkill(skill.id)}>{skill.name}</button>
+                <button type="button" class="skill-name" aria-label={skill.name} onclick={() => selectSkill(skill.id)}><HighlightText text={skill.name} query={search} /></button>
                 {#if skill.origin === 'builtin'}<span class="chip origin-builtin">built-in</span>{/if}
                 <span class="chip">{`v${skill.latestVersion}`}</span>
                 {#if skill.hiddenCharacters > 0}<span class="chip flag">{hiddenCharactersLabel(skill.hiddenCharacters)}</span>{/if}
               </div>
-              <p class="tab-desc">{skill.description}</p>
+              <p class="tab-desc"><HighlightText text={skill.description} query={search} /></p>
               <span class="muted updated">Updated <time datetime={skill.updatedAt}>{new Date(skill.updatedAt).toLocaleString()}</time></span>
             </div>
           </li>
         {:else}
-          {#if loaded}
+          {#if loaded && !nextCursor}
             <li class="empty-tab muted">
-              {#if skills.length > 0 && originFilter !== 'all'}
+              {#if term || (skills.length > 0 && originFilter !== 'all')}
                 No skills match this filter.
               {:else}
                 {archived ? 'No archived skills.' : 'No skills yet.'}
@@ -278,13 +328,14 @@
       {#if nextCursor}
         {@const cursor = nextCursor}
         <div class="more-wrap">
+          <span class="muted" data-numeric>{visibleSkills.length} {visibleSkills.length === 1 ? 'match' : 'matches'} in loaded items</span>
           <button type="button" disabled={busy} onclick={() => void perform(() => load(cursor))}>Show more skills</button>
         </div>
       {/if}
     </aside>
 
     {#if width >= 708}
-      <PaneDivider label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
+      <PaneDivider storageKey="skills.index" label="Skill index width" axis="x" min={196} max={Math.min(width - 490, 420)}
         initial={246} value={indexWidth} onResize={(n) => { indexWidth = n; }} />
     {/if}
     <div class="plate-workspace">
@@ -302,9 +353,10 @@
               <h3>New skill</h3>
               <span class="muted">Describe a skill for Copilot to draft, or author SKILL.md directly.</span>
             </div>
-            <div class="draft-body">
+            <div class="draft-body" inert={busy}>
               <SkillEditor files={[{ path: 'SKILL.md', text: template }]} saving={busy} allowGeneration
-                onsave={(files, note) => void perform(() => create(files, note))} oncancel={() => (creating = false)} />
+                onbuffer={() => conflict = undefined} onsave={(files, note) => void perform(() => create(files, note))}
+                oncancel={() => { conflict = undefined; creating = false; }} />
             </div>
           </section>
         </div>
@@ -412,12 +464,16 @@
 <style>
   .skills-page { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); min-inline-size: 0; overflow-wrap: anywhere; }
   .controls { display: flex; flex-wrap: wrap; gap: var(--space-2); }
+  .intake { align-items: center; font-size: var(--text-label); }
+  .search { display: flex; gap: var(--space-1); }
+  .search input { flex: 1; min-width: 0; }
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
   .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
-  .conflict { display: grid; gap: var(--space-2); }
+  .conflict { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-2); }
+  .changes { max-block-size: 40vh; overflow: auto; overflow-wrap: anywhere; }
 
   .manual { display: grid; grid-template-columns: minmax(0, 1fr); align-items: start; min-inline-size: 0; }
   .binder { display: grid; gap: var(--space-2); min-inline-size: 0; max-block-size: 82vh; overflow: auto; }

@@ -21,6 +21,11 @@ sequenceDiagram
   A->>SDK: Run versioned instructions
   SDK-->>A: Proposed issue drafts
   A->>Branch: Record execution and drafts
+  opt Owner confirms discard of a pending draft
+    Owner->>A: Review repository, job, execution and draft title
+    A->>A: Recheck pinned execution and draft before dispatch
+    A->>Branch: Resolve only the confirmed draft
+  end
   opt Owner chooses to publish
     Owner->>A: Publish a staged issue
     A->>A: Reserve publication and create issue on GitHub
@@ -41,4 +46,52 @@ key with a timestamp and random suffix; it does not consume a scheduled slot.
 
 [ADR 0029](../../adr/0029-scheduled-jobs-on-the-artifact-branch.md) ·
 [Slot claims](../../../src/server/slices/jobs/scheduler/slot-claims.ts) ·
-[Artifact branch](../data-model.md#artifact-branch)
+[Artifact branch](../data-model.md#artifact-branch) ·
+[Archived scheduled jobs design](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md).
+
+## Manual runs
+
+**Run now** requests a separate manual execution, not a scheduled slot. The
+[portal](../../../src/web/slices/jobs/job-confirmations.ts) never sends editor
+contents or pins a version in the trigger. An unseen change can still reach the
+[scheduler](../../../src/server/slices/jobs/scheduler/scheduler.ts).
+
+```mermaid
+sequenceDiagram
+  actor Owner
+  participant Portal
+  participant Factory
+  Owner->>Portal: Run now
+  opt Edits, a change note or an older version in view
+    Portal-->>Owner: Review last observed saved inputs and output effects
+    Owner->>Portal: Keep editing or Run saved job
+  end
+  opt Owner proceeds and job is still current
+    Portal->>Factory: Fetch CSRF
+    Factory-->>Portal: Reply
+    alt Selection, access, revision or readiness changed
+      Portal-->>Owner: Sync and review again
+    else Still current
+      Portal->>Factory: Request one run by connection, job and request ID
+      Factory->>Factory: Sync and check the saved job before claiming
+      alt Response received
+        Factory-->>Portal: Execution or refusal
+      else Outcome unknown
+        Portal->>Portal: Keep the original request ID for this job and connection across navigation
+        Portal-->>Owner: Sync and check Last job runs, no automatic retry
+        Owner->>Portal: Sync
+        Portal->>Factory: Refresh jobs
+        Factory-->>Portal: Jobs and per-repository sync status
+        alt Still in flight or sync failed
+          Portal->>Portal: Keep the hold
+        else A late acknowledgement supplied an execution key
+          Portal->>Portal: Release only when that execution appears in the verified history
+        else Response lost and saved job verified
+          Owner->>Portal: Explicitly retry the original request
+          Portal->>Factory: Recheck access and saved inputs, then send the same request ID
+          Factory-->>Portal: Return the original execution or process the unclaimed request
+        end
+      end
+    end
+  end
+```

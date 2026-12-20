@@ -77,6 +77,11 @@ it('shows fallback attention copy, cancels edits, and submits trimmed guidance',
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
 });
 
+it('never offers a pending retry on a read-only mirror', async () => {
+  instance = mount(ConflictRecovery, { target, props: { detail: makeDetail(), busy: false, pending: true, readonly: true, onretry: vi.fn() } });
+  expect(target.querySelector('form')).toBeNull();
+});
+
 it('allows retrying an unconfirmed pending request even when unavailable, and ignores submits while busy', async () => {
   const onretry = vi.fn();
   const unavailableDetail = makeDetail({

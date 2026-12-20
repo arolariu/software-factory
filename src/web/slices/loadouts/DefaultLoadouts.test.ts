@@ -15,7 +15,7 @@ import type {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import type { PluginRow } from '../../../shared/slices/plugins/schemas.js';
 import type { SkillRow } from '../../../shared/slices/skills/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { fieldMessage } from './api.js';
 
@@ -437,6 +437,52 @@ it('reports a rejected loadout save and logs the persistence error', async () =>
   await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
 });
 
+it('counts each selected server and tool once, separating locked, optional and unresolved choices', async () => {
+  const names = ['get_run_context', ...Array.from({ length: 21 }, (_, index) => `extra_${index}`)];
+  const bulk = detail(row('bulk', { transport: 'local' }), [local('bulk', names)]);
+  serve(stores({
+    servers: [factory, bulk],
+    loadouts: withRole(initial, 'planner', { tools: [
+      ...initial.roles.planner.tools, factoryTool('ask_requester'), factoryTool('ask_requester'),
+      { serverId: 'gone-id', name: 'missing' }, ...names.map((name) => ({ serverId: 'bulk-id', name })),
+    ] }),
+    preview: withPreview('planner', rolePreview({ tools: [
+      ...initialPreview.roles.planner.tools, required('ask_requester'), resolvedTool('gone', 'missing', { source: 'missing' }),
+    ] })),
+  }));
+  mountSetup();
+  const planner = roleGroup('Planner');
+  await expect.element(planner.getByRole('meter')).toHaveAttribute('aria-valuetext', '26 / 25 tools');
+  expect(planner.element().textContent).toMatch(/Saved.*3 required.*22 optional.*1 unresolved/s);
+  expect(planner.element().textContent).toMatch(/bulk: 22.*software-factory: 3.*gone: 1/);
+  await expect.element(toolChoice('Planner', 'software-factory', 'ask_requester')).toBeDisabled();
+  await toolChoice('Planner', 'bulk', 'get_run_context').click();
+  expect(planner.element().textContent).toMatch(/Draft.*3 required.*21 optional.*1 unresolved/s);
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
+});
+
+it('counts a selected declared tool as unresolved when the preview requires a new listing', async () => {
+  const target = 'https://moved.example';
+  const moved = detail(row('moved', { target, listingNeeded: true }), [
+    remote(1, target, { declaredTools: [{ name: 'lookup' }] }),
+  ]);
+  serve(stores({
+    servers: [factory, moved],
+    loadouts: withRole(initial, 'planner', { tools: [...initial.roles.planner.tools, { serverId: 'moved-id', name: 'lookup' }] }),
+    preview: withPreview('planner', rolePreview({
+      ready: false, problems: [{ code: 'LISTING_NEEDED', subject: 'moved' }],
+      tools: [...initialPreview.roles.planner.tools, resolvedTool('moved', 'lookup', { source: 'missing' })],
+    })),
+  }));
+  mountSetup();
+  const selected = toolChoice('Planner', 'moved', 'lookup');
+  await expect.element(selected).toBeChecked();
+  expect(roleGroup('Planner').element().textContent).toMatch(/2 required.*0 optional.*1 unresolved/s);
+  await expect.element(selected).toHaveAccessibleName('lookup missing');
+  await selected.click();
+  expect(roleGroup('Planner').element().textContent).toMatch(/2 required.*0 optional.*0 unresolved/s);
+});
+
 it('warns above 25 tools and reloads after a conflicting save', async () => {
   const names = Array.from({ length: 30 }, (_, index) => `bulk_${String(index + 1).padStart(2, '0')}`);
   const bulk = detail(row('bulk', { transport: 'local', target: '["bulk-mcp"]' }), [local('bulk-mcp', names)]);
@@ -458,9 +504,15 @@ it('warns above 25 tools and reloads after a conflicting save', async () => {
   });
   mountSetup();
   await expect.element(roleGroup('Planner').getByText('25 tools', { exact: true })).toBeVisible();
+  await expect.element(roleGroup('Planner').getByRole('meter')).toHaveAttribute('aria-valuetext', '25 / 25 tools');
+  await expect.element(serverGroup('Planner', 'bulk').getByText(/Unavailable: SANDBOX_UNAVAILABLE/)).toBeVisible();
+  expect(roleGroup('Planner').element().textContent).toContain('/loadout/plugin');
+  expect(roleGroup('Planner').element().textContent).toContain('/loadout/skills');
   expect(region().element().textContent).not.toContain(warning);
   await toolChoice('Planner', 'bulk', 'bulk_24').click();
+  await expect.element(roleGroup('Planner').getByRole('meter')).toHaveAttribute('aria-valuetext', '26 / 25 tools');
   await expect.element(roleGroup('Planner').getByText('26 tools', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Save default loadouts' })).toBeEnabled();
   await expect.element(roleGroup('Planner').getByText(warning)).toBeVisible();
   await selectRole('Implementer');
   expect(roleGroup('Implementer').getByText(warning).query()).toBeNull();
@@ -798,7 +850,7 @@ it('explains a refused save with a sentence for each field', async () => {
   await toolChoice('Implementer', 'sentry', 'get_issue').click();
   const alert = region().getByRole('alert');
   const failedSave = async (attempt: number, text: string) => {
-    await vi.waitFor(() => expect(root.querySelector('.toast[role="alert"]')?.textContent).toContain(text));
+    await vi.waitFor(() => expect([...root.querySelectorAll('.toast[role="alert"]')].at(-1)?.textContent).toContain(text));
     expect(root.querySelector('.toast[role="status"]')).toBeNull();
     expect(recordLog).toHaveBeenCalledTimes(attempt);
     expect(recordLog).toHaveBeenLastCalledWith(expect.objectContaining({

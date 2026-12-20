@@ -8,12 +8,14 @@ import { ARTIFACT_BRANCH_PREFIX, assertArtifactPath } from '../../../../shared/s
 import { ApiFailure } from '../../../core/http/problems.js';
 import { GIT_SHA_40_PATTERN, MAX_PATH_NORMALIZATION_PASSES } from '../constants.js';
 import type { ArtifactEffectStore } from '../types.js';
+import { mediaUrl } from './service.js';
 
 /** Input parameters validated by {@link validateIssueAttachments} before publishing a work-item body. */
 export type AttachmentPublicationInput = {
   store: Pick<ArtifactEffectStore, 'get' | 'isAttachmentBatchPublishable'>;
   requester: Requester;
   connectionId: string;
+  repositoryId?: string;
   target: { host: string; scope: string; name: string };
   body: string | undefined;
   batchId: string | undefined;
@@ -296,8 +298,8 @@ export function validateIssueAttachments(input: AttachmentPublicationInput): voi
     } catch {
       invalid();
     }
-    const path = receipt.repositoryPath.split('/').map(encodeURIComponent).join('/');
-    const url = `https://${target.host}/${encodeURIComponent(target.scope)}/${encodeURIComponent(target.name)}/raw/${receipt.commitSha}/${path}`;
+    if (receipt.host === 'local' && !input.repositoryId) invalid();
+    const url = mediaUrl(receipt, { repositoryId: input.repositoryId ?? '', target: { ...target, project: null } });
     if (urls.has(url)) invalid();
     urls.add(url);
   }

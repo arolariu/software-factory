@@ -3,9 +3,9 @@ import { mount, unmount } from 'svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
-import AppShell from '../AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { readPortal } from '../http/client.js';
-import { createNavigation } from '../routing/navigation.svelte.js';
+import { createNavigation } from '../routing/navigation.test-helper.js';
 import { trackAction } from './actions.js';
 import { getBrowserTelemetry, initBrowserTelemetry, type BrowserTelemetryHandle } from './bootstrap/bootstrap.js';
 import { normalizeApiRoute, tracedFetch } from './fetch.js';
@@ -306,6 +306,10 @@ describe('tracedFetch and normalizeApiRoute', () => {
       '/api/connections/:id/jobs/:jobId/runs/:id/drafts/:draftId/publish',
     );
     expect(normalizeApiRoute('/api/connections/conn-1/issues/draft?x=1')).toBe('/api/connections/:id/issues/draft');
+    expect(normalizeApiRoute('/api/brainstorms/private-id')).toBe('/api/brainstorms/:key');
+    expect(normalizeApiRoute('/api/connections/conn-1/issues/brainstorms/private-id/stream?afterSeq=3')).toBe(
+      '/api/connections/:id/issues/brainstorms/:key/stream',
+    );
     expect(normalizeApiRoute('/api/connections/conn-1/issues/42/close')).toBe('/api/connections/:id/issues/:key/close');
     expect(normalizeApiRoute('/api/runners/pairings/pair-7')).toBe('/api/runners/pairings/:id');
     expect(normalizeApiRoute('/api/auth/github/start')).toBe('/api/auth/:provider/start');

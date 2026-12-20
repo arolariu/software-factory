@@ -1,5 +1,10 @@
 <script lang="ts">
+  import { onDestroy, tick } from 'svelte';
   import { icons } from '../../../shell/ui/icons.js';
+  import { useShell } from '../../../shell/context.js';
+  import PageHeader from '../../../shell/layout/PageHeader.svelte';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import TriageStepperBar from '../../overview/TriageStepperBar.svelte';
   import { runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
@@ -9,22 +14,26 @@
     mirroredDeviceLabel,
     type RunDetail,
   } from '../control-room-client.js';
-  import { pullStatus, workModeText } from '../labels.js';
+  import { workModeText } from '../labels.js';
+  import { REVIEW_DUPLICATES, collisionReview, detailCollision, type CollisionGuard } from '../stop-review.js';
   import {
-    mergeabilityText,
     pullDiffStats,
+    runMergeLabel,
     type LivePull,
     type Station,
   } from '../model.js';
 
   let {
     detail,
+    currentDetail,
     livePull,
     pullError,
+    comparisonChange,
+    onReviewFiles,
     stations,
     busy,
     notice,
-    problem,
+    problem = $bindable(),
     confirming = $bindable<'stop' | 'reject' | 'merge' | null>(null),
     takeoverOpen = $bindable(false),
     onCheckGitHubNow,
@@ -33,8 +42,11 @@
     onStopCollisionRemote,
   }: {
     detail: RunDetail;
+    currentDetail: boolean;
     livePull: LivePull | null;
     pullError: string;
+    comparisonChange: string;
+    onReviewFiles: () => void;
     stations: readonly Station[];
     busy: boolean;
     notice: string;
@@ -43,27 +55,52 @@
     takeoverOpen?: boolean;
     onCheckGitHubNow: () => void;
     onConfirmStop: () => void;
-    onStopCollisionLocal: (localRunId: string) => void;
-    onStopCollisionRemote: (remoteRunId: string) => void;
+    onStopCollisionLocal: (localRunId: string, beforeDispatch: CollisionGuard) => Promise<void>;
+    onStopCollisionRemote: (remoteRunId: string, beforeDispatch: CollisionGuard) => Promise<void>;
   } = $props();
 
   const run = $derived(detail.run);
+  const shell = useShell();
+  const active = $derived(shell.pulse?.activeRuns ?? []);
+  const current = $derived(active.findIndex((entry) => entry.runId === run.runId));
   const ownership = $derived(detail.ownership ?? run.ownership);
   const mirrored = $derived(ownership?.syncMode === 'mirrored');
   const mirroredActive = $derived(isMirroredRun(ownership, run.state));
   const headerChip = $derived(
     runStatus(run.state, { attention: detail.attention, pieces: detail.pieces }),
   );
-  const prState = $derived(
-    pullStatus(run.state, detail.attention?.code ?? null, livePull?.draft ?? detail.pull?.draft),
-  );
+
+  const pair = $derived(currentDetail ? detailCollision(detail) : undefined);
+  const localAvailable = $derived(mirrored || detail.actions.stop.available);
+  let refreshButton = $state<HTMLButtonElement>();
+  let pending = $state.raw<ReturnType<typeof collisionReview>>();
+  $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
+  onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function reviewCollision(stopId: string) {
+    if (pending || busy) return;
+    const review = collisionReview(shell, () => stopId === run.runId && !localAvailable ? undefined : pair, stopId);
+    if (!review) return;
+    pending = review;
+    try {
+      if (!await shell.confirm?.(review.prompt) || !pending) return;
+      if (busy || !review.current()) problem = REVIEW_DUPLICATES;
+      else await (review.remote ? onStopCollisionRemote : onStopCollisionLocal)(stopId, review.beforeDispatch);
+    } finally {
+      pending = undefined;
+      await tick();
+      if (document.activeElement === document.body) refreshButton?.focus();
+    }
+  }
 </script>
 
-<nav class="breadcrumb" aria-label="Breadcrumb">
-  <a href="/runs">Runs</a>
-  <span aria-hidden="true">/</span>
-  <span class="mono" data-numeric>{`#${run.workItemKey}`}</span>
-</nav>
+<PageHeader breadcrumbs={[{ label: 'Runs', href: '/runs' }, ...(detail.meta ? [{ label: detail.meta.repoName }] : []), { label: `#${run.workItemKey}` }]}>
+  {#snippet stepper()}
+    <TriageStepperBar queue={shell.pulse?.needsYouQueue ?? []} currentRunId={run.runId} />
+    {#if current > 0}<a class="control-link" href={active[current - 1]!.href}>Previous run</a>{/if}
+    {#if current >= 0 && active[current + 1]}<a class="control-link" href={active[current + 1]!.href}>Next run</a>{/if}
+  {/snippet}
+</PageHeader>
 
 <header class="run-header">
   <div class="title-block">
@@ -71,7 +108,7 @@
       <h1><span class="mono-num" data-numeric>{`#${run.workItemKey}`}</span><span>{` ${run.title}`}</span></h1>
       <StatusChip status={headerChip} />
       {#if detail.runnerId}
-        <span class="chip mono" title={`Bound runner ${detail.runnerId}`}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
+        <span class="chip mono" {@attach tooltip(`Bound runner ${detail.runnerId}`)}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
       {/if}
       {#if mirroredActive}
         <span class="chip mirrored-badge">{mirroredDeviceLabel(ownership)}</span>
@@ -86,15 +123,19 @@
     </p>
     <p class="pr-line">
       {#if detail.pull}
+        {#if detail.localGit}
+          <span>{`Local PR #${detail.pull.number}`}</span>
+        {:else}
         <a href={detail.pull.url} target="_blank" rel="noreferrer">
           <span>{livePull ? `#${detail.pull.number} ${livePull.title}` : `Pull request #${detail.pull.number}`}</span>
           <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
         </a>
-        <span class="chip">{livePull ? mergeabilityText(livePull) : prState}</span>
+        {/if}
+        <span class="chip">{runMergeLabel(detail, livePull)}</span>
         {#if livePull}
           {@const diffStats = pullDiffStats(livePull)}
           <span class="mono">{`${livePull.headRef} → ${livePull.baseRef}`}</span>
-          <span class="mono" title={livePull.headSha}>Head {livePull.headSha.slice(0, 8)}</span>
+          <span class="mono" {@attach tooltip(livePull.headSha)}>Head {livePull.headSha.slice(0, 8)}</span>
           {#if diffStats}
             <span class="muted" data-numeric>{diffStats}</span>
           {/if}
@@ -114,33 +155,44 @@
       {/if}
     </p>
     {#if pullError}<p class="muted pr-warn">{pullError}</p>{/if}
+    {#if detail.localGit?.checkpointPending}
+      <p class="muted pr-warn" role="status">Local history is not yet synced. Keep the factory running and refresh before copying the repository.</p>
+    {/if}
   </div>
   <div class="header-actions">
+    {#if detail.localGit}
+      <a class="control-link" href={run.issueUrl}>Open issue</a>
+    {:else}
     <a class="control-link" href={run.issueUrl} target="_blank" rel="noreferrer">
       Open issue
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
-    {#if detail.pull}
+    {/if}
+    {#if detail.pull && !detail.localGit}
       <a class="control-link" href={detail.pull.url} target="_blank" rel="noopener noreferrer">
         Open PR
         <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
       </a>
     {/if}
-    <button type="button" onclick={onCheckGitHubNow} disabled={busy}>
+    <button type="button" bind:this={refreshButton} onclick={onCheckGitHubNow} disabled={busy}>
       {run.workMode === 'factory_managed' || run.workMode === 'byoc' ? 'Refresh run' : 'Check GitHub status'}
     </button>
     {#if !mirrored && detail.actions.stop.available}
-      <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy}>Stop run</button>
+      <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy || !currentDetail}>Stop run</button>
     {/if}
   </div>
 </header>
+
+{#if !currentDetail}
+  <p class="sheet notice" role="status">Actions paused. Refresh this run to check access and the latest state.</p>
+{/if}
 
 {#if mirroredActive}
   <div class="sheet notice mirrored-notice" role="status">
     <p>{`${mirroredDeviceLabel(ownership)} — read-only on this device`}</p>
     <div class="inline-actions">
-      <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy}>
-        Take over on this device
+      <button type="button" class="primary" onclick={() => { takeoverOpen = true; }} disabled={busy || !currentDetail}>
+        {detail.localGit ? 'Recover or retire run' : 'Take over on this device'}
       </button>
     </div>
   </div>
@@ -148,7 +200,7 @@
 
 {#if detail.duplicateCollisionRunId && !TERMINAL_RUN_STATE_SET.has(run.state) && run.state !== 'stopping'}
   {@const collisionId = detail.duplicateCollisionRunId}
-  {@const bothMirrored = mirrored && detail.duplicateCollisionSyncMode !== 'owned'}
+  {@const bothMirrored = mirrored && detail.duplicateCollisionSyncMode === 'mirrored'}
   <div class="sheet confirm-banner collision-banner" role="alert">
     <p>
       <strong>Duplicate active run detected on this issue.</strong>
@@ -157,20 +209,22 @@
       {`) is running for #${run.workItemKey}. Stop one to resolve the collision.`}
     </p>
     <div class="inline-actions">
-      {#if bothMirrored}
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(run.runId)} disabled={busy}>
+      {#if !pair}
+        Refresh the run to verify both attempts before stopping one.
+      {:else if bothMirrored}
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(run.runId)} disabled={busy}>
           Stop this remote run
         </button>
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(collisionId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(collisionId)} disabled={busy}>
           Stop other remote run
         </button>
       {:else}
         {@const localRunId = mirrored ? collisionId : run.runId}
         {@const remoteRunId = mirrored ? run.runId : collisionId}
-        <button type="button" class="danger-action" onclick={() => onStopCollisionLocal(localRunId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(localRunId)} disabled={busy || !localAvailable}>
           Stop local run
         </button>
-        <button type="button" class="danger-action" onclick={() => onStopCollisionRemote(remoteRunId)} disabled={busy}>
+        <button type="button" class="danger-action" onclick={() => void reviewCollision(remoteRunId)} disabled={busy}>
           Stop remote run
         </button>
       {/if}
@@ -190,13 +244,20 @@
     </p>
     <div class="inline-actions">
       <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>
-      <button type="button" class="danger-solid" onclick={onConfirmStop} disabled={busy}>Stop run</button>
+      <button type="button" class="danger-solid" onclick={onConfirmStop} disabled={busy || !currentDetail || !detail.actions.stop.available}>Stop run</button>
     </div>
   </div>
 {/if}
 
 {#if notice}<p class="sheet notice" role="status">{notice}</p>{/if}
 {#if problem}<p class="sheet notice" role="alert">{problem}</p>{/if}
+{#if comparisonChange && currentDetail && detail.pull}
+  <div class="sheet notice">
+    {comparisonChange}
+    {#if livePull}<button type="button" onclick={onReviewFiles}>Review updated files</button>
+    {:else}Refresh the run before reviewing files.{/if}
+  </div>
+{/if}
 
 <ol class="sheet station-strip" aria-label="Run stages">
   {#each stations as station (station.id)}
@@ -205,15 +266,12 @@
         <span class="dot" aria-hidden="true"></span>
         <span class="station-name">{station.label}</span>
       </div>
-      <span class="station-fact muted">{station.fact}</span>
+      <span class="station-fact muted" data-numeric>{station.fact}</span>
     </li>
   {/each}
 </ol>
 
 <style>
-  .breadcrumb { display: flex; align-items: center; gap: var(--space-2); font-size: var(--text-label); color: var(--muted); }
-  .breadcrumb a { color: var(--muted); text-decoration: none; }
-  .breadcrumb a:hover { color: var(--link); text-decoration: underline; }
   .run-header { display: flex; flex-wrap: wrap; align-items: flex-start; justify-content: space-between; gap: var(--space-3) var(--space-5); }
   .title-block { display: grid; gap: var(--space-1); min-inline-size: 0; flex: 1 1 490px; }
   .title-row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-3); }
@@ -224,7 +282,7 @@
   .ext-icon { inline-size: 13px; block-size: 13px; }
   .mono { font: var(--text-label)/1.4 var(--mono); }
   .inline-actions { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--amber-ink); }
+  .pr-warn { margin: 0; font-size: var(--text-label); color: var(--slate-ink); }
   .confirm-banner {
     display: flex;
     flex-wrap: wrap;

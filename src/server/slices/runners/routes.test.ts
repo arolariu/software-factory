@@ -8,8 +8,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildApp } from '../../core/app.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import { openManagementRuntime } from '../../core/composition/management-runtime.js';
 import { createRegistry } from '../identity/github-hosts.js';
@@ -545,8 +544,7 @@ describe('Runners runtime integration & Review Focus #5 isolation', () => {
     const fakeBin = join(artifactDir, 'bin', process.platform === 'win32' ? 'factory-gateway.exe' : 'factory-gateway');
     writeFileSync(fakeBin, '');
 
-    const db = openDatabase(join(root, 'factory.sqlite'));
-    migrate(db);
+    const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
 
     const origin = ORIGIN;
     const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'factory-client' }])

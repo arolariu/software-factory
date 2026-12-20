@@ -1,5 +1,5 @@
 import { expect, it, vi } from 'vitest';
-import { createKeyReader, listKeys, sequenceTimeout, shortcutLabel, tabKeys, type KeyInput } from './keys.js';
+import { createKeyReader, feedbackKey, isApplePlatform, listKeys, paletteShortcutLabel, queueKeys, sequenceTimeout, shortcutLabel, studioSave, tabKeys, type KeyInput } from './keys.js';
 import type { ShortcutMode } from './preferences.svelte.js';
 
 const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
@@ -17,6 +17,70 @@ const press = (code: string, overrides: Partial<KeyInput> = {}): KeyInput => ({
 function key(target: Element, key: string) {
   target.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true }));
 }
+
+it('scopes save shortcuts to an eligible action and never repeats a write or intercepts Save As', () => {
+  const editor = document.createElement('div');
+  editor.innerHTML = '<textarea></textarea><button data-save>Save</button>';
+  const button = editor.querySelector('button')!;
+  const field = editor.querySelector('textarea')!;
+  const save = vi.fn();
+  button.onclick = save;
+  const handle = studioSave(editor);
+  const pressSave = (extra: KeyboardEventInit = {}) => field.dispatchEvent(new KeyboardEvent('keydown', {
+    bubbles: true, cancelable: true, ctrlKey: true, key: 's', code: 'KeyS', ...extra,
+  }));
+  expect(pressSave({ shiftKey: true })).toBe(true);
+  expect(pressSave({ isComposing: true })).toBe(true);
+  expect(pressSave({ key: 'o', code: 'KeyS' })).toBe(true);
+  expect(pressSave({ repeat: true })).toBe(false);
+  button.disabled = true;
+  expect(pressSave()).toBe(false);
+  button.disabled = false;
+  expect(save).not.toHaveBeenCalled();
+  expect(pressSave({ key: 's', code: 'Semicolon' })).toBe(false);
+  handle.destroy();
+  expect(pressSave()).toBe(true);
+  expect(save).toHaveBeenCalledOnce();
+});
+
+it('leaves a disabled sync action alone and refocuses an already-open composer without toggling it', async () => {
+  const host = document.createElement('div');
+  host.innerHTML = '<button data-sync disabled>Sync</button><button data-new-issue aria-expanded="true">New</button><div class="composer"><textarea></textarea></div>';
+  document.body.append(host);
+  const action = queueKeys(host);
+  const toggle = vi.fn();
+  host.querySelector<HTMLButtonElement>('[data-new-issue]')!.onclick = toggle;
+  try {
+    const pressCode = (code: string) => host.dispatchEvent(new KeyboardEvent('keydown', { code, bubbles: true, cancelable: true }));
+    expect(pressCode('KeyS')).toBe(true);
+    expect(pressCode('KeyC')).toBe(false);
+    await Promise.resolve();
+    expect(document.activeElement).toBe(host.querySelector('textarea'));
+    expect(toggle).not.toHaveBeenCalled();
+  } finally { action.destroy(); host.remove(); }
+});
+
+it('keeps modified Enter out of an unavailable feedback form', () => {
+  const form = document.createElement('form');
+  form.innerHTML = '<textarea></textarea><button type="submit">Send</button>';
+  const field = form.querySelector('textarea')!;
+  const submit = vi.fn((event: SubmitEvent) => event.preventDefault());
+  form.onsubmit = submit;
+  document.body.append(form);
+  field.addEventListener('keydown', feedbackKey);
+  const enter = (init: KeyboardEventInit) => field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', cancelable: true, ...init }));
+  try {
+    expect(enter({})).toBe(true);
+    expect(enter({ ctrlKey: true, shiftKey: true })).toBe(true);
+    expect(enter({ ctrlKey: true, altKey: true })).toBe(true);
+    expect(enter({ ctrlKey: true, repeat: true })).toBe(true);
+    form.querySelector('button')!.disabled = true;
+    expect(enter({ metaKey: true })).toBe(true);
+    field.remove();
+    expect(enter({ ctrlKey: true })).toBe(true);
+    expect(submit).not.toHaveBeenCalled();
+  } finally { form.remove(); }
+});
 
 it('skips disclosure rows and typing, and returns focus from the disclosure on Escape', () => {
   const table = document.createElement('table');
@@ -81,6 +145,11 @@ it('moves the active tab by orientation and skips disabled and nested tabs', () 
   }
 });
 
+it('labels the actual palette modifier on each platform', () => {
+  expect(paletteShortcutLabel(isApplePlatform('MacIntel'))).toBe('⌘K');
+  expect(paletteShortcutLabel(isApplePlatform('Win32'))).toBe('Ctrl K');
+});
+
 it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (mode) => {
   let time = 1000;
   const read = createKeyReader(() => mode, () => time);
@@ -96,6 +165,8 @@ it.each(['on', 'modifier', 'off'] as const)('handles global keys in %s mode', (m
     ['KeyI', 'issues'],
     ['KeyP', 'pull-requests'],
     ['KeyN', 'insights'],
+    ['KeyF', 'information'], ['KeyJ', 'jobs'], ['KeyA', 'agents'], ['KeyL', 'plugins'],
+    ['KeyK', 'skills'], ['KeyM', 'mcp-servers'], ['KeyU', 'runners'], ['KeyS', 'settings'],
   ] as const;
   for (const [code, rail] of targets) {
     expect(read(press('KeyG', { key: 'g', ...mod }))).toBeNull();
@@ -110,6 +181,11 @@ it('expires a G sequence at 1,500 ms and lets another key end the sequence and r
   const read = createKeyReader(() => 'on', () => time);
   expect(read(press('KeyG', { key: 'g' }))).toBeNull();
   time += sequenceTimeout;
+  expect(read(press('KeyI', { key: 'i' }))).toBeNull();
+
+  read(press('KeyG', { key: 'g' }));
+  read.cancelPending();
+  expect(read.awaitingTarget()).toBe(false);
   expect(read(press('KeyI', { key: 'i' }))).toBeNull();
 
   // Another key ends G and runs itself.

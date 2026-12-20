@@ -28,6 +28,8 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal, server and Rust gateway.
+The image build runs the full server and shared suite with two test workers
+to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
 
 - A private `/data` mount on host-local ext4, XFS, Btrfs or ZFS. Prepare it for
@@ -55,8 +57,13 @@ complete the [owner sign-in](../README.md#quick-start).
 To test a build on a disposable engine, use `bash scripts/container-smoke.sh podman "$npm_config_path"`.
 `both` in place of `podman` also tests an already running Rancher Desktop Moby
 engine via `rdctl`. Append `--browser` for the Podman browser check. The
-[smoke script](../scripts/container-smoke.sh) exercises startup, replacement,
-storage and backup using test volumes, not your live data.
+[smoke script](../scripts/container-smoke.sh) checks the portal entry and
+preloaded modules, startup, replacement, storage and backup on test volumes,
+not your live data. Its [fixture](../src/server/core/composition/portal.image.test.ts)
+claims a synthetic owner and checks that the connection survives replacement
+and restore. It verifies both an interrupted 20-peer checkpoint and a legacy
+five-peer discussion. Neither may resume or publish on startup. The check
+needs no GitHub sign-in or provider credentials.
 
 ## Desktop
 
@@ -81,8 +88,8 @@ artifacts as test builds.
 
 ## Repository Sync
 
-**Settings** manages repository authorization and connections. Install the GitHub
-App on each selected repository and accept permission changes on the installation.
+**Settings** manages repository authorization and connections. For GitHub.com,
+install the GitHub App on each selected repository and accept permission changes on the installation.
 Issue and pull request reads need read access; issue publication and editing need
 Issues write. Contents read allows documentation-assisted drafting in private
 repositories. [Starting a run](architecture/runtime-capability-matrix.md#admission-and-defaults)
@@ -98,9 +105,212 @@ reads share the pending Sync for that connection generation.
 | `FACTORY_REPOSITORY_AUTO_SYNC` | `1` | `0` or `false` disables automatic recovery only. Manual Sync remains available. |
 | `FACTORY_REPOSITORY_AUTO_SYNC_COOLDOWN_MS` | `60000` | Positive integer milliseconds between automatic attempts for the connection. |
 
-Connecting a writable repository can **also** initialize its
+Connecting a writable GitHub repository can **also** initialize its
 [artifact branch](architecture/data-model.md#artifact-branch). This is separate
 from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
+
+## Brainstorm a work item
+
+Expand **Issues** with the chevron in the navigation rail, select
+**Brainstorming** (`/issues/brainstorming`) and choose **New brainstorm**.
+Selecting the **Issues** label still opens the issue queue.
+To start with text from **Issues**, open **New work item** and select
+**Brainstorm with AI** beside **Create work item**. That handoff is in memory:
+if you reload before starting, return to Issues to bring the text over again.
+After a successful start, Back returns to the parked composer. If you
+navigate away before confirmation, check the library first. In the same
+tab, **Retry start** reuses the original request and settings. It can
+start paid turns only if the request was not already accepted. **Cancel**
+keeps this option. To use a different draft, choose **Start over** and
+confirm **Abandon request**. This forgets the retry, not your draft. It
+does not stop a session the factory already started.
+For a one-shot suggestion, keep using **Generate with AI** or **Enhance with AI**.
+Brainstorming supports GitHub.com and Classic Git. No coding run or runner
+pairing is required.
+
+1. Check the repository and choose 2 to 20 agents (default 2), a Copilot
+   model and its reasoning effort. The initial suggestion compares enabled
+   models with both prices available, assuming four input tokens per output
+   token. At equal rates it prefers a lower supported effort (`none`, then
+   `minimal`, then `low`). Without a comparable price it shows the first
+   enabled model at its default effort and tells you why. You can change
+   either choice. Refreshing availability does not replace your selection.
+   This comparison is not a quote or a speed guarantee.
+   If you include a second model family,
+   agents alternate models, starting with the first. Five agents split
+   three to two. The repository, account and team stay fixed for the session.
+2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
+   available repository context. If recent issues, documentation or labels
+   could not be verified, the board names those sources. Check those details
+   before approval. Each agent proposes an approach, then judges the idea
+   in a fresh session with the other agents' proposals, not its own. A
+   rotating writer uses all proposals and verdicts to save a recap and a
+   work item together. At 20 agents that's **41 turns per round**, up to
+   **44** with corrections (123 normally, 132 maximum for three rounds).
+   Totals include measured calls even when the reply was rejected.
+   An interrupted or unmeasured call leaves the measured total marked
+   **partial**. No readings means usage is unknown.
+   At most three agents work at a time
+   across the factory, separately from coding runs. Larger groups take
+   longer. If another discussion is running or workers are restarting,
+   retry shortly. The factory blocks new model calls on this session until
+   its previous workers have stopped, even if other workers are free.
+3. Follow **Message board** for proposals, idea verdicts and objections. In Event
+   horizon, select an agent to find its latest post or **View objection**
+   to inspect a blocker. Only that agent's later verdict in a completed
+   round replaces the objection. Use Up and Down on a sender to browse.
+   Reading history stops automatic scrolling, not live motion. **Back to
+   latest** resumes following. Bursts may share an animation; every post
+   stays in the log. The last arrivals can finish animating after agents
+   stop. With reduced motion, choose **Play animation** to
+   opt in for this visit. **Pause animation** does not stop calls or save
+   credits. The log also works without canvas.
+4. Open a **Round recap** or the **Recaps** tab to inspect each agent's
+   contribution, the goal, blockers and earlier drafts. **Work item** shows
+   the last saved version and a comparison. A draft with objections is
+   provisional. Post guidance to invalidate earlier verdicts. If the response
+   is lost, retry the unchanged message in the same view. A started round
+   still counts. The agents stop at agreement or after three automatic
+   rounds. **Pause agents** stops sooner. Leaving the page does not stop work.
+5. Return via **Issues > Brainstorming**, the **Brainstorms** button on the
+   Issues page or a direct link (`/issues/brainstorming/:brainstormId`).
+   Filter by repository and status. Live updates keep sessions in place
+   while the pointer or keyboard focus is in the list. A `?` means the
+   count is unavailable, not zero. **Rename**
+   changes the session name, not the issue title. **Archive** preserves the
+   discussion here, not in the repository's Archived issues. **Resume**
+   reopens it paused. Reading, renaming and resuming spend no model turns.
+   A disconnected repository's boards do not transfer to a new connection.
+   If creation was unresolved, check the original destination before doing
+   anything else. Do not resubmit under a new connection.
+6. Agents agree on the **idea**, not the writer's exact wording. When the
+   corresponding draft is saved, **Refine** for one more round or review
+   **Work item** and choose **Approve and create**. Older sessions with a
+   unanimous draft review keep that decision. Approval creates
+   one issue on GitHub or one Classic Git tracker record. It never starts
+   a coding run. Publication clears only the unchanged draft that started
+   the discussion, even if you reopened it from **Brainstorms**. A confirmed
+   issue read keeps the new issue in the open queue across visits in this
+   tab until Sync includes it. If GitHub
+   refuses the issue, review the work item and labels before approving
+   again. If the outcome is unknown, use **Recheck**, not a
+   second manual creation. If Classic Git proves the write never happened,
+   approve again or archive. Otherwise check reported field differences on
+   the linked issue, including later body edits or unexpected GitHub labels.
+   Published discussions lose their text after 30 days; the receipt remains.
+
+### Recover a paused brainstorm
+
+- **Invalid format:** the factory asks just that agent to correct the format
+  once, up to three extra turns across the round. If this fails, review the
+  incomplete agents and the estimate. Confirm one retry for the group.
+  A retried answer can receive one correction within the remaining round budget.
+  Successful replies are kept. Resolve account or quota problems first.
+  Sensitive or oversized replies never trigger automatic corrections. If
+  an agent reply was withheld, review the discussion and choose **Continue
+  one round** to proceed. You do not need to edit the withheld reply.
+- **Writing timed out:** agreement alone does not save a version. If v1 is
+  still current and five idea verdicts are saved, **Retry drafting** checks
+  context. With no changes, **Confirm retry** normally costs one writer
+  turn, not eleven. A retry finishes just this round. A restart pauses
+  interrupted work; neither a timeout nor a restart resends a request.
+  Only the writer's model and reasoning effort need to be available for
+  a writer-only retry.
+- **Connection to Copilot failed:** other agents can finish the current
+  step. Check the connection, then review the estimate for the remaining
+  work. There is no automatic resend.
+- **Changed or unknown context:** review the revised turn estimate. Even if
+  a source was unavailable both times, it cannot be verified. Sync recent
+  issues and check repository access. **Confirm review** keeps proposals
+  and collects fresh verdicts before writing. If the context changes while
+  agents are starting, the factory pauses before spending a turn. Check the
+  new estimate and confirm again.
+  On an older board, "agree on v2" in a proposal is not a vote. **Review
+  saved proposals** with five complete proposals needs five verdicts and
+  one writer turn. An incomplete older set needs a new round instead.
+- **New direction:** post guidance, then **Continue one round**. This is
+  new work, not a retry. These actions never retry issue creation.
+
+Brainstorming accepts text only: an idea up to 4,000 characters, title up to
+256, description up to 20,000 and at most ten labels. Proposals and verdicts
+have 40 seconds each; writing has 90. A round has three minutes
+for up to three agents, plus 90 seconds for each additional group of up to
+three (12 minutes maximum). The discussion budget is 32,000 characters.
+Each agent beyond three adds 1,000 characters for owner guidance, current
+contributions and unresolved objections only (49,000 maximum). Optional
+history never uses this reserve. If required posts still don't fit, the
+discussion pauses instead of dropping instructions. Archive it and start
+with a shorter brief.
+Finish pending uploads and keep screenshot drafts in the regular composer.
+Do not submit secrets.
+Protect the [local board and backups](architecture/data-model.md#work-item-brainstorming).
+
+## Classic Git
+
+Use Classic Git for a trusted repository on the **factory host**. You still sign
+in to the portal and link Copilot for inference, but no repository grant, Git
+server or remote is required. Use Git 2.38 or later, SHA-1 objects and a committed branch.
+Choose the main checkout's root or the bare repository itself, not a subfolder,
+linked worktree, shallow or partial clone, network share or factory data directory.
+
+- **Desktop:** choose the repository folder through the native dialog.
+- **Server:** in an interactive terminal, change to the repository root. Run
+  `node /absolute/path/to/dist/server/main.js register-local-repo` with the
+  same absolute `FACTORY_DATA_DIR` as the running server.
+- **Container:** mount the repository separately from `/data`, writable by
+  the factory user. For a mount at `/project`, run
+  `podman exec -it -w /project software-factory node /app/dist/server/main.js register-local-repo --container`.
+
+Registration makes a selection available to the owner for ten minutes. It
+doesn't connect the repository. In **Settings → Connections → Classic Git**,
+choose **Refresh list** after registration. Select the project, check the
+target branch and confirm creation or adoption
+of the separate `software-factory-artifacts-<owner-alias>` branch. Anyone
+receiving that branch can read the tracker, including comments, decisions
+and review history. Don't put secrets in it. Disconnecting keeps the refs.
+
+Only **factory-managed** runs are supported. The factory clones committed
+history into its private workspace; it doesn't import uncommitted files or
+push to your upstream. The clone protects Git state, **not** the host from
+commands run by the project. The run branch includes the plan, ADR and
+review documents. No hosted checks means no CI evidence, not a passing build.
+
+Use **New label** when creating or editing a local issue to add a label that
+doesn't exist yet. The issue shows the most recent comments first. A run
+uses the issue revision saved at start. Editing or closing the issue later
+does not change the planner's instructions or stop that run.
+
+To merge in the portal, review both tips and switch **every** worktree away
+from the target first. `git worktree list` shows which branches are checked
+out. Even a clean checkout blocks the update. Alternatively, merge the
+reviewed run branch yourself with a normal merge or fast-forward, then
+refresh the run. The exact reviewed commit must be in the target's history.
+A squash, cherry-pick, rebase or branch deletion is not proof. Closing the
+issue is a separate action.
+
+### Move or recover a Classic Git repository
+
+1. Stop the previous factory before handing off a repository. Check for pending
+   metadata updates first. A new installation can recover only what reached Git.
+   Copy the artifact branch, the target branch and all unmerged run branches
+   (`factory/issue-<number>-<run-id-prefix>`). A folder of checked-out files
+   is not enough. A normal clone may leave branches as remote-tracking refs;
+   the connector needs **local branches** on the destination.
+2. Register or choose the new root. On the original factory, use **Reconnect**
+   for the existing connection. It checks the repository identity and last
+   recorded tracker head. If the tracker is missing or has unexpected commits,
+   preserve the repository and restore the last verified history from backup.
+   Do not initialize a replacement tracker.
+3. On a fresh factory, sign in as the same GitHub owner, select the original
+   target and review the unsigned tracker before **Adopt tracker and connect**.
+   This restores history, not authority to execute it. A copied repository
+   cannot tell whether another copy is still active.
+4. Open an interrupted run and choose **Recover or retire run**. Review the
+   checkpoint, branch tips and guidance. Confirm that the previous factory
+   is no longer running it. **Recover run** requires Copilot access and pauses
+   for your next action; it does not reopen the old session. **Retire attempt**
+   stops this attempt without a model call or branch deletion. If the evidence
+   is incomplete, restore the missing refs or objects before trying again.
 
 ## Run settings and evidence
 
@@ -127,6 +337,11 @@ without a known model; it does not turn missing usage into zero.
 
 **Keyboard shortcuts** at the foot of the navigation rail opens the reference
 and the On, Require Alt and Off controls. This works before sign-in, too.
+When signed in, look under **On this page** for shortcuts specific to the
+current view. **Require Alt** applies to both keys in a **Go to a page** sequence.
+**Off** hides single-key commands but keeps the command palette and shortcuts
+inside focused lists and editors.
+
 Back returns to the scoped queue. Unsaved editor buffers are local to this
 signed-in tab, not a backup. When a job contract, agent, plugin or skill
 changes elsewhere, compare the newer values with your draft before saving
@@ -206,9 +421,10 @@ port does not publish UDP. See the [pairing diagram](architecture/diagrams/s7-pa
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.
-- **To move work between installations**, verify the mirrored run and use
+- **To move GitHub work between installations**, verify the mirrored run and use
   **Take over**. Do not copy a running database. Review the
-  [takeover sequence](architecture/diagrams/s14-run-takeover.md).
+  [takeover sequence](architecture/diagrams/s14-run-takeover.md). For a local
+  repository, follow [Classic Git recovery](#move-or-recover-a-classic-git-repository).
 - **To change GitHub Apps**, stop and back up the instance first. Use the same
   release, data directory and origin. Keep `FACTORY_GITHUB_CLIENT_ID` set to the
   current public ID, set `FACTORY_GITHUB_REBIND_CLIENT_ID` to the replacement

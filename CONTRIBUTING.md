@@ -78,19 +78,46 @@ port 3000; use a disposable instance, never one with real grants. The separate
 [live proofs](docs/live-proofs.md) can write to GitHub, run commands and consume
 quota. They are not routine checks.
 
+For focused local feedback, use `npm test -- --changed HEAD` or
+`npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD`. Before
+submitting, run both full suites: dependency selection can miss files read at
+runtime. Server tests isolate each file and prebundle TypeBox. The
+[timer setup](src/server/core/test-timers.test-helper.ts) replaces
+promise-based delays with one event-loop turn. Use
+`vi.unmock('node:timers/promises')` in suites that need real process deadlines.
+
+`npm test` uses [the test TypeScript project](tsconfig.test.json) and needs
+neither a build nor generated SvelteKit types. Playwright starts a separate
+loopback server with a temporary data directory and builds if the output is
+missing. Rebuild after editing: existing output is reused. Set
+`FACTORY_SMOKE_URL` only for a disposable instance. Live proofs are separate,
+can spend credits and may write to GitHub; they are never required for routine
+changes.
+
 ## Review before submitting
 
-1. Update the [relevant guides](docs/README.md) and check links. For behavior
-   or structure changes, update the architecture overview, ADR register and
-   affected [Mermaid diagrams](docs/architecture/diagrams/README.md). Use the
-   [glossary](GLOSSARY.md) for new terms.
-2. Preserve accepted decisions. Follow [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)
-   for amendments and proposed decisions. Only the owner accepts an ADR.
-3. Review the diff, including generated or AI-assisted work, and run
-   `git diff --check`. Remove private content, codes, credentials and raw
-   logs. Use redacted before-and-after evidence for visible UI changes.
-4. Open a PR against `main` with an imperative title. Follow the
-   [template](.github/PULL_REQUEST_TEMPLATE.md), naming the affected decisions,
-   commands, outcomes and anything unverified. The [desktop](.github/workflows/desktop-ci.yml)
-   and [runner](.github/workflows/byoc-runner-ci.yml) workflows run on pushes
-   to `main`, not on your proposed branch.
+1. Add focused behavior tests beside the implementation in `<module>.test.ts`.
+   Keep browser flows in `*.e2e.test.ts`. Do not hide coverage gaps with
+   exclusions.
+2. Use Bash for scripts and locked Cargo commands for Rust workspaces. Keep
+   dependency pins exact. Update the explicit [container allowlist](.containerignore)
+   for every added, moved or removed build input, including tests. In SvelteKit
+   route patterns, write a literal `[` as `[[]` and a literal `+` as `[+]`;
+   for example, allow `runs/[runId=opaque]/+page.ts` with
+   `!src/web/routes/runs/[[]runId=opaque]/[+]page.ts`. Follow the
+   [migration procedure](docs/architecture/data-model.md#migrations) for schema changes.
+3. Update the affected guides and links. For behavior or structure changes,
+   update the architecture overview, ADR register and relevant
+   [Mermaid views](docs/architecture/diagrams/README.md). Preserve accepted
+   decisions using [ADR 0000](docs/adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md);
+   only the owner accepts an ADR. Use the [glossary](GLOSSARY.md) for new terms.
+4. Review the diff, including generated or AI-assisted work, and run
+   `git diff --check`. Do not include private data, prompts, transcripts,
+   credentials, database files or unredacted screenshots. Use redacted
+   before-and-after evidence for visible UI changes and follow the
+   [code of conduct](CODE_OF_CONDUCT.md).
+
+Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
+Open the PR against `main`, name affected decisions, and include commands actually
+run and their outcomes and anything unverified. The desktop and runner workflows
+run on pushes to `main`; do not rely on them to validate a proposed branch.

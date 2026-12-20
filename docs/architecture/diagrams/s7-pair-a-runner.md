@@ -11,7 +11,7 @@ sequenceDiagram
   participant GitHub
   Owner->>Factory: Add runner in Runners
   Factory-->>Owner: Single-use ticket, valid ten minutes
-  Owner->>Runner: Pair with ticket
+  Owner->>Runner: Pair via stdin (POSIX or PowerShell) or local UI
   Runner->>Gateway: Connect by iroh, directly or via relay
   Gateway->>Factory: Report connection over private stdio
   Runner->>Factory: pair.claim through gateway
@@ -29,6 +29,9 @@ sequenceDiagram
   end
 ```
 
+The [pairing panel](../../../src/web/slices/runners/RunnerPairingPanel.svelte)
+offers a replacement after expiry. CLI examples use `--ticket-stdin` rather
+than a ticket argument. Use the local UI to keep the ticket out of shell history.
 A runner can stay connected while awaiting approval. Its heartbeat interval is
 30 seconds. Worker metadata is published asynchronously to ready artifact branches.
 Unpairing removes access; do not reuse a revoked runner key. This sequence does

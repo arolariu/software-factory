@@ -3,6 +3,7 @@ import type {
   ArtifactBranchDriftResponse,
   ArtifactBranchStatus,
 } from '../../../shared/slices/artifacts/schemas.js';
+import { RUN_KEY_PATTERN } from '../../../shared/slices/jobs/constants.js';
 import type {
   CreateJobRequest,
   DeleteJobRequest,
@@ -69,9 +70,11 @@ async function mutateJson<T>(
   body?: object,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const csrfToken = await fetchCsrfToken(signal, parentCtx);
+  beforeDispatch?.();
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
   const response = await tracedFetch(
@@ -210,20 +213,29 @@ export function deleteJob(
   );
 }
 
-/** Triggers an immediate manual job execution (`POST /api/connections/:id/jobs/:jobId/run`). */
-export function triggerJobRun(
+const runKey = new RegExp(RUN_KEY_PATTERN);
+
+/** Reuse the original request ID when the owner confirms an uncertain manual trigger. */
+export async function triggerJobRun(
   connectionId: string,
   jobId: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
+  requestId = newRequestId(),
 ): Promise<JobExecutionDto> {
-  return mutateJson<JobExecutionDto>(
+  const execution = await mutateJson<JobExecutionDto>(
     `${jobPath(connectionId, jobId)}/run`,
     'POST',
-    { requestId: newRequestId() },
+    { requestId },
     signal,
     traceContext,
+    beforeDispatch,
   );
+  if (execution?.trigger !== 'manual' || !runKey.test(execution.runKey) || !execution.runKey.startsWith('manual-')) {
+    throw new TypeError('The manual job execution was not confirmed.');
+  }
+  return execution;
 }
 
 /** Publishes a staged draft from `runKey` to GitHub (`POST .../drafts/:draftId/publish`). */
@@ -252,6 +264,7 @@ export function discardJobDraft(
   draftId: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${jobPath(connectionId, jobId)}/runs/${encodeURIComponent(runKey)}/drafts/${encodeURIComponent(draftId)}/discard`,
@@ -259,6 +272,7 @@ export function discardJobDraft(
     { requestId: newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -395,11 +409,11 @@ export function runToggleJobAction(job: JobDto, nextStatus: 'active' | 'paused')
 }
 
 /** Runs `ui.action.job.run_now` to trigger an immediate manual execution. */
-export function runTriggerJobAction(job: JobDto): Promise<JobExecutionDto> {
+export function runTriggerJobAction(job: JobDto, requestId: string, signal: AbortSignal, beforeDispatch: () => void): Promise<JobExecutionDto> {
   return trackAction(
     'ui.action.job.run_now',
     { 'ui.component': 'JobsPage', 'connection.id': job.connectionId, 'job.id': job.id, 'job.runtime': job.contract.runtime },
-    (ctx) => triggerJobRun(job.connectionId, job.id, undefined, ctx),
+    (ctx) => triggerJobRun(job.connectionId, job.id, signal, ctx, beforeDispatch, requestId),
   );
 }
 
@@ -409,6 +423,7 @@ export function runResolveDraftAction(
   runKey: string,
   draftId: string,
   resolution: 'published' | 'discarded',
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   const name = resolution === 'published' ? 'ui.action.job.draft_publish' : 'ui.action.job.draft_discard';
   return trackAction(
@@ -417,7 +432,7 @@ export function runResolveDraftAction(
     (ctx) =>
       resolution === 'published'
         ? publishJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx)
-        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx),
+        : discardJobDraft(job.connectionId, job.id, runKey, draftId, undefined, ctx, beforeDispatch),
   );
 }
 
@@ -475,6 +490,27 @@ export function runReviewDriftAction(connectionId: string): Promise<ArtifactBran
     { 'ui.component': 'JobsPage', 'connection.id': connectionId },
     (ctx) => getBranchDrift(connectionId, { traceContext: ctx }),
   );
+}
+
+/** Append only contiguous pages of the same comparison. Loading evidence never accepts it. */
+export async function loadDriftPages(connectionId: string, first: ArtifactBranchDriftResponse, all: boolean, signal: AbortSignal) {
+  let current = first;
+  const paths = new Set(first.files.map((file) => file.path));
+  while (current.hasMore) {
+    const offset = current.files.length;
+    const page = await getBranchDrift(connectionId, { offset, signal });
+    signal.throwIfAborted();
+    if (page.baseSha !== first.baseSha || page.headSha !== first.headSha || page.totalFiles !== first.totalFiles ||
+      page.offset !== offset || !page.files.length || offset + page.files.length > first.totalFiles ||
+      new Set(page.files.map((file) => file.path)).size !== page.files.length ||
+      page.files.some((file) => paths.has(file.path))) {
+      throw new JobsApiError('DRIFT_CHANGED', 'The comparison changed. Close and reopen drift review.', 409);
+    }
+    for (const file of page.files) paths.add(file.path);
+    current = { ...page, valid: current.valid && page.valid, files: [...current.files, ...page.files] };
+    if (!all) break;
+  }
+  return current;
 }
 
 /** Runs `ui.action.artifact_branch.acknowledge_drift` and syncs jobs under the same span. */

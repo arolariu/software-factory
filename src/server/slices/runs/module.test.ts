@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import type { StartRunDto } from '../../../shared/slices/runs/schemas.js';
@@ -10,7 +10,7 @@ import { TokenBrokerError } from '../runners/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { createFactoryInstanceStore } from '../settings/instance.js';
 import type { TeamRunSettings } from '../settings/types.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore } from './store/store.js';
 import {
@@ -108,10 +108,8 @@ function problem(read: () => unknown): string | undefined {
 
 // The runs module over a real store and the fake GitHub, agent tasks, local workspace and local supervisor of alice's org/repo.
 function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -668,10 +666,8 @@ it.each([
 
 it('covers live pull caching, eviction, statuses, access failures, refresh on terminal runs, uncertain merge, connections, and cost hydration', async () => {
   vi.spyOn(console, 'info').mockImplementation(() => {});
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -712,6 +708,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
 
   // identity.connections is wired into overview.
   expect((await runs.port.overview!(alice, { days: '7' })).repositories).toMatchObject([{ connectionId: 'conn', name: 'org/repo' }]);
+  expect((await runs.port.pulse!(alice)).summary.runsInFlight).toBe(0);
 
   const store = createRunStore(db, () => clock.now);
   const makeRun = (issue: number) => store.createRun({
@@ -878,10 +875,8 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
 });
 
 function syncFixture(extra?: { activityBus?: import('./activity/bus.js').ActivityEventBus }) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -1177,10 +1172,8 @@ it('enqueueStartupBackfill enqueues unsynced owned runs and skips already-synced
 });
 
 it('integrates directly with MetadataSyncService to refresh work-items/<key>.json runs[] only for existing work_item_metadata rows', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -1432,10 +1425,8 @@ it('refreshes mirrored runs read-only via metadataSync, rejects mirrored merge, 
 });
 
 it('forwards verifyOwnershipBeforeWrite through createRuns and exposes runSyncMode', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -1498,10 +1489,8 @@ it('forwards verifyOwnershipBeforeWrite through createRuns and exposes runSyncMo
 });
 
 it('fails closed when connection.subject is missing on takeoverPreview and hydrates outside putMetadataBatch on conflict/TOCTOU', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -1658,10 +1647,8 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
 });
 
 it('hydrates remote metadata when readRemoteSnapshot detects headChanged or commitSnapshot retries after an unrelated fast-forward', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -1903,10 +1890,8 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
 });
 
 it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPort validation/read/fallback branches', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES
@@ -2119,10 +2104,8 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
 });
 
 it('guards takeoverPort.readRemoteSnapshot against drifted branches after headChanged hydration, guards hydrateRemote against stepping down owned runs, and deduplicates pendingTakeoverConnections', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','alice','github','github.com','14');
@@ -2448,10 +2431,8 @@ it('exposes activity and activityStream on runs.port for both factory_managed an
 });
 
 it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions, tool audit/changes, and runner loss) through createRuns', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const runnerId = '11111111-1111-4111-8111-111111111111';
   db.exec(`
     INSERT INTO users VALUES ('alice');
@@ -2654,10 +2635,8 @@ it('wires BYOC bridge callbacks (tokens, push effects, lease updates, questions,
 });
 
 it('covers BYOC bridge edge cases, lease state mappings, engine/command wiring, and answerQuestion guards', async () => {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const runnerDefault = '11111111-1111-4111-8111-111111111111';
   const runnerAlt = '22222222-2222-4222-8222-222222222222';
   db.exec(`

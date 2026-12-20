@@ -1,6 +1,5 @@
 <script lang="ts">
-  import { context, type Context } from '@opentelemetry/api';
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
@@ -9,33 +8,38 @@
   import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
   import { readRunners, RunnerApiError } from '../runners/api.js';
   import { useShell } from '../../shell/context.js';
-  import { readCopilotCatalog, readOwner, requestVersion } from '../../shell/http/client.js';
+  import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
+  import { resolveRead, type Pending } from '../../shell/http/pending.js';
+  import { bindRouteRead } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { pageTitles, settingsSection, type SettingsTab } from '../../shell/routing/routes.js';
   import { logUiEvent } from '../../shell/telemetry/logger.js';
   import { icons } from '../../shell/ui/icons.js';
   import { tabKeys } from '../../shell/ui/keys.js';
+  import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import {
-    cancelDeviceFlowAction, checkDeviceFlowAction, disconnectRepositoryAction, fetchActiveDeviceFlow, fetchConnections,
-    fetchCopilotAccounts, fetchInstanceSettings, fetchRunDefaults, fetchSetupStatus, inspectCatalogAction,
+    cancelDeviceFlowAction, checkDeviceFlowAction, disconnectRepositoryAction, fetchConnections,
+    fetchSetupStatus, inspectCatalogAction,
     pairBrowserAction, runArtifactBranchLifecycleAction, saveRunDefaultsAction, saveTeamRunsAction,
     setDefaultCopilotAction, startDeviceFlowAction, toggleRepositoryPolicyAction,
   } from './api.js';
   import AgenticSettingsTab from './components/AgenticSettingsTab.svelte';
-  import ConnectionsSettingsTab from './components/ConnectionsSettingsTab.svelte';
+  import ConnectionsSettingsTab, { disconnectBinding, disconnectRequest } from './components/ConnectionsSettingsTab.svelte';
   import RuntimesSettingsTab from './components/RuntimesSettingsTab.svelte';
   import SetupClaimPanel from './components/SetupClaimPanel.svelte';
   import {
-    ARTIFACT_POLL_INTERVAL_MS, COMPUTE_BADGES, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
-    MAX_ARTIFACT_POLL_ATTEMPTS, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
+    agenticTabSummary, ARTIFACT_POLL_INTERVAL_MS, connectionsTabSummary, DEFAULT_PHASE_PANE_WIDTH_PX, MANAGEMENT_TELEMETRY_COMPONENT,
+    MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
     ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
-    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, StatusBadge,
+    PhaseTab, RunDefaults, RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
   const shell = useShell();
-  const { initialHash = location.hash, onSignOut }: { initialHash?: string; onSignOut: () => Promise<void> } = $props();
+  const { initialHash = location.hash, onSignOut, read }: {
+    initialHash?: string; onSignOut: () => Promise<void>; read: Pending<SettingsSnapshot>;
+  } = $props();
 
   let activeTab = $state<SettingsTab>('connections');
   let repo = $state('');
@@ -51,44 +55,45 @@
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
   let me = $state<MeDto>();
-  let connections = $state<ConnectionsDto['items']>([]);
-  let copilotAccounts = $state<CopilotAccountsDto['items']>([]);
+  let connections = $state<ConnectionsDto['items']>();
+  let copilotAccounts = $state<CopilotAccountsDto['items']>();
   let defaultCopilotAccount = $state<string | null>(null);
   let catalog = $state<CopilotCatalogInspection>();
   let runDefaultsStatus = $state<'hidden' | 'failed' | 'ready'>('hidden');
   let savedRunDefaults = $state<RunDefaults | null>(null);
   let runWorkMode = $state('');
-  let plannerModel = $state('');
-  let implementerModel = $state('');
-  let reviewerModel = $state('');
-  let mergerModel = $state('');
+  let plannerModel = $state(''), implementerModel = $state('');
+  let reviewerModel = $state(''), mergerModel = $state('');
   let stagedModelNote = $state('');
   let runModels = $state<CatalogModel[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
   const runModelLoads = requestVersion();
   const runModelsAccount = $derived(
-    copilotAccounts.find((account) => account.id === defaultCopilotAccount)
-      ?? copilotAccounts.find((account) => account.state !== 'needs_auth')
-      ?? copilotAccounts[0],
+    copilotAccounts?.find((account) => account.id === defaultCopilotAccount)
+      ?? copilotAccounts?.find((account) => account.state !== 'needs_auth')
+      ?? copilotAccounts?.[0],
   );
+  const modelAccountId = $derived(runModelsAccount?.id);
+  const modelAccountState = $derived(runModelsAccount?.state);
 
   let postConnectPoll = $state(false);
   let artifactPollAttempts = $state(0);
   let flow = $state<DeviceApprovalFlow>();
   let flowState = $state<FlowStatus['state']>('pending');
-  let copiedCode = $state(false);
   let code = $state('');
   let teamRunsMode = $state<InstanceSettings['teamRuns']>('all');
   let visualEvidenceEnabled = $state(false);
   let factoryManagedMaxConcurrent = $state(DEFAULT_FACTORY_MANAGED_CONCURRENT);
   let deviceLabel = $state('');
   let paired = $state(false);
-  let busy = $state(false);
+  let acting = $state(false);
   let message = $state('');
-  const lifetime = new AbortController();
-
-  const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
-  const modelNameFor = (id: string) => runModels.find((model) => model.id === id)?.name ?? id;
+  let unavailable = $state<readonly string[]>([]);
+  const lifetime = bindRouteRead('factory:settings', () => read, (outcome) => {
+    if (!outcome.ok) { unavailable = ['settings']; return; }
+    applySettings(outcome.value);
+  });
+  const busy = $derived(acting || (!settings && lifetime.pending));
 
   const runDefaultsDirty = $derived(savedRunDefaults !== null && (
     (runWorkMode || null) !== (savedRunDefaults.workMode ?? null)
@@ -97,35 +102,20 @@
     || (reviewerModel || null) !== (savedRunDefaults.reviewerModel ?? null)
     || (mergerModel || null) !== (savedRunDefaults.mergerModel ?? null)
   ));
+  const hostDirty = $derived(!!settings && (
+    teamRunsMode !== settings.teamRuns || visualEvidenceEnabled !== settings.visualEvidenceEnabled ||
+    factoryManagedMaxConcurrent !== (settings.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT) ||
+    deviceLabel !== settings.deviceLabel
+  ));
 
-  const connectionsTabBadge = $derived.by((): StatusBadge => {
-    const branchAttention = connections.some((c) => c.provider === 'github' && (c.artifactBranch?.state === 'drifted' || c.artifactBranch?.state === 'needs_recovery'));
-    if (branchAttention || copilotAccounts.some((a) => a.state === 'needs_auth')) return { text: 'Action needed', family: 'action' };
-    const pendingMeta = connections.reduce((sum, conn) => sum + (conn.artifactBranch?.pendingMetadataCount ?? 0), 0);
-    if (pendingMeta > 0) return { text: `${pendingMeta} pending`, family: 'waiting' };
-    return connections.length > 0 ? { text: 'Ready', family: 'ready' } : { text: 'Setup', family: 'waiting' };
-  });
-
-  const crewTabBadge = $derived.by((): StatusBadge => {
-    if (runDefaultsDirty || loadoutsSummary?.unsaved) return { text: 'Unsaved', family: 'action' };
-    if (loadoutsSummary === null || runDefaultsStatus === 'failed') return { text: 'Unavailable', family: 'action' };
-    if (loadoutsSummary && !loadoutsSummary.ready) return { text: `${loadoutsSummary.blockedCount} blocked`, family: 'action' };
-    return loadoutsSummary ? { text: 'Ready', family: 'ready' } : { text: 'Loading', family: 'waiting' };
-  });
-
+  const plannerName = $derived(runModels.find((model) => model.id === plannerModel)?.name ?? plannerModel);
   const tabItems = $derived([
-    {
-      id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'], badge: connectionsTabBadge,
-      meta: `${plural(connections.length, 'repo')} · ${!settings?.copilotEnabled ? 'Copilot off' : copilotAccounts.length > 0 ? `${copilotAccounts.length} Copilot` : 'Copilot unlinked'}`,
-    },
-    {
-      id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills, badge: crewTabBadge,
-      meta: `${runDefaultsStatus === 'ready' ? (plannerModel ? modelNameFor(plannerModel) : 'No default model') : 'BYOC loadouts'} · ${loadoutsSummary ? plural(loadoutsSummary.totalTools, 'tool') : '4 phases'}`,
-    },
-    {
-      id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners, badge: COMPUTE_BADGES[teamRunsMode],
-      meta: `${settings?.deviceLabel || 'This host'} · ${runnersData ? plural(runnersData.runners.length, 'runner') : 'BYOC runners'}`,
-    },
+    { id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'],
+      ...connectionsTabSummary(connections, copilotAccounts, settings?.copilotEnabled) },
+    { id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills,
+      ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName, loadoutsSummary) },
+    { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners,
+      ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel, runnersData?.runners.length) },
   ]);
 
   function followHash(hash: string) {
@@ -138,8 +128,7 @@
   function selectTab(tab: SettingsTab) {
     activeTab = tab;
     if (location.pathname === '/settings' || location.pathname === '/setup') {
-      history.replaceState(history.state, '', `${location.pathname}${location.search}#${tab}`);
-      shell.locationChanged();
+      shell.replaceView(`${location.pathname}${location.search}#${tab}`);
     }
   }
 
@@ -154,7 +143,8 @@
 
   async function perform(action: () => Promise<void>, saving = false) {
     if (busy) return;
-    busy = true;
+    if (lifetime.pending) lifetime.cancel();
+    acting = true;
     message = '';
     try { await action(); }
     catch (error) {
@@ -164,30 +154,31 @@
         logUiEvent('error', 'UI_SETTINGS_SAVE_FAILED', { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT }, error);
         shell.notifyToast({ kind: 'error', message });
       }
-    } finally { busy = false; }
+    } finally { acting = false; }
   }
 
-  async function loadSetup(traceContext?: Context) {
-    setup = await fetchSetupStatus(lifetime.signal, traceContext);
-    paired = setup.paired;
-    return setup;
+  async function refreshSettings() {
+    if (!shell.invalidate) { await lifetime.refresh(); return; }
+    await shell.refreshSession?.();
+    return lifetime.signal.aborted ? undefined : read.result;
   }
 
   function applyRelaySettings(next: RunnersResponseDto['settings']) {
     if (!relaySettings || next.version >= relaySettings.version) relaySettings = next;
   }
 
-  async function loadRunnersSummary(traceContext?: Context) {
+  async function loadRunnersSummary(pending = resolveRead(readRunners, lifetime.signal)) {
     const ticket = runnerReads.next();
     runnersData = undefined;
-    try {
-      const body = await readRunners(lifetime.signal, traceContext);
-      if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+    const result = await pending;
+    if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+    if (result.ok) {
+      const body = result.value;
       runnersData = Array.isArray(body.runners) && body.gateway && body.settings ? body : null;
       if (runnersData) applyRelaySettings(runnersData.settings);
-    } catch (error) {
-      if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
+    } else {
       runnersData = null;
+      const error = result.error;
       if (error instanceof RunnerApiError && (error.status === 401 || error.status === 403)) relaySettings = undefined;
     }
   }
@@ -197,6 +188,7 @@
     visualEvidenceEnabled = current.visualEvidenceEnabled;
     factoryManagedMaxConcurrent = current.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT;
     deviceLabel = current.deviceLabel;
+    shell.reportDeviceLabel?.(current.deviceLabel);
   }
 
   function showRunDefaults(defaults: RunDefaults) {
@@ -210,62 +202,68 @@
     runDefaultsStatus = 'ready';
   }
 
-  async function loadRunDefaults(traceContext?: Context) {
-    try {
-      const loaded = await fetchRunDefaults(lifetime.signal, traceContext);
-      if (loaded !== 'unsupported') showRunDefaults(loaded);
-    } catch { runDefaultsStatus = 'failed'; }
-  }
-
-  async function load(traceContext?: Context) {
-    const parentCtx = traceContext ?? context.active();
-    catalog = undefined;
-    copilotAccounts = [];
-    defaultCopilotAccount = null;
-    runDefaultsStatus = 'hidden';
-    if ((await loadSetup(parentCtx)).signInAvailable) {
-      const active = await fetchActiveDeviceFlow(lifetime.signal, parentCtx);
-      flow = active.flow ?? undefined;
+  function applySettings(next: SettingsSnapshot) {
+    if (next.owner === undefined && next.refreshSession) {
+      void shell.refreshSession?.();
+      return;
     }
-    const owner = await readOwner(lifetime.signal, parentCtx);
-    if (!owner || me?.user.id !== owner.user.id) {
+    message = '';
+    unavailable = next.unavailable;
+    if (next.setup) {
+      setup = next.setup;
+      paired = setup.paired;
+    }
+    if (next.flow?.flowId !== flow?.flowId) flowState = 'pending';
+    flow = next.flow;
+    // A failed lookup is not evidence of sign-out. Keep the current editors.
+    if (next.owner === undefined) return;
+    const sameOwner = next.owner !== null && me?.user.id === next.owner.user.id;
+    if (!sameOwner) {
       runnerReads.next();
       runnersData = undefined;
       relaySettings = undefined;
+      catalog = undefined;
+      settings = undefined;
+      savedRunDefaults = null;
+      runDefaultsStatus = 'hidden';
     }
-    me = owner ?? undefined;
-    if (!me) return;
-    settings = await fetchInstanceSettings(lifetime.signal, parentCtx);
-    showTeamRuns(settings);
-    connections = (await fetchConnections(lifetime.signal, parentCtx)).items;
-    void loadRunnersSummary(parentCtx);
-    if (settings.copilotEnabled) {
-      const { items, defaultAccountId } = await fetchCopilotAccounts(lifetime.signal, parentCtx);
-      copilotAccounts = items;
-      defaultCopilotAccount = defaultAccountId;
-      await loadRunDefaults(parentCtx);
+    me = next.owner ?? undefined;
+    if (!next.owner) {
+      if (next.expired) shell.sessionExpired?.();
+      return;
+    }
+    if (!hostDirty) {
+      settings = next.settings;
+      showTeamRuns(settings);
+    }
+    connections = next.connections;
+    void loadRunnersSummary(next.runners);
+    copilotAccounts = next.settings.copilotEnabled ? next.accounts?.items : [];
+    defaultCopilotAccount = next.accounts?.defaultAccountId ?? null;
+    if (!runDefaultsDirty) {
+      if (next.defaults && !next.defaults.ok) runDefaultsStatus = 'failed';
+      else if (next.defaults && next.defaults.value !== 'unsupported') showRunDefaults(next.defaults.value);
+      else runDefaultsStatus = 'hidden';
     }
   }
 
   onMount(() => {
     followHash(initialHash);
     const onHash = () => followHash(location.hash);
-    const release = shell.guardLeave?.(() => runDefaultsDirty || !!settings && (
-      teamRunsMode !== settings.teamRuns || visualEvidenceEnabled !== settings.visualEvidenceEnabled ||
-      factoryManagedMaxConcurrent !== (settings.factoryManagedMaxConcurrent ?? DEFAULT_FACTORY_MANAGED_CONCURRENT) ||
-      deviceLabel !== settings.deviceLabel
-    ));
+    const release = shell.guardLeave?.(() => {
+      if (runDefaultsDirty || loadoutsSummary?.unsaved) return 'unsaved Agentic Runs settings';
+      return hostDirty;
+    });
     window.addEventListener('hashchange', onHash);
-    void perform(load);
     return () => {
       window.removeEventListener('hashchange', onHash);
       release?.();
-      lifetime.abort();
     };
   });
 
   $effect(() => {
-    const needsPoll = connections.some((c) =>
+    if (busy) return;
+    const needsPoll = connections?.some((c) =>
       c.provider === 'github'
       && (c.artifactBranch?.state === 'provisioning'
         || (postConnectPoll && (!c.artifactBranch || c.artifactBranch.state === 'pending'))));
@@ -274,7 +272,7 @@
       if (artifactPollAttempts !== 0) artifactPollAttempts = 0;
       return;
     }
-    if (busy || artifactPollAttempts >= MAX_ARTIFACT_POLL_ATTEMPTS) return;
+    if (artifactPollAttempts >= MAX_ARTIFACT_POLL_ATTEMPTS) return;
     let cancelled = false;
     const timer = setTimeout(() => {
       if (cancelled || lifetime.signal.aborted) return;
@@ -286,19 +284,20 @@
     return () => { cancelled = true; clearTimeout(timer); };
   });
 
-  async function loadRunModels(account: CopilotAccountsDto['items'][number] | undefined) {
+  async function loadRunModels(id: string | undefined, state: CopilotAccountsDto['items'][number]['state'] | undefined) {
     const ticket = runModelLoads.next();
     runModels = [];
-    runModelsState = !account ? 'unlinked' : account.state === 'needs_auth' ? 'reauth' : 'loading';
-    if (!account || account.state === 'needs_auth') return;
-    const models = await readCopilotCatalog(account.id, lifetime.signal).then((data) => data.models, () => null);
+    if (!id) { runModelsState = copilotAccounts ? 'unlinked' : 'failed'; return; }
+    if (state === 'needs_auth') { runModelsState = 'reauth'; return; }
+    runModelsState = 'loading';
+    const models = await readCopilotCatalog(id, lifetime.signal).then((data) => data.models, () => null);
     if (!runModelLoads.current(ticket)) return;
     runModels = models?.filter((model) => model.policy === 'enabled') ?? [];
     runModelsState = models ? 'ready' : 'failed';
   }
 
   $effect(() => {
-    if (runDefaultsStatus === 'ready') void loadRunModels(runModelsAccount);
+    if (runDefaultsStatus === 'ready') void loadRunModels(modelAccountId, modelAccountState);
   });
 
   const pair = () => void perform(async () => {
@@ -309,19 +308,21 @@
   });
 
   const start = (intent: AuthorizationIntent) => {
-    copiedCode = false;
     void perform(async () => { flow = await startDeviceFlowAction(intent, lifetime.signal); flowState = 'pending'; });
   };
 
   const check = (current: DeviceApprovalFlow) => void perform(async () => {
-    await checkDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
+    await checkDeviceFlowAction(current.flowId, lifetime.signal, async () => {
       flow = undefined; postConnectPoll = true; artifactPollAttempts = 0;
-      await load(ctx); shell.refreshSession?.();
+      await refreshSettings();
     }, (next) => { flowState = next; });
   });
 
   const cancel = (current: DeviceApprovalFlow) => void perform(() =>
-    cancelDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => { flow = undefined; if (!me) await loadSetup(ctx); }));
+    cancelDeviceFlowAction(current.flowId, lifetime.signal, async (ctx) => {
+      flow = undefined;
+      if (!me) { setup = await fetchSetupStatus(lifetime.signal, ctx); paired = setup.paired; }
+    }));
 
   const toggle = (previous: InstanceSettings) => void perform(async () => {
     settings = await toggleRepositoryPolicyAction(previous, lifetime.signal);
@@ -343,7 +344,7 @@
   const setDefaultCopilotAccount = (accountId: string | null) => void perform(async () => {
     await setDefaultCopilotAction(accountId, lifetime.signal);
     defaultCopilotAccount = accountId;
-    shell.refreshSession?.();
+    void shell.refreshSession?.();
   });
 
   const saveRunDefaults = () => void perform(async () => {
@@ -353,11 +354,45 @@
     shell.notifyToast({ kind: 'success', message: SETTINGS_SAVED_TOAST_MESSAGE });
   }, true);
 
-  const disconnectConnection = (connectionId: string) => void perform(() =>
-    disconnectRepositoryAction(connectionId, lifetime.signal, async (ctx) => {
-      await load(ctx);
-      shell.refreshSession?.();
-    }));
+  let connectionsTab = $state<ReturnType<typeof ConnectionsSettingsTab>>();
+  let disconnectReview = $state.raw<() => boolean>();
+
+  // A later poll can restore the same values, but not the earlier consent.
+  $effect(() => {
+    if (disconnectReview && !disconnectReview()) disconnectReview = undefined;
+  });
+
+  async function reviewDisconnect(id: string): Promise<void> {
+    const connection = () => connections?.find((item) => item.id === id);
+    const target = connection();
+    if (!target || !me || busy || disconnectReview) return;
+    const owner = shell.drafts, store = owner.forConnection(id), user = me.user.id;
+    const reviewed = disconnectBinding(target), access = shell.accessVersion, trigger = document.activeElement;
+    const current = () => activeTab === 'connections' && !flow && me?.user.id === user && shell.drafts === owner
+      && owner.forConnection(id) === store && shell.accessVersion === access && disconnectBinding(connection()) === reviewed;
+    disconnectReview = current;
+    const confirmed = await shell.confirm?.(disconnectRequest(target));
+    if (lifetime.signal.aborted) return;
+    const valid = () => disconnectReview === current && current();
+    const changed = async () => {
+      if (shell.invalidate) await refreshSettings();
+      if (!lifetime.signal.aborted) message = 'Repository access or the connection changed. Review the connection before disconnecting.';
+    };
+    if (confirmed && (busy || !valid())) await changed();
+    else if (confirmed) await perform(async () => {
+      const revoked = await disconnectRepositoryAction(id, lifetime.signal, {
+        ownerId: user, isCurrent: valid, onConnections: (items) => { connections = items; },
+        async afterDisconnect() {
+          if (shell.drafts === owner && owner.forConnection(id) === store) owner.retireConnection(id);
+          if (!lifetime.signal.aborted) await refreshSettings();
+        },
+      });
+      if (!revoked && !lifetime.signal.aborted) await changed();
+    });
+    if (disconnectReview === current) disconnectReview = undefined;
+    await tick();
+    if (!lifetime.signal.aborted) connectionsTab?.returnDisconnectFocus(trigger);
+  }
 
   const runArtifactBranchAction = (connectionId: string, action: ArtifactBranchAction) => {
     artifactPollAttempts = 0;
@@ -376,9 +411,14 @@
 
   <section class="settings" aria-label="Settings workspace">
     {#if message}<p class="notice banner-notice" role="alert">{message}</p>{/if}
+    {#if unavailable.length}
+      <NoticeBanner variant="alert" message={`Could not load ${unavailable.join(', ')}.`}
+        actionLabel={busy || lifetime.pending ? '' : 'Retry settings'}
+        onAction={() => void refreshSettings()} />
+    {/if}
 
     {#if flow || !(me && settings)}
-      <SetupClaimPanel {flow} {flowState} bind:copiedCode bind:code {setup} {paired} {busy}
+      <SetupClaimPanel {flow} {flowState} bind:code {setup} {paired} {busy}
         onPair={pair} onStartSignIn={() => start({ intent: 'sign_in', hostId: 'github.com' })} onCheckFlow={check} onCancelFlow={cancel} />
     {:else}
       {@const currentSettings = settings}
@@ -397,16 +437,24 @@
       </div>
 
       <div class="ledger">
-        <ConnectionsSettingsTab active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
+        <ConnectionsSettingsTab bind:this={connectionsTab} active={activeTab === 'connections'} {me} settings={currentSettings} {connections} {copilotAccounts}
           {defaultCopilotAccount} {catalog} runDefaultsReady={runDefaultsStatus === 'ready'} {busy} bind:repo
           onToggleRepositoryAuth={() => toggle(currentSettings)} onSignOut={() => void perform(onSignOut)}
-          onStartFlow={start} onDisconnectConnection={disconnectConnection} onRunArtifactBranchAction={runArtifactBranchAction}
+          onStartFlow={start} onDisconnectConnection={reviewDisconnect} onRunArtifactBranchAction={runArtifactBranchAction}
+          onLocalConnected={async () => {
+            disconnectReview = undefined;
+            const refreshed = await refreshSettings();
+            if (!refreshed || lifetime.signal.aborted) return;
+            if (!refreshed.ok) throw refreshed.error;
+            if (!refreshed.value.owner || !refreshed.value.connections) throw new Error('Repository connections unavailable');
+          }}
           onCheckCatalog={checkCatalog} onSetDefaultCopilotAccount={setDefaultCopilotAccount}
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
-          {runDefaultsDirty} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
+          {runDefaultsDirty} {savedRunDefaults} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
           bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary}
-          onSaveRunDefaults={saveRunDefaults} onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
+          onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }}
+          onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
           bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {runnersData} {relaySettings} {loadoutsSummary}
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)}

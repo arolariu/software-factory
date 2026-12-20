@@ -1,8 +1,10 @@
 <script lang="ts">
   import { repositoryLabel, type Connection } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
+  import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
+  import type { RepoPulseCount } from '../shell-pulse.svelte.js';
 
-  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null }: {
+  let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null, repoCounts }: {
     connections: readonly Connection[] | null;
     scope: string | null;
     open?: boolean;
@@ -10,17 +12,29 @@
     checking?: ReadonlySet<string>;
     onCheckAccess?: (connectionId: string) => void;
     shortcut?: string | null;
+    repoCounts?: ReadonlyMap<string, RepoPulseCount>;
   } = $props();
   const uid = $props.id();
-  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps' };
+  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps', local_git: 'Classic Git' };
   // A scope the connections don't list, while they're unknown or after it's gone, shows as All repositories.
   const current = $derived(connections?.find((connection) => connection.repoId === scope) ?? null);
   let root: HTMLDivElement;
   let trigger: HTMLButtonElement;
   let popover: HTMLDivElement;
+  let filter = $state<HTMLInputElement>();
+  let query = $state('');
+  let needsOnly = $state(false);
+  const searchable = $derived((connections?.length ?? 0) >= 6);
+  const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
+  const counts = (repo: Connection) => repo.state === 'connected' && repo.access === 'checked' ? repoCounts?.get(repo.repoId) : undefined;
+  const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)
+    && (!needsOnly || counts(repo)?.needsYou)));
 
   $effect(() => {
-    if (open) popover.querySelector<HTMLElement>('[aria-current="true"]')?.focus();
+    if (!open) { query = ''; needsOnly = false; return; }
+    const release = pinPanel(popover, trigger);
+    (filter ?? popover.querySelector<HTMLElement>('[aria-current="true"]'))?.focus();
+    return release;
   });
 
   function close() {
@@ -61,7 +75,11 @@
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
 {#snippet option(connection: Connection | null)}
+  {@const count = connection ? counts(connection) : undefined}
+  {@const workload = count ? `${count.needsYou} ${count.needsYou === 1 ? 'needs' : 'need'} you / ${count.inFlight} in flight`
+    : connection?.access === 'unchecked' ? 'Unchecked' : connection?.state === 'connected' && repoCounts ? 'Counts unavailable' : null}
   <button class="option" type="button" aria-current={connection === current ? 'true' : undefined}
+    aria-describedby={workload && connection ? `${uid}-${connection.id}` : undefined}
     onclick={() => choose(connection?.repoId ?? null)}>
     <span class="check">
       {#if connection === current}
@@ -70,7 +88,13 @@
     </span>
     {#if connection}
       <span class="mark" class:square={connection.provider === 'azure_devops'} aria-hidden="true"></span>
-      <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+      <span class="repository">
+        <span class="name">{repositoryLabel(connection)}<span class="provider">{` · ${providers[connection.provider]}`}</span></span>
+        {#if workload}
+          <span class="badge" id={`${uid}-${connection.id}`} aria-hidden="true"
+            data-attention={!!count?.needsYou} data-decision={count?.hasDecision}>{workload}</span>
+        {/if}
+      </span>
     {:else}
       <span class="name">All repositories</span>
     {/if}
@@ -79,8 +103,9 @@
 
 <div class="picker" bind:this={root}>
   <button class="trigger" class:narrowed={current !== null} type="button" bind:this={trigger}
-    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}>
-    <span class="label">{current ? repositoryLabel(current) : 'All repositories'}</span>
+    aria-haspopup="dialog" aria-expanded={open} aria-controls={`${uid}-scope`} onclick={() => { open = !open; }}
+    {@attach overflowTooltip()}>
+    <span class="label" data-overflow>{current ? repositoryLabel(current) : 'All repositories'}</span>
     <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.chevron} vector-effect="non-scaling-stroke" /></svg>
   </button>
   <div class="popover" id={`${uid}-scope`} role="dialog" aria-label="Repository scope" tabindex="-1" hidden={!open} bind:this={popover}>
@@ -88,9 +113,17 @@
       <p class="heading">Show work from</p>
       {#if shortcut}<kbd class="hint">{shortcut}</kbd>{/if}
     </div>
+    {#if searchable}<input bind:this={filter} type="search" aria-label="Filter repositories" placeholder="Filter repositories" bind:value={query} />{/if}
+    {#if connections?.length && repoCounts}
+      <label class="attention"><input type="checkbox" bind:checked={needsOnly} /> Only repositories needing me</label>
+      {#if needsOnly && connections.some((repo) => !counts(repo))}
+        <p class="muted">Counts unavailable for some repositories. Only checked matches are shown.</p>
+      {/if}
+    {/if}
+    {#if (term || needsOnly) && !visible.length}<p class="muted" role="status">No repositories match.</p>{/if}
     <ul>
-      <li>{@render option(null)}</li>
-      {#each connections ?? [] as connection (connection.id)}
+      {#if !term && !needsOnly}<li>{@render option(null)}</li>{/if}
+      {#each visible as connection (connection.id)}
         <li>
           {@render option(connection)}
           {#if connection.state === 'needs_auth'}
@@ -117,6 +150,12 @@
 
 <style>
   .picker { min-inline-size: 0; max-inline-size: 240px; }
+  input[type=search] { inline-size: 100%; margin-block: var(--space-1); }
+  .attention { display: flex; align-items: center; gap: var(--space-2); min-block-size: var(--control); font-size: var(--text-label); }
+  .repository { display: flex; flex: 1; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 2px var(--space-2); min-inline-size: 0; }
+  .badge { padding-inline: var(--space-1); border-radius: var(--radius); font-size: var(--text-label); color: var(--muted); overflow-wrap: anywhere; }
+  .badge[data-attention=true] { border: 1px solid var(--stroke); color: var(--ink); }
+  .badge[data-decision=true] { background: var(--amber-fill); border-color: transparent; color: var(--amber-ink); }
   .trigger { display: flex; align-items: center; gap: var(--space-2); max-inline-size: 100%; transition: background-color var(--motion), border-color var(--motion), color var(--motion); }
   .trigger.narrowed { border-color: var(--action); background: var(--selection); color: var(--action-hover); }
   .label { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -127,7 +166,8 @@
     z-index: 3;
     inset-inline: var(--space-3);
     max-inline-size: 340px;
-    max-block-size: 70vh;
+    max-block-size: 70%;
+    position-try-fallbacks: --scope-edge;
     margin-block-start: var(--space-1);
     overflow-y: auto;
     padding: var(--space-2);
@@ -136,6 +176,7 @@
     border-radius: var(--radius);
     box-shadow: 0 8px 24px color-mix(in srgb, var(--ink) 16%, transparent);
   }
+  @position-try --scope-edge { inset-inline: auto var(--space-3); }
   .head { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding: var(--space-1) var(--space-3); }
   .heading { margin: 0; color: var(--muted); font-size: var(--text-label); font-weight: 650; line-height: 1.4; }
   .hint { padding: 1px var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--muted); font: var(--text-label)/1.2 var(--mono); }

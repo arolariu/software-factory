@@ -6,6 +6,7 @@ import type {
 } from '../../../shared/slices/artifacts/schemas.js';
 import {
   describeCron,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,
@@ -18,6 +19,7 @@ import type {
   JobRepositoryStatusDto,
 } from '../../../shared/slices/jobs/schemas.js';
 import type { JobContractDocument, JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
+import type { DraftArea } from '../../shell/context.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import type { CreateJobInput } from './api.js';
 import {
@@ -39,6 +41,7 @@ import {
 
 export {
   describeCron,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,
@@ -569,7 +572,7 @@ export async function loadFactoryCatalogs(
 /** Minimal connection-scoped draft store interface matching `shell.drafts.forConnection`. */
 export interface JobDraftStore {
   read<T>(key: string, guard: (value: unknown) => value is T): T | undefined;
-  put(key: string, value: unknown): void;
+  put(key: string, value: unknown, area?: DraftArea): void;
   drop(key: string): void;
 }
 
@@ -596,6 +599,23 @@ export function readSavedInstructionDraft(key: string, store: JobDraftStore): [s
   );
 }
 
+export function restoreJobDrafts(job: ScheduledJob, store: JobDraftStore) {
+  const key = jobKey(job);
+  const version = job.versions.findLast(({ version }) => readSavedInstructionDraft(jobInstructionDraftKey(key, version), store));
+  const saved = readSavedContractDraft(key, store);
+  if (saved) store.drop(`job-contract:${key}`);
+  return { version, saved: saved && !contractsEqual(saved.contract, job.contract) ? saved : undefined };
+}
+
+/** A save can finish after the owner has edited the contract again and switched jobs. */
+export function reconcileParkedContract(store: JobDraftStore, original: ScheduledJob, submitted: JobContract, updated: JobContract) {
+  const key = jobKey(original);
+  const parked = readSavedContractDraft(key, store);
+  if (!parked || !contractsEqual(parked.baseline, original.contract)) return;
+  if (contractsEqual(parked.contract, submitted)) store.drop(`job-contract:${key}`);
+  else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated)), 'Jobs');
+}
+
 /** Parks or drops unsaved instruction edits and change note in the connection draft store. */
 export function parkInstructionDraft(
   store: JobDraftStore | undefined,
@@ -607,7 +627,7 @@ export function parkInstructionDraft(
 ): void {
   if (!store || !baseKey || version === null) return;
   const key = jobInstructionDraftKey(baseKey, version);
-  if (draftInstructions !== syncedInstructions || changeNote) store.put(key, [draftInstructions, changeNote]);
+  if (draftInstructions !== syncedInstructions || changeNote) store.put(key, [draftInstructions, changeNote], 'Jobs');
   else store.drop(key);
 }
 
@@ -626,7 +646,7 @@ export function parkJobDrafts(
   if (!store || !baseKey) return;
   const key = `job-contract:${baseKey}`;
   if (draftContract && syncedContract && !contractsEqual(draftContract, syncedContract)) {
-    store.put(key, new ContractDraft(cloneContract(draftContract), syncedContract));
+    store.put(key, new ContractDraft(cloneContract(draftContract), syncedContract), 'Jobs');
   } else {
     store.drop(key);
   }

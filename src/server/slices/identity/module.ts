@@ -8,6 +8,7 @@ import type {
   CopilotAccountsDto,
   MeDto,
 } from '../../../shared/slices/identity/schemas.js';
+import type { LinkedAuthorizationInput, LinkedFlowDto } from '../../../shared/slices/repo-connectors/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { sha256Hex } from '../../core/security/digest.js';
 import {
@@ -18,6 +19,8 @@ import {
 } from './constants.js';
 import { withVaultCompensation, type CredentialVault } from './credentials.js';
 import { apiProvider, type Registry } from './github-hosts.js';
+import { createGrantBindings } from './grant-bindings.js';
+import { createLinkedAuthorization } from './linked-authorization.js';
 import {
   authorizationUrl,
   RepositoryAuthorizationDenied,
@@ -33,16 +36,19 @@ import {
   type Intent,
   type Pending,
   type Person,
+  type Session,
 } from './records.js';
 import { createIdentitySessionPort, createIdentityStore } from './store.js';
 import type {
   CopilotLaunchAccount,
+  GrantBinding,
   IdentityConnectionSummary,
   IdentityPort,
   IdentityProvider,
   IdentityRepositoryContext,
   IdentitySessionPort,
   OwnerAliasResolution,
+  Purpose,
   Registration,
   RepoTarget,
   Tokens,
@@ -54,6 +60,7 @@ export {
   type CatalogInspection,
 } from './copilot-catalog.js';
 export { openCredentialVault, type CredentialVault } from './credentials.js';
+export { createLocalConnectionRecords } from './local-connections.js';
 export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
 export {
   createRegistry,
@@ -84,7 +91,7 @@ export {
 
 type Transport = Pick<
   ReturnType<typeof createOAuthTransport>,
-  'redeem' | 'refresh' | 'fetchProfileLogin'
+  'redeem' | 'refresh' | 'fetchProfileLogin' | 'verifyIdentity'
 >;
 
 /** Configuration dependencies for {@link createIdentity}. */
@@ -93,6 +100,7 @@ export interface IdentityOptions extends Transport {
   vault: CredentialVault;
   origin: string;
   registry: Registry;
+  fetcher?: typeof fetch;
   now?: () => number;
 }
 
@@ -119,6 +127,11 @@ export interface IdentityModule extends Omit<IdentityPort, 'copilotCatalog'> {
   setDefaultCopilotAccount(requester: Requester, accountId: string | null): void;
   readGrant(connectionId: string, requester: Requester, at?: number): 'valid' | 'denied' | 'unverified';
   readTokens(grantId: string, requester: Requester): Promise<Tokens>;
+  readGrantBinding(requester: Requester, grantId: string): GrantBinding | undefined;
+  assertGrantBinding(requester: Requester, expected: GrantBinding): void;
+  beginLinkedAuthorization(requester: Requester, sessionId: string, input: LinkedAuthorizationInput): Promise<LinkedFlowDto>;
+  pollLinkedAuthorization(requester: Requester, flowId: string): Promise<LinkedFlowDto>;
+  cancelLinkedAuthorization(requester: Requester, flowId: string): LinkedFlowDto;
   resolveOwnerAlias(requester: Requester): Promise<OwnerAliasResolution>;
   copilotLaunchAccount(requester: Requester, explicitId?: string): CopilotLaunchAccount | undefined;
   readCopilotToken(accountId: string, requester: Requester): Promise<string>;
@@ -157,9 +170,12 @@ export function createIdentity({
   redeem,
   refresh,
   fetchProfileLogin,
+  verifyIdentity,
+  fetcher = fetch,
   now = Date.now,
 }: IdentityOptions): IdentityModule {
   const inFlight = new Map<string, Promise<Tokens>>();
+  const grantBindings = createGrantBindings({ db, registry, now });
   const store = createIdentityStore({ db, registry, now });
   const { getSession, getGrant, getConnection, bound } = store;
   const callbackUrl = (provider: AuthorizationProvider) => `${origin}/auth/${provider}/callback`;
@@ -279,15 +295,32 @@ export function createIdentity({
     const session = getSession(sessionId);
     if (!session) throw new ApiFailure('AUTH_REQUIRED');
     const purpose = purposeOf(intent.intent);
-    if (!registry.bound(registration.hostId, purpose, registration.binding)) {
-      throw new ApiFailure('ACCESS_DENIED');
-    }
     const reconnectCopilot =
       intent.intent.intent === 'reconnect_copilot' ? intent.intent.copilotAccountId : null;
+    const { grantId: _grant, ...completed } = persistVerifiedAuthorization({
+      session, sessionHash: sha256Hex(sessionId), purpose, reconnectCopilot,
+      connectionIntent: purpose === 'repository' ? intent : null,
+    }, registration, proof, authorize);
+    return completed;
+  }
 
+  function persistVerifiedAuthorization(
+    context: {
+      session: Session; sessionHash: string; purpose: Purpose;
+      connectionIntent: Intent | null; reconnectCopilot: string | null;
+    },
+    registration: Registration,
+    proof: VerifiedAuthorization,
+    authorize?: () => void,
+    confirm?: (grantId: string) => void,
+  ): { grantId: string; redirectTo: string; sessionId?: string; connectionId?: string } {
+    const { session, sessionHash, purpose, connectionIntent, reconnectCopilot } = context;
     return withVaultCompensation(vault, (stagedVault) =>
       db.transaction(() => {
         authorize?.();
+        if (!registry.bound(registration.hostId, purpose, registration.binding)) {
+          throw new ApiFailure('ACCESS_DENIED');
+        }
         const person = store.persistPerson(
           purpose === 'portal' ? null : session.user_id,
           registration,
@@ -319,9 +352,9 @@ export function createIdentity({
           registration_binding: registration.binding,
         };
         let connectedId: string | undefined;
-        if (purpose === 'repository') {
+        if (connectionIntent) {
           if (!proof.repo) throw new ApiFailure('PROVIDER_ERROR');
-          if (old) connectedId = store.persistConnection(person, registration, intent, proof.repo, old.id);
+          if (old) connectedId = store.persistConnection(person, registration, connectionIntent, proof.repo, old.id);
         }
         const newRef = stagedVault.put(vaultBinding(grant), proof.tokens);
         stagedVault.deleteAfterCommit(old?.credential_ref);
@@ -336,8 +369,11 @@ export function createIdentity({
           grant.registration_binding,
           newRef,
         );
-        if (purpose === 'repository' && proof.repo && !old) {
-          connectedId = store.persistConnection(person, registration, intent, proof.repo, grant.id);
+        if (purpose !== 'portal' && registration.provider === 'github') {
+          grantBindings.recordVerifiedGrant({ id: person.user_id }, grant.id);
+        }
+        if (connectionIntent && proof.repo && !old) {
+          connectedId = store.persistConnection(person, registration, connectionIntent, proof.repo, grant.id);
         }
         if (previousAccount && previousAccount.id !== grant.id) {
           db.prepare('UPDATE delegated_grants SET superseded_by=?,revoked_at=? WHERE id=?').run(
@@ -352,11 +388,13 @@ export function createIdentity({
           );
           stagedVault.deleteAfterCommit(previousAccount.credential_ref);
         }
+        confirm?.(grant.id);
         if (purpose !== 'portal') {
-          return { redirectTo: destination[purpose], ...(connectedId && { connectionId: connectedId }) };
+          return { grantId: grant.id, redirectTo: destination[purpose], ...(connectedId && { connectionId: connectedId }) };
         }
-        db.prepare('DELETE FROM portal_sessions WHERE session_hash=?').run(sha256Hex(sessionId));
+        db.prepare('DELETE FROM portal_sessions WHERE session_hash=?').run(sessionHash);
         return {
+          grantId: grant.id,
           redirectTo: '/',
           sessionId: store.createSession(person.user_id, person.id, registration).sessionId,
         };
@@ -365,9 +403,6 @@ export function createIdentity({
   }
 
   async function readTokens(grantId: string, requester: Requester): Promise<Tokens> {
-    const key = JSON.stringify([requester.id, grantId]);
-    const current = inFlight.get(key);
-    if (current) return current;
     const grant = getGrant(grantId, requester.id);
     if (!grant) throw new ApiFailure('NOT_FOUND');
     const registration = bound(grant);
@@ -375,9 +410,31 @@ export function createIdentity({
     const prior = vault.get(grant.credential_ref, vaultBinding(grant));
     if (!prior) throw new ApiFailure('ACCESS_UNVERIFIED');
     if (prior.expiresAt === null || prior.expiresAt > now()) return prior;
+    const originalBinding = registration.flow === 'device' && grant.purpose !== 'portal'
+      ? grantBindings.readGrantBinding(requester, grantId) : undefined;
+    if (registration.flow === 'device' && grant.purpose !== 'portal' && !originalBinding) {
+      throw new ApiFailure('ACCESS_DENIED');
+    }
+    const expectedSubject = registration.flow === 'device'
+      ? db.prepare<[string, string], { subject: string }>('SELECT subject FROM identities WHERE id=? AND user_id=?')
+        .get(grant.identity_id, requester.id)?.subject
+      : undefined;
+    if (registration.flow === 'device' && !expectedSubject) throw new ApiFailure('ACCESS_UNVERIFIED');
+    const key = JSON.stringify([
+      requester.id, grantId, registration.binding, originalBinding?.principalFingerprint,
+      grant.identity_id, grant.credential_ref,
+    ]);
+    const current = inFlight.get(key);
+    if (current) return current;
     const rotate = async () => {
       try {
         const next = await refresh(registration, prior);
+        if (registration.flow === 'device') {
+          const verified = await verifyIdentity(registration, next, null);
+          if (verified.subject !== expectedSubject) throw new ApiFailure('ACCESS_DENIED');
+        }
+        if (!bound(grant)) throw new ApiFailure('ACCESS_DENIED');
+        if (originalBinding) grantBindings.assertGrantBinding(requester, originalBinding);
         return withVaultCompensation(vault, (stagedVault) => {
           const ref = stagedVault.put(vaultBinding(grant), next);
           const changed = db
@@ -412,6 +469,28 @@ export function createIdentity({
     inFlight.set(key, result);
     return result;
   }
+
+  const linkedAuthorization = createLinkedAuthorization({
+    db, vault, registry, fetcher, now, verifyIdentity,
+    isRequesterSession: (hash, requester) => store.getSessionByHash(hash)?.user_id === requester.id,
+    connectionIntent(requester, connectionId) {
+      const connection = getConnection(connectionId, requester.id);
+      if (!connection || connection.provider !== 'github') throw new ApiFailure('NOT_FOUND');
+      return {
+        intent: { intent: 'reconnect', connectionId },
+        target: registry.repository(connection.canonical_url, 'github').target,
+        connection: { id: connection.id, generation: connection.generation },
+      };
+    },
+    persist(requester, sessionHash, registration, proof, connectionIntent, confirm) {
+      const session = store.getSessionByHash(sessionHash);
+      if (!session || session.user_id !== requester.id) throw new ApiFailure('AUTH_REQUIRED');
+      if (registration.purpose === 'portal') throw new ApiFailure('INVALID_REQUEST');
+      return persistVerifiedAuthorization({
+        session, sessionHash, purpose: registration.purpose, connectionIntent, reconnectCopilot: null,
+      }, registration, proof, undefined, confirm).grantId;
+    },
+  });
 
   const identity = {
     resolveRequester(sessionId: string): Requester | null {
@@ -586,6 +665,11 @@ export function createIdentity({
       return tokens.accessToken;
     },
     selectAuthorization,
+    readGrantBinding: grantBindings.readGrantBinding,
+    assertGrantBinding: grantBindings.assertGrantBinding,
+    beginLinkedAuthorization: linkedAuthorization.begin,
+    pollLinkedAuthorization: linkedAuthorization.poll,
+    cancelLinkedAuthorization: linkedAuthorization.cancel,
     persistAuthorization,
     isRequesterSession(sessionHash: string, requester: Requester): boolean {
       return store.getSessionByHash(sessionHash)?.user_id === requester.id;
@@ -624,6 +708,7 @@ export function createIdentity({
           return {
             id: row.id,
             repoId: row.repo_id,
+            generation: row.generation,
             name: row.name || row.canonical_url,
             provider: row.provider,
             host: row.canonical_host,

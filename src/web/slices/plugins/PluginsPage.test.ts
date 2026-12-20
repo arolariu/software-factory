@@ -5,13 +5,16 @@ import type { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas
 import type {
   PluginDetail, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
+import { load } from '../../routes/plugins/+page.js';
+import { shellContext } from '../../shell/context.js';
 import {
   acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
   createPlugin, deletePlugin, deletePluginServerSecret, estimateFileBytes, exportPluginUrl, formatByteCount,
   getPluginDetail, getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage,
   pluginProblemMessage, restorePlugin, setPluginServerSecret, starterFileStub, starterPluginFiles,
 } from './api.js';
+import PluginsPage from './PluginsPage.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
@@ -25,13 +28,13 @@ afterEach(async () => {
   expect(seen).toEqual([]);
 });
 
-function mountPlugins() {
+function mountPlugins(context?: ReturnType<typeof shellContext>) {
   const root = document.createElement('div');
   document.body.append(root);
   const previous = location.href;
   history.replaceState(null, '', '/settings/plugins');
   try {
-    const app = mount(AppShell, { target: root });
+    const app = context ? mount(PluginsPage, { target: root, props: load({ depends: vi.fn() }), context }) : mount(AppShell, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
   } finally {
     history.replaceState(null, '', previous);
@@ -45,12 +48,13 @@ const problem = (status: number, code: string, extra: object = {}) => Response.j
   { status, headers: { 'Content-Type': 'application/problem+json' } },
 );
 
-function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Response | Promise<Response>>) {
+function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Response | Promise<Response>>, writes?: string[]) {
   const wire = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     const path = String(url);
     const method = init?.method ?? 'GET';
+    if (method !== 'GET') writes?.push(`${method} ${path}`);
     if (path === '/api/build') return json({ revision: null, builtAt: null, runUrl: null });
-    if (path === '/api/auth/csrf') return json({ csrfToken: 'tok' });
+    if (path === '/api/auth/csrf' && !routes['GET /api/auth/csrf']) return json({ csrfToken: 'tok' });
     if (method === 'GET' && path === '/api/me') return json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
     if (method === 'GET' && ['/api/copilot/accounts', '/api/connections'].includes(path)) {
       return new Response(null, { status: 401 });
@@ -273,6 +277,78 @@ it('keeps the selected file when collapsing the register and shows only saved lo
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
+it('reopens a changed file after closing all tabs without removing it from the draft', async () => {
+  const wire = serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+  });
+  mountPlugins();
+  const open = page.getByRole('button', { name: 'scripts/check.sh', exact: true });
+  await open.click();
+  const editor = page.getByLabelText('Edit scripts/check.sh');
+  await editor.fill('Pending edits');
+  await page.getByRole('button', { name: 'Close others' }).click();
+  const tab = page.getByRole('tab', { name: 'check.sh' });
+  await expect.element(tab).toHaveAccessibleDescription(/Unsaved/);
+  await tab.click();
+  await userEvent.keyboard('{Delete}');
+  await expect.element(page.getByText('Select a package file to open it.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Remove file' })).toBeDisabled();
+  await open.click();
+  await expect.element(editor).toHaveValue('Pending edits');
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it('undoes a plugin draft removal without replacing sibling edits, executable mode, order or binary bytes', async () => {
+  const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
+  const bodies: unknown[] = [];
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(makeDetail()),
+    'GET /api/settings/plugins/p1/versions/2': () => json({ ...v2Files, files: [...v2Files.files, binary] }),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'POST /api/settings/plugins/p1/versions': (body) => { bodies.push(body); return problem(422, 'INVALID_PLUGIN'); },
+  });
+  const root = mountPlugins();
+  const button = (name: string) => page.getByRole('button', { name, exact: true });
+  const remove = button('Remove file');
+  const undo = button('Undo removal');
+  const script = page.getByLabelText('Edit scripts/check.sh');
+  await button('scripts/check.sh').click();
+  await script.fill('Edited script');
+  await remove.click();
+  expect(root.textContent).toContain('Removed scripts/check.sh');
+  const planner = page.getByLabelText('Edit com.github.copilot/agents/planner.md');
+  await planner.fill('Edited sibling');
+  await undo.click();
+  await expect.element(script).toHaveValue('Edited script');
+  await button('data.bin').click();
+  await remove.click();
+  await undo.click();
+  expect(bodies).toEqual([]);
+  await button('Save as v3').click();
+  await vi.waitFor(() => expect(bodies).toEqual([{ baseVersion: 2, files: [
+    { path: 'com.github.copilot/agents/planner.md', mode: '100644', text: 'Edited sibling' },
+    { path: 'skills/semver/SKILL.md', mode: '100644', text: v2Files.files[1]!.text },
+    { path: 'mcp.json', mode: '100644', text: '{"mcpServers":{}}\n' },
+    { path: 'scripts/check.sh', mode: '100755', text: 'Edited script' },
+    { path: 'plugin.json', mode: '100644', text: '{"name":"acme-kit"}\n' },
+    { path: 'data.bin', mode: '100644', base64: 'AAECAw==' },
+  ] }]));
+  await button('scripts/check.sh').click();
+  await remove.click();
+  await button('+ File').click();
+  await page.getByLabelText('New file path').fill('Scripts/Check.sh');
+  await button('Add file').click();
+  await expect.element(undo).not.toBeInTheDocument();
+  expect(root.textContent).toContain('already in use');
+  await remove.click();
+  await button('Discard').click();
+  await expect.element(undo).not.toBeInTheDocument();
+});
+
 it('returns to the package draft and its note without leaking input into the other package', async () => {
   const other = makeDetail('unset', false, { id: 'p2', name: 'build-kit' });
   const binary = { path: 'data.bin', mode: '100644', partKind: 'doc', base64: 'AAECAw==' };
@@ -292,6 +368,7 @@ it('returns to the package draft and its note without leaking input into the oth
   await path.click();
   await file.fill('Unpublished');
   await note.fill('Describe verification');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(false);
   await page.getByRole('tab', { name: /MCP/ }).click();
   const input = page.getByLabelText('Secret value for TRACKER_TOKEN');
   await input.fill('placeholder');
@@ -307,6 +384,7 @@ it('returns to the package draft and its note without leaking input into the oth
   await expect.element(note).toHaveValue('Describe verification');
   await page.getByRole('button', { name: 'Discard' }).click();
   await expect.element(note).toHaveValue('');
+  expect(window.dispatchEvent(new Event('beforeunload', { cancelable: true }))).toBe(true);
   await page.getByRole('tab', { name: 'Diff' }).click();
   await expect.element(page.getByText('Binary file changed.')).toBeVisible();
 });
@@ -314,6 +392,7 @@ it('returns to the package draft and its note without leaking input into the oth
 it('compares a parked plugin with the latest tree and requires another review if it advances again', async () => {
   const other = makeDetail('set', false, { id: 'p2', name: 'build-kit' });
   const posts: unknown[] = [];
+  let savedVersionReads = 0;
   let latestVersion = 2;
   const current = () => makeDetail('set', false, { latestVersion, treeHash: latestVersion === 2 ? hash2 : hash1 });
   const version = (number: number, text: string) => json({
@@ -327,7 +406,7 @@ it('compares a parked plugin with the latest tree and requires another review if
     'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
     'GET /api/settings/plugins/p1/versions/3': () => version(3, 'Changed elsewhere'),
     'GET /api/settings/plugins/p1/versions/4': () => version(4, 'Changed again'),
-    'GET /api/settings/plugins/p1/versions/5': () => version(5, 'Revised locally'),
+    'GET /api/settings/plugins/p1/versions/5': () => { savedVersionReads++; return version(5, 'Revised locally'); },
     'GET /api/settings/plugins/p2': () => json(other),
     'GET /api/settings/plugins/p2/versions/1': () => json(v1Files),
     'GET /api/settings/plugins/p2/versions/2': () => json(v2Files),
@@ -366,6 +445,7 @@ it('compares a parked plugin with the latest tree and requires another review if
   expect(posts).toHaveLength(1);
   await page.getByRole('button', { name: 'Save on top of v4' }).click();
   await expect.element(page.getByText('Saved acme-kit v5.')).toBeVisible();
+  expect(savedVersionReads).toBe(1);
   expect(posts).toEqual([3, 4].map((baseVersion) => ({
     baseVersion, note: 'Verify locally', files: v2Files.files.map(({ path, text, mode }) =>
       ({ path, mode, text: path === 'scripts/check.sh' ? 'Revised locally' : text })),
@@ -453,6 +533,13 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
+  const files = page.getByRole('tablist', { name: 'Open files' });
+  await page.getByRole('region', { name: 'Package files' }).getByRole('button', { name: 'plugin.json' }).click();
+  const manifest = files.getByRole('tab', { name: 'plugin.json' });
+  await expect.element(manifest).toHaveAttribute('aria-selected', 'true');
+  manifest.element().dispatchEvent(new MouseEvent('auxclick', { button: 1, bubbles: true }));
+  await expect.element(manifest).not.toBeInTheDocument();
+  await expect.element(files.getByRole('tab', { name: /planner\.md/ })).toHaveAttribute('aria-selected', 'true');
   await userEvent.click(page.getByRole('button', { name: '+ File' }));
   await userEvent.click(page.getByRole('button', { name: '+ Doc' }));
   await userEvent.click(page.getByRole('button', { name: 'Add file' }));
@@ -471,7 +558,7 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
 
   // Retry succeeds
   failConflict = false;
-  await userEvent.click(page.getByRole('button', { name: 'Save as v3' }));
+  editor.element().dispatchEvent(new KeyboardEvent('keydown', { key: 's', code: 'KeyS', ctrlKey: true, bubbles: true }));
   await expect.element(page.getByText('Saved acme-kit v3.')).toBeVisible();
 
   // Switching to historical v1 marks IDE read-only and disables Save/Remove
@@ -539,8 +626,20 @@ it('manages inline MCP vault secrets, tool listing/acceptance, .zip import previ
   // Upload .zip preview & install flow
   await userEvent.click(page.getByRole('button', { name: 'Upload .zip…' }));
   const zipFile = new File([new Uint8Array([80, 75, 5, 6])], 'zip-kit.zip', { type: 'application/zip' });
-  await userEvent.upload(page.getByLabelText(/Choose \.zip file/i), zipFile);
+  const drop = (file: File) => {
+    const dataTransfer = new DataTransfer();
+    dataTransfer.items.add(file);
+    page.getByLabelText(/Choose \.zip file/i).element().dispatchEvent(new DragEvent('drop', { dataTransfer, bubbles: true }));
+  };
+  drop(zipFile);
   await expect.element(page.getByText(/1 literal secret moved to vault/i)).toBeVisible();
+  drop(new File(['{}'], 'not-an-archive.json'));
+  await expect.element(page.getByText('Drop one .zip file.')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Install zip-kit v1' })).not.toBeInTheDocument();
+  drop(new File([new Uint8Array(10_485_761)], 'too-big.zip'));
+  await expect.element(page.getByText(/no larger than 10 MiB/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Re-preview' })).not.toBeInTheDocument();
+  drop(zipFile);
   await userEvent.click(page.getByRole('button', { name: 'Install zip-kit v1' }));
   await expect.element(page.getByText(/Installed acme-kit v1 from archive/i)).toBeVisible();
 
@@ -588,8 +687,15 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
 
   mountPlugins();
   await expect.element(page.getByRole('button', { name: 'Show more plugins' })).toBeVisible();
+  const query = page.getByLabelText('Filter plugins');
+  await query.fill('acme-kit');
+  await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
+  await query.fill('beta-kit');
+  await expect.element(page.getByText(/in loaded items/)).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: 'Show more plugins' }));
+  await expect.element(query).toHaveValue('beta-kit');
   await expect.element(page.getByText('beta-kit')).toBeVisible();
+  await query.fill('');
 
   // Filter by Needs secret & search
   await userEvent.click(page.getByRole('button', { name: /Needs secret/i }));
@@ -620,8 +726,93 @@ it('handles search/Needs-secret filter, Discard draft, invalid +File paths, bina
   await userEvent.click(page.getByRole('button', { name: /MCP Servers/i }));
   await userEvent.click(page.getByRole('button', { name: 'Confirm' }));
   await expect.element(page.getByText('Stored in vault')).toBeVisible();
-  await userEvent.click(page.getByRole('button', { name: 'Clear' }));
+  const clear = page.getByRole('button', { name: 'Clear' });
+  const dialog = page.getByRole('dialog');
+  await clear.click();
+  await expect.element(dialog.getByRole('button', { name: 'Cancel' })).toHaveFocus();
+  await userEvent.keyboard('{Escape}');
+  await expect.element(clear).toHaveFocus();
+  await clear.click();
+  await dialog.getByRole('button', { name: 'Remove secret' }).click();
   await expect.element(page.getByLabelText('Secret value for TRACKER_TOKEN')).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'Plugin-owned MCP servers' })).toHaveFocus();
+});
+
+function serveSecret(detail: PluginDetail, readCsrf?: () => Promise<Response>, deleted?: Promise<Response>) {
+  const writes: string[] = [];
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [detail.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(detail),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    ...(readCsrf && { 'GET /api/auth/csrf': readCsrf }),
+    'DELETE /api/settings/mcp-servers/srv-1/secrets/TRACKER_TOKEN': () => {
+      detail.mcpServers = [makeServer('unset')];
+      return deleted ?? new Response(null, { status: 204 });
+    },
+  }, writes);
+  return writes;
+}
+
+it('remove and clear confirm only reference metadata', async () => {
+  const detail = makeDetail('set');
+  const writes = serveSecret(detail);
+  const answer = Promise.withResolvers<boolean>();
+  const ask = vi.fn().mockResolvedValueOnce(false).mockReturnValueOnce(answer.promise).mockResolvedValue(true);
+  mountPlugins(shellContext({ confirm: ask }));
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  const clear = page.getByRole('button', { name: 'Clear' });
+  await expect.element(clear).toHaveAccessibleDescription(/TRACKER_TOKEN.*acme-kit-tracker/);
+  await clear.click();
+  expect(ask.mock.calls[0]?.[0]).toMatchObject({ tone: 'danger', confirmLabel: 'Remove secret' });
+  const copy = Object.values(ask.mock.calls[0]![0]).join(' ');
+  expect(copy).toContain('TRACKER_TOKEN');
+  expect(copy).toContain('acme-kit-tracker');
+  expect(copy).toContain('https://tracker.acme.example');
+  expect(copy).toContain('headers.Authorization');
+  expect(copy).not.toMatch(/Bearer|\$\{|\/mcp\b/);
+  expect(writes).toHaveLength(0);
+
+  await clear.click();
+  detail.mcpServers[0]!.server.target = 'https://moved.example';
+  await page.getByRole('button', { name: /acme-kit v2/ }).click();
+  await expect.element(page.getByText('https://moved.example')).toBeVisible();
+  answer.resolve(true);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Review the updated server first\./);
+  expect(writes).toHaveLength(0);
+  await clear.click();
+  await expect.element(page.getByText('Cleared secret TRACKER_TOKEN.')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/settings/mcp-servers/srv-1/secrets/TRACKER_TOKEN']);
+});
+
+it('does not clear a secret if the owner leaves the MCP tab while fetching CSRF', async () => {
+  const csrf = Promise.withResolvers<Response>();
+  const readCsrf = vi.fn(() => csrf.promise);
+  const writes = serveSecret(makeDetail('set'), readCsrf);
+  mountPlugins(shellContext({ confirm: async () => true }));
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await vi.waitFor(() => expect(readCsrf).toHaveBeenCalledOnce());
+  await page.getByRole('tab', { name: 'Edit', exact: true }).click();
+  csrf.resolve(json({ csrfToken: 'tok' }));
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Review the updated server first\./);
+  expect(writes).toHaveLength(0);
+});
+
+it('reloads the plugin after a dispatched removal even if the owner changes tabs', async () => {
+  const deleted = Promise.withResolvers<Response>();
+  const writes = serveSecret(makeDetail('set'), undefined, deleted.promise);
+  mountPlugins(shellContext({ confirm: async () => true }));
+  const tab = page.getByRole('tab', { name: /MCP/ });
+  await tab.click();
+  await page.getByRole('button', { name: 'Clear' }).click();
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  await page.getByRole('tab', { name: 'Edit', exact: true }).click();
+  deleted.resolve(new Response(null, { status: 204 }));
+  await expect.element(page.getByText('Cleared secret TRACKER_TOKEN.')).toBeVisible();
+  await tab.click();
+  await expect.element(page.getByLabelText('Secret value for TRACKER_TOKEN')).toBeVisible();
+  expect(writes).toEqual(['DELETE /api/settings/mcp-servers/srv-1/secrets/TRACKER_TOKEN']);
 });
 
 it('preserves unsaved IDE drafts across historical version inspection & MCP secret saves, and invalidates stale zip conflict preview on rename', async () => {
@@ -983,7 +1174,7 @@ it('calls the expected plugin API endpoints with CSRF tokens on writes', async (
   await restorePlugin('p1', signal);
   await deletePlugin('p1', signal);
   await setPluginServerSecret('s1', 'TOK', 'val', signal);
-  await deletePluginServerSecret('s1', 'TOK', signal);
+  await deletePluginServerSecret('s1', 'TOK', signal, () => true);
   await confirmPluginServerSecret('s1', 'TOK', signal);
   await listPluginServerTools('s1', signal);
   await acceptPluginServerListing('s1', 'l1', signal);

@@ -5,7 +5,10 @@ import {
   analyticsTimeWindows,
 } from '../../../shared/slices/insights/analytics.js';
 import { readPortal } from '../../shell/http/client.js';
+import type { Read } from '../../shell/http/pending.js';
+import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
+import { teamRunsSettingsHref } from './labels.js';
 import type {
   ControlRoomRun,
   PendingItem,
@@ -64,6 +67,10 @@ export function readRunsOverview(
   const params = new URLSearchParams({ range });
   if (repoId) params.set('repoId', repoId);
   return readPortal<RunsOverview>(`/api/runs?${params}`, signal, undefined, parentCtx);
+}
+
+export function readOverview(range: TimeRange, scope: string | null): Read<RunsOverview> {
+  return (signal) => readRunsOverview(range, signal, scope);
 }
 
 function normalizedPullUrl(value: string): string {
@@ -132,11 +139,6 @@ const PULL_NAMES: Record<NonNullable<ControlRoomRun['pull']>['status'], string> 
   closed: 'closed',
 };
 
-const numberFmt = new Intl.NumberFormat('en-US', {
-  maximumFractionDigits: 2,
-  roundingMode: 'floor',
-});
-
 /** Formats a run `stage` identifier into its human-readable label. */
 export function stageLabel(stage: string): string {
   return STAGE_NAMES[stage as keyof typeof STAGE_NAMES] ?? 'Unknown';
@@ -166,9 +168,7 @@ export function formatCreditsCompact(usage: {
   measured: number | null;
   unmeasuredSessions: number;
 }): string {
-  if (usage.measured === null) return '—';
-  const value = numberFmt.format(usage.measured);
-  return usage.unmeasuredSessions > 0 ? `≥ ${value}` : value;
+  return creditText(usage.measured, usage.unmeasuredSessions);
 }
 
 /** Returns `true` when `state` is terminal (`completed`, `rejected`, `stopped`, `failed`). */
@@ -188,12 +188,33 @@ export function runProgressRank(run: ControlRoomRun): number {
   return 100;
 }
 
+/** Recorded piece counts cannot distinguish skipped or neutral checks from pending work. */
+export function checkBreakdown(run: ControlRoomRun): string {
+  const pieces = run.pieces.map(({ ordinal, checkCounts, checks }) => {
+    const count = checkCounts ? `${checkCounts.passed}/${checkCounts.total} passed` : 'No count reported';
+    const status = checks === 'failed' ? ' · Failed' : checks === 'pending' ? ' · Pending'
+      : checks === 'awaiting_approval' ? ' · Awaiting approval' : '';
+    return `Piece ${ordinal}: ${count}${status}`;
+  });
+  return ['Recorded piece checks, not live PR checks.', ...pieces, 'Skipped and neutral checks do not block work.'].join('\n');
+}
+
 /** Actionable owner-queue entry pairing a run with its pending item and target destination. */
 export interface PendingQueueEntry {
   run: ControlRoomRun;
   item: PendingItem;
   href: string;
   external: boolean;
+}
+
+export function oldestPendingAt(run: ControlRoomRun): string | null {
+  let oldest: string | null = null;
+  let earliest = Infinity;
+  for (const { since } of run.pendingItems) {
+    const time = Date.parse(since);
+    if (time < earliest) { earliest = time; oldest = since; }
+  }
+  return oldest;
 }
 
 /** Flattens and orders pending owner items across `runs` (decisions first, then oldest wait). */
@@ -216,7 +237,7 @@ export function runPendingHref(
   item: PendingItem,
 ): { href: string; external: boolean } {
   if (item.externalUrl !== null) return { href: item.externalUrl, external: true };
-  if (item.type === 'runs_disabled') return { href: '/settings/factory', external: false };
+  if (item.type === 'runs_disabled') return { href: teamRunsSettingsHref, external: false };
   if (item.type === 'reconnect') return { href: '/settings/repository', external: false };
   return {
     href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,

@@ -14,6 +14,15 @@ export const DRAFT_FAILURE_CATEGORIES = [
 /** Whole-draft invocation modes (`generate` from prompt vs `enhance` existing draft). */
 export const DRAFT_MODES = ['generate', 'enhance'] as const;
 
+export const BRAINSTORM_SLOTS = 3;
+export const BRAINSTORM_MIN_AGENTS = 2;
+export const BRAINSTORM_MAX_AGENTS = 20;
+export const BRAINSTORM_ROUNDS = 3;
+export const BRAINSTORM_CORRECTIONS = 3;
+export const BRAINSTORM_EXPLANATION_LIMIT = 1_000;
+export const BRAINSTORM_CONTEXT_LIMIT = 32_000;
+export const BRAINSTORM_PAGE_SIZE = 50;
+
 /** Editable work-item field names eligible for single-field AI generation. */
 export const DRAFT_FIELDS = ['title', 'description', 'labels', 'assignees'] as const;
 

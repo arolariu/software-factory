@@ -413,8 +413,8 @@ function serializeVerdict(verdict: Verdict): NonNullable<RunBranchSnapshot['revi
   };
 }
 
-/** Serializes a run and its revisions, pieces, sessions, rounds, costs, and effects into a `RunBranchSnapshot`. */
-export function serializeRunSnapshot(input: SerializeRunSnapshotInput): SerializedRunSnapshot {
+/** Project the typed run material before applying a provider's byte limits and wire schema. */
+export function projectRunSnapshot(input: SerializeRunSnapshotInput): RunBranchSnapshot {
   const { run, instance, now } = input;
   const redactLegacyFreeText = run.legacyFreeTextRedacted === true;
   const deviceId = normalizeNonEmpty(run.ownerDeviceId, 128) ?? clipUtf16(instance.instanceId, 128);
@@ -613,7 +613,7 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
       occurredAt: toIso(entry.occurredAt),
     }));
 
-  let snapshot: RunBranchSnapshot = {
+  return {
     schemaVersion: 1,
     kind: 'software-factory-run',
     runId: run.id,
@@ -696,8 +696,11 @@ export function serializeRunSnapshot(input: SerializeRunSnapshotInput): Serializ
     activity: activityEntries,
   };
 
-  return compactRunBranchSnapshot(snapshot, {
-    repositoryId: run.providerRepoId,
-    runId: run.id,
+}
+
+export function serializeRunSnapshot(input: SerializeRunSnapshotInput): SerializedRunSnapshot {
+  return compactRunBranchSnapshot(projectRunSnapshot(input), {
+    repositoryId: input.run.providerRepoId,
+    runId: input.run.id,
   });
 }

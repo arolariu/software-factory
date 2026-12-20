@@ -1,7 +1,9 @@
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
+import type { BrainstormPublication } from '../../../shared/slices/issues/brainstorm.js';
 import type {
   CloseIssueDto,
   CreateIssueDto,
+  DraftedIssueDto,
   IssueClosedDto,
   IssueCreatedDto,
   IssueRowDto,
@@ -12,6 +14,8 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { createGitHubRest } from '../../core/provider/github-rest.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
+import type { PublicationIntent } from './brainstorming/publication-store.js';
+import type { BoardBinding } from './brainstorming/store.js';
 import { appendVisualEvidenceBonus as defaultAppendVisualEvidenceBonus } from '../runs/module.js';
 import {
   validateIssueAttachments,
@@ -43,6 +47,30 @@ function sameConnection(first: RepositoryAccess, current: RepositoryAccess): boo
     first.target.name === current.target.name &&
     first.target.project === current.target.project
   );
+}
+
+function prepareHostedFields(
+  input: CreateIssueDto, visual: boolean, append = defaultAppendVisualEvidenceBonus,
+) {
+  const title = input.title.trim();
+  const neutralizedBody = input.body === undefined ? undefined : neutralizeGitHubText(input.body);
+  const withBonus = visual ? append({ title, body: neutralizedBody, labels: input.labels ?? [] }) : neutralizedBody;
+  return {
+    title: neutralizeGitHubText(title), neutralizedBody,
+    body: withBonus === undefined ? undefined : neutralizeGitHubText(withBonus),
+  };
+}
+
+export function prepareIssueCandidate(
+  draft: DraftedIssueDto, provider: 'github' | 'local_git', visual: boolean,
+  append = defaultAppendVisualEvidenceBonus,
+): DraftedIssueDto {
+  if (provider === 'local_git') return {
+    title: neutralizeGitHubText(draft.title.trim()), body: neutralizeGitHubText(draft.body),
+    labels: draft.labels.map(neutralizeGitHubText),
+  };
+  const { title, body } = prepareHostedFields(draft, visual, append);
+  return { title, body: body!, labels: draft.labels };
 }
 
 /** Creates an in-memory per-key promise mutex serializing concurrent attachment-batch publications. */
@@ -95,6 +123,9 @@ export interface IssueMutationsDeps {
 
 /** Mutation command surface returned by {@link createIssueMutations}. */
 export interface IssueMutations {
+  publishBrainstorm(
+    binding: BoardBinding, draft: DraftedIssueDto, intent: PublicationIntent, recheck: boolean, beforeDispatch: () => void,
+  ): Promise<BrainstormPublication>;
   createIssue(
     requester: Requester,
     connectionId: string,
@@ -125,6 +156,16 @@ interface RawGitHubIssue {
   pull_request?: unknown;
   user?: { id?: number | string; login?: string } | null;
   assignees?: { id?: number | string; login?: string }[];
+  labels?: (string | { name: string })[];
+}
+
+interface HostedPublication {
+  binding: BoardBinding;
+  marker: string;
+  recheck: boolean;
+  beforeDispatch(): void;
+  since: number;
+  confirmed?: RawGitHubIssue;
 }
 
 /**
@@ -146,11 +187,16 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
     requester: Requester,
     connectionId: string,
     input: CreateIssueDto,
+    publication?: HostedPublication,
   ): Promise<IssueCreatedDto> {
     const run = async (): Promise<IssueCreatedDto> => {
       const connection = identity.repositoryContext(connectionId, requester);
       if (!connection) throw new ApiFailure('NOT_FOUND');
       if (connection.provider !== 'github') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      if (publication && (connection.generation !== publication.binding.generation ||
+        connection.repositoryId !== publication.binding.repositoryId || connection.target.host !== 'github.com')) {
+        throw new ApiFailure('ACCESS_UNVERIFIED');
+      }
       const access = identity.readGrant(connectionId, requester);
       if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
       if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
@@ -158,19 +204,13 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         ...connection,
         target: { ...connection.target },
       };
-      const rawTitle = input.title.trim();
-      const neutralizedBody =
-        input.body !== undefined ? neutralizeGitHubText(input.body) : undefined;
-      const withBonus =
-        deps.isVisualEvidenceEnabled?.() === true
-          ? appendVisualEvidenceBonus({
-              title: rawTitle,
-              body: neutralizedBody,
-              labels: input.labels ?? [],
-            })
-          : neutralizedBody;
-      const title = neutralizeGitHubText(rawTitle);
-      const body = withBonus !== undefined ? neutralizeGitHubText(withBonus) : undefined;
+      const { title, body: preparedBody, neutralizedBody } = prepareHostedFields(
+        input, deps.isVisualEvidenceEnabled?.() === true, appendVisualEvidenceBonus,
+      );
+      if (publication && !publication.recheck && (title !== input.title || preparedBody !== input.body)) {
+        throw new ApiFailure('BRAINSTORM_CHANGED');
+      }
+      const body = publication ? `${preparedBody}\n\n${publication.marker}` : preparedBody;
       const batchId = input.attachmentBatchId;
       const existingBatch =
         batchId !== undefined
@@ -206,7 +246,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
       const guardedFetcher: typeof fetch = async (url, init) => {
         if (init?.method && init.method !== 'GET') {
           const latest = identity.repositoryContext(connectionId, requester);
-          if (!latest || !sameConnection(capturedConnection, latest)) {
+          if (!latest || latest.grantId === null || !sameConnection(capturedConnection, latest)) {
             dispatchGuardError = new ApiFailure('ACCESS_UNVERIFIED');
             throw dispatchGuardError;
           }
@@ -230,6 +270,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
               error instanceof ApiFailure ? error : new ApiFailure('ACCESS_UNVERIFIED');
             throw dispatchGuardError;
           }
+          publication?.beforeDispatch();
         }
         return request(url, init);
       };
@@ -252,6 +293,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           throw new ApiFailure('PROVIDER_ERROR');
         }
         const key = String(raw.number);
+        if (publication) publication.confirmed = raw;
         const issueUrl = `https://${capturedConnection.target.host}/${owner}/${repo}/issues/${key}`;
         let confirmedAttachments: WorkItemMetadataRecord['attachments'] = [];
         if (batchId !== undefined) {
@@ -314,7 +356,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
           launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
           createdInFactory: true,
         };
-        const issue = deps.decorateCreatedRow
+        const issue = !publication && deps.decorateCreatedRow
           ? deps.decorateCreatedRow(requester, connectionId, baseRow)
           : baseRow;
         void Promise.resolve()
@@ -323,6 +365,17 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         const description = raw.body === undefined ? (body ?? '') : (raw.body ?? '');
         return { issue, description: { format: 'markdown', content: description } };
       };
+
+      if (publication?.recheck) {
+        const { items, complete } = await rest.paginate<RawGitHubIssue>(`/repos/${owner}/${repo}/issues`, {
+          query: { state: 'all', since: new Date(publication.since - 300_000).toISOString(), sort: 'created', direction: 'desc' },
+          maxPages: 3,
+        });
+        const matches = items.filter(item => !item.pull_request && capturedConnection.subject &&
+          String(item.user?.id) === capturedConnection.subject && item.body?.includes(publication.marker));
+        if (!complete || matches.length !== 1) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+        return toIssueResult(matches[0]!);
+      }
 
       if (batchId !== undefined && existingBatch?.state === 'publishing') {
         const expectedBody = body ?? '';
@@ -393,14 +446,11 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         }));
       } catch (error) {
         const failure = dispatchGuardError ?? error;
-        if (batchId !== undefined) {
-          const definitive =
-            dispatchGuardError !== undefined ||
-            (failure instanceof ApiFailure &&
-              (DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES as readonly string[]).includes(failure.code));
-          if (definitive) {
-            artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
-          }
+        const definitive = dispatchGuardError !== undefined ||
+          (failure instanceof ApiFailure && DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES.some(code => failure.code === code));
+        if (publication && definitive && failure instanceof ApiFailure) failure.effectFailed = true;
+        if (batchId !== undefined && definitive) {
+          artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
         }
         throw failure;
       }
@@ -433,6 +483,24 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
 
   return {
     createIssue,
+    async publishBrainstorm(binding, draft, intent, recheck, beforeDispatch) {
+      const proof: HostedPublication = {
+        binding, recheck, beforeDispatch, since: intent.createdAt, marker: `<!-- software-factory:brainstorm:${intent.effectId} -->`,
+      };
+      const { issue } = await createIssue({ id: binding.ownerId }, binding.connectionId, draft, proof);
+      const raw = proof.confirmed!;
+      const unverified: BrainstormPublication['unverified'] = [];
+      if (raw.title !== draft.title) unverified.push('title');
+      if (raw.body !== `${draft.body}\n\n${proof.marker}`) unverified.push('body');
+      const labels = Array.isArray(raw.labels) ? raw.labels.map(label => typeof label === 'string' ? label : label.name) : null;
+      if (labels ? labels.some(name => !name || !draft.labels.includes(name)) : draft.labels.length > 0) {
+        unverified.push('labels');
+      }
+      return {
+        key: issue.key, url: issue.url, unverified,
+        missingLabels: labels ? draft.labels.filter(name => !labels.includes(name)) : [],
+      };
+    },
     updateIssue,
     closeIssue,
     withBatchPublishLock,

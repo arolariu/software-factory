@@ -1,4 +1,5 @@
 import type { Requester } from '../../../../shared/core/types.js';
+import type { DraftContextSource } from '../../../../shared/slices/issues/brainstorm.js';
 import { ISSUE_LABEL_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
 import type {
   DraftedIssueDto,
@@ -9,7 +10,7 @@ import type {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
-import { selectRepositoryDocumentation } from '../../repositories/module.js';
+import { selectRepositoryDocumentation, type RepositoryDocumentationEntry } from '../../repositories/module.js';
 import { GITHUB_LABELS_PER_PAGE, RECENT_ISSUES_CONTEXT_LIMIT } from '../constants.js';
 import { untilAborted, type IssueCreateOptionsReader } from '../options.js';
 import type {
@@ -22,6 +23,7 @@ import type {
 
 /** Dependencies required to construct {@link createIssueDraftCoordinator}. */
 export interface IssueDraftCoordinatorDeps {
+  readonly localDocumentation?: ((id: string, requester: Requester, signal?: AbortSignal) => Promise<RepositoryDocumentationEntry[]>) | undefined;
   readonly identity: Pick<IssueIdentityPort, 'repositoryContext' | 'readGrant' | 'readTokens'>;
   readonly repositories: Pick<RepositoryIssuesPort, 'issues' | 'issue'>;
   readonly documentation: RepositoryDocumentationPort;
@@ -42,6 +44,9 @@ export interface IssueDraftCoordinatorDeps {
 
 /** Coordinator surface returned by {@link createIssueDraftCoordinator}. */
 export interface IssueDraftCoordinator {
+  loadDraftContext(
+    requester: Requester, connectionId: string, input: DraftIssueDto, signal?: AbortSignal,
+  ): Promise<DraftContext>;
   draftIssue(
     requester: Requester,
     connectionId: string,
@@ -73,34 +78,42 @@ export function createIssueDraftCoordinator(
     fetcher: request = fetch,
   } = deps;
 
-  async function draftIssue(
+  async function loadDraftContext(
     requester: Requester,
     connectionId: string,
     input: DraftIssueDto,
     signal?: AbortSignal,
-  ): Promise<DraftedIssueDto> {
+  ): Promise<DraftContext> {
     signal?.throwIfAborted();
     const connection = identity.repositoryContext(connectionId, requester);
     if (!connection) throw new ApiFailure('NOT_FOUND');
     const access = identity.readGrant(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
 
+    const missingContext = new Set<DraftContextSource>();
     let recentIssues: string[] = [];
     try {
       const snapshot = repositories.issues(requester, connectionId, {
         state: 'open',
         limit: String(RECENT_ISSUES_CONTEXT_LIMIT),
       });
+      if (snapshot.freshness !== 'current') missingContext.add('recent_issues');
       recentIssues = (snapshot.items ?? [])
         .map((item) => item.title)
         .slice(0, RECENT_ISSUES_CONTEXT_LIMIT);
     } catch {
-      recentIssues = [];
+      missingContext.add('recent_issues');
     }
 
     let availableLabels: string[] = [];
     let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
-    if (connection.provider === 'github' && access === 'valid') {
+    if (connection.grantId === null && deps.localDocumentation && access === 'valid') {
+      const documents = await deps.localDocumentation(connectionId, requester, signal);
+      repositoryDocuments = selectRepositoryDocumentation(documents, [input.prompt, input.title, input.body].filter(Boolean).join('\n'));
+      availableLabels = (await issueCreateOptions(requester, connectionId, {}, signal)).labels;
+    } else if (connection.provider === 'github' && access === 'valid') {
+      missingContext.add('documentation');
+      missingContext.add('labels');
       try {
         const { accessToken } = await untilAborted(signal, () =>
           identity.readTokens(connection.grantId, requester),
@@ -135,6 +148,7 @@ export function createIssueDraftCoordinator(
               .map((entry) => (typeof entry?.name === 'string' ? entry.name.trim() : ''))
               .filter((name) => name.length > 0 && name.length <= ISSUE_LABEL_MAX_LENGTH)
               .slice(0, GITHUB_LABELS_PER_PAGE);
+            missingContext.delete('labels');
           }
         } catch {
           // Labels are optional.
@@ -160,6 +174,7 @@ export function createIssueDraftCoordinator(
             index.entries,
             [input.prompt, input.title, input.body].filter(Boolean).join('\n'),
           );
+          if (cache !== 'unavailable') missingContext.delete('documentation');
         } catch {
           // Documentation is optional.
         }
@@ -176,18 +191,11 @@ export function createIssueDraftCoordinator(
     }
     signal?.throwIfAborted();
     const repoName = `${connection.target.scope}/${connection.target.name}`;
-    return workItemDrafter(
-      requester,
-      {
-        repoName,
-        recentIssues,
-        availableLabels,
-        repositoryDocuments,
-        visualEvidenceEnabled: deps.isVisualEvidenceEnabled?.() === true,
-        input,
-      },
-      signal,
-    );
+    return {
+      repoName, recentIssues, availableLabels, repositoryDocuments,
+      ...(missingContext.size > 0 && { missingContext: [...missingContext] }),
+      visualEvidenceEnabled: deps.isVisualEvidenceEnabled?.() === true, input,
+    };
   }
 
   async function draftIssueField(
@@ -233,16 +241,12 @@ export function createIssueDraftCoordinator(
         choices = { ...choices, assignees: assigneeField.options };
       }
     } else {
-      if (
-        input.field === 'assignees' ||
-        (input.field === 'labels' && connection.provider !== 'github')
-      ) {
+      if (input.field === 'assignees' ||
+        (input.field === 'labels' && connection.provider !== 'github' && connection.grantId !== null)) {
         throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       }
-      if (input.field === 'labels' && access !== 'valid') {
-        throw new ApiFailure('ACCESS_UNVERIFIED');
-      }
-      if (connection.provider === 'github' && input.field === 'labels') {
+      if (input.field === 'labels') {
+        if (access !== 'valid') throw new ApiFailure('ACCESS_UNVERIFIED');
         const options = await issueCreateOptions(
           requester,
           connectionId,
@@ -270,7 +274,11 @@ export function createIssueDraftCoordinator(
   }
 
   return {
-    draftIssue,
+    loadDraftContext,
+    async draftIssue(requester, connectionId, input, signal) {
+      const context = await loadDraftContext(requester, connectionId, input, signal);
+      return workItemDrafter(requester, context, signal);
+    },
     draftIssueField,
   };
 }

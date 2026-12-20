@@ -53,4 +53,5 @@ the file editor and version controls. Skip the tree for a single file.
   Show missing targets, depth, fan-out and cycles. Complexity is advisory,
   not a new store limit. Keep saved-role usage distinct from runtime delivery.
 - Use [shared text sizes](../../src/web/portal.css), inline SVGs and accessible
-  labels. See the [browser tests](../../src/web/slices/skills/SkillsPage.test.ts).
+  labels. See the browser tests for [catalog and creation](../../src/web/slices/skills/SkillsCatalogAndCreate.test.ts)
+  and [versions and bundles](../../src/web/slices/skills/SkillsVersionsAndBundle.test.ts).

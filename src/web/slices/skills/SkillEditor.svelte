@@ -2,6 +2,15 @@
   export const asLf = (text: string) => text.replace(/\r\n?/g, '\n');
   const count = (text: string, part: string) => text.split(part).length - 1;
 
+  export function hasSkillEdits(files: readonly SkillFile[], baseline: readonly SkillFile[], note: string) {
+    return !!note || files.length !== baseline.length || files.some((file, index) => {
+      const before = baseline[index];
+      return !before || file.path !== before.path || ('text' in file
+        ? !('text' in before) || file.text !== before.text
+        : !('base64' in before) || file.base64 !== before.base64);
+    });
+  }
+
   // Textareas return LF. An undo restores the opened bytes, even for mixed line endings.
   export function skillMdText(opened: readonly SkillFile[], path: string, value: string): string {
     const original = opened.find((file) => file.path === path);
@@ -18,11 +27,15 @@
   import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { studioSave } from '../../shell/ui/keys.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { fieldMessage, generateSkill, pickSkillFiles, readSelection, toSkillFiles } from './api.js';
+  import { readFrontmatter } from './frontmatter.js';
+  import FrontmatterNotice from './FrontmatterNotice.svelte';
 
-  const { files, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
+  const { files, baseline, originals, note: openedNote = '', saving, onsave, oncancel, onbuffer, allowGeneration = false, submitLabel = 'Save' }: {
     files: SkillFile[];
+    baseline?: readonly SkillFile[];
     originals?: SkillFile[];
     note?: string;
     saving: boolean;
@@ -86,8 +99,12 @@
     return result;
   }
 
+  const draft = $derived(buffer());
+  const dirty = $derived(hasSkillEdits(draft, baseline ?? initial, note));
+  const problems = $derived(dirty ? readFrontmatter(skillMd).problems : []);
+
   $effect(() => {
-    const next = buffer();
+    const next = draft;
     const changeNote = note;
     untrack(() => onbuffer?.(next, changeNote, opened));
   });
@@ -138,9 +155,9 @@
   }
 </script>
 
-<form class="editor" onsubmit={(event) => {
+<form class="editor" use:studioSave onsubmit={(event) => {
   event.preventDefault();
-  onsave(buffer(), note);
+  onsave(draft, note);
 }}>
   {#if allowGeneration}
   <section class="generation" aria-label="Generate a skill with AI">
@@ -173,8 +190,14 @@
     {/if}
   </section>
   {/if}
-  <label for={`${id}-skill-md`}>SKILL.md</label>
+  <div class="controls">
+    <label for={`${id}-skill-md`}>SKILL.md</label>
+    {#if dirty}<span class="muted dirty">Unsaved changes</span>{/if}
+  </div>
   <textarea id={`${id}-skill-md`} bind:value={skillMd} rows="16" spellcheck="false"></textarea>
+  <FrontmatterNotice {problems} {saving} fields={[
+    { id: `${id}-skill-md`, label: 'SKILL.md', text: skillMd, update: (value) => skillMd = value },
+  ]} />
   <div>
     <button type="button" aria-pressed={previewing} onclick={() => (previewing = !previewing)}>Preview</button>
   </div>
@@ -205,7 +228,7 @@
   <label for={`${id}-note`}>Note</label>
   <input id={`${id}-note`} bind:value={note} maxlength="500" autocomplete="off" />
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>{submitLabel}</button>
+    <button class="primary" type="submit" data-save={dirty && !problems.length && !generating ? '' : undefined} disabled={saving}>{submitLabel}</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>

@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import { PullRequestsQuery, PullRequestsResponse } from '../pull-requests/schemas.js';
+import { ProfileInputSchema } from '../repo-connectors/schemas.js';
 import {
   AccessCheckRequest,
   ConfirmedRequest,
@@ -12,6 +13,17 @@ import {
 } from './schemas.js';
 
 describe('repositories & pull-requests shared TypeBox schemas', () => {
+  it('accepts a local portal destination, never a directory or a local OAuth profile', () => {
+    const local = {
+      id: 'connection', repoId: 'repo', provider: 'local_git', host: 'local', name: 'Example',
+      repositoryUrl: '/issues?repo=repo', accountLabel: 'Local Git', state: 'connected', access: 'checked',
+    };
+    expect(Value.Check(ConnectionsResponse, { items: [local] })).toBe(true);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...local, repositoryUrl: 'file:///example' }] })).toBe(false);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...local, provider: 'github' }] })).toBe(false);
+    expect(Value.Check(ProfileInputSchema, { kind: 'local_git', path: 'example' })).toBe(false);
+  });
+
   it('validates SyncRequestSchema triggers and rejects unknown fields', () => {
     expect(Value.Check(SyncRequestSchema, {})).toBe(true);
     expect(Value.Check(SyncRequestSchema, { trigger: 'manual' })).toBe(true);
@@ -33,6 +45,8 @@ describe('repositories & pull-requests shared TypeBox schemas', () => {
       access: 'checked',
     };
     expect(Value.Check(ConnectionsResponse, { items: [base] })).toBe(true);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...base, generation: 2 }] })).toBe(true);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...base, generation: 0 }] })).toBe(false);
     expect(Value.Check(ConnectionsResponse, { items: [{ ...base, artifactBranch: null }] })).toBe(true);
     expect(
       Value.Check(ConnectionsResponse, {

@@ -147,12 +147,20 @@ const migrations: readonly Migration[] = [
   { version: 43, sql: readMigration('20261214100000-runs-byoc-work-mode.sql') },
   { version: 44, sql: readMigration('20261214100100-capabilities-run-loadouts.sql') },
   { version: 45, sql: readMigration('20261214100200-byoc-leases-questions-audit.sql') },
+  { version: 46, sql: readMigration('20261217210000-repo-connectors-local-git.sql') },
+  { version: 47, sql: readMigration('20261217100000-identity-grant-bindings.sql') },
+  { version: 48, sql: readMigration('20261217100100-repo-connectors-profiles-bindings.sql') },
+  { version: 49, sql: readMigration('20261217100200-identity-linked-authorization.sql') },
+  { version: 50, sql: readMigration('20261217210100-runs-local-history.sql') },
+  { version: 51, sql: readMigration('20261218200000-issues-brainstorms.sql') },
+  { version: 52, sql: readMigration('20261218223046-issues-brainstorm-rosters.sql') },
+  { version: 53, sql: readMigration('20261220120000-issues-brainstorm-rounds.sql') },
 ];
 
-/** Current SQLite `user_version` schema revision (`45`). */
+/** Current SQLite `user_version` schema revision. */
 export const SCHEMA_VERSION = migrations.length;
 
-/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION} (`45`). */
+/** Backward-compatible camelCase alias for {@link SCHEMA_VERSION}. */
 export const schemaVersion = SCHEMA_VERSION;
 
 /** Returns `true` when `db` is open at {@link SCHEMA_VERSION} and contains all required tables and indexes. */

@@ -6,8 +6,7 @@ import type SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createSessionGuards } from '../../core/http/guards.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { createMcpServerStore } from '../mcp-servers/module.js';
@@ -28,8 +27,7 @@ describe('registerPluginRoutes', () => {
 
   beforeEach(() => {
     directory = mkdtempSync(join(tmpdir(), 'factory-plugin-routes-'));
-    db = openDatabase(join(directory, 'factory.sqlite'));
-    migrate(db);
+    db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
     db.exec(`INSERT INTO users VALUES ('owner'), ('guest');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
       INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

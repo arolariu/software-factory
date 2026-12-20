@@ -98,6 +98,7 @@ export async function enterFactoryConflictStage(
 
   if (canSkip) {
     if (!(await visualReady(ctx, pull))) return;
+    await ctx.phaseCtx.ports.github.reviewedMerge?.pin(pull.number, mergeCheck.baseSha, pull.headSha);
     store.atomic(() => {
       if (isStoppingOrTerminal(store.run(currentRun.id))) return;
       store.startConflictStage(currentRun.id, pull.headSha);

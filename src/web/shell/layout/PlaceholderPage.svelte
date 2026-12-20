@@ -2,7 +2,7 @@
   import { pageTitles, railEntries, type RailId } from '../routing/routes.js';
   import PageHeader from './PageHeader.svelte';
 
-  const { hrefs }: { hrefs: Record<RailId, string> } = $props();
+  const { hrefs }: { hrefs: Record<'overview' | 'runs' | 'issues', string> } = $props();
   const labels = Object.fromEntries(railEntries.map(({ id, label }) => [id, label])) as Record<RailId, string>;
 </script>
 

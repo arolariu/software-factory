@@ -1,10 +1,34 @@
+<script module lang="ts">
+  import type { ConnectionItemDto, ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
+  import type { ConfirmRequest } from '../../../shell/feedback/confirm.svelte.js';
+
+  export function disconnectBinding(connection: ConnectionItemDto | undefined) {
+    if (!connection) return;
+    const { id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access } = connection;
+    return JSON.stringify([id, repoId, name, provider, host, repositoryUrl, accountLabel, state, access,
+      'repositoryId' in connection && connection.repositoryId, 'targetBranch' in connection && connection.targetBranch]);
+  }
+
+  export function disconnectRequest(connection: ConnectionItemDto): ConfirmRequest {
+    const detail = connection.provider === 'local_git'
+      ? ['Classic Git', 'targetBranch' in connection && connection.targetBranch, 'repositoryId' in connection && connection.repositoryId]
+        .filter(Boolean).join(' · ')
+      : `${connection.accountLabel} · ${connection.repositoryUrl}`;
+    return {
+      title: 'Disconnect repository?',
+      message: `The factory will lose access to ${connection.name}. You may lose unsaved drafts for this repository.`,
+      detail, cancelLabel: 'Keep connected', confirmLabel: 'Disconnect', tone: 'danger',
+    };
+  }
+</script>
+
 <script lang="ts">
   import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../../shared/slices/identity/schemas.js';
-  import type { ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/slices/artifacts/manifest.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
+  import LocalGitConnect from '../../repo-connectors/LocalGitConnect.svelte';
   import {
     ARTIFACT_BRANCH_FAMILIES,
     ARTIFACT_BRANCH_REASON_TEXT,
@@ -33,6 +57,7 @@
     onSignOut,
     onStartFlow,
     onDisconnectConnection,
+    onLocalConnected,
     onRunArtifactBranchAction,
     onCheckCatalog,
     onSetDefaultCopilotAccount,
@@ -41,8 +66,8 @@
     active: boolean;
     me: MeDto;
     settings: InstanceSettings;
-    connections: ConnectionsDto['items'];
-    copilotAccounts: CopilotAccountsDto['items'];
+    connections: ConnectionsDto['items'] | undefined;
+    copilotAccounts: CopilotAccountsDto['items'] | undefined;
     defaultCopilotAccount: string | null;
     catalog: CopilotCatalogInspection | undefined;
     runDefaultsReady: boolean;
@@ -52,11 +77,20 @@
     onSignOut: () => void;
     onStartFlow: (intent: AuthorizationIntent) => void;
     onDisconnectConnection: (connectionId: string) => void;
+    onLocalConnected: () => Promise<void>;
     onRunArtifactBranchAction: (connectionId: string, action: ArtifactBranchAction) => void;
     onCheckCatalog: (accountId: string) => void;
     onSetDefaultCopilotAccount: (accountId: string | null) => void;
     onAssignCatalogModelToPhases: (model: CatalogModel) => void;
   } = $props();
+  let localGit: ReturnType<typeof LocalGitConnect>;
+  let repositoryHeading: HTMLHeadingElement;
+
+  export function returnDisconnectFocus(trigger: Element | null) {
+    if (!active || document.activeElement !== document.body) return;
+    if (trigger instanceof HTMLButtonElement && trigger.isConnected && !trigger.disabled) trigger.focus();
+    else repositoryHeading.focus();
+  }
 
   function ownerInitials(name: string): string {
     const parts = name.trim().split(/[\s-]+/).filter(Boolean);
@@ -132,8 +166,8 @@
   <div class="band">
     <div class="band-head">
       <div>
-        <h2>Repository connections</h2>
-        <p class="muted desc">Install the GitHub App on the repositories you want to read. Connecting a repository will ask for approval.</p>
+        <h2 tabindex="-1" bind:this={repositoryHeading}>Repository connections</h2>
+        <p class="muted desc">For GitHub repositories, install the GitHub App before connecting.</p>
       </div>
     </div>
     <form class="connect-form" onsubmit={(event) => { event.preventDefault(); onStartFlow({ intent: 'connect', repositoryUrl: repo }); }}>
@@ -142,7 +176,10 @@
       </label>
       <button class="primary" type="submit" disabled={busy || !settings.repositoryEnabled || !repo}>Connect repository</button>
     </form>
-    {#if connections.length > 0}
+    <LocalGitConnect bind:this={localGit} disabled={busy} onConnected={onLocalConnected} />
+    {#if !connections}
+      <p class="muted empty-note">Repository connections unavailable.</p>
+    {:else if connections.length > 0}
       <ul class="wire-list">
         {#each connections as connection (connection.id)}
           <li class="wire-row">
@@ -152,18 +189,21 @@
                 <span class="status" data-family={connection.state === 'connected' ? 'ready' : 'action'}>{connection.state}</span>
               </div>
               <div class="controls">
-                <button type="button" disabled={busy || !settings.repositoryEnabled}
-                  onclick={() => onStartFlow({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
-                <button class="danger-action" type="button" disabled={busy}
+                <button type="button" disabled={busy || (connection.provider !== 'local_git' && !settings.repositoryEnabled)}
+                  onclick={() => connection.provider === 'local_git' ? void localGit.show(connection)
+                    : onStartFlow({ intent: 'reconnect', connectionId: connection.id })}>{`Reconnect ${connection.name}`}</button>
+                <button class="danger-action" type="button" aria-haspopup="dialog"
+                  disabled={busy || connection.state !== 'connected' || connection.access === 'denied'}
                   onclick={() => onDisconnectConnection(connection.id)}>{`Disconnect ${connection.name}`}</button>
               </div>
             </div>
-            {#if connection.provider === 'github'}
+            {#if connection.provider === 'github' || connection.provider === 'local_git'}
+              {@const local = connection.provider === 'local_git'}
               {@const branch = connection.artifactBranch}
               {@const reason = artifactBranchReason(branch)}
               <div class="artifact-branch">
                 <div class="wire-rail">
-                  <span class="rail-origin">{connection.name}</span>
+                  <span class="rail-origin">{local ? ('targetBranch' in connection ? `Classic Git · ${connection.targetBranch}` : 'Classic Git') : connection.name}</span>
                   <span class="wire-track" class:ready={branch?.state === 'ready'} aria-hidden="true"></span>
                   <span class="rail-label muted">Artifact branch</span>
                   {#if branch?.branchName}<code>{branch.branchName}</code>{/if}
@@ -173,7 +213,7 @@
                       {`${branch!.pendingMetadataCount} metadata ${branch!.pendingMetadataCount === 1 ? 'update' : 'updates'} pending`}
                     </span>
                   {/if}
-                  {#if canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch)}
+                  {#if !local && (canInitializeArtifactBranch(branch) || canAcknowledgeArtifactBranchDrift(branch) || canRecheckArtifactBranch(branch))}
                     <div class="rail-actions">
                       {#if canInitializeArtifactBranch(branch)}
                         <button type="button" disabled={busy} aria-label={`Initialize artifact branch for ${connection.name}`}
@@ -197,7 +237,7 @@
         {/each}
       </ul>
     {:else}
-      <p class="muted empty-note">No repositories connected yet. Paste a GitHub repository URL above to start authorization.</p>
+      <p class="muted empty-note">No repositories connected yet.</p>
     {/if}
   </div>
 
@@ -214,7 +254,9 @@
       {/if}
     </div>
     {#if settings.copilotEnabled}
-      {#if copilotAccounts.length > 0}
+      {#if !copilotAccounts}
+        <p class="muted empty-note">Copilot accounts unavailable.</p>
+      {:else if copilotAccounts.length > 0}
         <div class="copilot-list">
           {#each copilotAccounts as account (account.id)}
             <div class="copilot-account">
@@ -333,6 +375,7 @@
   .band:first-child { border-top: 0; }
   .band-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2, h3 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
+  h2:focus-visible { outline: 2px solid var(--link); outline-offset: 2px; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .empty-note { margin: 0; font-size: var(--text-label); }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

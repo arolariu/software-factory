@@ -31,8 +31,7 @@ import { assertInstanceOwner } from '../settings/module.js';
 import { createSetupStore } from '../settings/setup.js';
 import { builtInSkills, createSkillStore } from '../skills/module.js';
 import { createMcpGateway } from '../mcp-gateway/module.js';
-import { migrate } from '../../core/persistence/migrations.js';
-import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   resolveGatewayBinary,
   type ChildProcessLike,
@@ -379,8 +378,7 @@ async function cleanupRunnerHome(runnerBin: string, runnerHome: string): Promise
 function createLiveHarness(gatewayBin: string, repoRoot: string): LiveHarness {
   const factoryDir = mkdtempSync(path.join(tmpdir(), 'factory-byoc-e2e-'));
   const dbPath = path.join(factoryDir, 'factory.sqlite');
-  const db = openDatabase(dbPath);
-  migrate(db);
+  const db = openMigratedFileTestDb(dbPath);
   db.exec(`
     INSERT INTO users (id) VALUES ('u-owner');
     INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)
@@ -980,8 +978,7 @@ describe('BYOC full integrated Factory pipeline & secret-hygiene audit', () => {
     writeFileSync(path.join(artifactDir, 'bin', binName), 'stub');
 
     const dbPath = path.join(dir, 'factory.sqlite');
-    const db = openDatabase(dbPath);
-    migrate(db);
+    const db = openMigratedFileTestDb(dbPath);
     db.exec(`
       INSERT INTO users (id) VALUES ('u-owner');
       INSERT INTO identities (id, user_id, provider, issuer, subject, display_name)

@@ -77,6 +77,10 @@ it('shows the default Copilot account, falls back to the first account, shows no
   });
   await page.getByRole('button', { name: 'Account: Test User' }).click();
   await expect.element(page.getByText('Copilot: work', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Connected', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Agentic Runs' })).toHaveAttribute('href', '/settings#agentic');
+  await expect.element(page.getByRole('combobox', { name: 'List density' })).toBeVisible();
+  await expect.element(page.getByRole('group', { name: 'Single-key shortcuts' })).toBeVisible();
   await page.getByRole('button', { name: 'Sign out', exact: true }).click();
   expect(onSignOut).toHaveBeenCalledOnce();
 

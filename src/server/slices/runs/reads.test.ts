@@ -7,7 +7,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { OperationResponse } from '../../../shared/slices/repositories/schemas.js';
 import { RunActivityResponse, RunDetailResponse, RunsOverviewResponse, RunsResponse, type RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 import { ActiveSessionsResponse, StatisticsResponse, type ActiveSessionSummary } from '../../../shared/slices/tasks/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedFileTestDb, openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession, type RequestKind, type RunStore } from './store/store.js';
 import { createCursorCodec } from '../repositories/cursors.js';
@@ -54,10 +54,8 @@ const emptyStatistics = {
 };
 
 function fixture(file = ':memory:') {
-  const db = new SQLite(file);
+  const db = file === ':memory:' ? openMigratedTestDb() : openMigratedFileTestDb(file);
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   db.exec(`
     INSERT INTO users VALUES ('alice'), ('bob');
     INSERT INTO identities (id,user_id,provider,issuer,subject)
@@ -85,6 +83,18 @@ function fixture(file = ':memory:') {
 const session = (runId: string, pieceId: string | null, role: 'planner' | 'implementer' | 'reviewer', sessionId: string): NewSession => ({
   runId, pieceId, role, workMode: 'factory_managed', model: role === 'reviewer' ? 'claude-sonnet-4' : 'gpt-5', reasoningEffort: null,
   sessionId, headSha: role === 'reviewer' ? 'abc123' : null, pendingTurnId: null,
+});
+
+it('reports local checkpoint lag separately from the hosted run projection', () => {
+  const { create, store, db, reads } = fixture();
+  const id = create(42, 1000, { workMode: 'factory_managed', issueUrl: '/issues?repo=repo&issue=42' });
+  const local = createRunReads({
+    store, effects: createRunEffects(db), cursorKey, access: () => 'valid', localTarget: () => 'main',
+  });
+  expect(local.detail({ id: 'alice' }, id)).toMatchObject({ localGit: { targetRef: 'main', checkpointPending: true } });
+  store.markSnapshotSynced(id, 'a'.repeat(40));
+  expect(local.detail({ id: 'alice' }, id)).toMatchObject({ localGit: { targetRef: 'main', checkpointPending: false } });
+  expect(reads.detail({ id: 'alice' }, id)).not.toHaveProperty('localGit');
 });
 
 // A run working on two filed pieces: p1 has a pull request in review, and p2 waits for it.

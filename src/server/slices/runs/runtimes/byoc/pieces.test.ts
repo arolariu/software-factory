@@ -1,7 +1,7 @@
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ByocLeaseRecord, NewByocLeaseInput } from '../../../runners/module.js';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -82,10 +82,8 @@ function reviewMarkdown(input: {
 }
 
 async function makeFixture() {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys = ON');
-  migrate(db);
   let clock = 200_000;
   const now = () => clock;
   const store = createRunStore(db, now);

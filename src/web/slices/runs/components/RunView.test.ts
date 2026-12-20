@@ -340,7 +340,11 @@ it('refreshes after PLAN_REVISION_CHANGED', async () => {
 it('explains why Request changes is unavailable after revision 3', async () => {
   show([awaiting(3, unavailable('REVISION_LIMIT'))]);
   const request = button('Request changes…');
-  await expect.element(request).toBeDisabled();
+  await expect.element(request).toHaveAttribute('aria-disabled', 'true');
+  (request.element() as HTMLButtonElement).focus();
+  await expect.element(request).toHaveFocus();
+  (request.element() as HTMLButtonElement).click();
+  expect(document.querySelector('textarea')).toBeNull();
   await expect.element(request).toHaveAccessibleDescription('A plan can have at most 3 revisions. Approve or reject this one.');
   await expect.element(button('Approve plan')).toBeEnabled();
   await expect.element(button('Reject')).toBeEnabled();
@@ -705,7 +709,7 @@ it('retries planning that needs attention', async () => {
 });
 
 it.each([
-  ['RUNS_DISABLED', 'Team runs are turned off.', '/settings/factory'], ['PLAN_INVALID', 'Planning needs a retry.', undefined],
+  ['RUNS_DISABLED', 'Team runs are turned off.', '/settings#runtimes'], ['PLAN_INVALID', 'Planning needs a retry.', undefined],
 ] as const)('links Settings only when team runs are off (%s)', async (code, words, href) => {
   show([runDetail({ attention: { code, note: null } }, { state: 'needs_attention' })]);
   await expect.element(page.getByText(words, { exact: true })).toBeVisible();

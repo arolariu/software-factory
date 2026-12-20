@@ -7,11 +7,15 @@ import type {
   OperationDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import type { MetadataStore } from '../artifacts/module.js';
-import type { IdentityConnectionSummary } from '../identity/types.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import { createAccessChecks, recentCheck, type AccessCheckPorts } from './access-checks.js';
 import { createRepositoryProvider } from './adapters.js';
 import { numeric } from './client.js';
 import { PORTAL_DOC_DEADLINE_MS } from './constants.js';
+export {
+  DOC_MAX_DEPTH, DOC_MAX_EXCERPT_CHARACTERS, DOC_MAX_FILE_BYTES, DOC_MAX_FILES, DOC_MAX_TOTAL_BYTES,
+  DOC_MAX_TREE_ENTRIES, DOC_HEADING_MAX_LENGTH,
+} from './constants.js';
 import { createCursorCodec, type CursorCodec } from './cursors.js';
 import {
   createGitHubDocumentation,
@@ -95,13 +99,14 @@ export interface RepositoriesModuleOptions {
   readonly now?: (() => number) | undefined;
   readonly automaticSync?: RepositoryAutoSyncPolicy | undefined;
   readonly documentationDeadlineMs?: number | undefined;
-  listIdentityConnections(requester: Requester): { items: IdentityConnectionSummary[] };
+  listIdentityConnections(requester: Requester): ConnectionsDto;
   readArtifactBranches(requester: Requester): ReadonlyMap<string, ArtifactBranchStatus | null>;
   readonly access: RepositoryAccessPorts & {
     checkedAt(id: string, requester: Requester): number | null;
   };
   readAccessToken(grantId: string, requester: Requester): Promise<string>;
   readonly provider?: RepositoryServiceOptions['provider'] | undefined;
+  readonly localProvider?: ((id: string, requester: Requester) => RepositoryProvider) | undefined;
   readonly artifactBranchHooks?: ArtifactBranchSyncHooks | undefined;
   readonly metadata?:
     | Pick<MetadataStore, 'listWorkItemKeysCreatedInFactory' | 'getWorkItem'>
@@ -158,6 +163,10 @@ export function createRepositoriesModule(options: RepositoriesModuleOptions): Re
     provider:
       options.provider ??
       (async (connection, requester) => {
+        if (connection.grantId === null) {
+          if (!options.localProvider) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+          return options.localProvider(connection.id, requester);
+        }
         const accessToken = await options.readAccessToken(connection.grantId, requester);
         return createRepositoryProvider(connection, accessToken, fetcher);
       }),

@@ -1,3 +1,14 @@
+export {
+  ADO_ORG_NAME_PATTERN,
+  ADO_PROJECT_OR_REPO_PATTERN,
+  AZURE_DEVOPS_HOSTNAME,
+  ENTRA_TENANT_UUID_PATTERN,
+  GITHUB_CLIENT_ID_PATTERN,
+  GITHUB_DOTCOM_HOST,
+  GITHUB_HOSTNAME_PATTERN,
+  GITHUB_NAME_PATTERN,
+} from '../../../shared/slices/repo-connectors/constants.js';
+
 /** Lifetime in milliseconds (`15 min`) for anonymous pre-auth sessions, OAuth state intents, and verified repository grant freshness. */
 export const PRE_AUTH_SESSION_TTL_MS = 900_000;
 
@@ -29,31 +40,14 @@ export const VAULT_CIPHER_ALGORITHM = 'aes-256-gcm' as const;
 /** Domain-separation prefix hashed into the `vault_marker` HMAC key check. */
 export const VAULT_MARKER_HMAC_DOMAIN = 'software-factory/vault/v1';
 
-/** Canonical hostname for public GitHub.com. */
-export const GITHUB_DOTCOM_HOST = 'github.com';
-
 /** Canonical REST API origin for public GitHub.com. */
 export const GITHUB_DOTCOM_API_ORIGIN = 'https://api.github.com';
 
 /** Canonical web origin for public GitHub.com OAuth and device endpoints. */
 export const GITHUB_DOTCOM_WEB_ORIGIN = 'https://github.com';
 
-/** Anchored regex matching `github.com` or single-label `<tenant>.ghe.com` GitHub Enterprise Cloud hosts. */
-export const GITHUB_HOSTNAME_PATTERN =
-  /^(?:github\.com|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.ghe\.com)$/;
-
-/** Anchored regex matching syntactically valid GitHub owner and repository path segments. */
-export const GITHUB_NAME_PATTERN = /^[\w.-]+$/;
-
-/** Anchored regex pattern matching canonical Entra tenant UUIDs. */
-export const ENTRA_TENANT_UUID_PATTERN =
-  '^[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}$';
-
 /** Internal registry host identifier for Azure DevOps repository registrations. */
 export const AZURE_DEVOPS_HOST_ID = 'azure-devops';
-
-/** Canonical hostname for Azure DevOps Git repository URLs. */
-export const AZURE_DEVOPS_HOSTNAME = 'dev.azure.com';
 
 /** Canonical REST API origin for Azure DevOps Git repositories. */
 export const AZURE_DEVOPS_API_ORIGIN = 'https://dev.azure.com';
@@ -68,12 +62,6 @@ export const AZURE_DEVOPS_DEFAULT_SCOPE =
 
 /** Default OAuth/device scope requested from GitHub App registrations when no custom scope is configured. */
 export const GITHUB_DEFAULT_SCOPE = 'offline_access';
-
-/** Anchored regex matching valid Azure DevOps organization path segments. */
-export const ADO_ORG_NAME_PATTERN = /^[A-Za-z0-9-]+$/;
-
-/** Anchored Unicode regex matching valid decoded Azure DevOps project and repository names. */
-export const ADO_PROJECT_OR_REPO_PATTERN = /^[\p{L}\p{N} _.-]+$/u;
 
 /** Per-request timeout in milliseconds for outbound OAuth token, profile, and repository verification calls. */
 export const OAUTH_HTTP_TIMEOUT_MS = 10_000;
@@ -107,9 +95,6 @@ export const MAX_DEVICE_FLOW_EXPIRY_SECONDS = 900;
 
 /** Additional polling delay in milliseconds added on each RFC 8628 `slow_down` response. */
 export const DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS = 5_000;
-
-/** Anchored regex matching public GitHub App `client_id` values accepted by CLI access checks. */
-export const GITHUB_CLIENT_ID_PATTERN = /^[A-Za-z0-9_.-]+$/;
 
 /** Anchored regex matching user-to-server (`ghu_`) or OAuth (`gho_`) tokens eligible for the Copilot SDK. */
 export const COPILOT_USER_TOKEN_PATTERN = /^(?:ghu|gho)_[A-Za-z0-9_]+$/;

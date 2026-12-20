@@ -1,10 +1,31 @@
 import type { Context } from '@opentelemetry/api';
-import { PortalReadError, sendStore } from '../../shell/http/client.js';
+import type { AgentPage } from '../../../shared/slices/agents/schemas.js';
+import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
+import type { SkillPage } from '../../../shared/slices/skills/schemas.js';
+import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
+import { triggerDownload } from '../../shell/ui/download.js';
+import { DEFAULT_LOADOUTS_PREVIEW_API_PATH, SKILLS_CATALOG_API_PATH } from '../loadouts/constants.js';
 import {
   AGENT_FIELD_MESSAGES,
+  AGENTS_API_PATH,
   AGENTS_GENERATE_API_PATH,
   MAX_GENERATED_AGENT_MD_CHARS,
 } from './constants.js';
+
+export function listAgents(cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<AgentPage> {
+  const suffix = cursor ? `?${new URLSearchParams({ cursor })}` : '';
+  return readStore(`${AGENTS_API_PATH}${suffix}`, signal, traceContext);
+}
+
+export type ReferenceKind = 'skills' | 'tools';
+
+export async function referenceNames(kind: ReferenceKind, signal: AbortSignal): Promise<string[]> {
+  const names = kind === 'skills'
+    ? (await readStore<SkillPage>(SKILLS_CATALOG_API_PATH, signal)).items.filter((skill) => !skill.archived).map((skill) => skill.name)
+    : Object.values((await readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, signal)).roles)
+      .flatMap((role) => role.tools.filter((tool) => tool.source !== 'missing').map((tool) => tool.name));
+  return [...new Set(names.filter((name) => name.trim() && !/[,\r\n]/.test(name)))].sort();
+}
 
 /** Requests a validated `.agent.md` proposal from `POST /api/settings/agents/generate`. */
 export async function generateAgent(
@@ -35,15 +56,7 @@ export async function generateAgent(
 
 /** Triggers a browser download of `text` as a UTF-8 Markdown file named `filename`. */
 export function downloadTextFile(filename: string, text: string): void {
-  const blob = new Blob([text], { type: 'text/markdown;charset=utf-8' });
-  const url = URL.createObjectURL(blob);
-  const link = document.createElement('a');
-  link.href = url;
-  link.download = filename;
-  document.body.append(link);
-  link.click();
-  link.remove();
-  URL.revokeObjectURL(url);
+  triggerDownload(filename, 'text/markdown;charset=utf-8', text);
 }
 
 /** Formats a server field error into an actionable plain-English sentence for the owner. */

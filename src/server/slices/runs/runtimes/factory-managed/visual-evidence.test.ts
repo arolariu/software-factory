@@ -2,11 +2,11 @@ import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import sharp from 'sharp';
 import { afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { validateVisualEvidence } from '../../instructions/visual-evidence-policy.js';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner, RunStopping } from '../../effects-runner.js';
@@ -60,10 +60,8 @@ function makeTempDir(prefix: string): string {
 }
 
 function setupFixture(initialBody = 'Closes #42\n\n## Summary\n\nAdds dark mode toggle.') {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   let clock = 1_000_000;
   const now = () => clock;
   const store = createRunStore(db, now);
@@ -161,6 +159,23 @@ function stageFiles(
 }
 
 describe('publishStagedVisualEvidence', () => {
+  it('preserves the pinned same-origin image URLs in a Classic Git review', async () => {
+    const f = setupFixture();
+    stageFiles(f.stagingPath, {
+      before: { path: 'old.png', alt: 'The empty issue list' },
+      after: { path: 'new.png', alt: 'The populated issue list' },
+    }, { 'old.png': validPng, 'new.png': validPng });
+    const base = `/api/connectors/local/attachments/2eb7d656-ff15-4bd9-9bc6-55486dc05bef/${'a'.repeat(40)}/${'b'.repeat(40)}`;
+    const result = await publishStagedVisualEvidence({ ...f,
+      uploader: { upload: async ({ displayName }) => ({ url: `${base}/${(displayName === 'old.png' ? '1' : '2').repeat(64)}.png` }) },
+    });
+    expect(result.status).toBe('published');
+    const body = f.ports.state.pulls[0]!.body!;
+    expect(body).toContain(`${base}/${'1'.repeat(64)}.png`);
+    expect(body).toContain(`${base}/${'2'.repeat(64)}.png`);
+    expect(validateVisualEvidence(body, 'completion').valid).toBe(true);
+  });
+
   it('returns { status: "none" } when staging directory does not exist and preserves sibling .software-factory files', async () => {
     const f = setupFixture();
     mkdirSync(f.dotSfPath, { recursive: true });

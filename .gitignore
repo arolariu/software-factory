@@ -19,3 +19,7 @@
 *.sqlite
 *.sqlite-shm
 *.sqlite-wal
+/.tsbuildinfo/
+/.svelte-check/
+/.svelte-kit/
+*.tsbuildinfo

@@ -1,7 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import { accessProblem, problemCode, readPortal } from '../../shell/http/client.js';
+import { accessProblem, PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
 import type { Freshness } from '../../shell/layout/freshness.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
 import {
@@ -104,6 +104,8 @@ export interface SyncConnectionsResult {
   message: string;
   outcomes: {
     connectionId: string;
+    repoId?: string;
+    retryable?: boolean;
     started: boolean;
     state: OperationDto['state'] | 'pending' | 'not_started';
     problemCode: string | null;
@@ -158,6 +160,7 @@ export async function loadScopedSnapshots<Item>(
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
 }> {
+  signal.throwIfAborted();
   const parentCtx = context.active();
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
@@ -290,26 +293,63 @@ async function waitForSyncOperation(
   return { state: 'pending', problemCode: 'SYNC_STATUS_TIMEOUT' };
 }
 
+/** Progress refers to requests being sent, not confirmed snapshot completion. */
+export type SyncProgress = (current: number, total: number, name: string) => void;
+type SyncOptions = { trigger?: 'manual' | 'automatic'; onProgress?: SyncProgress };
+
+export function failedSyncTargets(result: SyncConnectionsResult, eligible: readonly Connection[]) {
+  return eligible.filter(({ id, repoId }) => result.outcomes.some((outcome) =>
+    outcome.connectionId === id && outcome.repoId === repoId &&
+    (outcome.state === 'failed' || outcome.state === 'partial' || outcome.retryable)));
+}
+
+function syncResult(outcomes: SyncConnectionsResult['outcomes']): SyncConnectionsResult {
+  const ok = outcomes.filter((item) => item.started).length;
+  return {
+    outcomes, successful: outcomes.every((item) => item.state === 'completed'),
+    message: ok === outcomes.length ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
+      : `Sync requested for ${ok} of ${outcomes.length} repositories.`,
+  };
+}
+
+export function mergeSync(previous: SyncConnectionsResult | undefined, next: SyncConnectionsResult) {
+  if (!previous) return next;
+  const updated = new Map(next.outcomes.map((item) => [item.connectionId, item]));
+  return syncResult(previous.outcomes.map((item) => updated.get(item.connectionId) ?? item));
+}
+
+/** Summarize incomplete work by repository without exposing provider responses. */
+export function syncDetails(targets: readonly Connection[], result: SyncConnectionsResult) {
+  if (result.successful) return '';
+  return result.outcomes.map((item) => {
+    const repo = targets.find((target) => target.id === item.connectionId && target.repoId === item.repoId);
+    const message = item.state === 'completed' ? 'Completed.' : item.retryable ? 'Request refused.' :
+      !item.started ? 'Request not confirmed. Check the repository before syncing again.' :
+      item.state === 'pending' ? 'Completion not yet confirmed.' : 'Sync did not complete. Check repository access.';
+    return `${repo?.name ?? 'Repository'}: ${message}`;
+  }).join('\n');
+}
+
 /** Triggers `POST /api/connections/:id/sync` across `targets` and waits for terminal operation states. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed: true,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<SyncConnectionsResult>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and returns a status summary string. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed?: false,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<string>;
 /** Triggers `POST /api/connections/:id/sync` across `targets` and reports summary or per-connection outcomes. */
 export async function syncConnections(
   targets: readonly Connection[],
   signal: AbortSignal,
   detailed = false,
-  options?: { trigger?: 'manual' | 'automatic' },
+  options?: SyncOptions,
 ): Promise<string | SyncConnectionsResult> {
   const parentCtx = context.active();
   const { csrfToken } = await readPortal<CsrfDto>(
@@ -321,8 +361,9 @@ export async function syncConnections(
   const operations: { connectionId: string; operationId: string }[] = [];
   const outcomes: SyncConnectionsResult['outcomes'] = [];
   const payload = JSON.stringify(options?.trigger === 'automatic' ? { trigger: 'automatic' } : {});
-  let ok = 0;
-  for (const conn of targets) {
+  for (const [index, conn] of targets.entries()) {
+    signal.throwIfAborted();
+    options?.onProgress?.(index + 1, targets.length, conn.name);
     try {
       const res = await readPortal<{ operationId?: string }>(
         `/api/connections/${encodeURIComponent(conn.id)}/sync`,
@@ -334,7 +375,6 @@ export async function syncConnections(
         },
         parentCtx,
       );
-      ok += 1;
       if (res.operationId) {
         operations.push({ connectionId: conn.id, operationId: res.operationId });
       } else {
@@ -351,6 +391,7 @@ export async function syncConnections(
         connectionId: conn.id,
         started: false,
         state: 'not_started',
+        retryable: error instanceof PortalReadError && (error.effectFailed || error.status === 400 || error.status === 422),
         problemCode: reasonCode,
       });
       logUiEvent(
@@ -380,16 +421,7 @@ export async function syncConnections(
       }
     }
   }
-  const message =
-    ok === targets.length
-      ? `Sync requested for ${plural(ok, 'repository', 'repositories')}.`
-      : `Sync requested for ${ok} of ${targets.length} repositories.`;
-  const result = {
-    message,
-    outcomes,
-    successful:
-      outcomes.length === targets.length &&
-      outcomes.every((outcome) => outcome.started && outcome.state === 'completed'),
-  };
-  return detailed ? result : message;
+  const byId = new Map(outcomes.map((item) => [item.connectionId, item]));
+  const result = syncResult(targets.map(({ id, repoId }) => ({ ...byId.get(id)!, repoId })));
+  return detailed ? result : result.message;
 }

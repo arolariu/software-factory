@@ -13,12 +13,12 @@
   import SkillVersionDiff from './components/SkillVersionDiff.svelte';
   import { DEFAULT_SKILL_TREE_WIDTH_PX, SKILL_DETAIL_LAYERS, SKILLS_API_PATH } from './constants.js';
   import { analyzeSkillMarkdown, summarizeBundle, type SkillDraft } from './infographic.js';
-  import SkillEditor from './SkillEditor.svelte';
+  import SkillEditor, { hasSkillEdits } from './SkillEditor.svelte';
 
   const { id, onback, onopen }: { id: string; onback: () => void; onopen: (id: string) => void } = $props();
 
   type Layer = keyof typeof SKILL_DETAIL_LAYERS;
-  type Draft = SkillDraft & { originals: SkillFile[] };
+  type Draft = SkillDraft & { readonly baseline: readonly SkillFile[]; originals: SkillFile[] };
 
   const problems: Record<string, string> = {
     INVALID_SKILL: "The skill wasn't saved. Fix these problems, then try again.",
@@ -77,6 +77,7 @@
     if (!shown || detail?.skill.origin !== 'owner' || shown.version !== detail.skill.latestVersion) return;
     editing = {
       baseVersion: editing?.baseVersion ?? shown.version,
+      baseline: editing?.baseline ?? shown.files,
       originals: editing?.originals ?? shown.files,
       note: editing?.note ?? '',
       selectedPath: file.path,
@@ -125,21 +126,29 @@
     if (!lifetime.signal.aborted && detail.skill.origin === 'owner' && shown) {
       editing = drafts.read(draftKey, (value): value is Draft =>
         !!value && typeof value === 'object' && 'files' in value && Array.isArray(value.files) &&
+        'baseline' in value && Array.isArray(value.baseline) &&
         'originals' in value && Array.isArray(value.originals) &&
         'baseVersion' in value && typeof value.baseVersion === 'number' &&
         'note' in value && typeof value.note === 'string' && 'selectedPath' in value && typeof value.selectedPath === 'string');
       if (editing) {
+        drafts.drop(draftKey);
         openFile(editing.selectedPath);
         if (editing.baseVersion !== shown.version) compareDraft(shown);
       }
     }
   }
 
+  function hasEdits() {
+    return !!editing && hasSkillEdits(editing.files, editing.baseline, editing.note);
+  }
+
   onMount(() => {
     void perform(load);
+    const stop = drafts.watch('Skills', hasEdits);
     return () => {
+      stop();
       lifetime.abort();
-      if (editing) drafts.put(draftKey, $state.snapshot(editing));
+      if (editing) drafts.put(draftKey, $state.snapshot(editing), hasEdits() ? 'Skills' : undefined);
     };
   });
 
@@ -167,7 +176,7 @@
     void perform(async () => {
       await show(latest);
       if (lifetime.signal.aborted || !shown) return;
-      editing ??= { baseVersion: latest, originals: shown.files, files: shown.files, selectedPath: inspectedFile, note: '' };
+      editing ??= { baseVersion: latest, baseline: shown.files, originals: shown.files, files: shown.files, selectedPath: inspectedFile, note: '' };
       activeLayer = 'edit';
     });
   }
@@ -363,7 +372,7 @@
               </div>
             </div>
           {:else}
-            <SkillEditor files={draft.files} originals={draft.originals} note={draft.note} saving={busy}
+            <SkillEditor files={draft.files} baseline={draft.baseline} originals={draft.originals} note={draft.note} saving={busy}
               submitLabel={draft.baseVersion === version.version ? 'Save' : `Review against v${version.version}`}
               onsave={save} onbuffer={(files, note, originals) => { if (editing) editing = { ...editing, files, note, originals }; }}
               oncancel={cancelEdit} />

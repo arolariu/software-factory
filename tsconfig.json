@@ -1,11 +1,11 @@
 {
-  "extends": "./tsconfig.base.json",
+  "extends": ["$app/tsconfig", "./tsconfig.base.json"],
   "compilerOptions": {
-    "lib": ["ES2024"],
-    "module": "NodeNext",
+    "lib": ["ES2024", "DOM", "DOM.Iterable"],
+    "module": "ESNext",
+    "moduleResolution": "Bundler",
     "noEmit": true,
-    "types": ["node"]
+    "types": ["$app/types", "svelte", "vite/client", "node"]
   },
-  "include": ["src/server/**/*.ts", "src/shared/**/*.ts"],
-  "exclude": ["src/**/*.test.ts"]
+  "include": ["src/web/**/*.ts", "src/web/**/*.svelte", "vite.config.ts", "vitest.ui.config.ts"]
 }

@@ -1,17 +1,22 @@
 import { railEntries, type RailId } from './routes.js';
 import { repositoryLabel, type Connection } from './scope.js';
+import type { PulseRunItem } from '../shell-pulse.svelte.js';
+import { goTargets, singleKeyLabel } from '../ui/keys.js';
+import type { ShortcutMode } from '../ui/preferences.svelte.js';
 
 /** Discriminated action executed when an entry in the command palette is selected. */
 export type CommandAction =
   | { kind: 'navigate'; href: string }
   | { kind: 'scope'; repoId: string | null }
   | { kind: 'check-access'; connectionId: string }
+  | { kind: 'toggle-rail' }
   | { kind: 'shortcuts' };
 
 /** Searchable command entry displayed inside `CommandPalette`. */
 export interface Command {
   id: string;
-  group: 'Pages' | 'Repositories' | 'Actions';
+  group: 'Pages' | 'Repositories' | 'Actions' | 'Needs You' | 'Runs' | 'Settings sections';
+  shortcut?: string | null;
   label: string;
   detail: string | null;
   keywords: string;
@@ -29,17 +34,24 @@ const pageKeywords: Partial<Record<RailId, string>> = {
 };
 
 /** Builds the ordered list of page, repository-scope, and action commands for the command palette. */
-export function buildCommands({ hrefs, connections, scope }: {
+export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecision, railCollapsed, mode = 'on' }: {
   hrefs: Record<RailId, string>;
   connections: readonly Connection[] | null;
   scope: string | null;
+  activeRuns?: readonly PulseRunItem[];
+  nextDecision?: PulseRunItem | undefined;
+  railCollapsed?: boolean | undefined;
+  mode?: ShortcutMode;
 }): Command[] {
+  const keycaps = new Map(Object.entries(goTargets).map(([code, id]) =>
+    [id, `${singleKeyLabel('G', mode)} ${singleKeyLabel(code.slice(3), mode)}`]));
   const pages: Command[] = railEntries.map(({ id, label }) => ({
     id: `page:${id}`,
     group: 'Pages',
     label,
     detail: null,
     keywords: pageKeywords[id] ?? '',
+    shortcut: mode === 'off' ? null : keycaps.get(id) ?? null,
     action: { kind: 'navigate', href: hrefs[id] },
   }));
   const listed = connections ?? [];
@@ -90,13 +102,41 @@ export function buildCommands({ hrefs, connections, scope }: {
       action: { kind: 'shortcuts' },
     },
   ];
-  return [...pages, ...repositories, ...actions];
+  const runs: Command[] = (activeRuns ?? []).map((run) => ({
+    id: `run:${run.runId}`, label: `#${run.workItemKey} ${run.title} · ${run.repoName}`,
+    group: run.decisionLabel || run.since ? 'Needs You' : 'Runs', detail: run.decisionLabel,
+    keywords: run.decisionLabel ?? '', action: { kind: 'navigate', href: run.href },
+  }));
+  if (activeRuns) {
+    const add = (id: string, label: string, href: string, group: Command['group'] = 'Actions') =>
+      actions.push({ id, group, label, detail: null, keywords: '', action: { kind: 'navigate', href } });
+    add('new', 'New work item', `/issues?new=1${scope ? `&repo=${encodeURIComponent(scope)}` : ''}`);
+    if (nextDecision) add('next', 'Open next decision', nextDecision.href);
+    add('pair', 'Pair a BYOC runner', hrefs.runners);
+    if (railCollapsed !== undefined) actions.push({
+      id: 'rail', label: 'Toggle navigation rail', group: 'Actions', keywords: 'sidebar',
+      detail: railCollapsed ? 'Expand' : 'Collapse', action: { kind: 'toggle-rail' },
+    });
+    add('connections', 'Connections', '/settings#connections', 'Settings sections');
+    add('agentic', 'Agentic Runs', '/settings#agentic', 'Settings sections');
+    add('runtimes', 'Managed Runtimes', '/settings#runtimes', 'Settings sections');
+  }
+  return [...pages, ...repositories, ...runs, ...actions];
 }
 
-/** Filters and ranks commands matching whitespace-separated query terms by prefix, word prefix, and keywords. */
+const searchScopes: { prefix: string; groups: Command['group'][] }[] = [
+  { prefix: 'run:', groups: ['Runs', 'Needs You'] },
+  { prefix: 'repo:', groups: ['Repositories'] },
+  { prefix: '>', groups: ['Actions'] },
+];
+
+/** Apply one optional leading scope before ranking by label prefix, word prefix and keywords. */
 export function matchCommands(commands: readonly Command[], query: string): Command[] {
-  const trimmed = query.trim().toLowerCase();
-  if (!trimmed) return [...commands];
+  const normalized = query.trim().toLowerCase();
+  const scope = searchScopes.find(({ prefix }) => normalized.startsWith(prefix));
+  const eligible = scope ? commands.filter(({ group }) => scope.groups.includes(group)) : commands;
+  const trimmed = scope ? normalized.slice(scope.prefix.length).trimStart() : normalized;
+  if (!trimmed) return [...eligible];
   const terms = trimmed.split(/\s+/);
   const first = terms[0]!;
   const score = (command: Command): number | null => {
@@ -107,7 +147,7 @@ export function matchCommands(commands: readonly Command[], query: string): Comm
     if (label.split(/[\s/._-]+/).some((word) => word.startsWith(first))) return 1;
     return 2;
   };
-  return commands
+  return eligible
     .map((command, index) => ({ command, index, rank: score(command) }))
     .filter((entry): entry is { command: Command; index: number; rank: number } => entry.rank !== null)
     .toSorted((left, right) => left.rank - right.rank || left.index - right.index)

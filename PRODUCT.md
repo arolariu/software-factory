@@ -8,9 +8,10 @@ web
 
 ## Stack
 
-Svelte 5 with a same-origin Fastify server and local SQLite stores. The portal
-runs in a browser or the Tauri desktop shell. A separate Rust runner handles
-BYOC sessions.
+Svelte 5 with static SvelteKit routing and browser-side data loading. One
+Fastify server serves the portal and same-origin API, with local SQLite stores.
+The same portal ships in the container image and Tauri desktop shell; a separate
+Rust runner handles BYOC sessions.
 
 ## Users
 

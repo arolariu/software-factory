@@ -31,6 +31,7 @@ import {
   type RunMaterial,
 } from './control-room.js';
 import { gateNotes } from './pull-checks.js';
+import { buildRunPulse } from './pulse.js';
 import { documentPaths, documentUrl } from './runtimes/github-managed/documents.js';
 import { pieceNotes } from './piece-context.js';
 import { verifiedSessionUrl } from './session-url.js';
@@ -105,7 +106,7 @@ function planView(
   }));
   const paths = documentPaths(run.parentIssueNumber);
   const documents =
-    headSha === null
+    headSha === null || run.issueUrl.startsWith('/')
       ? null
       : {
           headSha,
@@ -312,6 +313,7 @@ export function toByocQuestionDto(question: ByocQuestionRecord): ByocQuestionDto
 
 /** Dependencies required to construct {@link createRunReads}. */
 export interface RunReadsDeps {
+  localTarget?(connectionId: string, requester: Requester): string | undefined;
   store: RunStore;
   effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
@@ -466,8 +468,10 @@ export function createRunReads(deps: RunReadsDeps) {
           ? undefined
           : store.collidingActiveRun(run.repoId, run.workItemKey, run.id);
       const visibleCollision = collision && visible(requester, collision) ? collision : undefined;
+      const targetRef = deps.localTarget?.(run.connectionId, requester);
       return {
         run: row(run, pieces, sessions, checkpoints),
+        ...(targetRef && { localGit: { targetRef, checkpointPending: run.syncedSnapshotVersion < run.snapshotVersion } }),
         runnerId: run.runnerId ?? null,
         byocQuestions:
           run.workMode === 'byoc' ? (deps.listByocQuestions?.(runId) ?? []).map(toByocQuestionDto) : [],
@@ -736,6 +740,9 @@ export function createRunReads(deps: RunReadsDeps) {
           }),
         dispose: releaseBus,
       };
+    },
+    pulse(requester: Requester) {
+      return buildRunPulse(deps, requester, visibleRuns(requester, true), now());
     },
     overview(requester: Requester, query: RunsOverviewQueryDto = {}): RunsOverviewDto {
       const { range, spec } = resolveTimeRange(query);

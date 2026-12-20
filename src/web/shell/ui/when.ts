@@ -2,6 +2,15 @@ import { DAY_MS, HOUR_MS, MINUTE_MS, SECOND_MS } from '../constants.js';
 
 const dates = new Intl.DateTimeFormat('en-US', { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const datesWithYear = new Intl.DateTimeFormat('en-US', { year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+const localTime = new Intl.DateTimeFormat(undefined, {
+  year: 'numeric', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', timeZoneName: 'short',
+});
+
+/** Show local and UTC timestamps together when comparing events across devices. */
+export function formatDualTimestamp(iso: string) {
+  const utc = exactUtc(iso);
+  return { local: Number.isFinite(Date.parse(iso)) ? localTime.format(new Date(iso)) : utc, utc };
+}
 
 /** Formats an ISO-8601 timestamp as a relative age under 24 hours or a localized calendar date otherwise. */
 export function formatWhen(iso: string, now: number): { text: string; relative: boolean } {

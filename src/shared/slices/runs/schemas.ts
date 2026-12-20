@@ -1,5 +1,6 @@
 import Type, { type Static } from 'typebox';
 import { ANALYTICS_TIME_WINDOW_IDS } from '../insights/constants.js';
+import { localIssueLink, localReviewLink } from '../repo-connectors/local-git.js';
 import {
   at,
   availability,
@@ -56,7 +57,9 @@ const text = Type.String();
 const nonempty = Type.String({ minLength: 1 });
 const count = Type.Integer({ minimum: 0 });
 const credits = Type.Number({ minimum: 0 });
-const provider = names('github', 'azure_devops');
+const provider = names('github', 'azure_devops', 'local_git');
+const issueLocation = Type.Union([url, localIssueLink]);
+const reviewLocation = Type.Union([url, localReviewLink]);
 const workMode = names(...RUN_WORK_MODES);
 const uuid = Type.String({ pattern: UUID_PATTERN });
 const runState = names(...RUN_STATES);
@@ -157,7 +160,7 @@ const pendingItem = object({
   pieceOrdinal: nullable(count),
   since: at,
   actionLabel: nonempty,
-  externalUrl: nullable(url),
+  externalUrl: nullable(Type.Union([url, localIssueLink, localReviewLink])),
 });
 
 const conflictStage = object({
@@ -217,7 +220,7 @@ export const RunRowSchema = object({
   runId: id,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: issueLocation,
   state: runState,
   workMode,
   pieceCounts,
@@ -236,14 +239,14 @@ export const ControlRoomRunSchema = object({
   repoName: nonempty,
   workItemKey: id,
   title: text,
-  issueUrl: url,
+  issueUrl: issueLocation,
   state: runState,
   workMode,
   stage: runStage,
   conflictStage: Type.Optional(nullable(conflictStage)),
   attention: nullable(object({ code: reasonCode, note: nullable(text) })),
   pendingItems: Type.Array(pendingItem),
-  pull: nullable(object({ number: count, url, status: pullState })),
+  pull: nullable(object({ number: count, url: reviewLocation, status: pullState })),
   pieces: Type.Array(
     object({
       id,
@@ -454,9 +457,29 @@ export const RunsOverviewResponse = object({
 });
 export type RunsOverviewDto = Static<typeof RunsOverviewResponse>;
 
+/** Global navigation data, without historical run cards or review content. */
+export const RunPulseResponse = object({
+  repositories: Type.Array(object({ id, connectionId: id })),
+  uncheckedIds: Type.Array(id),
+  uncheckedCount: count,
+  summary: object({
+    runsInFlight: count,
+    needsYouRuns: count,
+    needsYouHasDecision: Type.Boolean(),
+    credits: object({ measured: nullable(credits), unmeasuredSessions: count }),
+  }),
+  runs: Type.Array(object({
+    runId: id, connectionId: id, repoId: id, repoName: nonempty, workItemKey: id, title: text, state: runState,
+    stage: runStage, decisionCount: count, pendingIds: Type.Array(nonempty),
+    pending: nullable(Type.Pick(pendingItem, ['id', 'kind', 'label', 'since'])),
+  })),
+});
+export type RunPulseDto = Static<typeof RunPulseResponse>;
+
 /** Full run detail response schema for `GET /api/runs/:id`. */
 export const RunDetailResponse = object({
   run: RunRowSchema,
+  localGit: Type.Optional(object({ targetRef: nonempty, checkpointPending: Type.Boolean() })),
   conflictStage: Type.Optional(nullable(conflictStage)),
   runnerId: Type.Optional(nullable(uuid)),
   byocQuestions: Type.Optional(Type.Array(ByocQuestionSchema)),
@@ -464,7 +487,7 @@ export const RunDetailResponse = object({
   duplicateCollisionRunId: Type.Optional(nullable(id)),
   duplicateCollisionSyncMode: Type.Optional(nullable(names(...RUN_SYNC_MODES))),
   conflictAttempts: Type.Optional(Type.Array(conflictAttempt, { maxItems: RUN_CONFLICT_ATTEMPTS_MAX_ITEMS })),
-  pull: nullable(object({ number: count, url, draft: Type.Optional(Type.Boolean()) })),
+  pull: nullable(object({ number: count, url: reviewLocation, draft: Type.Optional(Type.Boolean()) })),
   meta: Type.Optional(
     object({ connectionId: id, repoId: id, repoName: nonempty, startedBy: nonempty, createdAt: at }),
   ),
@@ -487,8 +510,8 @@ export const RunDetailResponse = object({
       blocker: nullable(pieceBlocker),
       dependsOn: Type.Array(id),
       label: nullable(text),
-      issue: nullable(object({ number: count, url })),
-      pr: nullable(object({ number: count, url, headSha: nonempty })),
+      issue: nullable(object({ number: count, url: issueLocation })),
+      pr: nullable(object({ number: count, url: reviewLocation, headSha: nonempty })),
       checks: nullable(checkState),
       checkCounts: nullable(object({ passed: count, total: count })),
       round: count,
@@ -509,7 +532,7 @@ export const RunDetailResponse = object({
       ),
       blockerNote: nullable(text),
       note: nullable(text),
-      previousPrs: Type.Array(object({ number: count, url })),
+      previousPrs: Type.Array(object({ number: count, url: reviewLocation })),
       actions: object({
         retryPiece: availability,
         retryReview: availability,
@@ -602,6 +625,8 @@ export const MergeRunRequest = object({
   requestId: id,
   method: Type.Enum([...RUN_MERGE_METHODS]),
   expectedHeadSha: nonempty,
+  expectedBaseSha: Type.Optional(Type.String({ pattern: '^[a-f0-9]{40}$' })),
+  expectedEpoch: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type MergeRunDto = Static<typeof MergeRunRequest>;
 
@@ -722,7 +747,7 @@ export const RunPullResponse = object({
   pull: nullable(
     object({
       number: count,
-      url,
+      url: reviewLocation,
       title: text,
       state: names('open', 'closed'),
       draft: Type.Boolean(),
@@ -731,6 +756,7 @@ export const RunPullResponse = object({
       mergeableState: nullable(text),
       headRef: nonempty,
       baseRef: nonempty,
+      baseSha: Type.Optional(gitSha),
       baseSnapshot: Type.Optional(pullFileDigest),
       headSha: nonempty,
       additions: nullable(count),
@@ -768,6 +794,11 @@ export type RunPullDto = Static<typeof RunPullResponse>;
 /** Response schema for `GET /api/runs/:id/takeover-preview`. */
 export const TakeoverPreviewResponse = object({
   runId: id,
+  local: Type.Optional(object({
+    artifactHead: gitSha, issueKey: id, targetRef: nonempty, targetSha: gitSha,
+    runRef: nonempty, runSha: nullable(gitSha), planRevision: nullable(revisionNumber),
+    pendingEffects: count,
+  })),
   state: runState,
   workMode,
   ownerDeviceName: nullable(Type.String({ minLength: 1, maxLength: RUN_DEVICE_NAME_MAX_LENGTH })),
@@ -797,15 +828,21 @@ export const TakeoverPreviewResponse = object({
 });
 export type TakeoverPreviewDto = Static<typeof TakeoverPreviewResponse>;
 
-/** Request body schema for `POST /api/runs/:id/takeover`. */
-export const TakeoverRunRequest = object({
+const localClaim = object({
+  confirmed: Type.Literal(true), artifactHead: gitSha, targetSha: gitSha, runSha: nullable(gitSha),
+});
+const takeoverFields = {
   requestId: id,
   expectedEpoch: Type.Integer({ minimum: 1 }),
-  expectedBlobSha: Type.Optional(gitSha),
-  copilotAccountId: id,
-  intent: Type.Optional(names('resume', 'stop')),
   clearGuidance: Type.Optional(Type.Boolean()),
-});
+};
+/** Only retiring an explicitly confirmed local mirror needs no inference account. */
+export const TakeoverRunRequest = Type.Union([
+  object({ ...takeoverFields, expectedBlobSha: Type.Optional(gitSha), copilotAccountId: id,
+    intent: Type.Optional(names('resume', 'stop')), local: Type.Optional(localClaim) }),
+  object({ ...takeoverFields, expectedBlobSha: gitSha, local: localClaim, intent: Type.Literal('stop'),
+    copilotAccountId: Type.Optional(id) }),
+]);
 export type TakeoverRunDto = Static<typeof TakeoverRunRequest>;
 
 /** Request and response schema for `PUT /api/run-defaults`. */
@@ -829,6 +866,7 @@ export const RunSchemas = {
   runsOverviewQuery: RunsOverviewQuery,
   runs: RunsResponse,
   runsOverview: RunsOverviewResponse,
+  runPulse: RunPulseResponse,
   runDetail: RunDetailResponse,
   planDecision: PlanDecisionRequest,
   runAction: RunActionRequest,

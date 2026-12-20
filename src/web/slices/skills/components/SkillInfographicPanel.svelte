@@ -8,6 +8,7 @@
   } from '../../../../shared/slices/skills/schemas.js';
   import { sanitizeHtml } from '../../../shell/ui/markdown.js';
   import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
+  import DocumentOutline from '../../../shell/ui/DocumentOutline.svelte';
   import { SKILL_INSPECTION_CHECKS } from '../constants.js';
   import {
     formatBytes,
@@ -50,6 +51,7 @@
   let inspection = $state<InspectionResult[]>([]);
   let inspectionState = $state<'running' | 'complete' | 'failed'>('running');
   let inspectionRevision = $state(0);
+  let playbookBody = $state<HTMLDivElement>();
 
   $effect(() => {
     if (props.mode !== 'inspection') return;
@@ -146,8 +148,9 @@
         <h3>SKILL.md</h3>
         <span class="muted" data-numeric>{formatBytes(bundle.skillMdBytes)}</span>
       </div>
+      <DocumentOutline markdown={version.body} container={playbookBody ?? null} />
       <div class="callout-grid">
-        {#key version}<div class="skill-body" use:playbook={{ version, onOpenFile }}></div>{/key}
+        {#key version}<div class="skill-body" bind:this={playbookBody} use:playbook={{ version, onOpenFile }}></div>{/key}
         <aside class="callouts" aria-label="Playbook anatomy notes">
           {#each anatomy.callouts as note (note.figure)}
             <div class="callout-note">

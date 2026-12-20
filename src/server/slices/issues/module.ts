@@ -1,4 +1,10 @@
 import type SQLite from 'better-sqlite3';
+import { ApiFailure } from '../../core/http/problems.js';
+import type { LocalWorkItems } from '../repo-connectors/module.js';
+import { createBrainstormService, type BrainstormService, type BrainstormServiceDeps } from './brainstorming/service.js';
+import { createBrainstormStore } from './brainstorming/store.js';
+import { createBrainstormPublisher } from './brainstorming/publisher.js';
+export type { WorkerFactory as BrainstormWorkerFactory } from './brainstorming/pool.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type {
   CloseIssueDto,
@@ -41,6 +47,7 @@ import {
 import {
   createBatchPublishLock,
   createIssueMutations,
+  prepareIssueCandidate,
   type IssueMutations,
   type IssueMutationsDeps,
 } from './mutations.js';
@@ -125,6 +132,12 @@ export {
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
 export interface IssuesModuleOptions {
+  readonly cursorKey: Uint8Array;
+  readonly connections: BrainstormServiceDeps['connections'];
+  readonly catalog?: BrainstormServiceDeps['catalog'];
+  readonly brainstormWorkerFactory?: BrainstormServiceDeps['workerFactory'];
+  readonly localItems?: ((id: string, owner: Requester) => LocalWorkItems | undefined) | undefined;
+  readonly localDocumentation?: IssueDraftCoordinatorDeps['localDocumentation'];
   readonly db: SQLite.Database;
   readonly now?: (() => number) | undefined;
   readonly fetcher?: typeof fetch | undefined;
@@ -165,6 +178,7 @@ export interface IssuesModuleOptions {
 
 /** Composed `issues` vertical slice module surface. */
 export interface IssuesModule {
+  readonly brainstorms: BrainstormService;
   readonly updates: IssueUpdatesStore;
   readonly routesPort: IssueRoutesPort;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): IssuesSnapshotDto;
@@ -226,10 +240,17 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
 
   const updates = options.issueUpdates ?? createIssueUpdates(db, now);
 
-  const issueCreateOptions = createIssueCreateOptionsReader({
+  const hostedOptions = createIssueCreateOptionsReader({
     identity,
     fetcher,
   });
+  const issueCreateOptions: IssueCreateOptionsReader = async (requester, id, query, signal) => {
+    const local = options.localItems?.(id, requester);
+    if (!local) return hostedOptions(requester, id, query, signal);
+    const all = await local.labels();
+    const offset = (Number(query?.page ?? '1') - 1) * 100;
+    return { labels: all.slice(offset, offset + 100), hasMore: all.length > offset + 100 };
+  };
 
   const workItemDrafter = createWorkItemDrafter({
     copilotAccounts: identity.copilotAccounts,
@@ -245,6 +266,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
 
   const draftCoordinator = createIssueDraftCoordinator({
     identity,
+    localDocumentation: options.localDocumentation,
     repositories,
     documentation,
     issueCreateOptions,
@@ -295,14 +317,60 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
     return { ...result, issue: decorated };
   }
 
+  const createIssue: IssueMutations['createIssue'] = async (requester, id, input) => {
+    const local = options.localItems?.(id, requester);
+    if (!local) return mutations.createIssue(requester, id, input);
+    if (!input.requestId) throw new ApiFailure('INVALID_REQUEST');
+    const created = await local.create({ ...input, requestId: input.requestId });
+    repositories.sync(requester, id);
+    const { description } = await local.issue(created.key, 1, null);
+    return { issue: options.decorateIssueRow?.(requester, id, created) ?? created, description };
+  };
+  const updateIssue: IssueMutations['updateIssue'] = async (requester, id, key, input) => {
+    const local = options.localItems?.(id, requester);
+    if (!local) return mutations.updateIssue(requester, id, key, input);
+    const issue = await local.update(key, input);
+    repositories.sync(requester, id);
+    return { issue };
+  };
+  const closeIssue: IssueMutations['closeIssue'] = (requester, id, key, input) => {
+    const local = options.localItems?.(id, requester);
+    if (!local) return mutations.closeIssue(requester, id, key, input);
+    if (!input.requestId || !input.expectedRevision) throw new ApiFailure('INVALID_REQUEST');
+    return local.close(key, input.expectedRevision, input.requestId).then((issue) => {
+      repositories.sync(requester, id);
+      return { issue: { ...issue, state: 'closed' as const } };
+    });
+  };
+  const boardStore = createBrainstormStore(db, now, options.cursorKey);
+  const prepareCandidate: BrainstormServiceDeps['prepareCandidate'] = (draft, provider) =>
+    prepareIssueCandidate(draft, provider, options.isVisualEvidenceEnabled?.() === true, options.appendVisualEvidenceBonus);
+  const brainstorms = createBrainstormService({
+    connections: options.connections,
+    identity, store: boardStore, catalog: options.catalog, workerFactory: options.brainstormWorkerFactory,
+    loadDraftContext: draftCoordinator.loadDraftContext, prepareCandidate, now,
+    publisher: createBrainstormPublisher({
+      store: boardStore, prepareCandidate, publishHosted: mutations.publishBrainstorm,
+      localItems: (id, owner) => options.localItems?.(id, owner), sync: repositories.sync,
+    }),
+  });
   const routesPort: IssueRoutesPort = {
+    brainstorms,
     issues,
     issue,
     issueCreateOptions,
-    createIssue: mutations.createIssue,
-    updateIssue: mutations.updateIssue,
-    authorizeClose: options.authorizeClose,
-    closeIssue: mutations.closeIssue,
+    createIssue,
+    updateIssue,
+    authorizeClose: (requester, id, key) => {
+      if (!options.localItems?.(id, requester)) return options.authorizeClose?.(requester, id, key);
+    },
+    closeIssue,
+    async comment(requester, id, key, input) {
+      const local = options.localItems?.(id, requester);
+      if (!local) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      await local.comment(key, input);
+      repositories.sync(requester, id);
+    },
     draftIssue: draftCoordinator.draftIssue,
     draftIssueField: draftCoordinator.draftIssueField,
     uploadAttachment: attachments?.upload,
@@ -314,13 +382,14 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
 
   return {
     updates,
+    brainstorms,
     routesPort,
     issues,
     issue,
     issueCreateOptions,
-    createIssue: mutations.createIssue,
-    updateIssue: mutations.updateIssue,
-    closeIssue: mutations.closeIssue,
+    createIssue,
+    updateIssue,
+    closeIssue,
     draftIssue: draftCoordinator.draftIssue,
     draftIssueField: draftCoordinator.draftIssueField,
   };

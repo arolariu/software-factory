@@ -14,7 +14,7 @@
     SETTINGS_PHASE_TABS,
     SETTINGS_SPLIT_MIN_WIDTH_PX,
   } from '../constants.js';
-  import type { CatalogModel, PhaseTab, RunModelsState } from '../types.js';
+  import type { CatalogModel, PhaseTab, RunDefaults, RunModelsState } from '../types.js';
 
   let {
     active,
@@ -23,6 +23,7 @@
     busy,
     runDefaultsStatus,
     runDefaultsDirty,
+    savedRunDefaults,
     phase = $bindable(),
     phaseWidth = $bindable(),
     runWorkMode = $bindable(),
@@ -35,6 +36,7 @@
     runModelsState,
     loadoutsSummary,
     onSaveRunDefaults,
+    onResetRunDefaults,
     onLoadoutsSummary,
   }: {
     active: boolean;
@@ -43,6 +45,7 @@
     busy: boolean;
     runDefaultsStatus: 'hidden' | 'failed' | 'ready';
     runDefaultsDirty: boolean;
+    savedRunDefaults: RunDefaults | null;
     phase: PhaseTab;
     phaseWidth: number;
     runWorkMode: string;
@@ -55,6 +58,7 @@
     runModelsState: RunModelsState;
     loadoutsSummary: LoadoutsSummary | null | undefined;
     onSaveRunDefaults: () => void;
+    onResetRunDefaults: () => void;
     onLoadoutsSummary: (summary: LoadoutsSummary | null | undefined) => void;
   } = $props();
 
@@ -70,6 +74,21 @@
   function modelNameFor(id: string): string {
     return runModels.find((model) => model.id === id)?.name ?? id;
   }
+  const changes = $derived.by(() => {
+    const saved = savedRunDefaults;
+    const rows: { label: string; before: string; after: string }[] = [];
+    if (!saved) return rows;
+    const runtime = (id: string) => Object.entries(workModeLabel).find(([key]) => key === id)?.[1] ?? (id || 'No default');
+    if ((saved.workMode ?? '') !== runWorkMode) {
+      rows.push({ label: 'Runtime', before: runtime(saved.workMode ?? ''), after: runtime(runWorkMode) });
+    }
+    for (const role of SETTINGS_PHASE_TABS) {
+      const before = saved[`${role}Model`] ?? '', after = phaseModels[role];
+      if (before !== after) rows.push({ label: role[0]!.toUpperCase() + role.slice(1),
+        before: modelNameFor(before) || 'No default', after: modelNameFor(after) || 'No default' });
+    }
+    return rows;
+  });
 </script>
 
 {#snippet runModelOptions(value: string)}
@@ -124,7 +143,7 @@
       {/each}
     </div>
     {#if split}
-      <PaneDivider axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
+      <PaneDivider storageKey="settings.phase" axis="x" label="Phase index width" value={phaseWidth} min={MIN_PHASE_PANE_WIDTH_PX}
         max={Math.min(MAX_PHASE_PANE_WIDTH_PX, width - PHASE_CONTENT_MIN_REMAINDER_PX)} initial={DEFAULT_PHASE_PANE_WIDTH_PX}
         onResize={(value) => { phaseWidth = value; }} />
     {/if}
@@ -135,7 +154,7 @@
             <h2 id="run-defaults-heading">Run defaults</h2>
             <p role="alert">Run defaults could not be read. Reload this page to try again.</p>
           {:else}
-            <form class="crew-form" aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); onSaveRunDefaults(); }}>
+            <form id="run-defaults" class="crew-form" aria-labelledby="run-defaults-heading" onsubmit={(event) => { event.preventDefault(); onSaveRunDefaults(); }}>
               <div class="band-head">
                 <div class="crew-head-left">
                   <h2 id="run-defaults-heading">Run defaults</h2>
@@ -151,10 +170,18 @@
                   {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}
                 </div>
                 <div class="controls">
-                  <button class="primary" type="submit" disabled={busy}>Save</button>
+                  <button class="primary" type="submit" disabled={busy} aria-describedby={changes.length ? 'default-changes' : undefined}>Save</button>
                 </div>
               </div>
               {#if stagedModelNote}<p class="notice staged-note" role="status">{stagedModelNote}</p>{/if}
+              {#if changes.length}
+                <ul id="default-changes" aria-label="Changes to run defaults">
+                  {#each changes as row (row.label)}
+                    <li data-default-change><strong>{row.label}</strong> {row.before} → {row.after}</li>
+                  {/each}
+                </ul>
+                {#if loadoutsSummary?.unsaved}<p class="muted">Save loadout changes separately.</p>{/if}
+              {/if}
               {#if runModelsNote}<p class="muted model-note" id="run-models-note" role="status">{runModelsNote}</p>{/if}
 
               <div class="crew-strip">
@@ -193,11 +220,20 @@
           </div>
         </div>
       </div>
+      {#if runDefaultsDirty && settings.copilotEnabled && runDefaultsStatus === 'ready'}
+        <div class="save-bar controls" role="group" aria-label="Unsaved default model changes">
+          <strong>Unsaved default model changes</strong>
+          <button type="button" disabled={busy} onclick={onResetRunDefaults}>Reset</button>
+          <button type="submit" form="run-defaults" class="primary" disabled={busy} aria-describedby="default-changes">Save defaults</button>
+        </div>
+      {/if}
     </div>
   </div>
 </div>
 
 <style>
+  #default-changes { padding: 0; margin: 0; list-style: none; overflow-wrap: anywhere; }
+  [data-default-change] { padding-block: var(--space-1); border-block-start: 1px solid var(--line); }
   .panel[hidden], .band[hidden], .station[hidden] { display: none; }
   .band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: 12px 14px; border-top: 1px solid var(--line); }
   .band:first-child { border-top: 0; }
@@ -205,6 +241,11 @@
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .save-bar {
+    position: sticky; inset-block-end: 0; z-index: 1; padding: var(--space-3); justify-content: flex-end;
+    border-block-start: 1px solid var(--stroke); background: var(--surface); font-size: var(--text-label);
+  }
+  .save-bar strong { margin-inline-end: auto; }
   .phase-workspace { display: grid; grid-template-columns: minmax(0, 1fr); }
   .phase-index { padding: var(--space-2); background: var(--canvas); align-content: start; }
   .phase-index[aria-orientation='vertical'] { flex-wrap: nowrap; }

@@ -1,4 +1,6 @@
 <script lang="ts">
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import { usageTooltip } from '../usage-tooltip.js';
   import {
     boundedRatio,
     formatCredits,
@@ -29,7 +31,6 @@
   const uid = $props.id();
   let showDots = $state(true);
   let showTable = $state(false);
-  let tip = $state<{ x: number; y: number; title: string; rows: Array<[string, string]>; note: string } | null>(null);
 
   const maxBucketRuns = $derived(Math.max(1, ...summary.costBuckets.map(({ runs }) => runs)));
   const runPoints = $derived(summary.distribution?.runPoints ?? []);
@@ -114,9 +115,9 @@
             type="button"
             class="cost-column"
             class:selected
-            aria-label={`Drill into ${bucket.label}`}
+            aria-label={`List runs: ${bucket.label}`}
             aria-pressed={selected}
-            title={`${bucket.label}: ${bucket.runs} runs, ${formatCredits(bucket.credits, bucket.runs > 0 ? null : 0)} AI credits`}
+            {@attach tooltip(() => usageTooltip(bucket.label, { ...bucket, unmeasuredSessions: bucket.runs ? null : 0 }))}
             onclick={() => onSelect({ bucket: bucket.id })}
           >
             <span class="cost-value" data-numeric>{bucket.runs}</span>
@@ -125,6 +126,10 @@
             </span>
             <span class="cost-label">{bucket.label}</span>
             <small data-numeric>{formatCreditsCompact(bucket.credits, bucket.runs > 0 ? null : 0)}</small>
+            <span class="list-runs">List runs</span>
+            {#if points.length}
+              <small data-numeric>Dot sample: {points.length} of {bucket.runs}</small>
+            {/if}
           </button>
 
           {#if points.length > 0}
@@ -138,22 +143,8 @@
                     aria-label={`Inspect run ${point.title || point.workItemKey} (${formatCreditsCompact(point.credits, point.unmeasuredSessions)} AI credits)`}
                     onclick={(event) => { event.stopPropagation(); onInspectRun(point); }}
                     onkeydown={(event) => onKeyActivate(event, () => onInspectRun(point))}
-                    onmouseenter={(event) => {
-                      tip = {
-                        x: event.clientX,
-                        y: event.clientY,
-                        title: `#${point.workItemKey} · ${point.title || point.workItemKey}`,
-                        rows: [
-                          ['AI credits', formatCredits(point.credits, point.unmeasuredSessions)],
-                          ['Sessions', String(point.sessions)],
-                          ['State', outcomeTone(point.state).label],
-                          ['Repository', point.repoName],
-                        ],
-                        note: 'Select to inspect this run in the evidence grid',
-                      };
-                    }}
-                    onmousemove={(event) => { if (tip) tip = { ...tip, x: event.clientX, y: event.clientY }; }}
-                    onmouseleave={() => { tip = null; }}
+                    {@attach tooltip(() => usageTooltip(`#${point.workItemKey} · ${point.title || point.workItemKey}`,
+                      point, `${outcomeTone(point.state).label} · ${point.repoName}`))}
                   ></button>
                 {/each}
               </div>
@@ -163,16 +154,6 @@
       {/each}
     </div>
 
-    {#if tip}
-      <div class="viz-tip" style:left={`${Math.min(tip.x + 14, (typeof window !== 'undefined' ? window.innerWidth - 260 : tip.x))}px`}
-        style:top={`${Math.max(8, tip.y - 12)}px`} role="status">
-        <strong>{tip.title}</strong>
-        {#each tip.rows as [k, v] (k)}
-          <div class="tip-row"><span>{k}</span><span data-numeric>{v}</span></div>
-        {/each}
-        <small>{tip.note}</small>
-      </div>
-    {/if}
   {/if}
 
   <footer class="panel-foot muted">
@@ -210,6 +191,7 @@
   .cost-bar.muted-fill { background: color-mix(in srgb, var(--chart-1) 20%, var(--surface)); border: 1px solid var(--chart-1); border-block-end: 0; }
   .cost-label { color: var(--ink); font-size: var(--text-label); line-height: 1.3; text-align: center; overflow-wrap: anywhere; }
   .cost-column small { color: var(--muted); font-size: var(--text-label); }
+  .list-runs { color: var(--link); text-decoration: underline; min-block-size: var(--target); font-size: var(--text-label); }
   .bar-dot-stage {
     position: absolute;
     inset-inline: var(--space-1);
@@ -242,7 +224,4 @@
   th, td { padding: var(--space-2) var(--space-3); border-block-start: 1px solid var(--line); white-space: nowrap; }
   thead th { border-block-start: 0; background: var(--quiet); color: var(--muted); font-weight: 650; }
   .row-action { min-block-size: var(--target); padding: 0; border: 0; background: transparent; color: var(--link); text-align: start; text-decoration: underline; text-underline-offset: .18em; }
-  .viz-tip { position: fixed; z-index: 60; pointer-events: none; min-inline-size: 180px; max-inline-size: 260px; padding: 8px 10px; border-radius: var(--radius); background: var(--ink); color: var(--surface); font-size: var(--text-label); box-shadow: 0 6px 20px rgba(36, 41, 73, 0.22); display: grid; gap: 3px; }
-  .tip-row { display: flex; justify-content: space-between; gap: 12px; }
-  .viz-tip small { color: #c7cbe3; font-size: var(--text-label); margin-top: 2px; }
 </style>

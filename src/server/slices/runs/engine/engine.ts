@@ -339,10 +339,11 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       });
       return running;
     },
-    async refreshRun(runId: string, signal?: AbortSignal) {
+    async refreshRun(runId, signal, expectedState) {
       await serialize(async () => {
         const run = store.run(runId);
-        if (!run || isTerminal(run.state) || run.syncMode === 'mirrored') return;
+        if (!run || isTerminal(run.state) || run.syncMode === 'mirrored' ||
+          (expectedState && expectedState !== run.state)) return;
         store.schedule(runId, now());
         await domainOperation('run.advance', { 'run.id': runId }, () =>
           advanceOne(store.run(runId) as RunRecord, signal, true),

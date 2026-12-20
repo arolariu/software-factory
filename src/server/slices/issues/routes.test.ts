@@ -5,7 +5,6 @@ import {
   LoggerProvider,
   SimpleLogRecordProcessor,
 } from '@opentelemetry/sdk-logs';
-import SQLite from 'better-sqlite3';
 import Fastify, { type FastifyInstance } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ATTACHMENT_MAX_BYTES } from '../../../shared/slices/artifacts/constants.js';
@@ -17,10 +16,12 @@ import type {
 import { scanArchitectureViolations } from '../../core/architecture-rules.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
 import { createIssuesModule } from './module.js';
 import { logDraftFailure, registerIssueRoutes, type IssueRoutesPort } from './routes.js';
+import type { RepositoryDocumentationPort } from './types.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './updates-store.js';
 
 const origin = 'https://factory.example';
@@ -95,6 +96,20 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     await app.ready();
     return app;
   }
+
+  it('requires owner and CSRF for brainstorms and rejects forged publication fields before dispatch', async () => {
+    const server = await buildRoutesApp(basePort());
+    const url = '/api/connections/c1/issues/brainstorms';
+    expect((await server.inject({ url })).statusCode).toBe(401);
+    const options = { method: 'POST' as const, url: `${url}/options`, payload: {} };
+    expect((await server.inject({ ...options, headers: authHeaders })).statusCode).toBe(403);
+    expect((await server.inject({ ...options, headers: writeHeaders })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    const forged = await server.inject({
+      method: 'POST', url: `${url}/board/commands`, headers: writeHeaders,
+      payload: { action: 'approve', requestId: 'publish', expectedSequence: 2, version: 1, body: 'replacement' },
+    });
+    expect(forged.statusCode).toBe(400);
+  });
 
   it('serves issue reads, create-options, create, update, and gated close with strict validation', async () => {
     const created: IssueCreatedDto = {
@@ -190,6 +205,12 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         url: '/api/connections/c1/issues/42/close',
         headers: writeHeaders,
         payload: { confirmed: true },
+      },
+      {
+        method: 'POST' as const,
+        url: '/api/connections/c1/issues/42/comments',
+        headers: writeHeaders,
+        payload: { requestId: 'note', expectedRevision: '1', body: 'Local only' },
       },
       { method: 'POST' as const, url: '/api/connections/c1/issues/draft', headers: writeHeaders, payload: { prompt: 'x' } },
       {
@@ -452,10 +473,8 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
   });
 
   it('tracks idempotent issue updates and composes createIssuesModule end-to-end', async () => {
-    const db = new SQLite(':memory:');
+    const db = openMigratedTestDb();
     try {
-      db.pragma('foreign_keys = ON');
-      migrate(db);
       db.exec(`INSERT INTO users VALUES ('user-one');
         INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','user-one','github','github.com','7');
         INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url) VALUES ('r1','github','github.com','contoso','999','https://github.com/contoso/api');
@@ -533,7 +552,8 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         target: { host: 'github.com', scope: 'contoso', name: 'api', project: null },
       };
       const module = createIssuesModule({
-        db,
+        db, cursorKey: crypto.getRandomValues(new Uint8Array(32)),
+        connections: () => ({ items: [] }),
         fetcher: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const href = String(input);
           if (href.endsWith('/repos/contoso/api')) return Response.json({ id: 999 });
@@ -607,6 +627,9 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       expect(() => module.closeIssue(requester, 'c1', '42', { confirmed: true })).toThrow(
         ApiFailure,
       );
+      await expect(module.routesPort.comment!(requester, 'c1', '42', {
+        requestId: 'note', expectedRevision: '1', body: 'Local only',
+      })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
 
       const createdOut = await module.createIssue(requester, 'c1', {
         title: 'Add dark mode button',
@@ -634,6 +657,66 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     } finally {
       db.close();
     }
+  });
+
+  it('distinguishes unavailable GitHub context from successful empty issue, documentation and label reads', async () => {
+    const noDraft = async (): Promise<never> => { throw new Error('No draft expected'); };
+    let labelsAvailable = true;
+    const issues = vi.fn<() => IssuesSnapshotDto>(() => ({ ...sampleSnapshot, items: [] }));
+    const index = vi.fn<RepositoryDocumentationPort['index']>(async () => ({ entries: [], cache: 'hit', durationMs: 1 }));
+    const readTokens = vi.fn(async () => ({ accessToken: 'fixture' }));
+    const coordinator = createIssueDraftCoordinator({
+      identity: {
+        repositoryContext: () => ({ id: 'c1', repoId: 'repo', provider: 'github', grantId: 'g',
+          repositoryId: '9', generation: 1, scope: 'sample',
+          target: { host: 'github.com', scope: 'sample', name: 'app', project: null } }),
+        readGrant: () => 'valid', readTokens,
+      },
+      repositories: { issues, issue: async () => sampleDetail },
+      documentation: { index },
+      fetcher: async () => labelsAvailable ? Response.json([]) : new Response(null, { status: 403 }),
+      issueCreateOptions: noDraft, workItemDrafter: noDraft, workItemFieldDrafter: noDraft,
+    });
+    const read = () => coordinator.loadDraftContext(requester, 'c1', { prompt: 'Export' });
+    expect((await read()).missingContext ?? []).toEqual([]);
+    issues.mockReturnValueOnce({ freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
+    issues.mockImplementationOnce(() => { throw new Error('Snapshot read failed'); });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
+    issues.mockReturnValueOnce({ ...sampleSnapshot, freshness: 'stale' });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
+    index.mockResolvedValueOnce({ entries: [], cache: 'unavailable', durationMs: 1 });
+    expect((await read()).missingContext).toEqual(['documentation']);
+    index.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation']);
+    labelsAvailable = false;
+    expect((await read()).missingContext).toEqual(['labels']);
+    readTokens.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation', 'labels']);
+  });
+
+  it('drafts Classic Git issues and individual labels from the same committed context without a hosted grant', async () => {
+    const noHostedAccess = async (): Promise<never> => { throw new Error('Hosted access not expected'); };
+    const coordinator = createIssueDraftCoordinator({
+      identity: {
+        repositoryContext: () => ({ id: 'c1', repoId: 'repo', provider: 'local_git', grantId: null,
+          repositoryId: 'project', identityId: 'owner', generation: 1, targetBranch: 'main', scope: 'project',
+          target: { host: 'local', scope: 'fixture', name: 'project', project: null }, runModes: ['factory_managed'] }),
+        readGrant: () => 'valid', readTokens: noHostedAccess,
+      },
+      repositories: { issues: () => sampleSnapshot, issue: async () => sampleDetail },
+      documentation: { index: noHostedAccess }, fetcher: noHostedAccess,
+      localDocumentation: async () => [{ kind: 'docs', path: 'docs/guide.md', title: 'Guide', depth: 1,
+        excerpt: 'Document the CLI flags.', fingerprint: 'f'.repeat(64) }],
+      issueCreateOptions: async (_owner, _id, query) => ({ labels: query?.page === '2' ? ['cli'] : ['docs'], hasMore: false }),
+      workItemDrafter: async (_owner, context) => ({ title: context.repoName, labels: [...context.availableLabels ?? []],
+        body: context.repositoryDocuments?.[0]?.excerpt ?? '' }),
+      workItemFieldDrafter: async (_owner, context) => ({ field: 'labels', value: [...context.choices?.labels ?? []] }),
+    });
+    expect(await coordinator.draftIssue(requester, 'c1', { prompt: 'Write the CLI guide' }))
+      .toEqual({ title: 'fixture/project', body: 'Document the CLI flags.', labels: ['docs'] });
+    expect(await coordinator.draftIssueField(requester, 'c1', { field: 'labels', labelPage: 2, title: 'Command flags' }))
+      .toEqual({ field: 'labels', value: ['cli'] });
   });
 
   it('passes zero-violation architecture scan across issues shared, server, and web slices', () => {

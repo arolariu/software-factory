@@ -11,8 +11,7 @@ import type { DraftedIssueFieldDto, IssueCreatedDto, IssuesSnapshotDto } from '.
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { TaskOptionsDto } from '../../../shared/slices/tasks/schemas.js';
 import { buildApp } from '../app.js';
-import { migrate } from '../persistence/migrations.js';
-import { openDatabase } from '../persistence/open.js';
+import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { createArtifactVisualUploader, createConfiguredPortal, openIdentityPortal } from './portal.js';
 import { openManagementRuntime } from './management-runtime.js';
 import { cloudTrialOrigin, type StartClaim } from '../../slices/tasks/module.js';
@@ -36,8 +35,7 @@ const origin = 'https://factory.example';
 
 it('binds staged cloud dispatch to both real stored grants and the approved immutable repository', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-cloud-admission-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const registry = createRegistry([{
@@ -251,8 +249,7 @@ it('binds staged cloud dispatch to both real stored grants and the approved immu
 
 it.each([false, true])('signs in, connects and syncs through the app (supervised runtime supplied: %s)', async (enabled) => {
   const root = mkdtempSync(join(tmpdir(), 'factory-live-composition-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const configFile = join(root, 'config.json');
@@ -452,8 +449,7 @@ const teamRunPlan: Plan = {
 async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDrafter, inspectCopilot?: CatalogInspection,
   fieldDraft?: WorkItemFieldDrafter) {
   const root = mkdtempSync(join(tmpdir(), 'factory-team-runs-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
@@ -837,11 +833,10 @@ it('advances team runs on the worker loop', async () => {
 
 it('serves team runs with the owner setting in management mode, and not in the cloud trial', async () => {
   const roots = [mkdtempSync(join(tmpdir(), 'factory-team-runs-managed-')), mkdtempSync(join(tmpdir(), 'factory-team-runs-trial-'))];
-  const [managedData, trialData] = roots.map((root) => {
-    const data = openDatabase(join(root, 'factory.sqlite'));
-    migrate(data);
-    return data;
-  }) as [ReturnType<typeof openDatabase>, ReturnType<typeof openDatabase>];
+  const [managedData, trialData] = roots.map((root) => openMigratedFileTestDb(join(root, 'factory.sqlite'))) as [
+    ReturnType<typeof openMigratedFileTestDb>,
+    ReturnType<typeof openMigratedFileTestDb>,
+  ];
   const managed = openManagementRuntime(managedData, roots[0]!, { publicOrigin: origin, githubClientId: 'factory-client' });
   const trial = openManagementRuntime(trialData, roots[1]!, {
     publicOrigin: cloudTrialOrigin, githubClientId: 'factory-client',
@@ -1299,8 +1294,7 @@ it('revalidates connection generation and authorization at issue write dispatch 
 
 it('rejects missing or unreadable identity configuration and credential key files on startup', () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-files-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   try {
     expect(() => openIdentityPortal(data, root, { configFile: join(root, 'missing.json'), keyFile: join(root, 'missing.key') }))
       .toThrow('Identity configuration is missing or invalid.');
@@ -1319,8 +1313,7 @@ it('rejects missing or unreadable identity configuration and credential key file
 
 it('verifies multi-provider connections, enforces host guards on task options and issue creation, and drafts issues safely', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-multi-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const app = (id: string) => ({ id, clientId: id, secret: 'local-fixture' });
@@ -1549,8 +1542,7 @@ it('verifies multi-provider connections, enforces host guards on task options an
 
 it('returns null cloud status when the Copilot token cannot be read, and skips overlapping sync ticks while logging launcher errors', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-worker-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true }]);
   const pendingFetch = Promise.withResolvers<Response>();
   const fetcher = vi.fn<typeof fetch>(async () => pendingFetch.promise);
@@ -1955,8 +1947,7 @@ it('recovers interrupted artifact rows on startup and drains pending post-connec
 
   // Verify startup calls recoverInterrupted() on both artifact_branches and artifact_effects.
   const root = mkdtempSync(join(tmpdir(), 'factory-artifact-recovery-'));
-  const db = openDatabase(join(root, 'factory.sqlite'));
-  migrate(db);
+  const db = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   try {
     db.exec(`INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject,display_name,login) VALUES ('i1','u1','github','portal:github.com','42','Alice','alice');
@@ -2253,8 +2244,7 @@ it('exposes jobs port and getArtifactBranchDrift on portal and runs startup reco
 
 it('resolves the claimed management_owner instead of an earlier legacy user row for jobs background workers', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-portal-owner-resolve-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   const registry = createRegistry([{
     hostname: 'github.com', label: 'GitHub', deviceClientId: 'staging-app', copilotEnabled: true,
   }]);
@@ -2803,8 +2793,7 @@ it('reconciles an expired publishing job draft via portal findIssueByMarker with
 
 it('records createdInFactory provenance when creating an issue via POST /api/connections/:id/issues and preserves it across snapshot refreshes', async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-issue-provenance-'));
-  const data = openDatabase(join(root, 'factory.sqlite'));
-  migrate(data);
+  const data = openMigratedFileTestDb(join(root, 'factory.sqlite'));
   mkdirSync(join(root, 'assets'));
   writeFileSync(join(root, 'index.html'), '<main>Portal</main>');
   const registry = createRegistry([{

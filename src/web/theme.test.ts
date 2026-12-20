@@ -3,6 +3,28 @@ import './portal.css';
 
 const token = (name: string) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 
+it('wraps prose without changing code whitespace and opts in to extra row space', () => {
+  const shell = document.createElement('div');
+  shell.className = 'shell';
+  shell.innerHTML = '<h2>Title</h2><p>Notice</p><pre>Source</pre><ul class="compact-list"><li class="chip">123</li></ul>';
+  document.body.append(shell);
+  try {
+    const style = (selector: string) => getComputedStyle(shell.querySelector(selector)!);
+    expect(style('h2').textWrapStyle).toBe('balance');
+    expect(style('p').textWrapStyle).toBe('pretty');
+    expect(style('pre').whiteSpace).toBe('pre');
+    const scroller = shell.querySelector('pre')!;
+    scroller.style.cssText = 'max-width: 120px; overflow: auto';
+    scroller.textContent = 'column'.repeat(50);
+    expect(scroller.scrollWidth).toBeGreaterThan(scroller.clientWidth);
+    expect(style('pre').scrollbarWidth).toBe('auto');
+    expect(style('li').fontVariantNumeric).toBe('tabular-nums');
+    const compact = shell.querySelector('li')!.clientHeight;
+    shell.dataset['density'] = 'comfortable';
+    expect(shell.querySelector('li')!.clientHeight).toBeGreaterThan(compact);
+  } finally { shell.remove(); }
+});
+
 function luminance(hex: string) {
   const digits = /^#([\da-f]{3}|[\da-f]{6})$/i.exec(hex)?.[1];
   if (!digits) throw new Error(`Expected #rgb or #rrggbb, received "${hex}"`);
@@ -23,6 +45,11 @@ function contrast(a: string, b: string) {
 it('uses the recorded Production Proof values instead of the shipped drift', () => {
   expect(['--action', '--canvas', '--ink', '--line', '--stroke'].map(token))
     .toEqual(['#413a9d', '#f7f8fd', '#242949', '#d4d7e8', '#8387a8']);
+});
+
+it('raw status and keyboard focus remain legible', () => {
+  expect(contrast(token('--log-muted'), token('--log-bg'))).toBeGreaterThanOrEqual(4.5);
+  expect(contrast(token('--log-focus'), token('--log-bg'))).toBeGreaterThanOrEqual(3);
 });
 
 it.each([

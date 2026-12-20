@@ -1,7 +1,8 @@
 #!/usr/bin/env node
-import { readFileSync } from 'node:fs';
+import { readFileSync, realpathSync } from 'node:fs';
 import { resolve } from 'node:path';
 import process from 'node:process';
+import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
 const LIMITS = {
@@ -126,7 +127,7 @@ function usageError(message) {
   );
 }
 
-function parseCli(argv) {
+function parseCli(argv, cwd = process.cwd()) {
   let parsed;
   try {
     parsed = parseArgs({
@@ -164,8 +165,8 @@ function parseCli(argv) {
 
   const planDirectory = planDirArg ?? `docs/plans/issue-${issueNumber}`;
   return {
-    planPath: resolve(plan),
-    adrPath: resolve(adr),
+    planPath: resolve(cwd, plan),
+    adrPath: resolve(cwd, adr),
     issueNumber,
     planDirectory,
   };
@@ -827,8 +828,8 @@ function validatePlanV2Schema(parsed, expectedIssueNumber, planDirectory) {
   return { problems, pieceIds };
 }
 
-function main() {
-  const { planPath, adrPath, issueNumber, planDirectory } = parseCli(process.argv.slice(2));
+function main(argv = process.argv.slice(2), cwd = process.cwd()) {
+  const { planPath, adrPath, issueNumber, planDirectory } = parseCli(argv, cwd);
   const planText = readOptionalText(planPath);
   const adrText = readOptionalText(adrPath);
 
@@ -929,14 +930,41 @@ function main() {
   emit({ ok: true, problems: [], pieceCount: pieceIds.length, pieceIds }, 0);
 }
 
-try {
-  main();
-} catch (error) {
-  if (error instanceof CliExit) {
-    process.stdout.write(`${JSON.stringify(error.payload)}\n`, () => {
-      process.exit(error.exitCode);
+export function runCli(argv, options = {}) {
+  const cwd = options.cwd ?? process.cwd();
+  try {
+    main(argv, cwd);
+    return { exitCode: 0, stdout: '', stderr: '' };
+  } catch (error) {
+    if (error instanceof CliExit) {
+      return {
+        exitCode: error.exitCode,
+        stdout: `${JSON.stringify(error.payload)}\n`,
+        stderr: '',
+      };
+    }
+    throw error;
+  }
+}
+
+const isMain =
+  process.argv[1] !== undefined &&
+  (() => {
+    try {
+      return realpathSync(resolve(process.argv[1])) === realpathSync(fileURLToPath(import.meta.url));
+    } catch {
+      return false;
+    }
+  })();
+
+if (isMain) {
+  const result = runCli(process.argv.slice(2));
+  if (result.stderr) process.stderr.write(result.stderr);
+  if (result.stdout) {
+    process.stdout.write(result.stdout, () => {
+      process.exit(result.exitCode);
     });
   } else {
-    throw error;
+    process.exit(result.exitCode);
   }
 }

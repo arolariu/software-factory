@@ -4,6 +4,20 @@ import { WORK_MODE_LABELS } from './constants.js';
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
 export const workModeLabel = WORK_MODE_LABELS;
 
+export const teamRunsSettingsHref = '/settings#runtimes';
+
+export function prerequisiteHref(code: string): string | null {
+  switch (code) {
+    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED':
+    case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
+    case 'BYOC_NO_RUNNER': case 'BYOC_RUNNER_OFFLINE': case 'BYOC_RUNNER_NEEDS_COPILOT':
+    case 'BYOC_ENGINE_UNAVAILABLE': return '/settings/runners';
+    case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
+    case 'BYOC_LOADOUT_INVALID': return '/settings#agentic';
+    default: return null;
+  }
+}
+
 const REASONS = new Map(
   Object.entries({
     RUNS_DISABLED: 'Team runs are turned off for this Factory.',
@@ -23,9 +37,14 @@ const REASONS = new Map(
     RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
     RUN_MIRRORED: 'This run is active on another device and is read-only here.',
     RUN_STATE_CHANGED: 'The run changed on the artifact branch. Refresh and try again.',
+    LOCAL_GIT_CHECKED_OUT: 'Branch checked out. Merge in Git or switch away from the target branch in every worktree, then refresh.',
+    LOCAL_GIT_CHANGED: 'The local repository or run branch changed. Reconnect the repository or restore the missing ref.',
+    LOCAL_GIT_DRIFT: 'Local tracker history changed. Restore the verified artifact branch and refresh.',
+    LOCAL_GIT_UNAVAILABLE: 'Check Git and repository permissions on the factory host.',
+    PLATFORM_UNSUPPORTED: 'This repository does not support that work mode.',
     TAKEOVER_UNAVAILABLE: 'Run takeover is unavailable right now.',
     LOCAL_SESSION_TRANSFERRED:
-      'This factory-managed run was transferred from another device. Local sessions cannot be resumed automatically; retry pieces or continue from GitHub state.',
+      'This factory-managed run was transferred from another device. Local sessions cannot be resumed automatically; retry pieces or recheck the saved state.',
     COPILOT_REPO_IDENTITY_MISMATCH:
       'The selected Copilot account belongs to a different GitHub identity than this repository connection.',
     PIECE_OF_ACTIVE_RUN: 'This issue is a piece of an active run.',

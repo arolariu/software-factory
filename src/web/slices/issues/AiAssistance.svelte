@@ -1,7 +1,9 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, tick } from 'svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
-  import { AI_ASSIST_PROGRESS, AI_ASSIST_STAGES, COMPOSER_PROMPT_MAX_LENGTH } from './constants.js';
+  import { clock } from '../../shell/ui/clock.svelte.js';
+  import { AI_SLOW_SECONDS, COMPOSER_PROMPT_MAX_LENGTH } from './constants.js';
+  import CharacterCount from './components/CharacterCount.svelte';
 
   interface Props {
     mode: 'whole' | 'field';
@@ -12,7 +14,6 @@
     busy?: boolean;
     disabled?: boolean;
     canGenerate?: boolean;
-    stage?: number;
     error?: string;
     note?: string;
     canUndo?: boolean;
@@ -24,10 +25,13 @@
 
   let {
     mode, prompt = $bindable(''), context, options, field = '', busy = false, disabled = false, canGenerate = true,
-    stage = 0, error = '', note = '', canUndo = false, onGenerate, onResult, onUndo, onBusyChange,
+    error = '', note = '', canUndo = false, onGenerate, onResult, onUndo, onBusyChange,
   }: Props = $props();
   const uid = $props.id();
   let localBusy = $state(false);
+  let started = $state(0), resultNote = $state('');
+  let trigger = $state<HTMLButtonElement>();
+  const elapsed = $derived(mode === 'whole' && localBusy ? Math.max(0, Math.floor((clock.now - started) / 1000)) : 0);
   let localError = $state('');
   let controller: AbortController | undefined;
   let generation = 0;
@@ -46,6 +50,10 @@
       'operation.name': field || mode,
     }, () => {
       abortGeneration();
+      if (mode === 'whole') {
+        resultNote = 'Canceled in this editor. Late results will be ignored.';
+        void tick().then(() => trigger?.focus());
+      }
     });
   }
 
@@ -54,10 +62,15 @@
       if (localBusy || busy || disabled) return;
       const ticket = ++generation;
       controller = new AbortController();
+      started = Date.now();
+      resultNote = '';
       localBusy = true;
       try {
         const result = await onGenerate(controller.signal, context);
-        if (ticket === generation && !controller.signal.aborted && result !== undefined) onResult?.(result);
+        if (ticket === generation && !controller.signal.aborted && result !== undefined) {
+          resultNote = 'Draft ready for review.';
+          onResult?.(result);
+        }
       } finally {
         if (ticket === generation) {
           controller = undefined;
@@ -102,21 +115,28 @@
     <textarea id={`${uid}-prompt`} rows="2" maxlength={COMPOSER_PROMPT_MAX_LENGTH} bind:value={prompt}
       placeholder="e.g. Add webhook retry backoff with dead-letter visibility and clear acceptance checks…"
       disabled={busy || disabled}></textarea>
+    <CharacterCount value={prompt} limit={COMPOSER_PROMPT_MAX_LENGTH} />
     <div class="ai-assist-bar">
-      <button type="button" class="ai-btn" onclick={() => void generate()} disabled={busy || disabled || !canGenerate} aria-busy={busy}>
+      <button type="button" bind:this={trigger} class="ai-btn" onclick={() => void generate()} disabled={busy || disabled || !canGenerate} aria-busy={busy}>
         {#if busy}
           {field === 'generate' ? 'Generating draft…' : 'Enhancing with AI…'}
         {:else}
           {field === 'generate' ? 'Generate with AI' : 'Enhance with AI'}
         {/if}
       </button>
+      {#if localBusy}<button type="button" onclick={cancel}>Cancel generation</button>{/if}
       {#if canUndo}<button type="button" class="quiet-action" onclick={onUndo} disabled={busy || disabled}>Undo AI edit</button>{/if}
       <span class="ai-hint muted">Structured into Summary, Context, Requirements, and Acceptance criteria.</span>
     </div>
   </div>
   <div class="draft-progress">
-    <span role="status" aria-live="polite">{busy ? `Estimated progress: ${AI_ASSIST_STAGES[stage]}` : ''}</span>
-    {#if busy}<progress aria-label="Estimated AI draft progress" value={AI_ASSIST_PROGRESS[stage]} max="100"></progress>{/if}
+    <span role="status" aria-live="polite">{localBusy
+      ? elapsed >= AI_SLOW_SECONDS ? 'Drafting is taking longer than usual.' : 'Generating draft…'
+      : note || error ? '' : resultNote}</span>
+    {#if localBusy}
+      <span data-numeric>{elapsed}s elapsed</span>
+      <progress aria-label="AI drafting"></progress>
+    {/if}
   </div>
 {:else}
   <div class="field-assist">
@@ -139,4 +159,7 @@
   .ai-hint, .field-assist { font-size: var(--text-label); font-weight: 400; }
   .draft-progress { display: grid; gap: var(--space-1); font-weight: 400; }
   .draft-progress progress { inline-size: 100%; accent-color: var(--action); }
+  @media (prefers-reduced-motion: reduce) {
+    .draft-progress progress { position: absolute; clip-path: inset(50%); inline-size: 1px; }
+  }
 </style>

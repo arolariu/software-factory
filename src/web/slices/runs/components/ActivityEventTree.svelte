@@ -1,6 +1,7 @@
 <script lang="ts">
   import type { RunActivityEventDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
+  import HighlightText from '../../../shell/ui/HighlightText.svelte';
   import { formatActivityNodeMeta } from '../activity-model.js';
   import { ACTIVITY_CATEGORY_TAGS, ACTIVITY_LEVEL_TAGS } from '../constants.js';
   import type { RunDetail } from '../control-room-client.js';
@@ -16,12 +17,16 @@
     chronologicalEvents,
     sessions,
     activeSessionFilter,
+    query,
+    contextSeq, surrounding, onContext,
   }: {
     viewMode: 'timeline' | 'raw';
     timelineRoots: readonly FoldedActivityNode[];
     chronologicalEvents: readonly ActivityEvent[];
     sessions: RunDetail['sessions'];
     activeSessionFilter: string | null;
+    query: string;
+    contextSeq: number | null; surrounding: readonly ActivityEvent[]; onContext: (seq: number) => void;
   } = $props();
 
   let expandedDetails = $state<Record<string, boolean>>({});
@@ -42,6 +47,21 @@
     return parts.join(' · ');
   }
 </script>
+
+{#snippet context(seq: number)}
+  {#if query}
+    <button type="button" class="context-toggle" aria-expanded={seq === contextSeq}
+      onclick={() => onContext(seq)}>{seq === contextSeq ? 'Hide' : 'Show'} surrounding events</button>
+    {#if seq === contextSeq}
+      <section aria-label="Surrounding events" class="surrounding">
+        <strong>Loaded context</strong>
+        {#each surrounding as event (event.seq)}
+          <div><span>{event.seq === seq ? 'Match' : 'Context'} · <When at={event.occurredAt} /></span> {event.title}</div>
+        {/each}
+      </section>
+    {/if}
+  {/if}
+{/snippet}
 
 {#snippet activityNode(node: FoldedActivityNode, depth: number)}
   {@const childrenCollapsed = Boolean(collapsedNodes[node.key])}
@@ -65,7 +85,7 @@
       {#if !activeSessionFilter && node.sessionRowId && sessions.length > 1}
         <span class="row-session">{sessionLabel(node.sessionRowId)}</span>
       {/if}
-      <span class="row-title">{node.title}</span>
+      <span class="row-title"><HighlightText text={node.title} {query} /></span>
       {#if node.orphanParentId !== null}
         <span class="orphan-badge">{`Parent: ${node.orphanParentId}`}</span>
       {/if}
@@ -73,12 +93,13 @@
         <span class="row-meta mono" data-status={node.status} data-numeric>{meta}</span>
       {/if}
     </div>
-    <ActivityPayloadInspector
+    <ActivityPayloadInspector {query}
       payload={node.payload}
       title={node.title}
       detailKey={`node:${node.key}`}
       bind:expandedDetails
     />
+    {@render context(node.firstSeq)}
     {#if node.children.length > 0 && !childrenCollapsed}
       <div class="node-children" role="group" aria-label={`Children of ${node.title}`}>
         {#each node.children as child (child.key)}
@@ -100,20 +121,25 @@
         <span class="row-time raw-time mono" data-numeric><When at={ev.occurredAt} /></span>
         <span class="level-tag" data-level={ev.level}>{ACTIVITY_LEVEL_TAGS[ev.level]}</span>
         <span class="sdk-badge mono">{ev.sdkType}</span>
-        <span class="row-title">{ev.title}</span>
+        <span class="row-title"><HighlightText text={ev.title} {query} /></span>
       </div>
-      <ActivityPayloadInspector
+      <ActivityPayloadInspector {query}
         payload={ev.payload}
         title={ev.title}
         detailKey={`raw:${ev.seq}`}
         rawMode
         bind:expandedDetails
       />
+      {@render context(ev.seq)}
     </div>
   {/each}
 {/if}
 
 <style>
+  .context-toggle { justify-self: start; font-size: var(--text-label); }
+  .surrounding { padding: var(--space-2); border: 1px solid var(--line); white-space: pre-wrap; overflow-wrap: anywhere; }
+  .surrounding span { color: var(--muted); font-size: var(--text-label); }
+  .raw-row .surrounding :global(span), .raw-row .surrounding :global(time) { color: var(--log-muted); }
   .activity-row,
   .raw-row {
     display: grid;
@@ -127,13 +153,14 @@
     background: rgba(255, 255, 255, 0.03);
     border-inline-start-color: #30363d;
   }
+  .raw-row :global(:focus-visible) { outline-color: var(--log-focus); }
   .activity-row[data-level='error'] {
     border-inline-start-color: var(--red-mark);
     background: var(--red-fill);
   }
   .activity-row[data-level='warn'] {
-    border-inline-start-color: var(--amber-mark);
-    background: var(--amber-fill);
+    border-inline-start-color: var(--slate-mark);
+    background: var(--quiet);
   }
   .activity-row[data-level='debug'],
   .activity-row[data-level='trace'] {
@@ -144,8 +171,8 @@
     background: rgba(248, 81, 73, 0.12);
   }
   .raw-row[data-level='warn'] {
-    border-inline-start-color: #d29922;
-    background: rgba(210, 153, 34, 0.1);
+    border-inline-start-color: var(--log-muted);
+    background: color-mix(in srgb, var(--log-muted) 8%, var(--log-bg));
   }
   .node-children {
     display: grid;
@@ -174,9 +201,7 @@
     font-size: var(--text-label);
     flex: none;
   }
-  .raw-time {
-    color: #8b949e;
-  }
+  .raw-time { color: var(--log-muted); }
   .level-tag,
   .cat-tag,
   .sdk-badge,
@@ -197,8 +222,8 @@
     color: var(--red-ink);
   }
   .level-tag[data-level='warn'] {
-    background: var(--amber-fill);
-    color: var(--amber-ink);
+    background: var(--slate-fill);
+    color: var(--slate-ink);
   }
   .level-tag[data-level='debug'],
   .level-tag[data-level='trace'] {
@@ -216,8 +241,8 @@
     font-weight: 600;
   }
   .orphan-badge {
-    background: var(--amber-fill);
-    color: var(--amber-ink);
+    background: var(--slate-fill);
+    color: var(--slate-ink);
   }
   .row-session {
     font-size: var(--text-label);

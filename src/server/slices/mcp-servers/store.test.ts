@@ -15,7 +15,7 @@ import {
   McpServerSaved,
   ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInServer, requiredTools } from './builtins.js';
@@ -68,9 +68,7 @@ const importSentry = (store: McpServerStore) => store.importServers(owner, { jso
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-mcp-store-'));
   vault = openCredentialVault(join(directory, 'credentials.sqlite'), randomBytes(32));
-  db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  db = openMigratedTestDb();
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('owner-id','owner','github','portal:github.com','42');
     INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)

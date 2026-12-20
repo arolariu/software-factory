@@ -32,6 +32,8 @@ export interface MergeRunInput {
   requestId: string;
   method: MergeMethod;
   expectedHeadSha: string;
+  expectedBaseSha?: string;
+  expectedEpoch?: number;
 }
 
 /** Result returned by `engine.mergeRun(...)`. */
@@ -109,7 +111,7 @@ export interface RunEngineDeps {
 /** Public run-engine controller interface. */
 export interface RunEngine {
   runNext(signal?: AbortSignal): Promise<void>;
-  refreshRun(runId: string, signal?: AbortSignal): Promise<void>;
+  refreshRun(runId: string, signal?: AbortSignal, expectedState?: RunState): Promise<void>;
   mergeRun(
     requesterId: string,
     runId: string,

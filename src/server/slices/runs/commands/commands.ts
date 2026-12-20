@@ -38,6 +38,7 @@ export interface RunCommandsDeps {
   selectOnlineRunner?: (requester: Requester, preferredRunnerId: string | null) => string | null;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
+  localTakeover?: (owner: Requester, run: RunRecord) => RunTakeoverPort | undefined;
   onRunChanged?: (
     runId: string,
     change: { urgent: boolean; initial?: boolean; stateChanged?: boolean; versionBumped?: boolean },
@@ -93,6 +94,7 @@ export function createRunCommands(deps: RunCommandsDeps) {
     fingerprint,
     instance: deps.instance,
     takeover: deps.takeover,
+    localTakeover: deps.localTakeover,
     now,
   });
 

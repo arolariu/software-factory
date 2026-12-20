@@ -1,23 +1,27 @@
 <script lang="ts">
+  import { tick } from 'svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
+  import { studioSave } from '../../../shell/ui/keys.js';
+  import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
+  import CronSchedulePresets from './CronSchedulePresets.svelte';
+  import { jobGuidance, scheduleProblem } from '../contract-guidance.js';
   import {
     JOB_EFFORTS_LIST,
     JOB_POLICIES_LIST,
     JOB_RUNTIMES_LIST,
   } from '../constants.js';
   import {
-    availableTimezones,
     describeCron,
     formatShortDate,
+    hasRunningExecution,
     healthMetaText,
-    nextScheduledRuns,
+    isRepoReadyForJobs,
     outputPolicyHints,
     outputPolicyLabels,
     repoBranchLabel,
     repoBranchTone,
     runNowTitle,
     runtimeLabels,
-    schedulePresets,
     starterTemplates,
     toggleLoadoutItem,
     type JobContract,
@@ -40,14 +44,12 @@
     initializableRepos = [],
     job = null,
     selectedJobRepo = null,
-    contract = null,
+    contract = $bindable(null),
     contractDirty = false,
     savedChanges = [],
     selectedTemplate = undefined,
     templateConnectionId = $bindable(''),
     newJob = $bindable(),
-    selectedJobBranchReady = false,
-    selectedJobRunning = false,
     nextUpcomingRun = undefined,
     confirmingDelete = $bindable(false),
     onKeepContract,
@@ -82,8 +84,6 @@
     selectedTemplate?: JobTemplate;
     templateConnectionId?: string;
     newJob?: NewJobFormState;
-    selectedJobBranchReady?: boolean;
-    selectedJobRunning?: boolean;
     nextUpcomingRun?: string | undefined;
     confirmingDelete?: boolean;
     onKeepContract?: () => void;
@@ -94,27 +94,23 @@
     onSubmitNewJob?: (event: SubmitEvent) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;
-    onRunNow?: () => void;
+    onRunNow?: () => Promise<void>;
     onTogglePause?: () => void;
     onConfirmDelete?: () => void;
     onOpenTemplates?: () => void;
     onOpenBlankJob?: () => void;
   } = $props();
 
-  const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
-  const upcomingRuns = $derived(
-    contract && cronState.valid ? nextScheduledRuns(contract.cron, contract.timezone) : [],
-  );
-  const newCronState = $derived(newJob ? describeCron(newJob.cron) : { valid: false, text: '' });
-  const newUpcomingRuns = $derived(
-    newJob && newCronState.valid ? nextScheduledRuns(newJob.cron, newJob.timezone) : [],
-  );
+  let jobHeading = $state<HTMLHeadingElement>();
+  async function runNow(trigger: HTMLButtonElement) {
+    await onRunNow?.();
+    await tick();
+    if (trigger.isConnected && document.activeElement === document.body) {
+      (trigger.disabled ? jobHeading : trigger)?.focus();
+    }
+  }
 
-  const timezoneOptions = $derived.by(() => {
-    const set = new Set(availableTimezones);
-    if (contract?.timezone) set.add(contract.timezone);
-    return [...set];
-  });
+  const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
   const modelOptions = $derived.by(() => {
     const set = new Set(modelCatalog);
     if (contract?.model) set.add(contract.model);
@@ -138,10 +134,12 @@
 
 {#if mode === 'header' && job}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
+  {@const selectedJobBranchReady = !!selectedJobRepo && isRepoReadyForJobs(selectedJobRepo)}
+  {@const selectedJobRunning = hasRunningExecution([job])}
   <div class="inspector-head">
     <div class="title-block">
       <div class="title-line">
-        <h2>{job.name}</h2>
+        <h2 tabindex="-1" bind:this={jobHeading}>{job.name}</h2>
         <span class="chip mono">{`v${latestVersion}`}</span>
         <StatusChip status={{ family: job.status === 'active' ? 'ready' : 'waiting', label: job.status === 'active' ? 'Active' : 'Paused' }} />
       </div>
@@ -149,7 +147,7 @@
     </div>
     <div class="head-actions">
       <button type="button" disabled={busy || selectedJobRunning || !selectedJobBranchReady}
-        title={runNowTitle(selectedJobRunning, selectedJobBranchReady)} onclick={onRunNow}>Run now</button>
+        {@attach tooltip(runNowTitle(selectedJobRunning, selectedJobBranchReady))} onclick={(event) => runNow(event.currentTarget)}>Run now</button>
       <button type="button" disabled={busy} onclick={onTogglePause}>{job.status === 'active' ? 'Pause' : 'Resume'}</button>
       {#if confirmingDelete}
         <button type="button" class="confirm-delete" disabled={busy} onclick={onConfirmDelete}>Confirm delete</button>
@@ -162,9 +160,11 @@
   <div class="health-header">
     <span class="health-meta" data-numeric>{healthMetaText(job, nextUpcomingRun)}</span>
     {#if job.lastScheduleProblem}
+      {@const problem = scheduleProblem(job.lastScheduleProblem.code)}
       <p class="schedule-problem" role="status">
-        {`Last scheduled slot skipped (${job.lastScheduleProblem.code} · ${formatShortDate(job.lastScheduleProblem.at)})`}
+        Last scheduled slot skipped · {formatShortDate(job.lastScheduleProblem.at)}. {problem.message}
       </p>
+      {#if problem.detail}<details><summary>Schedule details</summary><code>{problem.detail}</code></details>{/if}
     {/if}
   </div>
 {:else if mode === 'empty'}
@@ -310,20 +310,8 @@
         </div>
         <div class="field">
           <label for={`${uid}-new-cron`}>Schedule (5-field cron) &amp; timezone</label>
-          <div class="field-pair">
-            <input id={`${uid}-new-cron`} class="mono-input" type="text" bind:value={newJob.cron} />
-            <select aria-label="New job timezone" bind:value={newJob.timezone}>
-              {#each availableTimezones as tz (tz)}<option>{tz}</option>{/each}
-            </select>
-          </div>
-          <div class="preset-row">
-            {#each schedulePresets.slice(0, 4) as preset (preset.cron)}
-              <button type="button" class="preset-btn" onclick={() => { newJob.cron = preset.cron; }}>{preset.label}</button>
-            {/each}
-          </div>
-          <p class="field-hint" class:error={!newCronState.valid}>
-            {`${newCronState.text}${newUpcomingRuns.length > 0 ? ` · Next: ${newUpcomingRuns.join(', ')}` : ''}`}
-          </p>
+          <input id={`${uid}-new-cron`} class="mono-input" type="text" bind:value={newJob.cron} />
+          <CronSchedulePresets creating bind:cron={newJob.cron} bind:timezone={newJob.timezone} onEdit={onMarkNewJobEdited} />
         </div>
         <div class="field">
           <label for={`${uid}-new-model`}>Model &amp; reasoning effort</label>
@@ -347,7 +335,7 @@
           <span class="field-label">Runtime</span>
           <div class="segmented" role="group" aria-label="New job runtime">
             {#each JOB_RUNTIMES_LIST as rt (rt)}
-              <button type="button" class:on={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
+              <button type="button" class:on={newJob.runtime === rt} aria-pressed={newJob.runtime === rt} onclick={() => { newJob.runtime = rt; onMarkNewJobEdited?.(); }}>{runtimeLabels[rt]}</button>
             {/each}
           </div>
         </div>
@@ -370,10 +358,11 @@
           <span class="field-label">Output policy</span>
           <div class="segmented" role="group" aria-label="New job output policy">
             {#each JOB_POLICIES_LIST as pol (pol)}
-              <button type="button" class:on={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
+              <button type="button" class:on={newJob.policy === pol} aria-pressed={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
             {/each}
           </div>
           <p class="field-hint">{outputPolicyHints[newJob.policy]}</p>
+          {#if jobGuidance(newJob.runtime, newJob.policy)}<p class="notice" role="status">{jobGuidance(newJob.runtime, newJob.policy)}</p>{/if}
         </div>
       </div>
 
@@ -401,7 +390,7 @@
     </div>
   </form>
 {:else if job && contract}
-  <div class="contract-panel" class:split aria-label="Execution contract">
+  <div class="contract-panel" class:split aria-label="Execution contract" use:studioSave>
     {#if savedChanges.length}
       <div class="notice field" role="alert">
         <strong>The saved contract changed.</strong>
@@ -417,34 +406,8 @@
         <label for={`${uid}-cron`}>Schedule &amp; timezone</label>
         <span class="muted">{cronState.valid ? cronState.text : 'Invalid cron'}</span>
       </div>
-      <div class="field-pair">
-        <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
-        <select aria-label="Timezone" bind:value={contract.timezone}>
-          {#each timezoneOptions as tz (tz)}<option>{tz}</option>{/each}
-        </select>
-      </div>
-      <div class="preset-row">
-        {#each schedulePresets.slice(0, 4) as preset (preset.cron)}
-          <button
-            type="button"
-            class="preset-btn"
-            class:active={contract.cron.trim() === preset.cron}
-            onclick={() => { contract.cron = preset.cron; }}
-          >
-            {preset.label}
-          </button>
-        {/each}
-      </div>
-      {#if upcomingRuns.length > 0}
-        <div class="next-runs" data-numeric>
-          <span class="muted">Next:</span>
-          {#each upcomingRuns as fire, idx (idx)}
-            <span class="chip mono">{fire}</span>
-          {/each}
-        </div>
-      {:else}
-        <p class="field-hint error">{cronState.text}</p>
-      {/if}
+      <input id={`${uid}-cron`} class="mono-input" type="text" bind:value={contract.cron} />
+      <CronSchedulePresets bind:cron={contract.cron} bind:timezone={contract.timezone} />
     </div>
 
     <div class="field">
@@ -468,6 +431,7 @@
           <button
             type="button"
             class:on={contract.reasoningEffort === effort}
+            aria-pressed={contract.reasoningEffort === effort}
             onclick={() => { contract.reasoningEffort = effort; }}
           >
             {effort.charAt(0).toUpperCase() + effort.slice(1)}
@@ -486,6 +450,7 @@
           <button
             type="button"
             class:on={contract.runtime === rt}
+            aria-pressed={contract.runtime === rt}
             onclick={() => { contract.runtime = rt; }}
           >
             {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
@@ -561,6 +526,7 @@
           <button
             type="button"
             class:on={contract.outputPolicy === pol}
+            aria-pressed={contract.outputPolicy === pol}
             onclick={() => { contract.outputPolicy = pol; }}
           >
             {outputPolicyLabels[pol]}
@@ -568,10 +534,11 @@
         {/each}
       </div>
       <p class="field-hint">{outputPolicyHints[contract.outputPolicy]}</p>
+      {#if jobGuidance(contract.runtime, contract.outputPolicy)}<p class="notice" role="status">{jobGuidance(contract.runtime, contract.outputPolicy)}</p>{/if}
     </div>
 
     <div class="contract-foot">
-      <span class="muted">{contractDirty ? 'Unsaved contract changes' : 'Contract synced'}</span>
+      <span class="muted" class:dirty={contractDirty}>{contractDirty ? 'Unsaved contract changes' : 'Contract synced'}</span>
       <div class="foot-actions">
         {#if contractDirty}
           <button type="button" disabled={busy} onclick={onRevertContract}>Revert</button>
@@ -580,7 +547,7 @@
           type="button"
           class="primary"
           disabled={!contractDirty || savedChanges.length > 0 || !cronState.valid || busy}
-          onclick={onSaveContract}
+          data-save onclick={onSaveContract}
         >
           Save contract
         </button>
@@ -609,6 +576,7 @@
     gap: var(--space-3);
   }
   .inspector-head h2 { margin: 0; font-size: var(--text-section); font-weight: 700; }
+  .inspector-head h2:focus { outline: 2px solid var(--link); outline-offset: 2px; }
   .inspector-head p { margin: var(--space-1) 0 0; }
   .title-block { flex: 1; min-inline-size: 200px; }
   .title-line { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -617,7 +585,7 @@
   .confirm-delete:hover:not(:disabled) { background: var(--danger); filter: brightness(0.92); }
   .health-header { padding: var(--space-3) var(--space-5); border-block-end: 1px solid var(--line); background: var(--quiet); display: flex; flex-direction: column; gap: var(--space-3); }
   .health-meta { color: var(--muted); font-size: var(--text-label); }
-  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid color-mix(in srgb, var(--amber-mark) 45%, transparent); background: var(--amber-fill); color: var(--amber-ink); font-size: var(--text-label); }
+  .schedule-problem { margin: 0; padding: var(--space-2) var(--space-3); border-radius: var(--radius); border: 1px solid var(--line); background: var(--slate-fill); color: var(--slate-ink); font-size: var(--text-label); }
   .inspector-empty { padding: var(--space-5); }
   .branch-guidance {
     padding: var(--space-3) var(--space-5);
@@ -657,7 +625,6 @@
   }
   .field-pair { display: grid; grid-template-columns: minmax(0, 1fr) 128px; gap: var(--space-2); }
   .mono, .mono-input { font-family: var(--mono); }
-  .preset-row { display: flex; flex-wrap: wrap; gap: var(--space-1); }
   .preset-btn {
     min-height: var(--target);
     padding: 0 var(--space-3);
@@ -666,16 +633,7 @@
     color: var(--muted);
     border-color: var(--line);
   }
-  .preset-btn.active { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
-  .next-runs {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: var(--space-1);
-    font-size: var(--text-label);
-  }
   .field-hint { margin: 0; font-size: var(--text-label); color: var(--muted); }
-  .field-hint.error { color: var(--danger); font-weight: 600; }
   .segmented {
     display: grid;
     grid-template-columns: repeat(3, 1fr);

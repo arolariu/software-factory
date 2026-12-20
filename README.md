@@ -1,35 +1,42 @@
 # <img src="src-tauri/app/icons/icon.svg" width="40" height="40" alt=""> Software Factory
 
-**Take a GitHub issue from plan to reviewed pull request with GitHub Copilot.**
-Software Factory is a self-hosted portal for one owner. You choose where the
-code runs, approve the plan before implementation and decide whether to merge.
-Each run keeps its plan, changes and reviews on one branch and one pull request.
+**Turn an issue into a reviewed pull request with GitHub Copilot.** Software
+Factory is a self-hosted portal for one owner. You choose where Copilot works,
+approve the plan before implementation and decide whether to merge. Each run
+keeps its plan, changes and reviews together on one branch and one pull request
+in the repository.
 
 [Quick start](#quick-start) · [Deploy](docs/operations.md) · [Documentation](docs/README.md) ·
 [Get help](SUPPORT.md) · [Contribute](CONTRIBUTING.md) · [Security](SECURITY.md)
 
 ## From issue to pull request
 
-1. **Pick an open issue.** Triage work across connected GitHub.com repositories.
-   Start from an existing issue or ask Copilot for a draft informed by repository
-   docs. You can publish an issue without starting a run.
-2. **Choose a runtime.** Open **Configure run** to see available options and
-   models. **Start run** asks Copilot to plan, not to implement.
-3. **Review the plan.** Inspect the proposed pieces, dependencies and acceptance
-   checks on the draft PR. Approve that revision, request changes or reject it.
-4. **Inspect the result.** Follow implementation and review in **Runs**.
-   Read findings and checks, inspect changes in **Files** and open the PR on
-   GitHub. Merge there or explicitly confirm the reviewed head in the portal.
-   **There is no automatic merge.**
+1. **Choose the work.** Triage issues and pull requests across connected
+   repositories. Start from an open issue, write one yourself, ask Copilot for
+   a quick draft informed by repository documentation, or use
+   [Brainstorm with AI](docs/operations.md#brainstorm-a-work-item) to steer
+   2–20 peers toward agreement on the idea, with up to three working at a time.
+   Reopen sessions under **Issues > Brainstorming** and review the wording
+   yourself. Publishing an issue and starting a run are separate actions.
+2. **Choose a runtime and review the plan.** **Configure run** shows available
+   options and models. **Start run** asks Copilot to plan, not implement.
+   Inspect the proposed pieces, dependencies and acceptance checks on the draft
+   pull request. Approve that revision, request changes or reject it.
+3. **Follow the run.** **Overview** collects decisions across repositories.
+   Open a run to inspect its plan, pieces, checks, sessions and activity.
+   **Files** shows read-only evidence at the PR head. In **Insights**, select a
+   flow or time interval to compare its contribution with measured cost.
+4. **Decide whether to merge.** Review the final head and merge on GitHub, use
+   Git locally or explicitly confirm the reviewed head in the portal. A
+   completed review never triggers an automatic merge.
 
-**Overview** collects decisions across repositories. **Insights** shows measured
-usage by stage, model and run. For recurring work, [Jobs](docs/architecture/README.md#schedule-a-job)
-can save reports, stage issues for publication or open a tracking issue and
-assign Copilot to prepare a draft PR.
+GitHub.com issues support all three modes below. [Classic Git](docs/operations.md#classic-git)
+connects a trusted repository on the factory host without a Git server or
+repository grant. It uses **factory-managed only**, with a private clone per
+run. Issues, local pull requests and run history live on a separate branch in
+that repository.
 
-## Choose where Copilot runs
-
-| Runtime | Where code executes | What to know |
+| Run mode | Where the work happens | Choose it when |
 |---|---|---|
 | **GitHub-managed** | GitHub's Copilot cloud agent | The repository must allow Copilot assignment. GitHub controls the agent environment. |
 | **Factory-managed** | Local SDK sessions on the factory host | File and shell tools run as the factory user. **Not a sandbox**: use trusted repositories only. |
@@ -38,6 +45,9 @@ assign Copilot to prepare a draft PR.
 The runtime stays fixed for the run. [Compare requirements and limits](docs/architecture/runtime-capability-matrix.md)
 before granting access. Running the agent locally still sends model requests
 to Copilot. Keep the factory running to advance work; the browser can close.
+For recurring work, [Jobs](docs/architecture/README.md#schedule-a-job) can save
+reports, stage issues for publication or open a tracking issue and assign Copilot
+to prepare a draft pull request.
 
 ## Quick start
 
@@ -74,10 +84,17 @@ The account that claims the instance is its only owner.
 > This can include run instructions, feedback, job outputs and screenshots
 > uploaded **before** you publish an issue.
 
-Install the [GitHub App](https://github.com/apps/arolariu-software-factory) on
-the repositories you want to use. In **Settings → Connections**, enable
-repository authorization if needed, enter a GitHub.com repository URL, select
-**Connect repository** and approve access.
+In **Settings → Connections**, choose how to connect:
+
+- **GitHub.com:** install the [GitHub App](https://github.com/apps/arolariu-software-factory)
+  on the repository, enable repository authorization if necessary, enter its URL
+  and choose **Connect repository**.
+- **Classic Git:** choose a folder on the desktop, or [register the repository
+  root on the server](docs/operations.md#classic-git). Review the target and
+  artifact branches before confirming. Copilot inference still needs authorization.
+
+For a hosted installation or the desktop application, follow the
+[operations guide](docs/operations.md) instead of exposing the development server.
 
 ## Check Copilot access
 

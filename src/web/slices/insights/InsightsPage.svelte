@@ -1,33 +1,34 @@
 <script module lang="ts">
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
   import type { TimeRange } from '../runs/control-room-client.js';
   import type { InsightsFilter, InsightsMetric } from './model.js';
 
   const useContributions = defineQueue<{
     range: TimeRange; metric: InsightsMetric; excludeUnknown: boolean; filter: InsightsFilter | null;
+    elsewhere: ElsewhereBookmark;
   }>();
 </script>
 
 <script lang="ts">
-  import { onMount, tick } from 'svelte';
+  import { onMount, tick, untrack } from 'svelte';
   import type { InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, PortalReadError, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
+  import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import SignedOutPanel from '../../shell/layout/SignedOutPanel.svelte';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
+  import { triggerDownload } from '../../shell/ui/download.js';
+  import ErrorBoundary from '../../shell/ui/ErrorBoundary.svelte';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { scopeContextLabel } from '../workbench/scope-sync.js';
   import InsightsAnalytics from './components/InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './components/InsightsRunsDrawer.svelte';
-  import {
-    INSIGHTS_API_PATH,
-    INSIGHTS_POLL_INTERVAL_MS,
-    INSIGHTS_REQUEST_TIMEOUT_MS,
-    INSIGHTS_RUNS_API_PATH,
-  } from './constants.js';
+  import { attributionTables, summaryToCsv } from './export-data.js';
+  import type { readInsights } from './api.js';
+  import { INSIGHTS_POLL_INTERVAL_MS, INSIGHTS_RUNS_API_PATH } from './constants.js';
   import {
     attributionSplit,
     filterChips,
@@ -43,6 +44,7 @@
 
   type Snapshot = { summary: InsightsSummary; range: TimeRange; scope: string | null };
 
+  const { read }: { read: typeof readInsights } = $props();
   const shell = useShell();
   const uid = $props.id();
   const metricOptions = [
@@ -56,8 +58,10 @@
     range,
     metric,
     excludeUnknown,
+    elsewhere,
     filter: $state.snapshot(filter),
   }));
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? '7d');
   let metric = $state<InsightsMetric>(saved?.metric ?? 'credits');
   let excludeUnknown = $state(saved?.excludeUnknown ?? false);
@@ -73,15 +77,12 @@
   let hasPage = $state(false);
   let rangeControl = $state<HTMLSelectElement>();
   let pageElement = $state<HTMLDivElement>();
-  let deferredRefresh = $state(false);
-  let startingPoll = false;
-  let summaryInFlight: number | null = null;
-  let drillRevision = 0;
+  let deferredRefresh = $state<'paused' | 'available' | null>(null);
+  let refreshMode: 'poll' | 'apply' | undefined;
+  let drillRevision = $state(0);
   const drillReads = requestVersion();
   let currentDrill: AbortController | undefined;
   let lastTrigger: HTMLElement | SVGElement | null = null;
-  const summaryReads = requestVersion();
-  let authEpoch = 0;
 
   function resetDrill() {
     currentDrill?.abort();
@@ -98,50 +99,33 @@
     hasPage = false;
   }
 
-  const loader = createPageLoader<Snapshot>(
-    async (signal) => {
-      const ticket = summaryReads.next();
-      const startedAuthEpoch = authEpoch;
-      const startedDrillRevision = drillRevision;
+  function summarySource() {
+    const request = read;
+    return async (signal: AbortSignal) => {
+      const startedDrillRevision = untrack(() => drillRevision);
       const selectedRange = range;
       const scope = shell.scope;
-      const isPoll = startingPoll;
-      if (!isPoll) deferredRefresh = false;
-      const params = new URLSearchParams({ range: selectedRange });
-      if (scope !== null) params.set('repoId', scope);
-      summaryInFlight = ticket;
-      const request = new AbortController();
-      let timeout: ReturnType<typeof setTimeout>;
-      try {
-        const summary = await Promise.race([
-          readPortal<InsightsSummary>(
-            `${INSIGHTS_API_PATH}?${params}`,
-            AbortSignal.any([signal, request.signal]),
-          ),
-          new Promise<never>((_, reject) => {
-            timeout = setTimeout(() => {
-              request.abort();
-              reject(new Error('Insights request timed out'));
-            }, INSIGHTS_REQUEST_TIMEOUT_MS);
-          }),
-        ]);
-        if (startedAuthEpoch !== authEpoch) throw new PortalReadError('AUTH_REQUIRED', 401);
-        if (summaryReads.current(ticket) && selectedRange === range && scope === shell.scope && !signal.aborted) {
-          if (isPoll && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
-            deferredRefresh = true;
-            throw new Error('Refresh deferred while interacting');
-          }
-          deferredRefresh = false;
-          if (!isPoll && drillRevision === startedDrillRevision) resetDrill();
-        }
-        return { data: { summary, range: selectedRange, scope } };
-      } finally {
-        clearTimeout(timeout!);
-        if (summaryInFlight === ticket) summaryInFlight = null;
+      const mode = refreshMode;
+      refreshMode = undefined;
+      deferredRefresh = null;
+      const summary = await request(selectedRange, scope)(signal);
+      signal.throwIfAborted();
+      if (mode === 'poll' && (filter !== null || drawerOpen || pageElement?.contains(document.activeElement))) {
+        deferredRefresh = 'available';
+        return { deferred: true as const };
       }
-    },
+      if (drillRevision === startedDrillRevision) {
+        if (mode === 'apply' && activeDrill && filter) void applyFilter(filter, false);
+        else if (!mode) resetDrill();
+      }
+      return { data: { summary, range: selectedRange, scope } };
+    };
+  }
+
+  const loader = createPageLoader<Snapshot>(
+    { key: 'factory:insights', source: summarySource },
     'Insights could not be loaded. Try again.',
-    { watchScope: true, onBeforeLoad: () => { if (!startingPoll) resetDrill(); } },
+    { watchScope: true, onBeforeLoad: () => { if (!refreshMode) resetDrill(); } },
   );
 
   const summary = $derived(
@@ -159,6 +143,7 @@
   const attribution = $derived(summary ? attributionSplit(summary) : null);
   const anyFilterActive = $derived(activeDrill && hasActiveFilters(filter));
   const chips = $derived(filter && summary ? filterChips(filter, summary) : []);
+  const attention = $derived(loader.currentAccess && summary && shell.pulse?.otherScopeNeedsYou(shell.scope, summary));
 
   function revealReportFocus() {
     const focused = document.activeElement;
@@ -187,14 +172,13 @@
     };
     window.addEventListener('keydown', onKey);
     const timer = setInterval(() => {
-      if (document.visibilityState !== 'visible' || loader.signedOut || summaryInFlight !== null) return;
+      if (document.visibilityState !== 'visible' || loader.signedOut || loader.pending) return;
       if (activeDrill || drawerOpen || pageElement?.contains(document.activeElement)) {
-        deferredRefresh = true;
+        deferredRefresh ??= 'paused';
         return;
       }
-      startingPoll = true;
+      refreshMode = 'poll';
       void loader.load();
-      startingPoll = false;
     }, INSIGHTS_POLL_INTERVAL_MS);
     return () => {
       window.removeEventListener('keydown', onKey);
@@ -232,9 +216,14 @@
     } catch (error) {
       if (loader.signal.aborted || !drillReads.current(ticket) || selectedRange !== range || scope !== shell.scope) return;
       if (accessProblem(error) === 'AUTH_REQUIRED') {
-        authEpoch += 1;
         resetDrill();
         loader.markSignedOut();
+      } else if (accessProblem(error)) {
+        items = [];
+        nextCursor = null;
+        hasPage = false;
+        stale = true;
+        drillError = 'Run access could not be verified. Check repository access and refresh insights.';
       } else if (
         problemCode(error) === 'SNAPSHOT_CHANGED' ||
         (cursor !== null && problemCode(error) === 'INVALID_REQUEST')
@@ -275,7 +264,7 @@
     if (patch.model) delete base.provider;
     const keys = Object.keys(patch).filter((key) => key !== 'timeLabel') as Array<keyof InsightsFilter>;
     const allMatched = keys.length > 0 && keys.every((key) => base[key] === patch[key]);
-    if (allMatched) {
+    if (allMatched && !patch.bucket) {
       for (const key of keys) delete base[key];
       if (patch.from !== undefined || patch.to !== undefined) delete base.timeLabel;
     } else {
@@ -386,6 +375,11 @@
     {/snippet}
     {#snippet actions()}
       {#if summary}
+        {@const current = summary}
+        <div class="exports" role="group" aria-label="Export summary">
+          <button type="button" onclick={() => triggerDownload('insights.csv', 'text/csv;charset=utf-8', summaryToCsv(current))}>Export CSV</button>
+          <button type="button" onclick={() => triggerDownload('insights.json', 'application/json', JSON.stringify(attributionTables(current), null, 2))}>Export JSON</button>
+        </div>
         <button type="button" class="primary" onclick={openInspector}>
           {`Inspect runs (${summary.totals.runs})`}
         </button>
@@ -406,10 +400,14 @@
     <div class="sheet state-panel" aria-busy="true"><p class="muted">Loading insights…</p></div>
   {:else}
     <Coverage unchecked={summary.unchecked} checked={summary.repositories.length} onChecked={() => void loader.load()} />
+    {#if attention}<CrossScopeNotice {...attention} {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />{/if}
     {#if deferredRefresh}
-      <div class="notice" role="status">Insights may be out of date. Refresh insights when you are ready to start a new drill.</div>
+      <div class="deferred">
+        <span role="status">{deferredRefresh === 'available' ? 'New usage data available' : 'Refresh deferred'}</span>
+        <button type="button" class="quiet-action" onclick={() => { refreshMode = 'apply'; void loader.load(); }}>Apply refresh</button>
+      </div>
     {/if}
-    {#if loader.errorText && !deferredRefresh}
+    {#if loader.errorText}
       <div class="notice" role="status">{`Showing stale insights. ${loader.errorText} `}<button type="button" onclick={() => void loader.load()}>Retry</button></div>
     {/if}
 
@@ -447,19 +445,22 @@
 
     <div class="workspace">
       <div class="workspace-main" onfocusin={revealReportFocus}>
-        <InsightsAnalytics
-          {summary}
-          filter={activeDrill ? filter : null}
-          {metric}
-          {excludeUnknown}
-          onSelect={handleChartSelect}
-          onInspectRun={inspectRun}
-          onScopeRepo={(repoId) => shell.setScope(repoId)}
-        />
+        <ErrorBoundary label="Usage charts">
+          <InsightsAnalytics
+            {summary}
+            filter={activeDrill ? filter : null}
+            {metric}
+            {excludeUnknown}
+            onSelect={handleChartSelect}
+            onInspectRun={inspectRun}
+            onScopeRepo={(repoId) => shell.setScope(repoId)}
+          />
+        </ErrorBoundary>
       </div>
 
       {#if activeDrill && filter}
         <InsightsRunsDrawer
+          queryRevision={drillRevision}
           {remember}
           {chips}
           open={drawerOpen}
@@ -487,6 +488,8 @@
   .insights-page { container-type: inline-size; display: grid; gap: var(--space-4); min-inline-size: 0; }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-4); min-inline-size: 0; align-items: start; }
   .workspace-main { min-inline-size: 0; }
+  .exports, .deferred { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
+  .deferred { justify-self: start; padding-inline: var(--space-3) var(--space-1); border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   .sr-only { position: absolute; inline-size: 1px; block-size: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
   .segmented { display: inline-flex; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); }
   .segmented button { min-block-size: var(--target); padding: 0 var(--space-2); border: 1px solid transparent; background: transparent; color: var(--muted); font-size: var(--text-label); }

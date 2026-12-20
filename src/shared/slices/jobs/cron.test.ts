@@ -3,12 +3,21 @@ import {
   describeCron,
   dueSlotsInWindow,
   formatUtcSlotKey,
+  nextScheduledInstants,
   nextScheduledRuns,
   parseCron,
   validateTimezone,
 } from './cron.js';
 
 describe('jobs slice cron evaluator', () => {
+  it('pairs the same instants across DST gaps without repeating a fall-back wall time', () => {
+    expect(nextScheduledInstants('30 1 * * *', 'America/New_York', new Date('2026-11-01T00:00:00Z'), 2))
+      .toEqual([Date.parse('2026-11-01T05:30:00Z'), Date.parse('2026-11-02T06:30:00Z')]);
+    expect(nextScheduledInstants('30 2 * * *', 'America/New_York', new Date('2026-03-07T00:00:00Z')))
+      .toEqual([Date.parse('2026-03-07T07:30:00Z'), Date.parse('2026-03-09T06:30:00Z'), Date.parse('2026-03-10T06:30:00Z')]);
+    expect(nextScheduledInstants('0 0 * * *', 'Mars/Olympus')).toEqual([]);
+  });
+
   it('validates IANA timezones and rejects unknown or malformed values', () => {
     expect(validateTimezone('UTC')).toBe(true);
     expect(validateTimezone('Europe/Bucharest')).toBe(true);
@@ -49,6 +58,11 @@ describe('jobs slice cron evaluator', () => {
     expect(describeCron('0 */6 * * *')).toEqual({ valid: true, text: 'Every 6 hours at :00' });
     expect(describeCron('15 10 1 * *')).toEqual({ valid: true, text: 'Custom schedule (15 10 1 * *)' });
     expect(describeCron('bad').valid).toBe(false);
+  });
+
+  it('changes only the displayed clock for a job preview, including across a DST change', () => {
+    expect(nextScheduledRuns('0 9 * * *', 'America/New_York', new Date('2026-03-07T13:00:00Z'), 2, 'UTC'))
+      .toEqual(['Sat Mar 7 14:00', 'Sun Mar 8 13:00']);
   });
 
   it('computes nextScheduledRuns in the configured IANA timezone rather than UTC', () => {

@@ -1,5 +1,6 @@
 <script lang="ts">
   import { onDestroy, onMount, untrack } from 'svelte';
+  import CopyButton from '../../shell/ui/CopyButton.svelte';
   import {
     COMPARISON_FIELD_GROUPS,
     DEFAULT_COMPARISON_FIELD_GROUP,
@@ -16,7 +17,7 @@
     type InformationSectionId,
   } from './information-content.js';
   import {
-    comparisonFields, recordForRuntime,
+    comparisonFields, informationHref, recordForRuntime,
     recordForStage,
     runtimeForRecord,
     type InformationSelection,
@@ -189,12 +190,16 @@
     onanimationend={motion === 'incoming' ? retireOutgoingRecord : undefined}
   >
     <div class="record-copy">
-      <h2 id={`${uid}-${section}-${current.id}-heading`}>{current.title}</h2>
+      <h2 id={`${uid}-${section}-${current.id}-heading`} tabindex="-1">{current.title}</h2>
       <p class="record-summary">{current.summary}</p>
       <div class="record-pull">
         <strong>Why this matters</strong>
         <span>{current.evidence[0]}</span>
       </div>
+      {#key `${current.id}:${short}`}
+        <CopyButton quiet label="Copy link" ariaLabel={`Copy link to ${current.label}`}
+          text={() => `${location.origin}${informationHref(current.id, short)}#information-report`} />
+      {/key}
     </div>
 
     {#if !short}
@@ -262,7 +267,7 @@
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
     <span>
-      All three runtimes support GitHub.com issue runs under one contract.
+      All three runtimes support GitHub.com issue runs. Classic Git supports Factory-managed only.
       {#if tableCanScrollLeft || tableCanScrollRight}
         · Scroll table horizontally for all criteria
       {/if}

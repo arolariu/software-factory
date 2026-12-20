@@ -578,8 +578,10 @@ export function createCompletionHelpers(
     input: MergeRunInput,
     signal: AbortSignal | undefined,
   ): Promise<MergeRunResult> {
+    const confirmation = input.expectedBaseSha === undefined && input.expectedEpoch === undefined
+      ? [] : [input.expectedBaseSha, input.expectedEpoch];
     const signed = createHmac('sha256', requestKey)
-      .update(JSON.stringify(['merge', runId, input.method, input.expectedHeadSha]))
+      .update(JSON.stringify(['merge', runId, input.method, input.expectedHeadSha, ...confirmation]))
       .digest('hex');
     const replay = store.receipt(requesterId, input.requestId, 'action', signed);
     if (replay) return { status: store.run(runId)?.state === 'completed' ? 'merged' : 'uncertain' };
@@ -637,6 +639,18 @@ export function createCompletionHelpers(
       const liveAfterOpen = assertStillOwned();
       if (!opened) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
       const ctx = { ...opened.ctx, run: liveAfterOpen };
+      const { reviewedMerge } = ctx.ports.github;
+      if (reviewedMerge) {
+        if (input.method !== 'merge') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+        if (input.expectedEpoch !== expectedEpoch) throw new ApiFailure('RUN_STATE_CHANGED');
+        const stage = store.conflictStage(runId);
+        if (!input.expectedBaseSha || input.expectedBaseSha !== stage?.expectedBaseSha ||
+          stage.expectedHeadSha !== input.expectedHeadSha || run.pull.headSha !== input.expectedHeadSha) {
+          throw new ApiFailure('PULL_HEAD_CHANGED');
+        }
+        await reviewedMerge.observe(run.pull.number, input.expectedBaseSha, input.expectedHeadSha);
+        assertStillOwned();
+      }
       const pull = await ctx.ports.github.pull(run.pull.number);
       assertStillOwned();
       if (pull?.merged === true) {
@@ -675,6 +689,10 @@ export function createCompletionHelpers(
         if (liveStage?.expectedHeadSha !== pull.headSha) revalidate(pull.headSha);
         throw new ApiFailure('PULL_HEAD_CHANGED');
       }
+      if (reviewedMerge && pull.baseSha !== input.expectedBaseSha) {
+        revalidate(pull.headSha);
+        throw new ApiFailure('PULL_HEAD_CHANGED');
+      }
       const conflictStage = liveStage;
       const supportedRepairTarget = (current: PullInfo) =>
         conflictStage?.outcome !== 'resolved' ||
@@ -699,11 +717,12 @@ export function createCompletionHelpers(
       }
 
       const readySubject = `ready:${pull.number}:${input.requestId}`;
-      const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}`;
+      const mergeSubject = `merge:${pull.number}:${input.expectedHeadSha}` +
+        (reviewedMerge ? `:${input.expectedBaseSha}:${expectedEpoch}` : '');
       releaseFailed(runId, 'mark_ready', readySubject);
       releaseFailed(runId, 'merge_pull', mergeSubject);
 
-      if (pull.draft) {
+      if (pull.draft && !reviewedMerge) {
         assertStillOwned();
         const readyEffect = { pieceId: null, kind: 'mark_ready', subject: readySubject } as const;
         const marked = await runner.perform(ctx, readyEffect, async () => {
@@ -752,6 +771,10 @@ export function createCompletionHelpers(
       assertStillOwned();
       const mergeEffect = { pieceId: null, kind: 'merge_pull', subject: mergeSubject } as const;
       const merged = await runner.perform(ctx, mergeEffect, async () => {
+        if (reviewedMerge && input.expectedBaseSha) {
+          const result = await reviewedMerge.merge(pull.number, input.expectedBaseSha, input.expectedHeadSha, input.requestId);
+          return result.sha;
+        }
         await ctx.ports.github.mergePull(pull.number, {
           method: input.method,
           sha: input.expectedHeadSha,

@@ -20,6 +20,7 @@ import {
   DraftIssueFieldRequest,
   DraftIssueRequest,
   IssueClosedResponse,
+  IssueCommentRequest,
   IssueCreatedResponse,
   IssueCreateOptionsQuery,
   IssueCreateOptionsResponse,
@@ -36,6 +37,7 @@ import {
   type DraftIssueDto,
   type DraftIssueFieldDto,
   type IssueClosedDto,
+  type IssueCommentDto,
   type IssueCreatedDto,
   type IssueCreateOptionsDto,
   type IssueCreateOptionsQueryDto,
@@ -50,6 +52,9 @@ import { NO_STORE_CACHE_CONTROL } from '../../core/http/constants.js';
 import { ensureCookiePlugin, type HttpSessionGuards } from '../../core/http/guards.js';
 import { ApiFailure, sendProblem } from '../../core/http/problems.js';
 import { createRouteRegistrar } from '../../core/http/route-builder.js';
+import type { SseSessionRegistry } from '../../core/http/sse-registry.js';
+import { registerBrainstormRoutes } from './brainstorming/routes.js';
+import type { BrainstormService } from './brainstorming/service.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import {
   ATTACHMENT_BATCH_ABANDON_ROUTE_PATH,
@@ -96,6 +101,8 @@ export function logDraftFailure(error: unknown): DraftFailureCategory {
 
 /** Domain port backing the `issues` vertical slice HTTP endpoints. */
 export interface IssueRoutesPort {
+  readonly brainstorms?: BrainstormService;
+  comment?(requester: Requester, id: string, key: string, input: IssueCommentDto): Promise<void>;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): MaybePromise<IssuesSnapshotDto>;
   issue(
     requester: Requester,
@@ -184,6 +191,7 @@ export interface IssueRoutesPort {
 
 /** Options configuring HTTP route registration for the `issues` vertical slice. */
 export interface IssueRoutesOptions {
+  readonly sseRegistry?: SseSessionRegistry;
   /** Issue reads, mutations, drafting, and attachment port (`503 TEMPORARILY_UNAVAILABLE` when `undefined`). */
   readonly issues?: IssueRoutesPort | undefined;
   /** Session read and Origin/CSRF write guards bound to the portal origin. */
@@ -239,6 +247,7 @@ async function runAbortableDraft<T>(
 export function registerIssueRoutes(app: FastifyInstance, options: IssueRoutesOptions): void {
   ensureCookiePlugin(app);
   const registrar = createRouteRegistrar(app);
+  registerBrainstormRoutes(registrar, options);
   const { guards } = options;
 
   function requireIssues(): IssueRoutesPort {
@@ -329,6 +338,15 @@ export function registerIssueRoutes(app: FastifyInstance, options: IssueRoutesOp
     },
   );
 
+  registrar.route('POST', `${ISSUE_DETAIL_ROUTE_PATH}/comments`, {
+    params: ByKeyParams, body: IssueCommentRequest,
+  }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const port = requireIssues();
+    if (!port.comment) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    await port.comment(requester, request.params.id, request.params.key, request.body);
+    return reply.code(204).send();
+  });
   registrar.route(
     'POST',
     ISSUE_CLOSE_ROUTE_PATH,

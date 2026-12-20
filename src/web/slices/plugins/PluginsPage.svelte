@@ -17,20 +17,24 @@
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
-    PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
+    PluginDetail, PluginFile, PluginPage, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
+  import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from '../mcp-servers/secret-removal.js';
   import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { fileDrop } from '../../shell/ui/file-drop.js';
+  import { MAX_PLUGIN_ARCHIVE_BYTES } from '../../../shared/slices/plugins/constants.js';
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
-    getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
+    getPluginVersion, importPluginZip, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
     restorePlugin, setPluginServerSecret, starterPluginFiles,
   } from './api.js';
   import PluginIde, { type BlueprintFilter, type IdeTab, type PluginRevision } from './PluginIde.svelte';
@@ -40,7 +44,7 @@
 
   const validName = new RegExp(skillNamePattern);
   const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<PluginPage> } = $props();
   const uid = $props.id();
   const shell = useShell();
   const drafts = shell.drafts;
@@ -49,7 +53,6 @@
   let listWidth = $state(244);
 
   let plugins = $state<PluginRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let filterMode = $state<FilterMode>('all');
   let search = $state('');
@@ -85,14 +88,24 @@
   let uploadZipBase64 = $state('');
   let uploadPreview = $state<PluginZipPreview | null>(null);
 
-  let busy = $state(false);
+  const lifetime = bindRegister('plugins', () => read, () => filterMode === 'archived', applyList, failed);
+  const loaded = $derived(lifetime.loaded);
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let statusNotice = $state('');
   let alertNotice = $state('');
   let fieldErrors = $state<string[]>([]);
   let loadTicket = 0;
+  let preserveSelection = false;
+  let reviewingSecret = false;
+
+  function failed(error: unknown) {
+    alertNotice = pluginProblemMessage(problemCode(error));
+    fieldErrors = problemFields(error).map(pluginFieldMessage);
+  }
 
   async function perform(action: () => Promise<void>): Promise<boolean> {
-    busy = true;
+    acting = true;
     statusNotice = '';
     alertNotice = '';
     fieldErrors = [];
@@ -100,11 +113,10 @@
       await action();
       return true;
     } catch (error) {
-      alertNotice = pluginProblemMessage(problemCode(error));
-      fieldErrors = problemFields(error).map(pluginFieldMessage);
+      failed(error);
       return false;
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
@@ -145,20 +157,18 @@
   }
 
   async function loadList(cursor?: string, preserveSelectionDraft = false, traceContext?: Context) {
-    const parentCtx = traceContext ?? context.active();
-    const page = await listPlugins(
-      { archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) },
-      lifetime.signal,
-      parentCtx,
-    );
-    plugins = cursor ? [...plugins, ...page.items] : page.items;
+    preserveSelection = preserveSelectionDraft;
+    await lifetime.load(cursor, traceContext);
+  }
+
+  async function applyList(page: PluginPage, append: boolean, traceContext?: Context) {
+    plugins = append ? [...plugins, ...page.items] : page.items;
     nextCursor = page.nextCursor;
-    loaded = true;
-    if (!cursor && !preserveSelectionDraft) {
+    if (!append && !preserveSelection) {
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
       if (nextTarget) {
-        await loadPlugin(nextTarget.id, undefined, parentCtx);
+        await loadPlugin(nextTarget.id, undefined, traceContext);
       } else {
         selectedId = null;
         detail = null;
@@ -170,11 +180,7 @@
     }
   }
 
-  onMount(() => {
-    void perform(() => loadList());
-    const release = shell.guardLeave?.(() => !!intakeMode && !!(newName || newDescription || uploadZipBase64));
-    return () => { release?.(); lifetime.abort(); };
-  });
+  onMount(() => shell.guardLeave?.(() => !!intakeMode && !!(newName || newDescription || uploadZipBase64)));
 
   const visiblePlugins = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -197,15 +203,22 @@
     if (!detail || !draftBase || isReadOnly) return;
     const key = draftKey(detail.plugin.id);
     if (dirty || versionNote || staleBase) {
-      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath));
+      drafts.put(key, new PluginDraft(draftBase, $state.snapshot(draftFiles), versionNote, selectedPath), 'Plugins');
     } else drafts.drop(key);
   });
 
   function switchFilter(next: FilterMode) {
     const refetch = (filterMode === 'archived') !== (next === 'archived');
+    if (busy && !(refetch && lifetime.paging)) return;
     filterMode = next;
     if (refetch) {
+      loadTicket++;
+      plugins = [];
+      nextCursor = null;
       selectedId = null;
+      detail = null;
+      shownVersion = null;
+      previousVersion = null;
       void perform(() => loadList());
     } else {
       const match = visiblePlugins[0];
@@ -242,7 +255,7 @@
       if (lifetime.signal.aborted) return;
       drafts.drop(draftKey(current.plugin.id));
       activeTab = 'edit';
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = saved.created
         ? `Saved ${saved.detail.plugin.name} v${saved.version}.`
@@ -313,7 +326,7 @@
       intakeMode = null;
       filterMode = 'all';
       selectedId = saved.detail.plugin.id;
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = `Created ${saved.detail.plugin.name} v1.`;
     }));
@@ -328,10 +341,13 @@
     if ('isUpdate' in result) uploadPreview = result;
   }
 
-  function onPickZip(input: HTMLInputElement) {
-    const file = input.files?.[0];
-    input.value = '';
-    if (!file) return;
+  function onPickZip(file: File) {
+    uploadPreview = null;
+    uploadZipBase64 = '';
+    if (file.size > MAX_PLUGIN_ARCHIVE_BYTES) {
+      alertNotice = 'Choose a .zip archive no larger than 10 MiB.';
+      return;
+    }
     const inferred = file.name.replace(/\.zip$/i, '').toLowerCase().replace(/[^a-z0-9-]+/g, '-').replace(/^-+|-+$/g, '');
     if (!uploadName && !uploadTargetId) uploadName = inferred;
     void perform(async () => {
@@ -361,7 +377,7 @@
       uploadTargetId = '';
       filterMode = 'all';
       selectedId = result.detail.plugin.id;
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(result.detail.plugin.id, undefined, ctx);
       statusNotice = result.created
         ? `Installed ${result.detail.plugin.name} v${result.version} from archive.`
@@ -377,6 +393,29 @@
       await loadPlugin(id, inspectedVersionNumber ?? undefined, traceContext);
       statusNotice = message;
     };
+  }
+
+  async function clearSecret(serverId: string, name: string) {
+    if (busy || reviewingSecret || !selectedId) return;
+    const pluginId = selectedId, ticket = loadTicket;
+    const current = () => activeTab === 'mcp' && !intakeMode && selectedId === pluginId
+      && detail?.plugin.id === pluginId && ticket === loadTicket
+      ? detail.mcpServers.find((item) => item.server.id === serverId) : undefined;
+    const valid = secretRemovalGuard(shell, current, name, lifetime.signal)?.valid;
+    reviewingSecret = true;
+    const decision = await confirmSecretRemoval(shell, current, name, lifetime.signal);
+    reviewingSecret = false;
+    if (lifetime.signal.aborted || decision === 'cancel') return;
+    if (decision === 'changed' || busy || !valid?.()) { alertNotice = REVIEW_SERVER; return; }
+    await perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
+      'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
+    }, async (ctx) => {
+      const removed = await deletePluginServerSecret(serverId, name, lifetime.signal, valid, ctx);
+      if (lifetime.signal.aborted) return;
+      if (!removed) { alertNotice = REVIEW_SERVER; return; }
+      if (selectedId !== pluginId || ticket !== loadTicket) return;
+      await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
+    }));
   }
 
   function toggleBlueprint(kind: Exclude<BlueprintFilter, null>) {
@@ -435,10 +474,16 @@
           </select>
         </label>
       </div>
-      <div class="dropzone">
+      <div class="dropzone" {@attach fileDrop({ extension: '.zip', disabled: busy, onFile: onPickZip,
+        onReject: (message) => { alertNotice = message; uploadPreview = null; uploadZipBase64 = ''; } })}>
+        <span class="muted">Drop an archive here or</span>
         <label class="control-link upload-btn">
           Choose .zip file…
-          <input type="file" accept=".zip,application/zip" disabled={busy} onchange={(e) => onPickZip(e.currentTarget)} />
+          <input type="file" accept=".zip,application/zip" disabled={busy} onchange={({ currentTarget }) => {
+            const file = currentTarget.files?.[0];
+            currentTarget.value = '';
+            if (file) onPickZip(file);
+          }} />
         </label>
         {#if uploadZipBase64}
           <button type="button" disabled={busy} onclick={() => void perform(() => previewZip(uploadZipBase64, uploadName, uploadTargetId))}>Re-preview</button>
@@ -557,7 +602,7 @@
               </button>
             </li>
           {:else}
-            {#if loaded}
+            {#if loaded && !nextCursor}
               <li class="state-panel">
                 <p class="state-heading">{filterMode === 'archived' ? 'No archived plugins.' : 'No plugins match.'}</p>
                 <p class="muted">Upload a .zip archive or click <strong>+ New plugin</strong> to author your first package.</p>
@@ -568,12 +613,13 @@
         {#if nextCursor}
           {@const cursor = nextCursor}
           <div class="more-wrap">
+            <span class="muted" data-numeric>{visiblePlugins.length} {visiblePlugins.length === 1 ? 'match' : 'matches'} in loaded items</span>
             <button type="button" disabled={busy} onclick={() => void perform(() => loadList(cursor))}>Show more plugins</button>
           </div>
         {/if}
       </section>
       {#if width >= 760}
-        <PaneDivider label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
+        <PaneDivider storageKey="plugins.list" label="Plugin register width" axis="x" min={198} max={Math.min(420, width - 548)}
           initial={244} value={listWidth} onResize={(n) => { listWidth = n; }} />
       {/if}
     {/if}
@@ -692,12 +738,7 @@
             await setPluginServerSecret(serverId, name, value, lifetime.signal, ctx);
             await reloadCurrentAfterMcp(`Stored secret ${name} in the factory vault.`, ctx)();
           }))}
-          onDeleteSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_delete_secret', {
-            'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'delete_secret', 'mcp.id': serverId,
-          }, async (ctx) => {
-            await deletePluginServerSecret(serverId, name, lifetime.signal, ctx);
-            await reloadCurrentAfterMcp(`Cleared secret ${name}.`, ctx)();
-          }))}
+          onDeleteSecret={clearSecret}
           onConfirmSecret={(serverId, name) => void perform(() => trackAction('ui.action.capability.mcp_confirm_secret', {
             'ui.component': 'PluginsPage', 'capability.kind': 'plugin', 'capability.action': 'confirm_secret', 'mcp.id': serverId,
           }, async (ctx) => {

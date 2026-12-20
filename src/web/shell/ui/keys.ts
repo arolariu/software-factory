@@ -1,6 +1,6 @@
 import { KEYBOARD_SCROLL_MIN_STEP_PX, SHORTCUT_SEQUENCE_TIMEOUT_MS } from '../constants.js';
 import type { RailId } from '../routing/routes.js';
-import type { ShortcutMode } from './preferences.svelte.js';
+import { shortcuts, type ShortcutMode } from './preferences.svelte.js';
 
 /** High-level shell action decoded from a global keyboard shortcut or `G` chord. */
 export type KeyIntent =
@@ -25,13 +25,55 @@ export interface KeyInput {
 export const sequenceTimeout = SHORTCUT_SEQUENCE_TIMEOUT_MS;
 
 const modifierKeys = new Set(['Shift', 'Alt', 'Control', 'Meta']);
-const goTargets: Readonly<Record<string, RailId>> = {
+/** Shared between keyboard routing, shortcut hints, and palette results. */
+export const goTargets: Readonly<Record<string, RailId>> = {
   KeyO: 'overview',
   KeyR: 'runs',
   KeyI: 'issues',
   KeyP: 'pull-requests',
   KeyN: 'insights',
+  KeyF: 'information', KeyJ: 'jobs', KeyA: 'agents', KeyL: 'plugins',
+  KeyK: 'skills', KeyM: 'mcp-servers', KeyU: 'runners', KeyS: 'settings',
 };
+
+/** Choose the labels used on the host keyboard, not the accepted event modifiers. */
+export function isApplePlatform(platform = navigator.platform) {
+  return /mac|iphone|ipad|ipod/i.test(platform);
+}
+
+/** The primary modifier for editor and palette shortcuts is independent of single-key policy. */
+export function primaryKeyLabel(key: string, apple = isApplePlatform()) {
+  return apple ? `⌘${key}` : `Ctrl ${key}`;
+}
+
+/** Palette keycap for this device. */
+export function paletteShortcutLabel(apple = isApplePlatform()) {
+  return primaryKeyLabel('K', apple);
+}
+
+/** A shortcut is scoped to the editor, never the first primary action on a page. */
+export const submitKeyLabel = primaryKeyLabel('Enter');
+
+/** Execute only one deliberate modified Enter, respecting IME composition. */
+export function submitKey(event: KeyboardEvent, submit: () => void) {
+  if (event.defaultPrevented || event.isComposing || event.repeat || event.key !== 'Enter' ||
+    !(event.ctrlKey || event.metaKey) || event.shiftKey || event.altKey) return;
+  event.preventDefault();
+  submit();
+}
+
+/** Submit the enabled action belonging to this textarea, with normal form validation. */
+export function feedbackKey(event: KeyboardEvent) {
+  const field = event.target;
+  if (!(field instanceof HTMLTextAreaElement) || !field.form) return;
+  const button = field.form.querySelector<HTMLButtonElement>('button[type=submit]');
+  if (button && !button.disabled) submitKey(event, () => button.click());
+}
+
+/** Label one key according to the active shortcut policy. */
+export function singleKeyLabel(key: string, mode: ShortcutMode): string {
+  return mode === 'modifier' ? `${isApplePlatform() ? '⌥' : 'Alt '}${key}` : key;
+}
 
 /** Returns `true` when `target` is inside a form control or `contenteditable` element. */
 export function isEditable(target: EventTarget | null): boolean {
@@ -46,11 +88,41 @@ function insideDialog(target: EventTarget | null): boolean {
   return dialog !== null && !dialog.hasAttribute('hidden');
 }
 
+/** Save only in the active editor, using its existing validation and submission path. */
+export function studioSave(node: HTMLElement) {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.altKey || event.shiftKey ||
+      !(event.metaKey || event.ctrlKey) || event.key.toLowerCase() !== 's') return;
+    event.preventDefault();
+    if (!event.repeat) node.querySelector<HTMLButtonElement>('[data-save]:enabled:not([aria-disabled=true])')?.click();
+  }
+  node.addEventListener('keydown', keydown);
+  return { destroy: () => node.removeEventListener('keydown', keydown) };
+}
+
+/** Route queue accelerators through the same preconditions as the visible controls. */
+export function queueKeys(node: HTMLElement) {
+  function keydown(event: KeyboardEvent) {
+    if (event.defaultPrevented || event.isComposing || event.repeat || event.ctrlKey || event.metaKey || event.shiftKey ||
+      shortcuts.mode === 'off' || event.altKey !== (shortcuts.mode === 'modifier') ||
+      isEditable(event.target) || insideDialog(event.target) || document.querySelector('dialog[open]')) return;
+    const create = event.code === 'KeyN' || event.code === 'KeyC';
+    if (!create && event.code !== 'KeyS') return;
+    const button = node.querySelector<HTMLButtonElement>(create ? '[data-new-issue]' : '[data-sync]');
+    if (!button || button.disabled) return;
+    event.preventDefault();
+    if (!create || button.getAttribute('aria-expanded') !== 'true') button.click();
+    if (create) queueMicrotask(() => node.querySelector<HTMLTextAreaElement>('.composer textarea')?.focus());
+  }
+  window.addEventListener('keydown', keydown);
+  return { destroy: () => window.removeEventListener('keydown', keydown) };
+}
+
 /** Creates a stateful keyboard shortcut reader honoring the active {@link ShortcutMode} and `G` chord timeout. */
-export function createKeyReader(mode: () => ShortcutMode, now: () => number = Date.now): (input: KeyInput) => KeyIntent | null {
+export function createKeyReader(mode: () => ShortcutMode, now: () => number = Date.now) {
   let pendingAt: number | null = null;
 
-  return (input) => {
+  function read(input: KeyInput): KeyIntent | null {
     if (input.repeat || modifierKeys.has(input.key)) return null;
     if ((input.ctrlKey || input.metaKey) && !input.altKey && (input.code === 'KeyK' || input.key.toLowerCase() === 'k')) {
       pendingAt = null;
@@ -87,13 +159,16 @@ export function createKeyReader(mode: () => ShortcutMode, now: () => number = Da
     if (input.code === 'Slash') return { kind: 'palette' };
     if (input.code === 'KeyR') return { kind: 'scope' };
     return null;
-  };
+  }
+  read.awaitingTarget = () => pendingAt !== null && now() - pendingAt < sequenceTimeout;
+  read.cancelPending = () => { pendingAt = null; };
+  return read;
 }
 
 /** Formats the visible keybinding hint for `key` under `mode`, or `null` when single-key shortcuts are disabled. */
 export function shortcutLabel(key: '/' | 'R' | 'G' | '?', mode: ShortcutMode): string | null {
   if (mode === 'off') return null;
-  return mode === 'modifier' ? `Alt ${key}` : key;
+  return singleKeyLabel(key, mode);
 }
 
 function available(control: HTMLElement) {

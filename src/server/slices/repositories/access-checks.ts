@@ -7,7 +7,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { domainOperation, markActiveDomainFailure } from '../../core/telemetry/domain.js';
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import { RECENT_ACCESS_CHECK_MS } from './constants.js';
-import type { RepositoryAccess } from './types.js';
+import type { BoundRepositoryAccess as RepositoryAccess } from './types.js';
 
 /** Minimum interval (4 minutes) before a bulk access check re-verifies a connection. */
 export const recentCheck = RECENT_ACCESS_CHECK_MS;

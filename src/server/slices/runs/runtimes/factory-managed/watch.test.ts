@@ -1,7 +1,7 @@
 import { join, resolve } from 'node:path';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { migrate } from '../../../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type RunPatch } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
@@ -75,11 +75,29 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
   };
 }
 
+it('observes manual integration on the reviewed ref before reading a possibly deleted branch', async () => {
+  const f = fixture();
+  const pull = f.open();
+  f.to('ready_for_review');
+  f.store.startConflictStage(f.run.id, pull.headSha);
+  f.store.updateConflictStage(f.run.id, { outcome: 'skipped', expectedBaseSha: fakeBaseMainSha });
+  const ctx = f.ctx();
+  ctx.phaseCtx.ports.github.reviewedMerge = {
+    pin: async () => {}, merge: forbiddenCall('merge'),
+    async observe(number, base, head) {
+      if (number === pull.number && base === fakeBaseMainSha && head === pull.headSha) {
+        pull.state = 'closed';
+        pull.merged = true;
+      }
+    },
+  };
+  await factoryWatch(ctx);
+  expect(f.store.run(f.run.id)?.state).toBe('completed');
+});
+
 function fixture(options: { withWorkspace?: boolean; visualEvidenceEnabled?: boolean } = {}) {
-  const db = new SQLite(':memory:');
+  const db = openMigratedTestDb();
   databases.push(db);
-  db.pragma('foreign_keys=ON');
-  migrate(db);
   const clock = { now: 1_000_000 };
   const now = () => clock.now;
   const store = createRunStore(db, now);
@@ -361,6 +379,27 @@ describe('watchLocalPull', () => {
 });
 
 describe('factoryWatch', () => {
+  it('requires fresh local conflict evidence when a clean target moves and never observes an unverified pair', async () => {
+    const { ctx, run, store, open, to } = fixture();
+    const pull = open();
+    to('ready_for_review');
+    store.startConflictStage(run.id, pull.headSha);
+    const current = ctx();
+    current.phaseCtx.ports.github.reviewedMerge = {
+      pin: forbiddenCall('pin'), observe: forbiddenCall('observe'), merge: forbiddenCall('merge'),
+    };
+    await factoryWatch(current);
+    store.updateConflictStage(run.id, { outcome: 'running', expectedBaseSha: fakeBaseMainSha });
+    await factoryWatch(current);
+    expect(store.run(run.id)?.state).toBe('ready_for_review');
+    store.updateConflictStage(run.id, { outcome: 'skipped' });
+    current.phaseCtx.ports.github.reviewedMerge.observe = async () => {};
+    Object.assign(pull, { mergeable: true, mergeableState: 'clean', baseSha: '2'.repeat(40) });
+    await factoryWatch(current);
+    expect(store.run(run.id)?.state).toBe('resolving_conflicts');
+    expect(store.conflictStage(run.id)).toMatchObject({ outcome: 'running', manualRecheck: true });
+  });
+
   it.each([
     { mergeable: true, mergeableState: 'clean', state: 'ready_for_review', outcome: 'skipped' },
     { mergeable: false, mergeableState: 'dirty', state: 'resolving_conflicts', outcome: 'running' },

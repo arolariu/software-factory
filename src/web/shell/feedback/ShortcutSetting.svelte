@@ -1,5 +1,6 @@
 <script lang="ts">
   import { shortcuts, type ShortcutMode } from '../ui/preferences.svelte.js';
+  import { paletteShortcutLabel, isApplePlatform } from '../ui/keys.js';
 
   const { compact = false }: { compact?: boolean } = $props();
 
@@ -8,7 +9,7 @@
   const options: readonly { value: ShortcutMode; title: string; label: string; summary: string }[] = [
     { value: 'on', title: 'On', label: 'On: press /, R, G and ? on their own', summary: 'Press /, R, G and ? on their own' },
     { value: 'modifier', title: 'Require Alt', label: 'Require Alt: hold Alt with each of them', summary: 'Hold Alt with each single-key shortcut' },
-    { value: 'off', title: 'Off', label: 'Off: only Ctrl K, and the keys inside lists, work', summary: 'Only Ctrl K and list keys stay active' },
+    { value: 'off', title: 'Off', label: `Off: only ${paletteShortcutLabel()}, and the keys inside lists, work`, summary: `Only ${paletteShortcutLabel()} and list keys stay active` },
   ];
 
   const entries: readonly { id: ShortcutKeyId; key: string; singleKey: boolean; action: string; detail: string }[] = [
@@ -16,7 +17,7 @@
     { id: 'scope', key: 'R', singleKey: true, action: 'Choose repositories', detail: 'Opens the top-bar repository scope picker' },
     { id: 'go', key: 'G', singleKey: true, action: 'Go to a page', detail: 'Chord: press O (Overview), R (Runs), I (Issues), P (Pull requests), or N (Insights)' },
     { id: 'help', key: '?', singleKey: true, action: 'Show keyboard shortcuts', detail: 'Opens the full keyboard shortcuts reference dialog' },
-    { id: 'palette', key: 'Ctrl K', singleKey: false, action: 'Open the command palette', detail: 'Always active from any screen, even inside inputs' },
+    { id: 'palette', key: paletteShortcutLabel(), singleKey: false, action: 'Open the command palette', detail: 'Available unless the editor handles the shortcut' },
   ];
 
   let selectedId = $state<ShortcutKeyId>('search');
@@ -25,7 +26,7 @@
 
   function comboFor(entry: (typeof entries)[number]): string {
     if (!entry.singleKey) return entry.key;
-    if (mode === 'modifier') return `Alt + ${entry.key}`;
+    if (mode === 'modifier') return isApplePlatform() ? `⌥${entry.key}` : `Alt + ${entry.key}`;
     return entry.key;
   }
 

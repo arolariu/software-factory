@@ -545,6 +545,11 @@ export type CopilotReviewObservation =
 
 /** Repository-scoped GitHub REST and GraphQL port driving issue, PR, check, review, and merge operations. */
 export interface GitHubPort {
+  reviewedMerge?: {
+    pin(number: number, baseSha: string, headSha: string): Promise<void>;
+    observe(number: number, baseSha: string, headSha: string): Promise<void>;
+    merge(number: number, baseSha: string, headSha: string, requestId: string): Promise<{ sha: string }>;
+  };
   viewer(): Promise<{ login: string; id: string }>;
   repository(): Promise<{ id: string; defaultBranch: string; canPush: boolean }>;
   issue(issueNumber: number): Promise<IssueInfo | null>;
@@ -618,12 +623,21 @@ export interface RunPorts {
   sessions?: SessionPort;
 }
 
+/** A host-approved repository transport. The agent never sees the original path. */
+export interface LocalGitTransport {
+  head(ref: string): Promise<string | null>;
+  cloneInto(directory: string, ref: string, expectedSha: string): Promise<void>;
+  refresh(directory: string, ref: string): Promise<string>;
+  publishBranch(directory: string, ref: string, head: string): Promise<void>;
+}
+export type WorkspaceAccess = GitAuth | LocalGitTransport;
+
 export interface LocalRunAccessPorts {
   host: PullRequestHostPort;
   github: GitHubPort;
-  gitAuth: () => Promise<GitAuth>;
+  gitAuth: () => Promise<WorkspaceAccess>;
   copilotToken: () => Promise<string>;
-  remoteUrl: string;
+  remoteUrl: string | null;
   author: LocalAuthor;
 }
 

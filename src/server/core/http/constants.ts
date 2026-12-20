@@ -38,7 +38,7 @@ export const API_PREFIX_SEGMENTS = ['api', 'auth'] as const;
 
 /** Anchored regex matching all valid client-side SPA routes in the Software Factory portal. */
 export const PORTAL_PATH_PATTERN = new RegExp(
-  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|runs(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers|runners))?|active-sessions|statistics)?$`,
+  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers|runners))?|active-sessions|statistics)?$`,
 );
 
 /** Canonical map from machine-readable problem code to `[httpStatus, humanTitle]`. */
@@ -50,10 +50,18 @@ export const API_PROBLEMS = {
   NOT_FOUND: [404, 'Not found'],
   CAPABILITY_UNAVAILABLE: [409, 'Capability unavailable'],
   CONNECTION_ACCOUNT_CONFLICT: [409, 'Connection account conflict'],
+  LOCAL_GIT_NOT_ROOT: [422, 'Choose the root folder of a Git repository'],
+  LOCAL_GIT_EMPTY: [409, 'Create a commit on a local branch before connecting'],
+  LOCAL_GIT_UNSAFE: [422, 'Choose an independent repository on the factory host outside factory storage'],
+  LOCAL_GIT_CHANGED: [409, 'The local repository changed or moved. Inspect it again.'],
+  LOCAL_GIT_DRIFT: [409, 'Local Git history changed. Review the repository before continuing.'],
+  LOCAL_GIT_CHECKED_OUT: [409, 'Branch checked out. Merge in Git or switch away from the target branch, then recheck.'],
+  LOCAL_GIT_UNAVAILABLE: [503, 'Check Git and repository permissions on the factory host'],
   COPILOT_REAUTH_REQUIRED: [409, 'Copilot reauthorization required'],
   GRANT_REAUTH_REQUIRED: [409, 'Repository or Copilot reauthorization required'],
   COPILOT_REPO_IDENTITY_MISMATCH: [409, 'Copilot and repository identities differ'],
   ISSUE_CHANGED: [409, 'Issue has changed'],
+  ISSUE_NOT_CREATED: [409, 'The local tracker confirmed that the issue was not created'],
   ISSUE_UPDATE_PENDING: [409, 'The issue update is still pending'],
   ISSUE_UPDATE_UNCERTAIN: [409, 'The issue update outcome is unknown'],
   PULL_HEAD_CHANGED: [409, 'Pull request head commit has changed'],
@@ -92,6 +100,13 @@ export const API_PROBLEMS = {
   DRAFT_CANCELLED: [409, 'The AI draft request was cancelled'],
   DRAFT_INVALID_INPUT: [400, 'The AI draft input is invalid'],
   DRAFT_UNKNOWN: [502, 'The AI draft request failed'],
+  BRAINSTORM_CHANGED: [409, 'The brainstorm changed. Review the latest version.'],
+  BRAINSTORM_BUSY: [409, 'Not enough brainstorming workers are available'],
+  BRAINSTORM_NO_CONSENSUS: [409, 'Approval requires unanimous agreement and the matching saved draft'],
+  BRAINSTORM_CONTEXT_FULL: [409, 'The required discussion context is too long'],
+  BRAINSTORM_ROUND_TIMEOUT: [504, 'The brainstorming round reached its time limit'],
+  BRAINSTORM_REPLY_TOO_LONG: [502, 'An agent exceeded the brainstorming reply limit'],
+  BRAINSTORM_REPLY_WITHHELD: [502, 'An agent reply was withheld because it may contain sensitive information'],
   PIECE_OF_ACTIVE_RUN: [409, 'This issue is a piece of an active run'],
   PLAN_REVISION_CHANGED: [409, 'The plan revision has changed'],
   PLAN_DECISION_CLOSED: [409, 'The plan decision is closed'],

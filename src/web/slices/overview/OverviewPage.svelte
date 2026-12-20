@@ -1,14 +1,15 @@
 <script module lang="ts">
   import type { RunStage, TimeRange } from '../runs/control-room-client.js';
   import { defineQueue } from '../../shell/context.js';
+  import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
-  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null }>();
+  const useOverview = defineQueue<{ range: TimeRange; selectedStage: RunStage | null; elsewhere: ElsewhereBookmark }>();
 </script>
 
 <script lang="ts">
   import When from '../../shell/ui/When.svelte';
   import {
-    activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, readRunsOverview, runProgressRank, scopeOverview,
+    activeStages, conflictStageLabel, formatCreditsCompact, isMirroredRun, mirroredDeviceLabel, pendingFamily, pullStatusChip, type readOverview, runProgressRank, scopeOverview,
     stageLabel, stageOccupancy, timeRangeLabel, timeRanges, type ControlRoomRun, type RunDetail, type RunsOverview,
   } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
@@ -19,6 +20,7 @@
   import { plural, scopeContextLabel } from '../workbench/scope-sync.js';
   import Coverage from '../../shell/ui/Coverage.svelte';
   import { useShell } from '../../shell/context.js';
+  import { narrowed } from '../../shell/routing/routes.js';
   import { icons } from '../../shell/ui/icons.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import ShareRing from '../../shell/ui/ShareRing.svelte';
@@ -33,31 +35,46 @@
     OVERVIEW_POLL_MS,
   } from './constants.js';
   import CreditsChart from './CreditsChart.svelte';
+  import OnboardingChecklist from './OnboardingChecklist.svelte';
+  import TriageStepperBar from './TriageStepperBar.svelte';
+  import { createBufferedData } from '../runs/stable-snapshot.svelte.js';
+  import { tooltip } from '../../shell/ui/tooltip.svelte.js';
+  import { creditText } from '../../shell/ui/units.js';
 
   const {
+    read,
     connectionsCount = null,
     copilotCount = null,
   }: {
+    read: typeof readOverview;
     connectionsCount?: number | null;
     copilotCount?: number | null;
   } = $props();
 
   const shell = useShell();
   const uid = $props.id();
-  const fmt = new Intl.NumberFormat('en-US', { maximumFractionDigits: 1 });
   const pct = new Intl.NumberFormat('en-US', { maximumFractionDigits: 0 });
   const colorAt = (index: number) => OVERVIEW_MODEL_COLORS[Math.min(index, OVERVIEW_MODEL_COLORS.length - 1)]!;
 
-  const { saved, remember } = useOverview(() => ({ range, selectedStage }));
+  const { saved, remember } = useOverview(() => ({ range, selectedStage, elsewhere }));
+  let elsewhere = $state.raw(saved?.elsewhere ?? null);
   let range = $state<TimeRange>(saved?.range ?? DEFAULT_OVERVIEW_RANGE);
   let selectedStage = $state<RunStage | null>(saved?.selectedStage ?? null);
   const loader = createPageLoader<RunsOverview>(
-    async (signal) => ({ data: await readRunsOverview(range, signal, shell.scope) }),
+    { key: 'factory:overview', source: () => {
+      const request = read;
+      return async (signal) => ({ data: await request(range, shell.scope)(signal) });
+    } },
     'Overview data could not be loaded. Try again.',
     { watchScope: true, pollMs: OVERVIEW_POLL_MS },
   );
 
-  const projection = $derived(loader.data && scopeOverview(loader.data, shell.scope));
+  const buffered = createBufferedData(() => loader.data);
+  const projection = $derived(buffered.current && scopeOverview(buffered.current, shell.scope));
+  const decisions = $derived(projection?.queue.filter(({ item }) => item.kind === 'decision').map(({ item, run }) => ({
+    runId: run.runId, workItemKey: run.workItemKey, repoName: run.repoName, decisionLabel: item.label,
+    href: `/runs/${encodeURIComponent(run.runId)}#pending-${encodeURIComponent(item.id)}`,
+  })) ?? []);
   const next = $derived(projection?.queue[0]);
   const planRun = $derived(next?.item.type === 'plan_approval' ? next.run.runId : null);
   const revision = $derived(next?.run.planRevisions);
@@ -113,7 +130,7 @@
 
   function onRangeChange(event: Event) {
     range = (event.currentTarget as HTMLSelectElement).value as TimeRange;
-    void loader.load();
+    void loader.load().then(buffered.flush);
   }
 </script>
 
@@ -128,6 +145,7 @@
       </select>
     {/snippet}
     {#snippet actions()}
+      {#if buffered.hasBufferedUpdate}<button type="button" onclick={buffered.flush}>Apply updates</button>{/if}
       <a class="control-link" href="/issues?new=1">New work item</a>
       <a class="primary" href="/runs">Open runs</a>
     {/snippet}
@@ -141,7 +159,7 @@
       <p class="muted">{loader.errorText}</p>
       <button type="button" class="primary" onclick={() => void loader.load()}>Retry</button>
     </div>
-  {:else if !loader.data}
+  {:else if !buffered.current}
     <div class="sheet summary-strip" aria-busy="true" aria-label="Loading overview metrics">
       {#each OVERVIEW_LOADING_SLOTS as slot (slot)}
         <div class="metric">
@@ -151,10 +169,13 @@
       {/each}
     </div>
   {:else}
-    {@const overview = loader.data}
+    {@const overview = buffered.current}
     {@const scoped = projection!}
     {@const unchecked = overview.unchecked}
     {@const checkedCount = overview.repositories.length}
+    {@const partial = unchecked.length > 0}
+    {@const unknown = partial && (shell.scope ? !overview.repositories.some((repo) => repo.id === shell.scope) : checkedCount === 0)}
+    {@const empty = unknown ? 'Unknown until access is checked.' : partial ? 'None in checked repositories.' : null}
     {@const s = scoped.summary}
     {@const outcomes = [
       { name: 'Merged', n: s.prsMerged, color: 'var(--green-mark)' },
@@ -174,63 +195,40 @@
     <Coverage {unchecked} checked={checkedCount} onChecked={() => void loader.load()} />
 
     {#if showOnboarding}
-      {@const reposReady = (connectionsCount ?? 0) > 0}
-      {@const copilotReady = (copilotCount ?? 0) > 0}
-      <section class="sheet onboarding" aria-labelledby={`${uid}-setup`}>
-        <div class="section-head">
-          <h2 id={`${uid}-setup`}>Finish setting up your factory</h2>
-          <a class="more" href="/settings">Open Settings →</a>
-        </div>
-        <ol class="steps">
-          <li class:done={reposReady}>
-            <span class="step-mark" aria-hidden="true">{reposReady ? '✓' : '1'}</span>
-            <div>
-              <strong>Connect a repository</strong>
-              <p class="muted">Link a GitHub.com repository in Settings › Connections.</p>
-            </div>
-            <a class="control-link" href="/settings/repository">{reposReady ? 'Connected' : 'Connect'}</a>
-          </li>
-          <li class:done={copilotReady}>
-            <span class="step-mark" aria-hidden="true">{copilotReady ? '✓' : '2'}</span>
-            <div>
-              <strong>Link your Copilot account</strong>
-              <p class="muted">Authorize Copilot so runs can plan, implement, and review pull requests.</p>
-            </div>
-            <a class="control-link" href="/settings/copilot">{copilotReady ? 'Linked' : 'Link Copilot'}</a>
-          </li>
-          <li>
-            <span class="step-mark" aria-hidden="true">3</span>
-            <div>
-              <strong>Sync and start your first run</strong>
-              <p class="muted">Open Issues, sync your repository, and start a run from any open issue.</p>
-            </div>
-            <a class="control-link" href="/issues">Open Issues</a>
-          </li>
-        </ol>
-      </section>
+      <OnboardingChecklist reposReady={(connectionsCount ?? 0) > 0} copilotReady={(copilotCount ?? 0) > 0} started={overview.runs.length > 0} />
     {/if}
 
     <section class="sheet summary-strip" aria-label="Factory summary" data-numeric>
+      <div class="metric-group">Right now{partial && !unknown ? ' · checked repositories' : ''}</div>
+      {#if unknown}
+        <p class="unknown">{empty}</p>
+      {:else}
       <div class="metric">
         <span class="metric-label">Runs in flight</span>
         <span class="metric-value">{s.runsInFlight}</span>
-        <span class="metric-sub muted">{plural(s.activeSessions, 'session working', 'sessions working')}</span>
+        <span class="metric-sub muted">{partial && !s.runsInFlight ? empty : plural(s.activeSessions, 'session working', 'sessions working')}</span>
       </div>
 
       <div class="metric">
-        <span class="metric-label">Need you</span>
+        <span class="metric-label">Runs needing you</span>
         <span class="metric-value" class:decision-ink={s.needsYouHasDecision && s.needsYouRuns > 0}>
           {unchecked.length > 0 && s.needsYouRuns > 0 ? `≥ ${s.needsYouRuns}` : s.needsYouRuns}
         </span>
         <span class="metric-sub muted">
-          {#if s.oldestWaitAt}oldest <When at={s.oldestWaitAt} />{:else}nothing waiting{/if}
+          {#if scoped.queue.length}
+            {plural(scoped.queue.length, 'request', 'requests')}{#if s.oldestWaitAt} · oldest <When at={s.oldestWaitAt} />{/if}
+          {:else}{empty ?? 'nothing waiting'}{/if}
         </span>
       </div>
+      {/if}
 
+      <div class="metric-group period">{timeRangeLabel(range)}{partial && !unknown ? ' · checked repositories' : ''}</div>
+      {#if unknown}
+        <p class="unknown period">{empty}</p>
+      {:else}
       <div class="metric">
         <span class="metric-label">PRs opened</span>
         <span class="metric-value">{s.prsOpened}</span>
-        <span class="metric-sub muted">{timeRangeLabel(range).toLowerCase()}</span>
       </div>
 
       <div class="metric">
@@ -241,7 +239,7 @@
 
       <div class="metric">
         <span class="metric-label">Credits</span>
-        <span class="metric-value" title={s.credits.measured === null ? 'Not yet measured' : undefined}>
+        <span class="metric-value" {@attach tooltip(s.credits.measured === null ? 'Not yet measured' : undefined)}>
           {formatCreditsCompact(s.credits)}
         </span>
         <span class="metric-sub muted">
@@ -251,22 +249,22 @@
 
       <div class="metric">
         <span class="metric-label">Credits / merged PR</span>
-        <span class="metric-value" title={s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined}>
-          {s.medianCreditsPerMergedPr.value === null ? '—' : fmt.format(s.medianCreditsPerMergedPr.value)}
+        <span class="metric-value" {@attach tooltip(s.medianCreditsPerMergedPr.value === null ? 'Not yet measured' : undefined)}>
+          {creditText(s.medianCreditsPerMergedPr.value, 0)}
         </span>
         <span class="metric-sub muted">
           {s.medianCreditsPerMergedPr.sampleSize > 0 ? `median · n = ${s.medianCreditsPerMergedPr.sampleSize}` : 'not measured yet'}
         </span>
       </div>
+      {/if}
     </section>
 
     {#if scoped.otherNeedsYouRuns > 0}
-      <p class="notice cross-scope">
-        {`${plural(scoped.otherNeedsYouRuns, 'more run needs', 'more runs need')} you in other repositories.`}
-        <button type="button" class="quiet-action" onclick={() => shell.setScope(null)}>Show all repositories</button>
-      </p>
+      {@const attention = loader.currentAccess && loader.data ? shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data) : undefined}
+      <CrossScopeNotice {...attention} more count={scoped.otherNeedsYouRuns} hasDecision={scoped.otherNeedsYouHasDecision}
+        {remember} bind:bookmark={elsewhere} onShowAll={() => shell.setScope(null)} />
     {/if}
-    <div class="columns">
+    <div class="columns" {@attach buffered.track}>
       <section class="sheet decision-pane" aria-labelledby={`${uid}-decision`}>
         <div class="section-head">
           <h2 id={`${uid}-decision`}>
@@ -274,6 +272,7 @@
             {next?.item.kind === 'action' ? 'Next action' : 'Next decision'}
           </h2>
           {#if next}<span class="age muted">Waiting <When at={next.item.since} /></span>{/if}
+          <TriageStepperBar queue={decisions} currentRunId={next?.run.runId} />
         </div>
         {#if next}
           {@const run = next.run}
@@ -286,7 +285,7 @@
             <h3>{run.title}</h3>
             <div class="facts muted">
               <span>{next.item.detail}</span>
-              <span>{workModeText(run.workMode)}</span>
+              <span class="chip">{workModeText(run.workMode)}</span>
               <span>{run.usage.measured === null ? 'Not yet measured' : `${formatCreditsCompact(run.usage)} credits`}</span>
               {#if run.pull}<span>PR #{run.pull.number} · {pullStatusChip(run.pull.status)}</span>{/if}
             </div>
@@ -327,7 +326,7 @@
           </div>
         {:else}
           <div class="calm-empty">
-            <h3>Nothing needs you right now.</h3>
+            <h3>{empty ?? 'Nothing needs you right now.'}</h3>
             <p class="muted">{unchecked.length ? 'Check access to include unavailable repositories.' : 'No outstanding requests in this scope.'}</p>
             <a class="control-link" href="/issues">Browse issues</a>
           </div>
@@ -345,12 +344,13 @@
             <a class="more" href="/runs?needs=1">Open queue →</a>
           </div>
           {#if scoped.queue.length < 2}
-            <p class="calm-empty muted">No other requests in this scope.</p>
+            <p class="calm-empty muted">{empty ?? 'No other requests in this scope.'}</p>
           {:else}
             <ul class="queue-list compact-list" use:listKeys>
               {#each scoped.queue.slice(1) as entry (`${entry.run.runId}:${entry.item.id}`)}
                 <li class="queue-row">
                   <span class="queue-chips">
+                    <span class="chip">{workModeText(entry.run.workMode)}</span>
                     <span class="muted">{entry.run.repoName}</span>
                     <StatusChip status={{ family: pendingFamily(entry.item.kind), label: entry.item.label }} />
                     <span class="muted">{entry.item.detail}</span>
@@ -382,7 +382,7 @@
             <div class="head-title">
               <h2 id={`${uid}-runs`}>In progress</h2>
               <span class="muted count-plain" data-numeric>
-                {visibleInFlight.length}{matching.length > visibleInFlight.length ? ` of ${matching.length}` : ''}{selectedStage ? ` · ${stageLabel(selectedStage)}` : ''}
+                {unknown ? '—' : visibleInFlight.length}{matching.length > visibleInFlight.length ? ` of ${matching.length}` : ''}{selectedStage ? ` · ${stageLabel(selectedStage)}` : ''}
               </span>
             </div>
             <a class="more" href={selectedStage ? `/runs?stage=${selectedStage}` : '/runs'}>All runs →</a>
@@ -390,7 +390,7 @@
           {#if visibleInFlight.length === 0}
             <div class="empty-runs">
               <p class="muted">
-                {selectedStage === null ? 'No runs in flight right now.' : `No runs in ${stageLabel(selectedStage).toLowerCase()} right now.`}
+                {empty ?? (selectedStage === null ? 'No runs in flight right now.' : `No runs in ${stageLabel(selectedStage).toLowerCase()} right now.`)}
               </p>
               {#if selectedStage !== null}
                 <button type="button" class="quiet-action" onclick={() => { selectedStage = null; }}>Show all stages</button>
@@ -416,6 +416,7 @@
                         <a data-row-primary use:remember href={`/runs/${encodeURIComponent(run.runId)}`}>{run.title}</a>
                         <div class="facts muted">
                           <span class="mono-cell">{shell.scope === null ? run.repoName : ''} #{run.workItemKey}</span>
+                          <span class="chip">{workModeText(run.workMode)}</span>
                           {#if run.pull}
                             <a href={run.pull.url} target="_blank" rel="noreferrer">{`#${run.pull.number}`}</a>
                             <span>{pullStatusChip(run.pull.status)}</span>
@@ -430,7 +431,7 @@
                         {/if}
                         {#if run.pieces.length}<div><PiecesBar pieces={run.pieces} /></div>{/if}
                       </td>
-                      <td title={run.usage.measured === null ? 'Not yet measured' : undefined}>{formatCreditsCompact(run.usage)}</td>
+                      <td {@attach tooltip(run.usage.measured === null ? 'Not yet measured' : undefined)}>{formatCreditsCompact(run.usage)}</td>
                     </tr>
                   {/each}
                 </tbody>
@@ -440,7 +441,9 @@
         </section>
       </div>
     </div>
+    {#if !unknown}
     <aside class="side-col" aria-label="Usage and friction insights">
+        {#if partial}<p class="muted">Totals include checked repositories only.</p>{/if}
         <section class="sheet">
           <div class="section-head"><h2>Stage totals</h2><span class="muted">Now</span></div>
           <div class="pipeline-strip" role="group" aria-label="Filter runs in flight by stage">
@@ -471,7 +474,7 @@
           </div>
         </section>
         <CreditsChart days={overview.summary.dailyCredits} totalUnmeasured={overview.summary.credits.unmeasuredSessions}
-          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref="/insights" />
+          title={range === '7d' ? 'Weekly usage' : `Credits · ${timeRangeLabel(range)}`} moreHref={narrowed('/insights', shell.scope)} />
 
         <section class="sheet side-card" aria-labelledby={`${uid}-models`}>
           <div class="section-head">
@@ -479,7 +482,7 @@
           </div>
           <div class="side-body" class:breakdown={totalModelCredits > 0}>
             {#if overview.summary.models.length === 0}
-              <p class="muted zero-copy">No model sessions recorded in this period.</p>
+              <p class="muted zero-copy">{empty ?? 'No model sessions recorded in this period.'}</p>
             {:else}
               {#if totalModelCredits > 0}
                 <ShareRing label="Model share of measured credits"
@@ -537,6 +540,7 @@
           </ul>
         </section>
       </aside>
+    {/if}
   {/if}
 </div>
 
@@ -556,7 +560,11 @@
     padding: var(--space-2) var(--space-3);
     border-inline-start: 1px solid var(--line);
   }
-  .metric:first-child { border-inline-start: 0; }
+  .metric-group, .unknown { grid-column: span 2; margin: 0; padding: var(--space-1) var(--space-3); font-size: var(--text-label); }
+  .metric-group { font-weight: 600; background: var(--quiet); }
+  .metric-group.period { grid-column: 3 / -1; grid-row: 1; border-inline-start: 1px solid var(--line); }
+  .unknown.period { grid-column: 3 / -1; }
+  .metric-group:first-child + .metric { border-inline-start: 0; }
   .metric-label { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.35; }
   .metric-value { grid-row: 1; font-size: var(--text-section); font-weight: 700; line-height: 1.2; color: var(--ink); }
   .metric-value.decision-ink { color: var(--amber-ink); }
@@ -652,7 +660,6 @@
   .more { font-size: var(--text-label); font-weight: 600; text-decoration: none; white-space: nowrap; }
   .more:hover { text-decoration: underline; }
 
-  .cross-scope { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .calm-empty { margin: 0; padding: var(--space-4); }
   .queue-list { margin: 0; padding: 0; list-style: none; max-block-size: min(224px, 27vh); overflow: auto; }
   .queue-row {
@@ -718,31 +725,6 @@
   .friction-list a { color: var(--ink); text-decoration: none; }
   .friction-list a:hover { color: var(--link); text-decoration: underline; }
 
-  .onboarding { display: grid; }
-  .steps { margin: 0; padding: 0; list-style: none; }
-  .steps li {
-    display: grid;
-    grid-template-columns: 24px minmax(0, 1fr) auto;
-    align-items: center;
-    gap: var(--space-3);
-    padding: var(--space-3) var(--space-4);
-    border-block-start: 1px solid var(--line);
-  }
-  .steps li:first-child { border-block-start: 0; }
-  .steps p { margin: 2px 0 0; font-size: var(--text-label); }
-  .step-mark {
-    display: grid;
-    place-items: center;
-    inline-size: 22px;
-    block-size: 22px;
-    border-radius: 99px;
-    border: 1px solid var(--stroke);
-    font-size: var(--text-label);
-    font-weight: 700;
-    color: var(--muted);
-  }
-  .steps li.done .step-mark { border-color: var(--green-mark); background: var(--green-fill); color: var(--green-ink); }
-
   @container (max-width: 1030px) {
     .side-col { grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .decision-pane .evidence { padding: var(--space-4); }
@@ -750,7 +732,8 @@
     .metric-value { font-size: var(--text-body); }
   }
   @container (max-width: 740px) {
-    .summary-strip { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .metric-group.period, .unknown.period { grid-column: 1 / -1; grid-row: auto; border-inline-start: 0; }
     .metric:nth-child(4) { border-inline-start: 0; }
     .metric:nth-child(n + 4) { border-block-start: 1px solid var(--line); }
     .columns { grid-template-columns: minmax(0, 1fr); }

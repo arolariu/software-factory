@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { describe, expect, it } from 'vitest';
 import {
   MAX_ACTIVITY_PAYLOAD_JSON_CHARS,
+  containsSecrets,
   fitActivityPayload,
   lifecycleActivitySdkType,
   lifecycleActivitySourceVersion,
@@ -39,6 +40,17 @@ describe('lifecycleActivitySdkType and lifecycleActivitySourceVersion', () => {
     expect(secondOccurrence).not.toBe(first);
     expect(withPiece).not.toBe(first);
   });
+});
+
+it('checks example headers recursively for credentials without relaxing activity redaction', () => {
+  const example = { headers: { Accept: 'application/json' } };
+  expect(containsSecrets(example)).toBe(false);
+  expect(containsSecrets(JSON.stringify(example))).toBe(false);
+  expect(redactSecrets(JSON.stringify(example))).toBe('{}');
+  for (const name of ['Authorization', 'Proxy-Authorization', 'Cookie', 'X-API-Key', 'X-Auth-Token']) {
+    expect(containsSecrets({ headers: { [name]: 'fixture' } })).toBe(true);
+  }
+  expect(containsSecrets({ headers: { 'X-Example': 'fixture-sensitive-value' } }, ['fixture-sensitive-value'])).toBe(true);
 });
 
 describe('activity redactSecrets and redactUrlQuerySecrets', () => {

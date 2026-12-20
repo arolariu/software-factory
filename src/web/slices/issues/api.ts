@@ -12,7 +12,8 @@ import {
   stopRun,
   type RunLaunch as RunLaunchInput,
 } from '../runs/api.js';
-import { readPortal } from '../../shell/http/client.js';
+import type { CollisionGuard } from '../runs/stop-review.js';
+import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
@@ -24,6 +25,7 @@ import {
   type Connection,
   type SnapshotFailure,
   type SyncConnectionsResult,
+  type SyncProgress,
   type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
 import {
@@ -31,11 +33,13 @@ import {
   COMPOSER_PROMPT_MAX_LENGTH,
   COMPOSER_WHOLE_DRAFT_MAX_LABELS,
 } from './constants.js';
+import { draftParts } from './edit-values.js';
 import type {
   ComposerDraftField,
   IssueRow,
   IssuesData,
   IssueStateFilter,
+  LocalCreateRequestId,
   PendingRunStart,
 } from './types.js';
 
@@ -78,6 +82,23 @@ export function fetchCsrfToken(signal: AbortSignal, traceContext: Context): Prom
   return readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, traceContext).then(
     ({ csrfToken }) => csrfToken,
   );
+}
+
+export async function changeLocalIssue(
+  connectionId: string, detail: IssueDetailDto, expectedRevision: string, requestId: string,
+  comment: string | null, signal: AbortSignal,
+): Promise<IssueDetailDto> {
+  const csrfToken = await fetchCsrfToken(signal, context.active());
+  const key = detail.issue.key;
+  const route = `/api/connections/${encodeURIComponent(connectionId)}/issues/${encodeURIComponent(key)}`;
+  const response = await tracedFetch(`${route}/${comment === null ? 'close' : 'comments'}`, {
+    method: 'POST', signal, headers: { 'X-CSRF-Token': csrfToken, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ requestId, expectedRevision, ...(comment === null ? { confirmed: true } : { body: comment }) }),
+  });
+  if (!response.ok) throw await PortalReadError.from(response);
+  if (comment !== null) return fetchIssueDetail(connectionId, key, signal);
+  const closed: Pick<IssueDetailDto, 'issue'> = await response.json();
+  return { ...detail, issue: closed.issue };
 }
 
 /** Posts a whole-work-item AI draft request to `POST /api/connections/:id/issues/draft`. */
@@ -252,11 +273,12 @@ export function runTracedWholeDraft(input: {
       const csrfToken = await fetchCsrfToken(signal, ctx);
       if (!isCurrentRequest()) return undefined;
       const boundedLabels = labels.slice(0, COMPOSER_WHOLE_DRAFT_MAX_LABELS);
+      const { included } = draftParts(body);
       const payload: DraftIssueDto = {
         mode,
         ...(prompt.trim() && { prompt: prompt.trim() }),
         ...(title.trim() && { title: title.trim() }),
-        ...(body.trim() && { body: body.trim() }),
+        ...(included.trim() && { body: included.trim() }),
         ...(boundedLabels.length > 0 && { labels: boundedLabels }),
       };
       return postIssueDraftWithCsrf(connectionId, csrfToken, payload, signal, ctx);
@@ -301,7 +323,7 @@ export async function launchPendingIssueRun(
   signal: AbortSignal,
   isCancelled: () => boolean,
   traceContext?: Context,
-): Promise<{ runId: string; attempted: PendingRunStart } | null> {
+): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
   const options = pending.launch ? undefined : await readRunOptions(id, null, signal, parentCtx);
@@ -309,7 +331,8 @@ export async function launchPendingIssueRun(
     pending.launch ?? (options && defaultRunLaunch(options));
   if (!launch) throw new Error('Run options unavailable');
   if (isCancelled()) return null;
-  const attempted: PendingRunStart = { ...pending, launch };
+  // Bind the request ID to its exact payload before either the response or its receipt can be lost.
+  pending.launch = launch;
   const receipt = await startRun(
     id,
     { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
@@ -317,7 +340,7 @@ export async function launchPendingIssueRun(
     parentCtx,
   );
   if (isCancelled()) return null;
-  return { runId: confirmedRunId(receipt), attempted };
+  return confirmedRunId(receipt);
 }
 
 /** Wraps `runPendingStart` inside `ui.action.run.launch` telemetry, swallowing handled UI errors. */
@@ -343,20 +366,20 @@ export async function runTracedPendingStart(
 /** Stops either the owned local run or the mirrored remote run in a duplicate-run collision. */
 export async function stopCollidingIssueRun(
   kind: 'local' | 'remote',
-  localRunId: string,
-  remoteRunId: string,
+  runId: string,
   signal: AbortSignal,
+  beforeDispatch: CollisionGuard,
 ): Promise<string> {
   await trackAction(
     'ui.action.run.stop',
     {
       'ui.component': 'IssuesPage',
-      'run.id': kind === 'local' ? localRunId : remoteRunId,
+      'run.id': runId,
       'operation.name': `stop_${kind}`,
     },
-    async () => {
-      if (kind === 'local') await stopRun(localRunId, signal);
-      else await stopRemoteRun(remoteRunId, signal);
+    async (ctx) => {
+      if (kind === 'local') await stopRun(runId, signal, ctx, beforeDispatch);
+      else await stopRemoteRun(runId, signal, ctx, beforeDispatch);
     },
   );
   return kind === 'local' ? 'Stopping local run.' : 'Stopping remote run.';
@@ -385,6 +408,7 @@ export function abandonAttachmentBatchInBackground(
 /** Publishes a composer work item inside the appropriate telemetry action (`issue_create` or `run.launch_custom`). */
 export function runTracedIssueCreate(input: {
   connectionId: string;
+  localCreateRequestId?: LocalCreateRequestId;
   title: string;
   body: string;
   labels: readonly string[];
@@ -393,7 +417,7 @@ export function runTracedIssueCreate(input: {
   launch: RunLaunchInput | undefined;
   shouldStart: boolean;
   signal: AbortSignal;
-  onCreateFailed: () => void;
+  onCreateFailed: (error: unknown) => void;
   onCreated: (created: IssueCreatedDto, ctx: Context) => Promise<void>;
 }): Promise<void> {
   const {
@@ -426,9 +450,12 @@ export function runTracedIssueCreate(input: {
         payload.attachmentBatchId = attachmentBatchId;
         payload.attachmentReceiptIds = [...attachmentReceiptIds];
       }
-      created = await postCreateIssue(connectionId, payload, signal, ctx);
+      const request = input.localCreateRequestId
+        ? { ...payload, requestId: input.localCreateRequestId(payload) }
+        : payload;
+      created = await postCreateIssue(connectionId, request, signal, ctx);
     } catch (error) {
-      onCreateFailed();
+      onCreateFailed(error);
       throw error;
     }
     await onCreated(created, ctx);
@@ -489,6 +516,7 @@ export async function fetchScopedIssuesSnapshot(
 export function runTracedManualSync(
   targets: readonly Connection[],
   signal: AbortSignal,
+  onProgress: SyncProgress,
 ): Promise<SyncConnectionsResult> {
   return trackAction(
     'ui.action.work.repo_sync',
@@ -497,7 +525,7 @@ export function runTracedManualSync(
       count: targets.length,
       ...(targets.length === 1 ? { 'connection.id': targets[0]!.id } : {}),
     },
-    () => syncConnections(targets, signal, true),
+    () => syncConnections(targets, signal, true, { onProgress }),
   );
 }
 

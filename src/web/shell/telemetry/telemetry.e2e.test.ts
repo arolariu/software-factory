@@ -3,6 +3,7 @@ import { spawn, type ChildProcess } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { createServer } from 'node:net';
+import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { Value } from 'typebox/value';
 import { migrate } from '../../../server/core/persistence/migrations.js';
@@ -105,7 +106,7 @@ async function waitForHealthz(origin: string, child: ChildProcess, getDiagnostic
     } catch {
       // Server still booting.
     }
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 50));
   }
   throw new Error(`Timed out waiting for ${origin}/healthz.\n${getDiagnostics()}`);
 }
@@ -191,7 +192,7 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
   test.setTimeout(60_000);
   const port = await allocatePort();
   const origin = `http://127.0.0.1:${port}`;
-  const dataDir = mkdtempSync(resolve('.playwright-telemetry-e2e-'));
+  const dataDir = mkdtempSync(join(tmpdir(), 'sf-playwright-telemetry-e2e-'));
   const ndjsonPath = join(dataDir, 'telemetry', 'otel.ndjson');
 
   const ownerSessionId = await seedClaimedOwnerSession(dataDir, origin, E2E_GITHUB_CLIENT_ID);
@@ -203,7 +204,7 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
     FACTORY_DATA_DIR: dataDir,
     FACTORY_PUBLIC_ORIGIN: origin,
     FACTORY_GITHUB_CLIENT_ID: E2E_GITHUB_CLIENT_ID,
-    OTEL_METRIC_EXPORT_INTERVAL: '1000',
+    OTEL_METRIC_EXPORT_INTERVAL: '200',
   };
   delete childEnv['VITEST'];
   delete childEnv['OTEL_SDK_DISABLED'];
@@ -272,7 +273,7 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
       recentPayload = (await response.json()) as TelemetryRecentResponse;
       correlatedRecent = findCorrelatedSkillCreateTrace(recentPayload.records);
       return correlatedRecent !== null;
-    }, { timeout: 15_000, intervals: [250, 500, 1_000] }).toBe(true);
+    }, { timeout: 15_000, intervals: [50, 100, 250] }).toBe(true);
 
     expect(recentPayload).toBeDefined();
     expect(correlatedRecent).not.toBeNull();
@@ -304,7 +305,7 @@ test('correlates browser UI action and HTTP spans with server Fastify route and 
       diskRecords = parseNdjson(rawNdjson);
       correlatedDisk = findCorrelatedSkillCreateTrace(diskRecords);
       return correlatedDisk?.traceId === sharedTraceId;
-    }, { timeout: 10_000, intervals: [200, 500] }).toBe(true);
+    }, { timeout: 10_000, intervals: [50, 100, 250] }).toBe(true);
 
     expect(correlatedDisk).not.toBeNull();
     expect(correlatedDisk!.traceId).toBe(sharedTraceId);

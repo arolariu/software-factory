@@ -2,12 +2,14 @@
   import { onMount, tick } from 'svelte';
   import type { RunDetailDto } from '../../../../shared/slices/runs/schemas.js';
   import When from '../../../shell/ui/When.svelte';
+  import { feedbackKey, submitKeyLabel } from '../../../shell/ui/keys.js';
+  import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import { PortalReadError, problemCode, requestVersion } from '../../../shell/http/client.js';
   import { pieceStatus, reasonStatus, runStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import ConflictRecovery from './ConflictRecovery.svelte';
-  import { pullStatus, reasonText, usageText, workModeText } from '../labels.js';
+  import { pullStatus, reasonText, teamRunsSettingsHref, usageText, workModeText } from '../labels.js';
   import { decidePlan, readRun, runAction, stopRun } from '../api.js';
   import { MAX_PIECE_REVIEW_ROUNDS, RUN_VIEW_POLL_MS, TERMINAL_RUN_STATE_SET } from '../constants.js';
 
@@ -257,7 +259,8 @@
 </script>
 
 {#snippet control(name: string, label: string, availability: Availability, onclick: () => void, style = '')}
-  <button id={`${uid}-${name}`} class={style} type="button" disabled={busy || !availability.available}
+  <button id={`${uid}-${name}`} class={style} type="button" disabled={busy}
+    {@attach disabledReason(() => availability.available ? null : reasonText(availability.reasonCode))}
     aria-describedby={availability.available ? undefined : `${uid}-${name}-reason`} {onclick}>{label}</button>
   {#if !availability.available}<span class="note" id={`${uid}-${name}-reason`}>{reasonText(availability.reasonCode)}</span>{/if}
 {/snippet}
@@ -266,7 +269,7 @@
   <div class="confirm" role="group" aria-labelledby={`${uid}-${kind}-question`}>
     <p id={`${uid}-${kind}-question`}>{question}</p>
     <div class="buttons">
-      <button class="danger-action" type="button" disabled={busy} onclick={onconfirm}>{label}</button>
+      <button class="danger-solid" type="button" disabled={busy} onclick={onconfirm}>{label}</button>
       <button id={`${uid}-cancel`} type="button" onclick={() => cancel(kind)}>Cancel</button>
     </div>
   </div>
@@ -312,7 +315,7 @@
       <div class="attention" data-family={reason.family}>
         <p role="status">{note ? `${reason.label}. ${note}` : `${reason.label}.`}{#if reason.family === 'unknown'}{' '}<code>{code}</code>{/if}</p>
         {#if planner}<a href={planner} target="_blank" rel="noreferrer">Open the planner session</a>{/if}
-        {#if code === 'RUNS_DISABLED'}<a href="/settings/factory">Open Settings</a>{/if}
+        {#if code === 'RUNS_DISABLED'}<a href={teamRunsSettingsHref}>Open Settings</a>{/if}
       </div>
     {/if}
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
@@ -345,11 +348,12 @@
           {:else if requesting}
             <form class="feedback" onsubmit={(event) => requestChanges(event, plan.revision)}>
               <label for={`${uid}-feedback`}>Feedback for the planner</label>
-              <textarea id={`${uid}-feedback`} rows="4" maxlength="4000" bind:value={feedback}
+              <textarea id={`${uid}-feedback`} rows="4" maxlength="4000" bind:value={feedback} onkeydown={feedbackKey}
                 aria-describedby={`${uid}-feedback-limit`}></textarea>
               <span class="note" id={`${uid}-feedback-limit`}>Up to 4,000 characters.</span>
               <div class="buttons">
                 <button class="primary" type="submit" disabled={busy || !feedback.trim()}>Send</button>
+                <kbd>{submitKeyLabel}</kbd>
                 <button type="button" onclick={closeFeedback}>Cancel</button>
               </div>
             </form>

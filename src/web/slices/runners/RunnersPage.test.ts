@@ -13,6 +13,8 @@ import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shar
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import '../../portal.css';
 import RunnersPage from './RunnersPage.svelte';
+import { readRunners } from './api.js';
+import { runnerReadiness } from './model.js';
 
 const RUNNER_1 = '11111111-1111-4111-8111-111111111111';
 const RUNNER_2 = '22222222-2222-4222-8222-222222222222';
@@ -108,9 +110,10 @@ afterEach(async () => {
 });
 
 function mountPage() {
-  let unsafe = () => false;
+  let unsafe: () => boolean | string = () => false;
   app = mount(RunnersPage, {
     target,
+    props: { read: readRunners },
     context: shellContext({
       showToast, refreshSession, refreshSummary,
       guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; },
@@ -120,6 +123,129 @@ function mountPage() {
 }
 
 describe('RunnersPage', () => {
+  it('reads past a pre-rename runner poll still in use by the rail', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const poll = Promise.withResolvers<Response>();
+    const original = makeRunner();
+    let current = original;
+    let reads = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (url === '/api/runners') {
+        if (++reads === 2) return poll.promise;
+        return Response.json(makePayload({ runners: [current] }));
+      }
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+      if (url === `/api/runners/${RUNNER_1}` && init?.method === 'PATCH') {
+        current = makeRunner({ name: 'new-name' });
+        return Response.json(current);
+      }
+      throw new Error('Unexpected runner request');
+    });
+    mountPage();
+    await expect.element(page.getByText(original.name, { exact: true })).toBeVisible();
+    const rail = readRunners(new AbortController().signal);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toBe(2);
+    await page.getByRole('button', { name: 'Rename', exact: true }).click();
+    await page.getByLabelText('New runner name').fill('new-name');
+    await page.getByRole('button', { name: 'Save name' }).click();
+    await vi.waitFor(() => expect(reads).toBe(3));
+    const renamed = page.getByText('new-name', { exact: true });
+    await expect.element(renamed).toBeVisible();
+    poll.resolve(Response.json(makePayload({ runners: [original] })));
+    await rail;
+    await expect.element(renamed).toBeVisible();
+  });
+
+  it('does not overlap a slow list poll or overwrite a relay edit made during it', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const refresh = Promise.withResolvers<Response>();
+    let reads = 0;
+    let approvalPosts = 0;
+    vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+      if (init?.method === 'POST') approvalPosts++;
+      if (url !== '/api/runners') return new Response(null, { status: 404 });
+      return ++reads === 1 ? Response.json(makePayload()) : refresh.promise;
+    });
+    mountPage();
+    const input = page.getByLabelText('Account session limit');
+    await expect.element(input).toHaveValue(3);
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(reads).toBe(2);
+    await input.fill('9');
+    await vi.advanceTimersByTimeAsync(10_000);
+    refresh.resolve(Response.json(makePayload({
+      settings: { ...defaultSettings, version: 2, accountSessionLimit: 6 }, runners: [makeRunner()],
+    })));
+    await expect.element(page.getByText('build-box-1', { exact: true })).toBeVisible();
+    await expect.element(input).toHaveValue(9);
+    expect(reads).toBe(2);
+    expect(approvalPosts).toBe(0);
+    await unmount(app!);
+    app = undefined;
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(reads).toBe(2);
+  });
+
+  it('separates connectivity, missing approval, engine health and full capacity from admission', () => {
+    const assess = (change: Partial<RunnerSummaryDto>) => runnerReadiness(makeRunner(change)).label;
+    expect(assess({ online: false })).toBe('Offline');
+    expect(assess({ copilotGrantState: null })).toBe('Approval needed');
+    expect(assess({ copilotGrantState: 'needs_reauth' })).toBe('Approval expired');
+    expect(assess({})).toBe('Engine not reported');
+    expect(assess({ engineAvailable: false })).toBe('Engine unavailable');
+    expect(assess({ engineAvailable: true, linkPath: null })).toBe('Link not reported');
+    expect(assess({ engineAvailable: true, runningSessions: 4 })).toBe('Busy');
+  });
+
+  it('removes expired approval controls and ignores a late clipboard result', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+    const pending = Promise.withResolvers<void>();
+    const copy = vi.fn().mockReturnValue(pending.promise);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    const activeCopilotFlow: FlowStart = { flowId: FLOW_1, expiresAt: Date.now() + 1_500,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' } };
+    vi.stubGlobal('fetch', async () => Response.json(makePayload({
+      runners: [makeRunner({ state: 'needs_copilot', copilotGrantState: null, activeCopilotFlow })],
+    })));
+    try {
+      mountPage();
+      const button = page.getByRole('button', { name: 'Copy runner code' });
+      await button.click();
+      await vi.advanceTimersByTimeAsync(2_000);
+      pending.resolve();
+      await expect.element(button).not.toBeInTheDocument();
+      expect(target.querySelector('.device-code')).toBeNull();
+      await expect.element(page.getByRole('button', { name: 'Approve Copilot' })).toBeVisible();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
+  });
+
+  it('selects a runner code for manual copy on failure and drops the fallback when the runner disappears', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const flow: FlowStart = { flowId: FLOW_1, expiresAt: Date.now() + 60_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' } };
+    const runner = makeRunner({ state: 'needs_copilot', linkPath: null, copilotGrantState: null, activeCopilotFlow: flow });
+    let listed = true;
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: async () => { throw new Error('Copy denied'); } }, configurable: true });
+    vi.stubGlobal('fetch', async (url: string) => url === '/api/runners'
+      ? Response.json(makePayload({ runners: listed ? [runner] : [] })) : Response.json({ state: 'pending' }));
+    try {
+      mountPage();
+      await page.getByRole('button', { name: 'Copy runner code' }).click();
+      const manual = page.getByText(/Select the runner code/);
+      await expect.element(manual).toBeVisible();
+      expect(window.getSelection()?.containsNode(target.querySelector('.device-code')!, true)).toBe(true);
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).toBeVisible();
+      listed = false;
+      await vi.advanceTimersByTimeAsync(10_000);
+      await expect.element(manual).not.toBeInTheDocument();
+      expect(target.querySelector('.device-code')).toBeNull();
+      expect(showToast).not.toHaveBeenCalled();
+    } finally { Reflect.deleteProperty(navigator, 'clipboard'); }
+  });
+
   it('shows a reachable recovery when the gateway is missing', async () => {
     vi.stubGlobal('fetch', async () => Response.json(makePayload({
       gateway: { state: 'unavailable', reason: 'GATEWAY_BINARY_MISSING', endpointId: null, directAddresses: [], relayUrl: null },
@@ -313,14 +439,25 @@ describe('RunnersPage', () => {
     await page.getByRole('button', { name: 'Add runner', exact: true }).click();
     await expect.element(page.getByText(/Shown once/)).toBeVisible();
     await expect.element(page.getByText(ticket, { exact: true })).toBeVisible();
-    await expect.element(page.getByText(`factory-runner pair ${ticket}`)).toBeVisible();
+    await expect.element(page.getByText('Step 1: Pair factory-runner')).toBeVisible();
+    await expect.element(page.getByText('Step 2: Authorize Runner Copilot grant')).toBeVisible();
+    await expect.element(page.getByRole('tab', { name: 'POSIX (Linux / macOS)' })).toHaveAttribute('aria-selected', 'true');
+    const posix = `printf '%s\\n' '${ticket}' | factory-runner pair --ticket-stdin`;
+    await expect.element(page.getByText(posix)).toBeVisible();
     await expect.element(page.getByText(/expires in \d{2}:\d{2}/)).toBeVisible();
     await expect.element(page.getByText('Waiting for runner to connect…')).toBeVisible();
 
     await page.getByRole('button', { name: 'Copy ticket', exact: true }).click();
     expect(writeText).toHaveBeenCalledWith(ticket);
     await page.getByRole('button', { name: 'Copy command', exact: true }).click();
-    expect(writeText).toHaveBeenCalledWith(`factory-runner pair ${ticket}`);
+    expect(writeText).toHaveBeenLastCalledWith(posix);
+    await page.getByRole('tab', { name: 'PowerShell (Windows)' }).click();
+    await page.getByRole('button', { name: 'Copy command' }).click();
+    expect(writeText).toHaveBeenLastCalledWith(`'${ticket}' | factory-runner pair --ticket-stdin`);
+    await page.getByRole('tab', { name: 'Local UI' }).click();
+    await expect.element(page.getByText('factory-runner ui', { exact: true })).toBeVisible();
+    await expect.element(page.getByText(/--ticket-stdin/)).not.toBeInTheDocument();
+    expect(JSON.stringify([history.state, localStorage, sessionStorage, location.href])).not.toContain(ticket);
 
     // First pairing poll -> still waiting
     await vi.advanceTimersByTimeAsync(2_000);
@@ -567,6 +704,7 @@ describe('RunnersPage', () => {
     const offRow = target.querySelectorAll('.runner-row')[3]!;
     await page.elementLocator(offRow.querySelector('button[data-action="unpair"]')!).click();
     await expect.element(page.getByText(/permanently revoked/i)).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Confirm unpair' })).toHaveClass('danger-solid');
     await page.getByRole('button', { name: 'Keep runner', exact: true }).click();
     await expect.element(page.getByText(/permanently revoked/i)).not.toBeInTheDocument();
 
@@ -603,10 +741,12 @@ describe('RunnersPage', () => {
 
     let listCalls = 0;
     let lastSignal: AbortSignal | undefined;
+    const pending = Promise.withResolvers<Response>();
     vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
       lastSignal = init?.signal ?? undefined;
       if (url === '/api/runners') {
         listCalls += 1;
+        if (listCalls === 2) return pending.promise;
         return Response.json(makePayload());
       }
       return new Response(null, { status: 404 });
@@ -624,11 +764,13 @@ describe('RunnersPage', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(listCalls).toBe(2);
 
-    // Unmount aborts controller and stops timers
+    // Only an in-flight transport is still owned by the page at unmount.
     hidden = false;
+    expect(lastSignal?.aborted).toBe(false);
     await unmount(app!);
     app = undefined;
     expect(lastSignal?.aborted).toBe(true);
+    pending.resolve(Response.json(makePayload()));
     await vi.advanceTimersByTimeAsync(30_000);
     expect(listCalls).toBe(2);
   });
@@ -1110,7 +1252,8 @@ describe('RunnersPage', () => {
 
     // Starting after expiry disables Add runner; completion re-enables it
     pollMode = 'paired';
-    await addButton.click();
+    await expect.element(page.getByText('sf-pair-1.ticket-2', { exact: true })).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Generate new pairing ticket' }).click();
     await expect.element(page.getByText('sf-pair-1.ticket-3', { exact: true })).toBeVisible();
     await expect.element(addButton).toBeDisabled();
     await vi.advanceTimersByTimeAsync(2_000);
@@ -1145,6 +1288,36 @@ describe('RunnersPage', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     await expect.element(page.getByText('Online · direct', { exact: true })).toBeVisible();
     expect(refreshSummary).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps one approval poll through a transient list failure and stops it when the list loses access', async () => {
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    const activeCopilotFlow: FlowStart = {
+      flowId: FLOW_1, expiresAt: Date.now() + 300_000,
+      browserInstructions: { url: 'https://github.com/login/device', userCode: 'FLOW-AAAA' },
+    };
+    const payload = makePayload({ runners: [makeRunner({ state: 'needs_copilot', activeCopilotFlow })] });
+    let status = 200;
+    let polls = 0;
+    vi.stubGlobal('fetch', async (url: string) => {
+      if (url === '/api/runners') return status === 200 ? Response.json(payload) : new Response(null, { status });
+      if (url.endsWith(`/copilot-grant/${FLOW_1}`)) { polls++; return Response.json({ state: 'pending' }); }
+      throw new Error('Unexpected runner action');
+    });
+    mountPage();
+    const flow = page.getByText('FLOW-AAAA', { exact: true });
+    await expect.element(flow).toBeVisible();
+    await vi.advanceTimersByTimeAsync(10_000);
+    status = 503;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(flow).toBeVisible();
+    expect(polls).toBe(10);
+    status = 401;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await expect.element(flow).not.toBeInTheDocument();
+    const retired = polls;
+    await vi.advanceTimersByTimeAsync(8_000);
+    expect(polls).toBe(retired);
   });
 
   it('re-targets the Copilot polling timer when a background refresh replaces a runner flow', async () => {
@@ -1201,6 +1374,13 @@ describe('RunnersPage', () => {
 
     // Hydrates flow A and polls flow A
     await expect.element(page.getByText('FLOW-AAAA', { exact: true })).toBeVisible();
+    const copy = vi.fn<(value: string) => Promise<void>>().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', { value: { writeText: copy }, configurable: true });
+    const copyButton = page.getByRole('button', { name: 'Copy runner code' });
+    await copyButton.click();
+    expect(copy).toHaveBeenCalledOnce();
+    expect(copy.mock.calls[0]?.[0] === flowA.browserInstructions.userCode).toBe(true);
+    await expect.element(page.getByText('Copied', { exact: true })).toBeVisible();
     await vi.advanceTimersByTimeAsync(2_000);
     expect(flowAPolls).toBe(1);
     expect(flowBPolls).toBe(0);
@@ -1210,6 +1390,8 @@ describe('RunnersPage', () => {
     await vi.advanceTimersByTimeAsync(8_000);
     await expect.element(page.getByText('FLOW-BBBB', { exact: true })).toBeVisible();
     await expect.element(page.getByText('FLOW-AAAA', { exact: true })).not.toBeInTheDocument();
+    await expect.element(copyButton).toBeVisible();
+    await expect.element(page.getByText('Copied', { exact: true })).not.toBeInTheDocument();
 
     const flowAPollsAtReplacement = flowAPolls;
 
@@ -1220,6 +1402,7 @@ describe('RunnersPage', () => {
     expect(flowAPolls).toBe(flowAPollsAtReplacement);
     await expect.element(page.getByText('FLOW-BBBB', { exact: true })).not.toBeInTheDocument();
     expect(showToast).toHaveBeenCalledWith('Copilot approved for runner.');
+    Reflect.deleteProperty(navigator, 'clipboard');
   });
 
   it('pins draftSettingsVersion across background refreshes while the settings form is dirty', async () => {
@@ -1407,6 +1590,8 @@ describe('RunnersPage', () => {
     await expect.element(page.getByText('0 / 3 running · 1 parked')).toBeVisible();
     await expect.element(page.getByText('Engine ready', { exact: true })).toBeVisible();
     await expect.element(page.getByText('Engine unavailable', { exact: true })).toBeVisible();
+    expect(target.textContent).toMatch(/not a guarantee|admission still depends/i);
+    expect(target.textContent).toMatch(/start .*engine/i);
 
     // Loopback-only remote-runner guidance banner appears when relayMode is 'none'
     const guidance = page.getByText(/Direct-only mode binds the gateway to loopback/);
@@ -1475,7 +1660,7 @@ describe('RunnersPage telemetry action attribution', () => {
     document.body.append(telemetryTarget);
     telemetryApp = mount(RunnersPage, {
       target: telemetryTarget,
-      props: {},
+      props: { read: readRunners },
       context: shellContext({ showToast: toastSpy, navigate: vi.fn() }),
     });
 

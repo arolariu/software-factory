@@ -8,7 +8,7 @@ import type {
   AgentVersionContent,
   AgentVersionSummary,
 } from '../../../shared/slices/agents/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { fieldMessage, generateAgent } from './api.js';
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -68,6 +68,21 @@ function serve(routes: Record<string, (body: unknown, init?: RequestInit) => Res
 const at = '2026-12-13T10:00:00.000Z';
 const sha1 = '1'.repeat(40);
 const sha2 = '2'.repeat(40);
+
+it('appends a page of agents without reloading the selected brief', async () => {
+  const first = makeAgent('review-guidance');
+  const second = makeAgent('test-guidance');
+  let versions = 0;
+  serve({
+    'GET /api/settings/agents': () => json({ items: [first], nextCursor: 'page-2' }),
+    'GET /api/settings/agents?cursor=page-2': () => json({ items: [second], nextCursor: null }),
+    'GET /api/settings/agents/review-guidance-id/versions/1': () => { versions++; return json(contentOf(first)); },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'Show more agents' }).click();
+  await expect.element(page.getByRole('button', { name: 'test-guidance', exact: true })).toBeVisible();
+  expect(versions).toBe(1);
+});
 
 const makeAgent = (name: string, extra: Partial<AgentRow> = {}): AgentRow => ({
   id: `${name}-id`,
@@ -184,9 +199,29 @@ it('switches open files without overwriting an edit or making defaults editable'
   await page.getByRole('button', { name: auditor.name, exact: true }).click();
   await page.getByRole('button', { name: 'Edit', exact: true }).click();
   const body = page.getByLabelText('System instructions (Markdown)');
+  await expect.element(body).toBeVisible();
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  expect(mayUnload()).toBe(true);
+  const original = 'Keep my\u200B edit.';
+  await body.fill(original);
+  expect(mayUnload()).toBe(false);
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(body).toHaveFocus();
+  expect((body.element() as HTMLTextAreaElement).selectionStart).toBe(7);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await expect.element(body).toHaveValue(original);
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(body).toHaveValue(original);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(body).toHaveValue('Keep my edit.');
+  await body.fill('Later edit');
   await body.fill('Keep my edit.');
+  await expect.element(page.getByRole('button', { name: 'Undo removal' })).not.toBeInTheDocument();
   const tabs = page.getByRole('tablist', { name: 'Open files' });
   await tabs.getByRole('tab', { name: 'reviewer.agent.md', exact: true }).click();
+  expect(mayUnload()).toBe(false);
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
   await expect.element(page.getByRole('button', { name: 'Delete', exact: true })).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Fold frontmatter' }).click();
@@ -195,6 +230,18 @@ it('switches open files without overwriting an edit or making defaults editable'
   await expect.element(page.getByText('name: reviewer', { exact: true })).toBeVisible();
   await tabs.getByRole('tab', { name: 'security-auditor.agent.md' }).click();
   await expect.element(body).toHaveValue('Keep my edit.');
+  const dirty = tabs.getByRole('tab', { name: 'security-auditor.agent.md' });
+  await expect.element(dirty).toHaveAccessibleDescription(/unsaved/i);
+  dirty.element().dispatchEvent(new MouseEvent('auxclick', { bubbles: true, button: 1 }));
+  await expect.element(dirty).not.toBeInTheDocument();
+  await page.getByRole('button', { name: auditor.name, exact: true }).click();
+  await expect.element(body).toHaveValue('Keep my edit.');
+  await page.getByRole('button', { name: 'Close others' }).click();
+  await expect.element(tabs.getByRole('tab', { name: 'reviewer.agent.md' })).not.toBeInTheDocument();
+  await dirty.click();
+  await userEvent.keyboard('{Delete}');
+  await expect.element(tabs).not.toBeInTheDocument();
+  await expect.element(page.getByText(/Select an agent to inspect/)).toBeVisible();
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
@@ -203,6 +250,7 @@ it.each(['raw', 'structured'])('recovers invalid %s agent edits parked before a 
   const posts: unknown[] = [];
   const current = () => ({ ...auditor, latestVersion });
   serve({
+    'GET /api/settings/skills': () => json({ items: [], nextCursor: null }),
     'GET /api/settings/agents': () => json({ items: [reviewer, current()], nextCursor: null }),
     'GET /api/settings/agents/reviewer-id': () => json(detailOf(reviewer)),
     'GET /api/settings/agents/reviewer-id/versions/1': () => json(contentOf(reviewer)),
@@ -354,6 +402,104 @@ it('displays the 4 read-only factory defaults with factory-configured models, fi
   await expect.element(page.getByRole('status')).toHaveTextContent('Deleted security-auditor from software-factory/agents.');
 });
 
+it('completes only the active reference token and never grants or invokes a tool', async () => {
+  const wire = serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => json({ items: [{ name: 'first' }, { name: 'second' }, { name: 'second' }], nextCursor: 'more' }),
+    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {
+      planner: { tools: [{ name: 'get_issue', source: 'listed' }] },
+      reviewer: { tools: [{ name: 'get_issue', source: 'listed' }, { name: 'get_old', source: 'missing' }] },
+    } }),
+  });
+  const root = await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const tools = page.getByLabelText('Tools (comma-separated)');
+  expect(wire.mock.calls.some(([url]) => url === '/api/settings/skills')).toBe(false);
+  await skills.fill('first, sec, third');
+  const input = skills.element() as HTMLInputElement;
+  input.setSelectionRange(10, 10);
+  await userEvent.keyboard('{ArrowDown}');
+  const option = page.getByRole('option', { name: 'second' });
+  await expect.element(option).toBeVisible();
+  expect(input.getAttribute('aria-activedescendant')).toBe(option.element().id);
+  await userEvent.keyboard('{Escape}');
+  await expect.element(option).not.toBeInTheDocument();
+  await expect.element(skills).toHaveValue('first, sec, third');
+  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await expect.element(skills).toHaveValue('first, second, third');
+  expect(input.selectionStart).toBe(13);
+  expect(root.textContent).toMatch(/Unverified: third/);
+  await tools.fill('get');
+  await expect.element(page.getByRole('option', { name: 'get_issue' })).toBeVisible();
+  await expect.element(page.getByRole('option', { name: 'get_old' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{ArrowUp}');
+  (tools.element() as HTMLInputElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+  await expect.element(tools).toHaveValue('get');
+  await page.getByRole('option', { name: 'get_issue' }).click();
+  await expect.element(tools).toHaveValue('get_issue');
+  await skills.click();
+  expect(wire.mock.calls.filter(([url]) => url === '/api/settings/skills')).toHaveLength(1);
+  await skills.fill('manual');
+  await userEvent.keyboard('{End}{ArrowDown}{Escape}');
+  await expect.element(skills).toHaveValue('manual');
+  await skills.fill('manual, ');
+  await userEvent.keyboard('{ArrowUp}{ArrowUp}');
+  await expect.element(page.getByRole('option', { name: 'first' })).toHaveAttribute('aria-selected', 'true');
+  await userEvent.keyboard('{Enter}');
+  await expect.element(skills).toHaveValue('manual, first');
+  expect(wire.mock.calls.some(([, init]) => init?.method && init.method !== 'GET')).toBe(false);
+});
+
+it('inspects invisible characters in structured fields without rewriting comma spacing or inactive model input', async () => {
+  serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => json({ items: [], nextCursor: null }),
+    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {} }),
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  const tools = page.getByLabelText('Tools (comma-separated)');
+  const description = page.getByLabelText('Description', { exact: true });
+  await description.fill('Test\u200B');
+  await skills.fill('one,   two\u200D');
+  await tools.fill('check\u202E');
+  await page.getByRole('button', { name: /Go to U\+200D/ }).click();
+  await expect.element(skills).toHaveFocus();
+  expect((skills.element() as HTMLInputElement).selectionStart).toBe(10);
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(skills).toHaveValue('one,   two');
+  await expect.element(tools).toHaveValue('check');
+  await expect.element(description).toHaveValue('Test');
+  await page.getByRole('button', { name: 'Undo removal' }).click();
+  await expect.element(skills).toHaveValue('one,   two\u200D');
+  await expect.element(tools).toHaveValue('check\u202E');
+});
+
+it('supports manual references through failed reads and cancels an outstanding lookup on editor retirement', async () => {
+  let signal: AbortSignal | null | undefined;
+  const held = Promise.withResolvers<Response>();
+  serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': () => problem(503, 'UNAVAILABLE'),
+    'GET /api/copilot/default-loadouts/preview': (_, init) => { signal = init?.signal; return held.promise; },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  const skills = page.getByLabelText('Attached skills (comma-separated)');
+  await skills.fill('manual');
+  await expect.element(page.getByText(/Suggestions unavailable/)).toBeVisible();
+  await expect.element(skills).toHaveValue('manual');
+  await page.getByLabelText('Tools (comma-separated)').click();
+  await vi.waitFor(() => expect(signal?.aborted).toBe(false));
+  await cleanup!();
+  cleanup = undefined;
+  expect(signal?.aborted).toBe(true);
+  held.resolve(json({ roles: {} }));
+});
+
 it('shows empty custom agents guidance, supports dual-mode structured/raw editor, AI generation with undo, and saving', async () => {
   let items = [...defaults];
   const createdRow = makeAgent('a11y-reviewer', { phase: 'review', description: 'Checks Svelte a11y.' });
@@ -398,17 +544,29 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   await page.getByRole('button', { name: 'Raw .agent.md' }).click();
   const rawInput = page.getByLabelText('.agent.md source');
   await expect.element(rawInput).toBeVisible();
+  await userEvent.fill(rawInput, '---\nname: true\ndescription: 123\n---\n');
+  await expect.element(page.getByText(/line 2.*name/i)).toBeVisible();
+  await expect.element(page.getByText(/line 3.*description/i)).toBeVisible();
   await userEvent.fill(rawInput, 'not valid frontmatter');
+  await expect.element(page.getByText(/line 1.*frontmatter/i)).toBeVisible();
   await page.getByRole('button', { name: 'Structured form' }).click();
   await expect.element(page.getByText(/Fix these issues in Raw \.agent\.md/)).toBeVisible();
-  await userEvent.fill(rawInput, generatedMd);
+  await userEvent.fill(rawInput, `${generatedMd}\u200B`);
+  await page.getByRole('button', { name: /Go to U\+200B/ }).click();
+  await expect.element(rawInput).toHaveFocus();
+  await page.getByRole('button', { name: 'Preview removal' }).click();
+  await page.getByRole('button', { name: 'Strip hidden characters' }).click();
+  await expect.element(rawInput).toHaveValue(generatedMd);
   await page.getByRole('button', { name: 'Structured form' }).click();
+  await expect.element(page.getByRole('button', { name: 'Undo removal' })).not.toBeInTheDocument();
 
   // Preview Markdown and save.
   await page.getByRole('button', { name: 'Preview Markdown' }).click();
   await expect.element(page.getByRole('region', { name: 'Markdown preview' })).toBeVisible();
   await userEvent.fill(page.getByLabelText('Commit note (git history)'), 'Initial AI agent');
-  await page.getByRole('button', { name: 'Save & commit v1' }).click();
+  page.getByLabelText('Commit note (git history)').element().dispatchEvent(
+    new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, metaKey: true }),
+  );
   await expect.element(page.getByRole('status')).toHaveTextContent('Committed a11y-reviewer v1 to software-factory/agents.');
 });
 
@@ -551,8 +709,15 @@ it('covers inspector version switching, duplicate, delete cancel/confirm, export
     await page.getByRole('button', { name: 'Delete permanently' }).click();
 
     // Back in catalog: load next page & test brief fetch error fallback.
+    const query = page.getByLabelText('Filter custom agents by name or skill');
+    await query.fill('pinned-reviewer');
+    await expect.element(page.getByText('1 match in loaded items')).toBeVisible();
+    await query.fill('extra-agent');
+    await expect.element(page.getByText(/in loaded items/)).toBeVisible();
     await page.getByRole('button', { name: 'Show more agents' }).click();
+    await expect.element(query).toHaveValue('extra-agent');
     await page.getByRole('button', { name: 'extra-agent', exact: true }).click();
+    await query.fill('');
     await expect.element(page.getByText('Open full inspector to read this agent definition.')).toBeVisible();
 
     // New agent editor: pin custom model, raw preview, cancel AI generation, AI error with fields, and cancel editor.

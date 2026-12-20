@@ -14,7 +14,7 @@
 </script>
 
 <script lang="ts">
-  import { onDestroy } from 'svelte';
+  import { onDestroy, untrack } from 'svelte';
   import {
     AgentInvalid,
     agentPhases,
@@ -24,8 +24,12 @@
   } from '../../../shared/slices/agents/format.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { studioSave } from '../../shell/ui/keys.js';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
-  import { fieldMessage, generateAgent } from './api.js';
+  import { readFrontmatter } from '../skills/frontmatter.js';
+  import FrontmatterNotice from '../skills/FrontmatterNotice.svelte';
+  import { fieldMessage, generateAgent, referenceNames, type ReferenceKind } from './api.js';
+  import NameCompletion from './NameCompletion.svelte';
   import { AGENT_PHASE_EDITOR_LABELS, AGENT_STARTER_BODY } from './constants.js';
 
   const {
@@ -37,6 +41,7 @@
     focusGeneration = false,
     buffer,
     onleave,
+    ondirty,
     submitLabel = 'Save',
     onsave,
     oncancel,
@@ -49,6 +54,7 @@
     focusGeneration?: boolean;
     buffer?: AgentBuffer | undefined;
     onleave?: (buffer: AgentBuffer) => void;
+    ondirty?: ((dirty: boolean) => void) | undefined;
     submitLabel?: string;
     onsave: (agentMd: string, note: string) => void;
     oncancel: () => void;
@@ -94,9 +100,10 @@
   let generationError = $state('');
   let generationFields = $state<string[]>([]);
   let previousDraft = $state<AgentFields>();
-  // svelte-ignore state_referenced_locally (A buffer is a one-time snapshot, not a live binding.)
-  if (buffer) restore(buffer.fields);
   let destroyed = false;
+  const references = new AbortController();
+  const names: Partial<Record<ReferenceKind, Promise<string[]>>> = {};
+  const lookup = (kind: ReferenceKind) => names[kind] ??= referenceNames(kind, references.signal);
 
   const generationProblems: Record<string, string> = {
     AUTH_REQUIRED: 'Sign in again, then try generating. Your description and draft are unchanged.',
@@ -111,6 +118,7 @@
 
   onDestroy(() => {
     destroyed = true;
+    references.abort();
     generationController?.abort();
     onleave?.(new AgentBuffer({
       mode, rawMd, name, description, phase, modelMode, customModel, skillsText, toolsText, body, note,
@@ -123,6 +131,28 @@
 
   const parseCsv = (value: string) =>
     value.split(',').map((item) => item.trim()).filter(Boolean);
+
+  const original = untrack(currentAgentMd);
+  // svelte-ignore state_referenced_locally (Restore a parked buffer only after capturing the saved baseline.)
+  if (buffer) restore(buffer.fields);
+  const source = $derived(currentAgentMd());
+  const dirty = $derived(source !== original || !!note);
+  const problems = $derived(dirty ? readFrontmatter(source, 'agent').problems : []);
+
+  $effect(() => { ondirty?.(dirty); });
+
+  const inspectedFields = $derived(mode === 'raw' ? [
+    { id: `${uid}-raw`, label: 'Source', text: rawMd, update: (value: string) => rawMd = value },
+  ] : [
+    { id: `${uid}-name`, label: 'Name', text: name, update: (value: string) => name = value },
+    { id: `${uid}-description`, label: 'Description', text: description, update: (value: string) => description = value },
+    ...modelMode === 'custom' ? [
+      { id: `${uid}-model`, label: 'Model', text: customModel, update: (value: string) => customModel = value },
+    ] : [],
+    { id: `${uid}-skills`, label: 'Skills', text: skillsText, update: (value: string) => skillsText = value },
+    { id: `${uid}-tools`, label: 'Tools', text: toolsText, update: (value: string) => toolsText = value },
+    { id: `${uid}-body`, label: 'Instructions', text: body, update: (value: string) => body = value },
+  ]);
 
   function buildFromStructured(): string {
     return serializeAgentMd({
@@ -244,9 +274,9 @@
   }
 </script>
 
-<form class="editor" onsubmit={(event) => {
+<form class="editor" use:studioSave onsubmit={(event) => {
   event.preventDefault();
-  onsave(currentAgentMd(), note);
+  onsave(source, note);
 }}>
   <div class="mode-bar">
     <div class="segmented" role="group" aria-label="Editor format">
@@ -254,6 +284,7 @@
       <button type="button" aria-pressed={mode === 'raw'} onclick={() => switchMode('raw')}>Raw .agent.md</button>
     </div>
     <span class="muted hint">Both views stay synced 1:1 on save.</span>
+    {#if dirty}<span class="dirty muted">Unsaved changes</span>{/if}
   </div>
 
   {#if modeError.length > 0}
@@ -354,6 +385,7 @@
         </select>
         {#if modelMode === 'custom'}
           <input
+            id={`${uid}-model`}
             class="mono"
             aria-label="Pinned model ID"
             bind:value={customModel}
@@ -369,23 +401,9 @@
 
       <div class="field">
         <label for={`${uid}-skills`}>Attached skills (comma-separated)</label>
-        <input
-          id={`${uid}-skills`}
-          class="mono"
-          bind:value={skillsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="threat-model, vault-audit"
-        />
+        <NameCompletion id={`${uid}-skills`} kind="skills" {lookup} bind:value={skillsText} disabled={saving} />
         <label class="sub-label" for={`${uid}-tools`}>Tools (comma-separated)</label>
-        <input
-          id={`${uid}-tools`}
-          class="mono"
-          bind:value={toolsText}
-          disabled={saving}
-          spellcheck="false"
-          placeholder="get_run_context, submit_review"
-        />
+        <NameCompletion id={`${uid}-tools`} kind="tools" {lookup} bind:value={toolsText} disabled={saving} />
       </div>
 
       <div class="field full">
@@ -410,6 +428,7 @@
     </div>
   {/if}
 
+  <FrontmatterNotice fields={inspectedFields} {problems} {saving} />
   {#if previewing}
     <section class="preview" aria-label="Markdown preview">{@html safeMarkdown(currentPreviewBody())}</section>
   {/if}
@@ -420,7 +439,7 @@
   </div>
 
   <div class="controls">
-    <button class="primary" type="submit" disabled={saving}>{submitLabel}</button>
+    <button class="primary" type="submit" data-save={dirty && !problems.length && !generationController ? '' : undefined} disabled={saving}>{submitLabel}</button>
     <button type="button" onclick={oncancel}>Cancel</button>
   </div>
 </form>

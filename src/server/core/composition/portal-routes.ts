@@ -69,7 +69,7 @@ export function registerPortalRoutes(
   });
   registerIssueRoutes(app, {
     issues: options?.slices.issues,
-    guards,
+    guards, sseRegistry,
     publicOrigin: options?.publicOrigin,
   });
   registerTaskRoutes(app, {

@@ -21,6 +21,14 @@ const watchedStates: readonly RunState[] = runStates.filter((state) => !isTermin
 export async function watchLocalPull(ctx: LocalPhaseContext): Promise<Watched> {
   const { run, store, host } = ctx;
   if (run.pull === null) return { status: 'none' };
+  const reviewedMerge = ctx.phaseCtx.ports.github.reviewedMerge;
+  if (reviewedMerge && run.state === 'ready_for_review') {
+    const stage = store.conflictStage(run.id);
+    if (stage?.expectedBaseSha && stage.expectedHeadSha === run.pull.headSha &&
+      (stage.outcome === 'skipped' || stage.outcome === 'resolved')) {
+      await reviewedMerge.observe(run.pull.number, stage.expectedBaseSha, stage.expectedHeadSha);
+    }
+  }
   const pull = await host.pull(run.pull.number);
   if (pull?.state === 'open') {
     store.setPullDraft(run.id, pull.draft);
@@ -121,7 +129,8 @@ export async function factoryWatch(ctx: LocalPhaseContext): Promise<void> {
   }
 
   if (stage.outcome !== 'skipped' && stage.outcome !== 'resolved') return;
-  if (mergeability === 'clean' && conflictEvidenceCurrent(watched.pull, stage)) return;
+  if (mergeability === 'clean' && conflictEvidenceCurrent(watched.pull, stage) &&
+    (!phaseCtx.ports.github.reviewedMerge || watched.pull.baseSha === stage.expectedBaseSha)) return;
 
   ctx.store.atomic(() => {
     ctx.store.resetConflictStage(run.id, watched.pull.headSha, true);

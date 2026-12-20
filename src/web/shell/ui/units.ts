@@ -11,6 +11,14 @@ export function hiddenCharactersLabel(count: number): string {
 }
 
 const credits = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
+const lowerBound = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2, roundingMode: 'floor' });
+
+export function creditText(value: number | null, missing: number): string {
+  if (value === null) return '—';
+  if (value > 0 && value < MIN_DISPLAY_CREDIT_AMOUNT) return missing > 0 ? '> 0' : '< 0.01';
+  return missing > 0 ? `≥ ${lowerBound.format(value)}` : credits.format(value);
+}
+
 const usd = new Intl.NumberFormat('en-US', {
   style: 'currency', currency: 'USD', minimumFractionDigits: 2, maximumFractionDigits: 2,
 });

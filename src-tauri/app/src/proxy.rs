@@ -24,6 +24,8 @@ use crate::storage::{DesktopStorage, MAX_STORAGE_BYTES, STORAGE_ROUTE, StorageWr
 
 const PROOF_COOKIE: &str = "factory_desktop_proxy";
 const CHANNEL_HEADER: &str = "x-factory-desktop-channel";
+const NATIVE_SELECTION: &str = "x-factory-native-selection";
+const PICK_ROUTE: &str = "/api/connectors/local/pick";
 const DESKTOP_HOST: &str = "factory.localhost";
 const DESKTOP_ORIGIN: &str = "https://factory.localhost";
 const DEFAULT_PROXY_PORT: u16 = 27_419;
@@ -222,7 +224,9 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
     if prepared.uri().path() == STORAGE_ROUTE {
         return handle_storage_request(prepared, state.storage.as_deref()).await;
     }
-    let response = match state.client.request(prepared).await {
+    let pick = (prepared.method() == Method::POST && prepared.uri().path() == PICK_ROUTE)
+        .then(|| prepared.headers().clone());
+    let upstream = match state.client.request(prepared).await {
         Ok(response) => response,
         Err(_) => {
             return response(
@@ -231,7 +235,53 @@ async fn proxy_request(request: Request<Incoming>, state: ProxyState) -> Respons
             );
         }
     };
-    prepare_response(response, &state.proxy_authority)
+    if let Some(headers) = pick
+        && upstream.status() == StatusCode::NO_CONTENT
+    {
+        return pick_repository(headers, &state).await;
+    }
+    prepare_response(upstream, &state.proxy_authority)
+}
+
+// The sidecar authenticates the owner and CSRF token before a native dialog
+// opens. Only this proxy can turn the result into a host selection.
+async fn pick_repository(headers: HeaderMap, state: &ProxyState) -> Response<ProxyBody> {
+    let empty = |status| response(status, Full::new(Bytes::new()).boxed_unsync());
+    let picked = tokio::task::spawn_blocking(|| rfd::FileDialog::new().pick_folder()).await;
+    let directory = match picked {
+        Ok(Some(path)) => path,
+        Ok(None) => return empty(StatusCode::NO_CONTENT),
+        Err(_) => return empty(StatusCode::INTERNAL_SERVER_ERROR),
+    };
+    let Some(path) = directory.to_str() else {
+        return empty(StatusCode::UNPROCESSABLE_ENTITY);
+    };
+    let mut request = Request::post(format!(
+        "http://{}/api/connectors/local/selected",
+        state.upstream_authority
+    ))
+    .header(NATIVE_SELECTION, "1")
+    .header("content-type", "application/json");
+    for name in [
+        COOKIE,
+        ORIGIN,
+        HOST,
+        HeaderName::from_static(CHANNEL_HEADER),
+        HeaderName::from_static("x-csrf-token"),
+    ] {
+        if let Some(value) = headers.get(&name) {
+            request = request.header(name, value);
+        }
+    }
+    let body = serde_json::json!({ "directory": path }).to_string();
+    let Ok(request) = request.body(Full::new(Bytes::from(body))) else {
+        return empty(StatusCode::INTERNAL_SERVER_ERROR);
+    };
+    let client = Client::builder(TokioExecutor::new()).build_http::<Full<Bytes>>();
+    match client.request(request).await {
+        Ok(reply) => prepare_response(reply, &state.proxy_authority),
+        Err(_) => empty(StatusCode::BAD_GATEWAY),
+    }
 }
 
 async fn handle_storage_request(
@@ -272,7 +322,9 @@ fn prepare_request(
     mut request: Request<Incoming>,
     state: &ProxyState,
 ) -> Option<Request<Incoming>> {
-    if matches!(request.method(), &Method::CONNECT | &Method::TRACE) {
+    if matches!(request.method(), &Method::CONNECT | &Method::TRACE)
+        || request.headers().contains_key(NATIVE_SELECTION)
+    {
         return None;
     }
     if request.uri().scheme().is_some() || request.uri().authority().is_some() {
@@ -504,6 +556,20 @@ mod tests {
             ),
             None
         );
+    }
+
+    #[tokio::test]
+    async fn browser_cannot_supply_a_native_folder_selection() {
+        let proxy = NativeProxy::start(1, Zeroizing::new("ab".repeat(32)), None)
+            .await
+            .unwrap();
+        let authority = proxy.origin().strip_prefix("http://").unwrap();
+        let headers = format!(
+            "Cookie: {PROOF_COOKIE}={}\r\nOrigin: http://{authority}\r\nx-factory-native-selection: 1\r\n",
+            proxy.proof.as_str()
+        );
+        let refused = request(authority, &headers).await;
+        assert!(refused.starts_with("HTTP/1.1 404"));
     }
 
     #[tokio::test]

@@ -1,6 +1,7 @@
 import type { Context } from '@opentelemetry/api';
-import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
-import { PortalReadError, sendStore } from '../../shell/http/client.js';
+import type { SkillFile, SkillPage } from '../../../shared/slices/skills/schemas.js';
+import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
+import { isDirectory } from '../../shell/ui/file-drop.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
   MAX_GENERATED_SKILL_MD_CHARS,
@@ -8,8 +9,17 @@ import {
   SKILL_PICKER_CLUTTER_NAMES,
   SKILL_STATIC_FIELD_MESSAGES,
   SKILL_SUBJECT_FIELD_MESSAGES,
+  SKILLS_API_PATH,
   SKILLS_GENERATE_API_PATH,
 } from './constants.js';
+
+export { hiddenCharactersLabel } from '../../shell/ui/units.js';
+
+export function listSkills(archived: boolean, cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<SkillPage> {
+  const query = new URLSearchParams({ archived: String(archived) });
+  if (cursor) query.set('cursor', cursor);
+  return readStore(`${SKILLS_API_PATH}?${query}`, signal, traceContext);
+}
 
 /** Raw file bytes read from a browser `<input type="file">` selection. */
 export interface SelectedFile {
@@ -66,6 +76,34 @@ export function pickSkillFiles(files: Iterable<File>): PickedFile[] {
     const path = shared ? relativePath.slice(relativePath.indexOf('/') + 1) : relativePath;
     return path.split('/').some((segment) => clutter.has(segment)) ? [] : [{ path, file }];
   });
+}
+
+function isFile(entry: FileSystemEntry): entry is FileSystemFileEntry {
+  return entry.isFile;
+}
+
+/** Directory readers return batches. Keep the root out of the bundle just like the folder picker. */
+export async function droppedSkillFolder(root: FileSystemDirectoryEntry): Promise<PickedFile[]> {
+  const picked: PickedFile[] = [];
+  async function visit(folder: FileSystemDirectoryEntry, prefix: string) {
+    const reader = folder.createReader();
+    while (!selectionProblem(picked)) {
+      const page = await new Promise<FileSystemEntry[]>((resolve, reject) => reader.readEntries(resolve, reject));
+      if (!page.length) break;
+      for (const entry of page) {
+        if (clutter.has(entry.name)) continue;
+        const path = prefix + entry.name;
+        if (isDirectory(entry)) await visit(entry, `${path}/`);
+        else if (isFile(entry)) {
+          const file = await new Promise<File>((resolve, reject) => entry.file(resolve, reject));
+          picked.push({ path, file });
+        }
+        if (selectionProblem(picked)) return;
+      }
+    }
+  }
+  await visit(root, '');
+  return picked;
 }
 
 /** Checks file count and aggregate byte limits before reading browser `File` blobs into memory. */

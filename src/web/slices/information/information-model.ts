@@ -10,6 +10,20 @@ import { runtimeIds, type InformationRuntimeId } from './runtime-information.js'
 export type { InformationRecordId, InformationSectionId } from './information-content.js';
 export type { InformationRuntimeId } from './runtime-information.js';
 
+export function matchingExcerpt(record: InformationRecord, query: string): string | null {
+  const term = query.trim().toLowerCase();
+  if (!term || [record.label, record.title].some((value) => value.toLowerCase().includes(term))) return null;
+  const fields = record.fields.flatMap(({ label, value }) => [label, value]);
+  for (const text of [record.summary, ...record.evidence, ...fields]) {
+    const index = text.toLowerCase().indexOf(term);
+    if (index < 0) continue;
+    const start = Math.max(0, index - 60);
+    const end = index + term.length + 60;
+    return `${start ? '…' : ''}${text.slice(start, end)}${end < text.length ? '…' : ''}`;
+  }
+  return null;
+}
+
 /** Production stage identifier for stage-bound Information records. */
 export type InformationStageId = NonNullable<InformationRecord['stage']>;
 
@@ -55,6 +69,11 @@ const switchyardLanes = runtimeIds.map((id): readonly InformationRecordId[] => {
   const { plan, implement, review } = runtimeStageRecords[id];
   return ['scope', 'runtime-contract', runtimeRecords[id], plan, implement, review, 'destination'];
 });
+
+/** Share only published record identifiers and the reading mode, never the local search text. */
+export function informationHref(record: InformationRecordId, short: boolean): string {
+  return `/information?record=${encodeURIComponent(record)}${short ? '&short=1' : ''}`;
+}
 
 /** Resolves the owning accordion section alongside `record`. */
 export function selectionForRecord(record: InformationRecordId): InformationSelection {

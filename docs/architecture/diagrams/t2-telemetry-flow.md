@@ -4,9 +4,14 @@ How do browser and server diagnostics reach local outputs and an optional collec
 
 ```mermaid
 flowchart LR
-  UI["Portal spans and events"] -->|Batched POST| Ingest["/api/telemetry/ingest"]
+  Boot["Server bootstrap"] -->|OTEL_SDK_DISABLED=true| Off["No-op telemetry"]
+  Boot -->|Enabled| SDK["Load and register Node SDK before Fastify"]
+  SDK --> Server["Server spans, logs and metrics"]
+  Hook["SvelteKit client init"] -->|Before layout and page reads| UI["Portal spans and events"]
+  Nav["Committed navigation"] -->|Route templates only| UI
+  UI -->|Batched POST| Ingest["/api/telemetry/ingest"]
   UI -->|traceparent| HTTP["API requests"]
-  HTTP --> Server["Server spans, logs and metrics"]
+  HTTP --> Server
   Ingest --> Gate["Sanitization and attribute limits"]
   Server --> Gate
   Gate --> Sink["NDJSON sink"]
@@ -23,4 +28,5 @@ stdout for its protocol.
 
 [ADR 0031](../../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) ·
 [Telemetry routes](../../../src/server/core/telemetry/routes.ts) ·
-[Server telemetry](../../../src/server/core/telemetry/) · [Browser telemetry](../../../src/web/shell/telemetry/)
+[Server telemetry](../../../src/server/core/telemetry/) · [Client entry](../../../src/web/hooks.client.ts) ·
+[Browser telemetry](../../../src/web/shell/telemetry/)

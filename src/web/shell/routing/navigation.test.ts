@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
-import { createNavigation, type Navigation } from './navigation.svelte.js';
+import { createNavigation, type Navigation } from './navigation.test-helper.js';
 import { routeTemplateOf } from './routes.js';
+import { createDrafts } from '../context.js';
 
 let originalUrl: string;
 let navigation: Navigation;
+const confirm = vi.fn<(reasons: readonly string[]) => Promise<boolean>>();
 const where = () => `${location.pathname}${location.search}`;
 
 function traverse(delta: number) {
@@ -19,12 +21,148 @@ const back = () => traverse(-1);
 beforeEach(() => {
   originalUrl = location.href;
   history.replaceState(null, '', '/start');
-  navigation = createNavigation();
+  confirm.mockReset().mockResolvedValue(false);
+  navigation = createNavigation(confirm);
 });
 
 afterEach(() => {
   navigation.dispose();
   history.replaceState(null, '', originalUrl);
+});
+
+it('reports only authorized draft areas, deduplicating live and stored work without reading its contents', () => {
+  let signedIn = true;
+  const drafts = createDrafts(() => signedIn);
+  const repo = drafts.forConnection('a');
+  const value = { get text(): never { throw new Error('A draft must stay opaque'); } };
+  let editing = true;
+  const stop = drafts.watch('Skills', () => editing);
+  expect(drafts.areas()).toEqual(['Skills']);
+  expect(drafts.hasAny()).toBe(false);
+  editing = false;
+  expect(drafts.areas()).toEqual([]);
+  repo.put('one', value, 'Issues');
+  repo.put('two', value, 'Issues');
+  repo.watch('Jobs', () => true);
+  drafts.put('three', value, 'Agents');
+  expect(drafts.areas().slice().sort()).toEqual(['Agents', 'Issues', 'Jobs']);
+  repo.drop('one');
+  expect(drafts.areas()).toContain('Issues');
+  repo.put('two', value);
+  expect(drafts.areas()).not.toContain('Issues');
+  signedIn = false;
+  expect(drafts.areas()).toEqual([]);
+  signedIn = true;
+  drafts.retireConnection('a');
+  repo.put('late', value, 'Runs');
+  expect(drafts.areas()).toEqual(['Agents']);
+  stop();
+  editing = true;
+  drafts.drop('three');
+  drafts.queues.put('position', value);
+  expect(drafts.areas()).toEqual([]);
+  drafts.watch('Skills', () => true);
+  drafts.retire();
+  drafts.forConnection('a').put('late', value, 'Runs');
+  expect(drafts.areas()).toEqual([]);
+});
+
+it('checks unload and lists pending reasons without prompting or discarding', async () => {
+  navigation.dispose();
+  const drafts = createDrafts();
+  navigation = createNavigation(confirm, () => drafts.queues, () => drafts.areas().length > 0);
+  const mayUnload = () => window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
+  drafts.queues.put('position', 123);
+  expect(mayUnload()).toBe(true);
+  drafts.put('pending', {}, 'Skills');
+  expect(mayUnload()).toBe(false);
+  await navigation.go('/editing');
+  expect(where()).toBe('/editing');
+  const discard = vi.fn();
+  navigation.guardLeave(() => true, discard);
+  navigation.guardLeave(() => 'unsent run feedback or question answer');
+  expect(navigation.pendingReasons()).toEqual(['Unsaved changes on this page', 'unsent run feedback or question answer']);
+  expect(confirm).not.toHaveBeenCalled();
+  expect(mayUnload()).toBe(false);
+  expect(drafts.areas()).toEqual(['Skills']);
+  await navigation.go('/other');
+  expect(confirm).toHaveBeenCalledOnce();
+  expect(where()).toBe('/editing');
+  expect(discard).not.toHaveBeenCalled();
+});
+
+it('keeps router scroll offsets separate from edits retired on lost repository access', async () => {
+  navigation.dispose();
+  let signedIn = true;
+  const drafts = createDrafts(() => signedIn);
+  navigation = createNavigation(confirm, () => drafts.queues);
+  const scroll = vi.spyOn(window, 'scrollY', 'get').mockReturnValue(420);
+  try {
+    navigation.go('/queue');
+    scroll.mockReturnValue(0);
+    await back();
+    expect(navigation.scrollTarget).toBe(420);
+    expect(JSON.stringify(history.state)).not.toContain('420');
+    expect(drafts.hasAny()).toBe(false);
+    const editor = drafts.forConnection('a');
+    editor.put('file', 'draft');
+    expect(drafts.hasAny()).toBe(true);
+    signedIn = false;
+    expect(drafts.hasAny()).toBe(false);
+    signedIn = true;
+    drafts.retireConnection('a');
+    editor.put('file', 'late edit');
+    expect(editor.hasAny()).toBe(false);
+    expect(drafts.hasAny()).toBe(false);
+    await traverse(1);
+    expect(navigation.scrollTarget).toBe(0);
+    drafts.put('job', 'edit');
+    expect(drafts.hasAny()).toBe(true);
+    drafts.retire();
+    expect(drafts.hasAny()).toBe(false);
+  } finally { scroll.mockRestore(); }
+});
+
+it('does not discard an edit when no confirmation host is available', async () => {
+  navigation.dispose();
+  navigation = createNavigation();
+  navigation.guardLeave(() => 'unsaved work');
+  await navigation.go('/leave');
+  expect(where()).toBe('/start');
+  expect(navigation.visit).toBe(0);
+});
+
+it('a superseded leave answer cannot discard the next editor', async () => {
+  const answer = Promise.withResolvers<boolean>();
+  confirm.mockReturnValueOnce(answer.promise);
+  const release = navigation.guardLeave(() => 'first edit');
+  const pending = navigation.go('/overview');
+  release();
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'different edit', onDiscard);
+  answer.resolve(true);
+  await pending;
+  expect(onDiscard).not.toHaveBeenCalled();
+  expect(where()).toBe('/start');
+});
+
+it('replays an ordinary link only after the guard accepts the still-current destination', async () => {
+  const link = document.createElement('a');
+  link.href = '/settings/skills';
+  document.body.append(link);
+  const discarded: string[] = [];
+  const release = navigation.guardLeave(() => 'pending input', () => discarded.push(location.pathname));
+  try {
+    const decision = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(decision.promise);
+    link.click();
+    expect(where()).toBe('/start');
+    expect(discarded).toEqual([]);
+    decision.resolve(true);
+    await expect.poll(where).toBe('/settings/skills');
+    expect(discarded).toEqual(['/settings/skills']);
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally { release(); link.remove(); }
 });
 
 it('pushes an entry, and remounts the page', async () => {
@@ -62,23 +200,43 @@ it('keeps the page mounted with remount: false', () => {
 it('keeps the current entry when a non-recoverable edit blocks leaving', async () => {
   navigation.go('/editing');
   const release = navigation.guardLeave(() => true);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
-    navigation.go('/other');
+    await navigation.go('/other');
     expect(where()).toBe('/editing');
     history.replaceState(null, '', '/editing#section');
     window.dispatchEvent(new PopStateEvent('popstate'));
     expect(navigation.url.hash).toBe('#section');
     await back();
     await expect.poll(where).toBe('/editing');
-    confirm.mockReturnValue(true);
-    navigation.go('/other');
+    confirm.mockResolvedValue(true);
+    await navigation.go('/other');
     expect(where()).toBe('/other');
     release();
-    confirm.mockReturnValue(false);
+    confirm.mockResolvedValue(false);
     navigation.go('/free');
     expect(where()).toBe('/free');
-  } finally { confirm.mockRestore(); }
+  } finally { release(); }
+});
+
+it('restores history during async decisions and replays exactly one accepted Back', async () => {
+  navigation.go('/queue');
+  navigation.go('/editor');
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'unsaved job', onDiscard);
+  for (const accepted of [false, true]) {
+    const answer = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(answer.promise);
+    await back();
+    await expect.poll(where).toBe('/editor');
+    expect(onDiscard).not.toHaveBeenCalled();
+    expect(confirm).toHaveBeenLastCalledWith(['unsaved job']);
+    expect(navigation.url.pathname).toBe('/editor');
+    answer.resolve(accepted);
+    await expect.poll(where).toBe(accepted ? '/queue' : '/editor');
+  }
+  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(onDiscard).toHaveBeenCalledOnce();
+  expect(JSON.stringify([history.state, sessionStorage, localStorage])).not.toContain('unsaved job');
 });
 
 it.each(['Back', 'Forward'] as const)('restores the original history entry after cancelling %s without truncating either side', async (direction) => {
@@ -89,7 +247,6 @@ it.each(['Back', 'Forward'] as const)('restores the original history entry after
   await traverse(-2);
   const size = history.length;
   const release = navigation.guardLeave(() => true);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
     await traverse(direction === 'Back' ? -2 : 1);
     await expect.poll(where).toBe('/editing');
@@ -99,7 +256,6 @@ it.each(['Back', 'Forward'] as const)('restores the original history entry after
     expect(confirm).toHaveBeenCalledOnce();
   } finally {
     release();
-    confirm.mockRestore();
   }
   await back();
   expect(where()).toBe('/queue');
@@ -121,9 +277,8 @@ it('reads the address and state a page pushed itself', () => {
 it('reverses a cancelled multi-entry traversal without the Navigation API, including a workbench push and a replacement', async () => {
   navigation.dispose();
   vi.stubGlobal('navigation', undefined);
-  const confirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
   try {
-    navigation = createNavigation();
+    navigation = createNavigation(confirm);
     history.pushState({ scope: 'ra' }, '', '/connections/a/issues');
     navigation.sync();
     navigation.go('/settings');
@@ -137,7 +292,6 @@ it('reverses a cancelled multi-entry traversal without the Navigation API, inclu
     expect(where()).toBe('/connections/a/issues');
     expect(history.state.scope).toBe('ra');
   } finally {
-    confirm.mockRestore();
     vi.unstubAllGlobals();
   }
 });

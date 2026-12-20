@@ -14,6 +14,7 @@ import {
   isRunTerminal,
   type ControlRoomRun,
 } from '../runs/control-room-client.js';
+import { collisionModes } from '../runs/stop-review.js';
 import {
   splitScopeConnections,
   type Connection,
@@ -21,7 +22,7 @@ import {
   type SyncConnectionsResult,
   type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
-import { fetchIssueDetail } from './api.js';
+import { fetchIssueDetail, fetchScopedIssuesSnapshot } from './api.js';
 import {
   COMPOSER_DRAFT_BODY_MAX_LENGTH,
   COMPOSER_TITLE_MAX_LENGTH,
@@ -31,12 +32,14 @@ import type {
   AttachmentRecovery,
   AutomaticSyncFailureEntry,
   ComposerDraftField,
+  ComposerSnapshot,
   CreatedIssue,
   DuplicateRunCollision,
   EditedIssue,
   IssueRow,
   IssuesData,
   IssueStateFilter,
+  IssueSortKey,
   ScopedIssue,
 } from './types.js';
 
@@ -47,9 +50,31 @@ export function issueRowId(connectionId: string, key: string): string {
 
 /** Builds the canonical shell draft-store slot key for a repository connection. */
 export function composerSlotKey(
-  connection: Pick<Connection, 'id' | 'repoId'> | null,
+  connection: Pick<Connection, 'id' | 'repoId' | 'generation'> | null,
 ): string | null {
-  return connection && JSON.stringify(['issue', connection.repoId, connection.id]);
+  if (!connection) return null;
+  const { repoId, id, generation } = connection;
+  return JSON.stringify(generation === undefined ? ['issue', repoId, id] : ['issue', repoId, id, generation]);
+}
+
+/** Restore the editable fields and their attachment batch without replacing transient UI state. */
+export function composerDraftFields(snapshot?: ComposerSnapshot, connectionId = '') {
+  return {
+    prompt: snapshot?.prompt ?? '',
+    title: snapshot?.title ?? '',
+    body: snapshot?.body ?? '',
+    labels: snapshot?.labels ?? [],
+    receipts: snapshot?.receipts ?? [],
+    uploads: snapshot?.uploads ?? [],
+    batch: snapshot?.batch ?? crypto.randomUUID(),
+    connectionId: snapshot?.receipts.length ? connectionId : '',
+    createError: '',
+  };
+}
+
+export function imageMarkdown(alt: string, url: string): string {
+  const label = alt.trim().replace(/[\r\n]+/g, ' ').replace(/[\\[\]]/g, '\\$&');
+  return `![${label || 'screenshot'}](${url})`;
 }
 
 /** Extracts uploaded attachment receipts whose exact `![...](url)` Markdown image syntax appears in `markdownBody`. */
@@ -250,10 +275,28 @@ export function validateComposerFieldDraftResult(
   return result.value;
 }
 
+export function similarOpenIssues(title: string, connectionId: string, rows: readonly ScopedIssue[]): ScopedIssue[] {
+  const normalize = (value: string) => value.trim().toLowerCase().replace(/\s+/g, ' ');
+  const words = (value: string) => new Set(value.match(/[\p{L}\p{N}]+/gu));
+  const query = normalize(title);
+  const tokens = words(query);
+  if (!tokens.size) return [];
+  return rows.flatMap((row) => {
+    const { connection, item } = row;
+    if (connection.id !== connectionId || connection.access !== 'checked' || connection.state !== 'connected' || item.state !== 'open') return [];
+    const candidate = normalize(item.title);
+    if (candidate === query) return [{ row, score: 2 }];
+    const other = words(candidate);
+    const shared = [...other].filter((token) => tokens.has(token)).length;
+    return shared < 2 ? [] : [{ row, score: shared / (tokens.size + other.size - shared) }];
+  }).sort((a, b) => b.score - a.score).slice(0, 3).map(({ row }) => row);
+}
+
 /** Filters and reverse-chronologically sorts work-item rows by text query and facet toggles. */
 export function filterIssueRows(
   rows: readonly ScopedIssue[],
   filters: {
+    sort?: IssueSortKey;
     query: string;
     factoryOnly: boolean;
     hasRunOnly: boolean;
@@ -276,7 +319,11 @@ export function filterIssueRows(
       }
       return true;
     })
-    .toSorted((left, right) => right.item.createdAt.localeCompare(left.item.createdAt));
+    .toSorted(({ item: a }, { item: b }) => {
+      if (filters.sort === 'title') return a.title.localeCompare(b.title);
+      if (filters.sort === 'active_run' && !!a.run !== !!b.run) return a.run ? -1 : 1;
+      return filters.sort === 'oldest' ? a.createdAt.localeCompare(b.createdAt) : b.createdAt.localeCompare(a.createdAt);
+    });
 }
 
 /** Overlays locally created and edited open work items onto synced snapshot rows within checked scope. */
@@ -333,33 +380,43 @@ export function buildCreatedIssueDetail(
     : null;
 }
 
-/** Detects work items that simultaneously have an owned local run and a mirrored remote run active. */
+/** Offer a stop only for an unambiguous pair in the same checked repository. */
 export function computeDuplicateRunCollisions(
   overviewRuns: readonly ControlRoomRun[],
   checkedConnections: readonly Connection[],
 ): DuplicateRunCollision[] {
-  const checkedIds = new Set(checkedConnections.map((connection) => connection.id));
-  const grouped = new Map<string, { local?: ControlRoomRun; remote?: ControlRoomRun }>();
+  const checked = new Map(checkedConnections.map((connection) => [connection.id, connection.repoId]));
+  const grouped = new Map<string, ControlRoomRun[]>();
   for (const run of overviewRuns) {
-    if (!checkedIds.has(run.connectionId) || isRunTerminal(run.state) || run.state === 'stopping') {
+    if (checked.get(run.connectionId) !== run.repoId || isRunTerminal(run.state) || run.state === 'stopping') {
       continue;
     }
-    const key = `${run.repoId}::${run.workItemKey}`;
-    const entry = grouped.get(key) ?? {};
-    if (run.ownership?.syncMode === 'mirrored') {
-      entry.remote ??= run;
-    } else {
-      entry.local ??= run;
-    }
+    const key = JSON.stringify([run.repoId, run.workItemKey]);
+    const entry = grouped.get(key) ?? [];
+    entry.push(run);
     grouped.set(key, entry);
   }
   const items: DuplicateRunCollision[] = [];
-  for (const [key, entry] of grouped) {
-    if (entry.local && entry.remote) {
-      items.push({ key, localRun: entry.local, remoteRun: entry.remote });
-    }
+  for (const [key, runs] of grouped) {
+    const [a, b] = runs;
+    if (runs.length !== 2 || !a?.ownership || !b?.ownership || !collisionModes(a.ownership.syncMode, b.ownership.syncMode) ||
+        !a.runId || !b.runId || a.runId === b.runId ||
+        a.connectionId !== b.connectionId || a.repoName !== b.repoName) continue;
+    const reverse = b.ownership.syncMode === 'owned' || (a.ownership.syncMode === 'mirrored' && b.runId < a.runId);
+    items.push({ key, first: reverse ? b : a, second: reverse ? a : b });
   }
   return items;
+}
+
+export async function readIssueQueue(
+  scope: string | null, view: IssueStateFilter, edits: readonly EditedIssue[], signal: AbortSignal,
+) {
+  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal);
+  signal.throwIfAborted();
+  const reconciled = view === 'open' && targets.length
+    ? await reconcileOpenEditedIssues(edits, targets, { ...data, entries: data.rows }, signal)
+    : [];
+  return { data, freshness, reconciled };
 }
 
 /** Reconciles optimistic `editedRows` overlays against fresh snapshot rows and live issue reads. */

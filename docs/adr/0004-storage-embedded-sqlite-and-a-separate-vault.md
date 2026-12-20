@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0013", "0014", "0017", "0021", "0029", "0030"]
+amended_by: ["0013", "0014", "0017", "0021", "0029", "0030", "0035"]
 ---
 
 # Storage: embedded SQLite, with credentials in a separate encrypted file
@@ -100,3 +100,11 @@ Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accept
 - 2026-11-29, proposed with [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md): Migrations are named `YYYYMMDDHHMMSS-<module>-<slug>.sql`, applied in name order after `001` to `010` and recorded in a `schema_migrations` ledger; `user_version` stays the number applied, and a build refuses a database whose applied migrations aren't a prefix of its own (`MIGRATION_UNKNOWN`). Before applying any, the factory copies both databases as a pair into `<data>/backups/`, before any worker starts, and keeps the last 3; a failure stops start-up with `BACKUP_FAILED` or `MIGRATION_FAILED`, and a rollback restores that pair under the previous build. Each table has one owner module that alone writes it, and the [data model reference](../architecture/data-model.md) sets each table's retention.
 - 2026-11-29, following [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): "requester" and "instance owner" in this record mean the owner.
 - 2026-12-12, proposed with [ADR 0030](0030-factory-managed-local-sdk-orchestrator.md): `factory.sqlite` also stores bounded, secret-redacted local Copilot SDK session console events (`run_local_session_events`, capped at 500 high-volume events per turn and 16,384 bytes per row) and redacted local error/output diagnostics on `run_local_turns` for Factory-managed runs. These rows are strictly host-local protected state—never logged to stdout, never synced to `software-factory-artifacts-*`, and automatically purged **30 days** after their run reaches a terminal state (`completed`, `rejected`, `stopped`, or `failed`).
+- 2026-12-18, proposed with [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  Issues stores the owner's and peers' shared board posts, versions, votes and
+  publication receipts locally as protected application state. This excludes
+  private reasoning, raw SDK transcripts, credentials and prompt envelopes.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  this protected state also includes private session names, recaps and
+  per-round checkpoints. Recovery compares a context fingerprint rather
+  than storing repository excerpts. Publication receipts outlive the discussion.

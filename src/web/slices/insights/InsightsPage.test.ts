@@ -1,3 +1,4 @@
+import { readInsights } from './api.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -6,6 +7,8 @@ import { costBuckets } from '../../../shared/slices/insights/analytics.js';
 import type { InsightsDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
+import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import InsightsPage from './InsightsPage.svelte';
 
@@ -48,8 +51,107 @@ const run: InsightsRunsDto['items'][number] = {
 const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
-function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
+function render(ports = {}) { instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
+
+it('compares two loaded runs across pages and clears both selections on a new query', async () => {
+  const measured = (runId: string, credits: number) => ({
+    ...run, runId, title: runId, repoName: 'other', repoId: 'r3', credits, sessions: 1, unmeasuredSessions: 0,
+    selection: { credits, sessions: 1, unmeasuredSessions: 0, byModelStage: [
+      { model: 'model-a', stage: 'review', credits, sessions: 1, unmeasuredSessions: 0 },
+    ] },
+    wholeRun: { credits, sessions: 1, unmeasuredSessions: 0 },
+  });
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json({
+      ...summary, repositories: [...summary.repositories, { ...summary.repositories[0], id: 'r3', connectionId: 'c3', name: 'other' }],
+    });
+    const cursor = params(url).get('cursor');
+    if (cursor === 'third') return Response.json({ items: [measured('Third', 4)], nextCursor: null });
+    return Response.json(cursor ? { items: [measured('Second', 0)], nextCursor: 'third' } : { items: [run], nextCursor: 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  const pin = (name: string) => page.getByRole('checkbox', { name: `Compare ${name}` });
+  const more = page.getByRole('button', { name: 'Load more runs' });
+  await pin('Fix pagination').click();
+  await more.click();
+  await pin('Second').click();
+  const comparison = page.getByRole('region', { name: 'Run comparison' });
+  expect(comparison.element().querySelectorAll('[data-compared-run]')).toHaveLength(2);
+  expect(comparison.element().textContent).toMatch(/catalog.*other.*≥ 5\.5.*Not comparable/s);
+  expect(comparison.element().textContent).toContain('model-a · Review');
+  await more.click();
+  await expect.element(pin('Third')).toBeDisabled();
+  await pin('Fix pagination').click();
+  await pin('Third').click();
+  expect(comparison.element().textContent).toContain('+4');
+  expect(comparison.element().textContent).not.toContain('Not comparable');
+  await pin('Second').click();
+  await pin('Second').click();
+  expect(comparison.element().textContent).toContain('-4');
+  await comparison.getByRole('button', { name: 'Clear comparison' }).click();
+  await expect.element(pin('Second')).not.toBeChecked();
+  await pin('Second').click();
+  await pin('Fix pagination').click();
+  await page.getByRole('button', { name: 'Exclude Unknown' }).click();
+  await expect.element(comparison).not.toBeInTheDocument();
+  await expect.element(pin('Fix pagination')).not.toBeChecked();
+});
+
+it('marks missing contribution coverage unavailable rather than comparing it to recorded zero', async () => {
+  const { wholeRun: _whole, selection: _selection, ...withoutBreakdown } = run;
+  vi.stubGlobal('fetch', async (url: string) => url.startsWith('/api/insights/runs')
+    ? Response.json({ items: [withoutBreakdown, { ...run, runId: 'zero', title: 'Zero', credits: 0,
+      selection: { credits: 0, sessions: 1, unmeasuredSessions: 0, byModelStage: [] } }], nextCursor: null })
+    : Response.json(summary));
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Fix pagination' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Zero' }).click();
+  const comparison = page.getByRole('region', { name: 'Run comparison' });
+  expect(comparison.element().textContent).toMatch(/Selected.*Unavailable.*0.*Not comparable.*Session count unavailable/s);
+  await page.getByLabelText('Date range').selectOptions('30d');
+  await expect.element(comparison).not.toBeInTheDocument();
+});
+
+it('retires a comparison when the next page loses access', async () => {
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json(summary);
+    return params(url).has('cursor') ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 })
+      : Response.json({ items: [run, { ...run, runId: 'other', title: 'Other' }], nextCursor: 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Fix pagination' }).click();
+  await page.getByRole('checkbox', { name: 'Compare Other' }).click();
+  await expect.element(page.getByRole('region', { name: 'Run comparison' })).toBeVisible();
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  await expect.element(page.getByText(/Run access could not be verified/)).toBeVisible();
+  expect(target.querySelectorAll('[data-compared-run]')).toHaveLength(0);
+  expect(target.textContent).not.toContain('Fix pagination');
+});
+
+it('opens a paged cost band without dropping the model, and explains overlapping credit scopes', async () => {
+  const queries: URLSearchParams[] = [];
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (!url.startsWith('/api/insights/runs')) return Response.json(summary);
+    const query = params(url);
+    queries.push(query);
+    const more = query.has('cursor');
+    return Response.json({ items: [more ? { ...run, runId: 'second', title: 'Another change' } : run], nextCursor: more ? null : 'next' });
+  });
+  render();
+  await page.getByRole('button', { name: 'Drill into model model-a' }).click();
+  const band = page.getByRole('button', { name: 'List runs: 0 to <100 credits' });
+  await band.click();
+  await band.click();
+  await page.getByRole('button', { name: 'Load more runs' }).click();
+  await expect.element(page.getByRole('link', { name: 'Another change' })).toBeVisible();
+  expect(Object.fromEntries(queries.at(-1)!)).toMatchObject({ model: 'model-a', bucket: '0-100', cursor: 'next' });
+  await page.getByText('How credit totals overlap').click();
+  await expect.element(page.getByText(/2 selected, 5 in range, 8 whole run/)).toBeVisible();
+});
 
 it('traces a family and day into matching runs, retaining the intersection while resizing and folding', async () => {
   const queries: URLSearchParams[] = [];
@@ -217,6 +319,57 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
   await userEvent.keyboard('{ArrowRight}');
   await vi.waitFor(() => expect(table.scrollLeft).toBeGreaterThan(0));
   await expect.element(page.getByRole('button', { name: `Drill into model ${longModel}` })).toHaveAttribute('title', longModel);
+});
+
+it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
+  const pulse = createShellPulse();
+  const action = { runId: 'other', repoId: 'r3', connectionId: 'c3', repoName: 'shop', title: 'Check taxes', workItemKey: '7',
+    state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] };
+  pulse.recordPulse(pulseFixture({ runs: [action, { ...action, repoId: 'r2', connectionId: 'c2', runId: 'hidden', title: 'Unchecked work' }] }));
+  const setScope = vi.fn();
+  vi.stubGlobal('fetch', async () => Response.json({ ...summary,
+    repositories: [...summary.repositories, { id: 'r3', connectionId: 'c3', name: 'shop', provider: 'github' }],
+  }));
+  try {
+    render({ pulse, scope: 'r1', scopeName: 'catalog', setScope });
+    await expect.element(page.getByText(/1 run needs your action in another repository/)).toBeVisible();
+    await page.getByRole('button', { name: 'Elsewhere' }).click();
+    await expect.element(page.getByRole('link', { name: /shop.*#7.*Check taxes/ })).toHaveAttribute('href', '/runs/other#pending-retry');
+    expect(target.textContent).not.toContain('Unchecked work');
+    expect(setScope).not.toHaveBeenCalled();
+    await expect.element(page.getByRole('button', { name: 'Inspect runs (2)' })).toBeVisible();
+    await page.getByRole('button', { name: 'Show all repositories' }).click();
+    expect(setScope).toHaveBeenCalledWith(null);
+  } finally { pulse.dispose(); }
+});
+
+it('exports current attribution tables and labels incomplete run downloads without exporting the cursor', async () => {
+  const makeBlob = vi.spyOn(URL, 'createObjectURL');
+  vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {});
+  async function contents() {
+    const blob = makeBlob.mock.calls.at(-1)?.[0];
+    if (!(blob instanceof Blob)) throw new Error('Missing export');
+    return blob.text();
+  }
+  const model = 'Model, "small"';
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.startsWith('/api/insights/runs')
+    ? { items: [run], nextCursor: 'unexported-page-cursor' }
+    : { ...summary, models: [{ model, ...aggregate }] }));
+  render();
+  const exports = page.getByRole('group', { name: 'Export summary' });
+  await exports.getByRole('button', { name: 'Export CSV' }).click();
+  expect(await contents()).toContain('"Model, ""small"""');
+  expect(await contents()).toContain('model-a,review');
+  await exports.getByRole('button', { name: 'Export JSON' }).click();
+  expect(JSON.parse(await contents())).toMatchObject({ range: '7d', models: [{ model }], totals: aggregate });
+  await page.getByRole('button', { name: 'Inspect runs (2)' }).click();
+  const drawer = page.getByRole('complementary', { name: /Matching runs/ });
+  await expect.element(drawer.getByText('Loaded rows (1)')).toBeVisible();
+  await drawer.getByRole('button', { name: 'Export CSV' }).click();
+  expect(await contents()).toContain('loaded_rows_only');
+  await drawer.getByRole('button', { name: 'Export JSON' }).click();
+  expect(JSON.parse(await contents())).toMatchObject({ coverage: 'loaded_rows_only', runs: [run] });
+  expect(await contents()).not.toContain('unexported-page-cursor');
 });
 
 it('shows typed tables, coverage, keyboard drills, combined filters and paginated runs', async () => {
@@ -573,7 +726,7 @@ it('clears the old scope and ignores its pending drill when repository scope cha
     return Response.json({ ...summary, models: params(url).get('repoId') === 'r2' ? [] : summary.models });
   });
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context });
+  instance = mount(InsightsPage, { target, props: { read: readInsights }, context });
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/runs?') && params(url).get('repoId') === 'r1')).toBe(true));
   scope = 'r2';
@@ -704,7 +857,8 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   const model = page.getByRole('button', { name: 'Drill into model model-a' });
   (model.element() as HTMLElement).focus();
   poll();
-  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(page.getByText('Refresh deferred')).toBeVisible();
+  await expect.element(page.getByText('New usage data available')).not.toBeInTheDocument();
   expect(reads).toBe(2);
   expect(document.activeElement).toBe(model.element());
   await userEvent.keyboard('{Enter}');
@@ -716,9 +870,13 @@ it('refreshes every 30 seconds when idle, deferring during drills and focused in
   await expect.element(page.getByRole('link', { name: 'Second run' })).toBeVisible();
   expect(document.activeElement).toBe(more.element());
   expect(reads).toBe(2);
-  await page.getByRole('button', { name: 'Refresh', exact: true }).click();
+  await page.getByRole('button', { name: 'Apply refresh' }).click();
   await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
-  await expect.element(page.getByText(/Insights may be out of date/)).not.toBeInTheDocument();
+  await expect.element(page.getByText('Refresh deferred')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('combobox', { name: 'Filter model' })).toHaveValue('model-a');
+  await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Second run' })).not.toBeInTheDocument();
+  expect(params(fetchMock.mock.calls.at(-1)![0]).get('model')).toBe('model-a');
 });
 
 it('does not replace a summary or clear a drill started during a background refresh', async () => {
@@ -739,7 +897,7 @@ it('does not replace a summary or clear a drill started during a background refr
   await model.click();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   pending.resolve(Response.json({ ...summary, models: [] }));
-  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(page.getByText('New usage data available')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Fix pagination' })).toBeVisible();
   await expect.element(model).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Load more runs' })).toHaveAttribute('aria-disabled', 'false');
@@ -760,7 +918,7 @@ it('preserves focused controls when a background summary arrives during keyboard
   poll();
   (model.element() as HTMLElement).focus();
   pending.resolve(Response.json({ ...summary, models: [] }));
-  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(page.getByText('New usage data available')).toBeVisible();
   await expect.element(model).toBeVisible();
   expect(document.activeElement).toBe(model.element());
 });
@@ -833,7 +991,8 @@ it('marks a stalled poll stale during a drill and preserves the drill', async ()
   await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   expect(pollSignal?.aborted).toBe(true);
   poll();
-  await expect.element(page.getByText(/Insights may be out of date/)).toBeVisible();
+  await expect.element(page.getByText('Refresh deferred')).toBeVisible();
+  await expect.element(page.getByText(/Showing stale insights/)).toBeVisible();
   expect(reads).toBe(2);
   await page.getByRole('button', { name: 'Refresh', exact: true }).click();
   await expect.element(page.getByText('3 runs · 1 measured · ≥ 5.5 AI credits')).toBeVisible();
@@ -1046,7 +1205,7 @@ it('supports sticky cross-filter bar removals, Inspect runs, Exclude Unknown cle
   await page.getByRole('button', { name: /Filter timeline Dec 12, Review/ }).click();
   await page.getByRole('button', { name: /Filter runtime GitHub-managed/ }).click();
   await page.getByRole('button', { name: /Filter outcome Completed/ }).click();
-  await page.getByRole('button', { name: 'Drill into 0 to <100 credits' }).click();
+  await page.getByRole('button', { name: 'List runs: 0 to <100 credits' }).click();
   await page.getByRole('button', { name: 'Drill into model Unknown' }).click();
 
   // Toggling Exclude Unknown drops active model=Unknown filter and sends excludeUnknown=1
@@ -1112,7 +1271,7 @@ it('tracks InsightsPage drawer open, InsightsRunsDrawer filter reload, and range
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    instance = mount(InsightsPage, { target, context: shellContext({ scope: null, scopeName: null }) });
+    instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext({ scope: null, scopeName: null }) });
 
     const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
     await expect.element(inspectBtn).toBeVisible();

@@ -256,6 +256,19 @@ it('maps a network-level TypeError to PROVIDER_ERROR', async () => {
   await expect(rest.request('GET', '/repos/o/n')).rejects.toMatchObject({ code: 'PROVIDER_ERROR', message: 'PROVIDER_ERROR' });
 });
 
+it('skips real write delays in tests without losing cancellation before or during the wait', async () => {
+  const { setTimeout: delay } = await import('node:timers/promises');
+  await expect(delay(5_000, 'done', { signal: AbortSignal.timeout(1_000) })).resolves.toBe('done');
+
+  const reason = new Error('cancelled');
+  const aborted = { name: 'AbortError', code: 'ABORT_ERR', cause: reason };
+  await expect(delay(5_000, 'never', { signal: AbortSignal.abort(reason) })).rejects.toMatchObject(aborted);
+  const controller = new AbortController();
+  const waiting = delay(5_000, 'never', { signal: controller.signal });
+  controller.abort(reason);
+  await expect(waiting).rejects.toMatchObject(aborted);
+});
+
 it('spaces writes with the same token by one second', async () => {
   const clock = { now: 50_000 };
   const { rest, sleep } = setup('ghu_spacing', Array.from({ length: 6 }, () => Response.json({})), clock);

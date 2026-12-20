@@ -1,124 +1,167 @@
 import { context, SpanKind, SpanStatusCode, trace } from '@opentelemetry/api';
+import { SvelteMap } from 'svelte/reactivity';
+import type { createDrafts, PortalEntry } from '../context.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
-import { routeTemplateOf } from './routes.js';
+import { routeTemplateOf, type Route } from './routes.js';
 
-/** Reactive SPA history controller supporting unsaved-leave guards and telemetry navigation spans. */
-export interface Navigation {
+export interface PortalRouter {
   readonly url: URL;
-  readonly state: unknown;       // the current entry's history.state
-  readonly visit: number;        // increases on every navigation that remounts the page
-  guardLeave(unsafe: () => boolean): () => void;
-  confirmLeave(): boolean;
-  go(href: string, options?: { replace?: boolean; remount?: boolean; state?: unknown }): void;
-  sync(): void;                  // a page changed the URL itself with pushState or replaceState
-  dispose(): void;
+  readonly state: PortalEntry | null;
+  readonly route: Route;
+  readonly loading: boolean;
+  goto(url: URL, options: { replace: boolean; reset: boolean; shallow: boolean; state: PortalEntry | null }): Promise<void>;
+  listen(
+    before: (url: URL | null, delta?: number, scroll?: number) => boolean,
+    after: (from: URL, pop: boolean) => void,
+  ): void | (() => void);
 }
 
 function recordNavigation(from: string, to: string, trigger: 'push' | 'replace' | 'popstate'): void {
   const telemetry = getBrowserTelemetry();
-  if (!telemetry || !telemetry.enabled) return;
-  const attrs = {
-    'ui.route.from': from,
-    'ui.route.to': to,
-    'ui.nav.trigger': trigger,
-  };
+  if (!telemetry?.enabled) return;
+  const attrs = { 'ui.route.from': from, 'ui.route.to': to, 'ui.nav.trigger': trigger };
   const span = trace.getTracer(BROWSER_TRACER_NAME).startSpan(
-    'ui.navigate',
-    { kind: SpanKind.INTERNAL, attributes: attrs },
-    context.active(),
+    'ui.navigate', { kind: SpanKind.INTERNAL, attributes: attrs }, context.active(),
   );
   span.setStatus({ code: SpanStatusCode.OK });
   span.end();
-  telemetry.recordMetric({
-    name: 'ui.navigation.count',
-    kind: 'counter',
-    attrs,
-    value: 1,
-  });
+  telemetry.recordMetric({ name: 'ui.navigation.count', kind: 'counter', attrs, value: 1 });
 }
 
-function entryPosition() {
-  const index: unknown = window.navigation?.currentEntry?.index ?? history.state?.factoryPosition;
-  return typeof index === 'number' && Number.isSafeInteger(index) ? index : undefined;
-}
+type Guard = () => boolean | string;
+type GoOptions = { replace?: boolean; remount?: boolean; shallow?: boolean; state?: PortalEntry | null };
 
-// Older webviews lack the Navigation API. Mark the current entry without adding a visit.
-function markPosition(position: number) {
-  history.replaceState({ ...history.state, factoryPosition: position }, '');
-  return position;
-}
-
-/** Creates a reactive SPA {@link Navigation} controller bound to `window` `popstate` and `beforeunload` events. */
-export function createNavigation(): Navigation {
-  let position = entryPosition() ?? markPosition(0);
-  let restoring = false;
-  let url = $state.raw(new URL(location.href));
-  let state = $state.raw<unknown>(history.state);
+/** Kit owns history; the portal decides when it is safe to leave and retire an editor. */
+export function createNavigation(router: PortalRouter, confirmDiscard?: (reasons: readonly string[]) => Promise<boolean>,
+  queues?: () => ReturnType<typeof createDrafts>['queues'], hasDrafts?: () => boolean) {
+  const guards = new SvelteMap<Guard, (() => void) | undefined>();
+  let version = 0;
+  let disposed = false;
+  let reloading = false;
   let visit = $state(0);
-  const guards = new Set<() => boolean>();
-  const unsafe = () => [...guards].some((guard) => guard());
-  const confirmLeave = () => !unsafe() || window.confirm('Discard unsaved changes and leave this page?');
-  const unload = (event: BeforeUnloadEvent) => {
-    if (unsafe()) event.preventDefault();
-  };
-  const sync = (fallback = position + 1) => {
-    position = entryPosition() ?? markPosition(fallback);
-    url = new URL(location.href);
-    state = history.state;
-  };
-  const onPopState = () => {
-    const destination = entryPosition();
-    if (restoring && destination === position) {
-      restoring = false;
-      return;
+  let reentry = $state(0);
+  let scrollTarget: number | null = null;
+  let replay: { href: string; delta: number } | null = null;
+  let intent: { href: string; replace: boolean; remount: boolean; discard: (() => void)[] } | null = null;
+  const reasons = () => [...guards.keys()].flatMap((guard) => {
+    const reason = guard();
+    return reason ? [reason === true ? 'Unsaved changes on this page' : reason] : [];
+  });
+  const discards = () => [...guards].flatMap(([guard, discard]) => guard() && discard ? [discard] : []);
+  function confirmLeave() {
+    const messages = reasons();
+    if (!messages.length) return true;
+    const ticket = ++version;
+    return confirmDiscard?.(messages).then((accepted) => accepted && ticket === version) ?? false;
+  }
+
+  async function go(href: string, { replace = false, remount = true, shallow = false, state = null }: GoOptions = {}) {
+    const original = router.url.href;
+    const allowed = !remount || confirmLeave();
+    if (allowed !== true && (!await allowed || router.url.href !== original)) return;
+    const next = new URL(href, original);
+    replace ||= next.href === original;
+    intent = { href: next.href, replace, remount, discard: allowed === true ? [] : discards() };
+    if (remount) scrollTarget = null;
+    await router.goto(next, { replace, reset: remount, shallow, state });
+  }
+
+  const stop = router.listen((next, delta, scroll) => {
+    if (!next) {
+      if (reloading) { reloading = false; return true; }
+      return reasons().length === 0 && !hasDrafts?.();
     }
-    if ((location.pathname !== url.pathname || location.search !== url.search) && !confirmLeave()) {
-      // A traversal already moved the browser. Undo its full distance, preserving forward entries.
-      const distance = destination === undefined ? 1 : position - destination;
-      if (distance) {
-        restoring = true;
-        history.go(distance);
-      } else history.replaceState(state, '', url);
-      return;
+    const original = router.url;
+    const approved = replay?.href === next.href && replay.delta === delta;
+    replay = null;
+    // A link back to the base page re-enters it, even from a shallow tab.
+    // A scoped history traversal can restore a different queue at the same URL.
+    const fragment = next.pathname === original.pathname && next.search === original.search &&
+      next.hash !== original.hash && (delta ? !router.route.scoped : !!next.hash);
+    const allowed = approved || fragment || confirmLeave();
+    if (allowed !== true) {
+      // Kit reverses a cancelled traversal asynchronously. Wait for the original entry before replay.
+      const restored = delta
+        ? new Promise<void>((resolve) => window.addEventListener('popstate', () => resolve(), { once: true }))
+        : undefined;
+      const ticket = version;
+      void Promise.all([allowed, restored]).then(([accepted]) => {
+        if (!accepted || version !== ticket || original.href !== router.url.href || location.href !== original.href) return;
+        if (delta) {
+          replay = { href: next.href, delta };
+          history.go(delta);
+        } else {
+          intent = { href: next.href, replace: false, remount: true, discard: discards() };
+          void router.goto(next, { replace: false, reset: true, shallow: false, state: null });
+        }
+      });
+      return false;
     }
-    const from = routeTemplateOf(url);
-    // Back can revisit another bookmarked scope without changing the page component.
-    if (typeof history.state?.queue === 'string' && location.pathname === url.pathname && location.search !== url.search) {
-      visit += 1;
+    scrollTarget = scroll ?? null;
+    intent = { href: next.href, replace: false, remount: !delta && !fragment, discard: approved ? discards() : [] };
+    return true;
+  }, (from, pop) => {
+    const next = router.url;
+    const committed = intent?.href === next.href ? intent : null;
+    intent = null;
+    for (const discard of committed?.discard ?? []) discard();
+    // Kit's `from` omits shallow changes. Reuse the decision made by the guard.
+    if (committed?.remount && from.pathname === next.pathname) reentry++;
+    if (committed?.remount || (pop && from.pathname === next.pathname && from.search !== next.search &&
+      queues?.().has(`queue:${router.state?.queue}`))) visit++;
+    const source = routeTemplateOf(from);
+    const target = routeTemplateOf(next);
+    if (pop || committed?.remount || source !== target) {
+      recordNavigation(source, target, pop ? 'popstate' : committed?.replace ? 'replace' : 'push');
     }
-    sync();
-    recordNavigation(from, routeTemplateOf(url), 'popstate');
-  };
-  addEventListener('popstate', onPopState);
-  addEventListener('beforeunload', unload);
+  });
+
   return {
-    confirmLeave,
-    guardLeave(guard) {
-      guards.add(guard);
-      return () => { guards.delete(guard); };
+    confirmLeave, go,
+    pendingReasons: reasons,
+    reload() {
+      if (disposed || reloading) return;
+      // Only the synchronous beforeunload of this accepted build reload is exempt.
+      reloading = true;
+      try { location.reload(); } finally { reloading = false; }
     },
-    get url() { return url; },
-    get state() { return state; },
+    guardLeave(guard: Guard, onDiscard?: () => void) {
+      version++;
+      guards.set(guard, onDiscard);
+      return () => { guards.delete(guard); version++; };
+    },
+    get url() { return router.url; },
+    get state() { return router.state; },
     get visit() { return visit; },
-    go(href, { replace = false, remount = true, state: entry = null } = {}) {
-      if (remount && !confirmLeave()) return;
-      const from = routeTemplateOf(url);
-      const next = new URL(href, location.href);
-      // Like a link to the page already shown, going to the current address replaces its entry.
-      const effectiveReplace = replace || next.href === location.href;
-      history[effectiveReplace ? 'replaceState' : 'pushState'](entry, '', next);
-      sync(effectiveReplace ? position : position + 1);
-      if (remount) visit += 1;
-      const to = routeTemplateOf(next);
-      if (remount || to !== from) {
-        recordNavigation(from, to, effectiveReplace ? 'replace' : 'push');
-      }
-    },
-    sync,
+    get reentry() { return reentry; },
+    get scrollTarget() { return scrollTarget; },
     dispose() {
+      disposed = true;
+      version++;
       guards.clear();
-      removeEventListener('beforeunload', unload);
-      removeEventListener('popstate', onPopState);
+      stop?.();
     },
   };
+}
+
+/** Wait for asynchronously loaded rows, without fighting a new user interaction. */
+export function restoreScroll(main: HTMLElement, top: number) {
+  const controller = new AbortController();
+  const observer = new ResizeObserver(restore);
+  const timer = setTimeout(stop, 3000);
+  function stop() {
+    clearTimeout(timer);
+    observer.disconnect();
+    controller.abort();
+  }
+  function restore() {
+    scrollTo(0, top);
+    if (Math.abs(scrollY - top) < 1) stop();
+  }
+  for (const name of ['pointerdown', 'wheel', 'keydown', 'touchstart']) {
+    window.addEventListener(name, stop, { signal: controller.signal, capture: true });
+  }
+  observer.observe(main);
+  restore();
+  return stop;
 }

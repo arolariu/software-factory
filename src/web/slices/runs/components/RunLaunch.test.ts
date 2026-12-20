@@ -90,6 +90,23 @@ const optionNames = (select: Element) => [...select.querySelectorAll('option')].
 const startButton = () => page.getByRole('button', { name: 'Start run', exact: true });
 const configureButton = () => page.getByRole('button', { name: 'Configure run' });
 
+it('shows only eligible work modes for Classic Git and submits the factory-managed choice', async () => {
+  const bodies: unknown[] = [];
+  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED'),
+    byoc: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
+    bodies.push(JSON.parse(String(init.body)));
+    return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
+  });
+  await expect.element(startButton()).toBeEnabled();
+  expect(target.textContent).toMatch(/Factory-managed.*Planner: gpt-5-mini/);
+  await configureButton().click();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeChecked();
+  expect(target.querySelectorAll('input[type=radio]')).toHaveLength(1);
+  await configureButton().click();
+  await startButton().click();
+  await vi.waitFor(() => expect(bodies).toMatchObject([{ workMode: 'factory_managed' }]));
+});
+
 it('shows a non-intrusive notice about artifact-branch metadata visibility', async () => {
   launch(runOptions());
   await expect.element(
@@ -123,10 +140,27 @@ it('disables Start run with the reason runs cannot start', async () => {
   }));
   await expect.element(startButton()).toBeDisabled();
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
   await configureButton().click();
   await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
   await expect.element(startButton()).toBeDisabled();
 });
+
+it.each([
+  ['BYOC_NO_RUNNER', '/settings/runners'], ['BYOC_RUNNER_OFFLINE', '/settings/runners'],
+  ['BYOC_RUNNER_NEEDS_COPILOT', '/settings/runners'], ['BYOC_ENGINE_UNAVAILABLE', '/settings/runners'],
+  ['MODE_DISABLED', '/settings#runtimes'], ['BYOC_LOADOUT_INVALID', '/settings#agentic'],
+] as const)(
+  'links to the blocked default mode prerequisite without switching mode: %s', async (reasonCode, href) => {
+    const { fetcher } = launch(runOptions({
+      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(reasonCode) },
+      defaults: { ...runOptions().defaults!, workMode: 'byoc' },
+    }));
+    await expect.element(startButton()).toBeDisabled();
+    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
+    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+  },
+);
 
 it('asks for models in Configure run when there are no defaults', async () => {
   launch(runOptions({ models: { availability: unavailable('MODELS_UNAVAILABLE'), items: [] }, defaults: null }));
@@ -351,10 +385,34 @@ it.each(['loading run options', 'starting'] as const)('hands an access problem w
   expect(onStarted).not.toHaveBeenCalled();
 });
 
-it('explains when run options cannot be loaded', async () => {
-  const { onAccessLost } = launch(new Response(null, { status: 502 }));
-  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options. Reopen this issue to try again.');
+it('retries an option read without starting work and links the unmet prerequisite', async () => {
+  const { onAccessLost, fetcher } = launch(new Response(null, { status: 502 }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({ start: unavailable('COPILOT_ACCOUNT_REQUIRED') })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
+  await expect.element(startButton()).toBeDisabled();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/r.1/run-options'));
   expect(onAccessLost).toHaveBeenCalledOnce();
+});
+
+it('keeps a delayed option retry single-flight and discards its result after the launcher is closed', async () => {
+  const { fetcher, onStarted, onAccessLost } = launch(new Response(null, { status: 503 }));
+  const retry = page.getByRole('button', { name: 'Retry loading options' });
+  await expect.element(retry).toBeVisible();
+  const held = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(held.promise);
+  const trigger = retry.element() as HTMLButtonElement;
+  trigger.click();
+  trigger.click();
+  await expect.poll(() => fetcher.mock.calls.length).toBe(2);
+  await unmount(app!);
+  app = undefined;
+  held.resolve(Response.json(runOptions()));
+  await new Promise(requestAnimationFrame);
+  expect(fetcher).toHaveBeenCalledTimes(2);
+  expect(onAccessLost).toHaveBeenCalledOnce();
+  expect(onStarted).not.toHaveBeenCalled();
 });
 
 it('does not report a start that finishes after the launcher closes', async () => {
@@ -508,7 +566,7 @@ it('selects BYOC mode, defaults to the default online ready runner showing linkP
     ],
     models: { availability: available, items: byocModels },
     defaults: {
-      workMode: 'factory_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
+      workMode: 'byoc', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
       reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
     },
   }), (init) => {
@@ -516,7 +574,9 @@ it('selects BYOC mode, defaults to the default online ready runner showing linkP
     return Response.json({ runId: 'run-byoc-1', state: 'planning' }, { status: 202 });
   });
 
+  await expect.element(startButton()).toHaveAccessibleDescription(/Runner: dev-box/);
   await configureButton().click();
+  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
   const byocRadio = page.getByRole('radio', { name: 'BYOC (paired runner)' });
   await expect.element(byocRadio).toBeEnabled();
   await byocRadio.click();

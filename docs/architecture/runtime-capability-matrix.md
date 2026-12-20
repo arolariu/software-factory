@@ -6,6 +6,15 @@ The [shared contract](../../src/shared/slices/runs/constants.ts) defines three m
 GitHub-managed (`github_managed`), factory-managed (`factory_managed`) and
 Bring-Your-Own-Compute (`byoc`) ([ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)).
 
+[Classic Git](../operations.md#classic-git) issues offer **factory-managed only**.
+The local connector substitutes an owner-authorized repository on the factory
+host for GitHub App access. The Copilot account, Git version and Team runs
+policy still apply. Each run uses a private clone. The factory publishes a
+local PR record, not a GitHub PR, and reports no hosted checks. A portal merge
+requires the reviewed base, final head and ownership epoch, and the target must
+not be checked out in any worktree. Manual merges require exact ancestry.
+Local repositories do not dispatch scheduled jobs or runner leases.
+
 ## Issue runs
 
 | | GitHub-managed | Factory-managed | Bring-Your-Own-Compute (BYOC) |
@@ -97,6 +106,7 @@ GitHub policy, entitlement and branch protection still apply.
 | Use | What runs |
 |---|---|
 | Generate or enhance a work item | Tool-less local SDK turn. The server, not the agent, can fetch repository documentation. No workspace or PR. |
+| [Brainstorm a work item](../operations.md#brainstorm-a-work-item) | 2 to 20 tool-free peer sessions on up to three dedicated processes, one turn per process at a time. Private board, no checkout or run. Approval publishes the reviewed version. |
 | Generate a skill or agent | Local proposal for the owner to review and save through the relevant store. |
 | [Scheduled jobs](../../src/server/slices/jobs/scheduler/scheduler.ts) | `factory_managed` for `report_only` or `draft_issues`; `github_managed` for `draft_pr`. `byoc` is not dispatched for scheduled jobs yet. |
 | [BYOC runners](../../src/server/slices/runners/module.ts) | Live single-PR GitHub.com issue runs (with pinned loadouts and remote HTTPS MCP gateway), plus pairing, status, Copilot authorization and worker metadata. Azure DevOps BYOC runs remain deferred. |

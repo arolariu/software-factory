@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import SQLite from 'better-sqlite3';
+import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ArtifactBranchStatus } from '../../../shared/slices/artifacts/schemas.js';
@@ -14,7 +14,7 @@ import {
   type JobYamlDocument,
 } from '../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { migrate } from '../../core/persistence/migrations.js';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import {
   ArtifactStaleHeadError,
   type CommitArtifactsInput,
@@ -71,9 +71,7 @@ function makeBranch(
 }
 
 function makeDb() {
-  const db = new SQLite(':memory:');
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('u1');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');

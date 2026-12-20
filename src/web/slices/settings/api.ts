@@ -1,5 +1,5 @@
 import { context, type Context } from '@opentelemetry/api';
-import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { AuthorizationIntent, CopilotAccountsDto, CopilotCatalogDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import {
   DEFAULT_FACTORY_MANAGED_CONCURRENT,
@@ -12,10 +12,61 @@ import type {
   SetupStatus,
   UpdateInstanceSettings,
 } from '../../../shared/slices/settings/schemas.js';
+import { accessProblem, readOwner, readPortal } from '../../shell/http/client.js';
+import { resolveRead, type Outcome } from '../../shell/http/pending.js';
+import { supersedeGet } from '../../shell/http/shared-get.js';
+import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { readRunners } from '../runners/api.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
-import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults } from './types.js';
+import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults, SettingsSnapshot } from './types.js';
+
+export async function readSettings(session: SessionReads, signal: AbortSignal): Promise<SettingsSnapshot> {
+  signal.throwIfAborted();
+  const initial = session.takeBootstrap();
+  const unavailable: string[] = [];
+  function part<T>(label: string, result: Outcome<T>) {
+    if (result.ok) return result.value;
+    unavailable.push(label);
+    return undefined;
+  }
+  const setup = part('setup status', await resolveRead(fetchSetupStatus, signal));
+  const flow = setup?.signInAvailable
+    ? part('device approval', await resolveRead(fetchActiveDeviceFlow, signal))?.flow ?? undefined
+    : undefined;
+  const base = { setup, flow, unavailable };
+  signal.throwIfAborted();
+  // A confirmed logout retires the layout before navigating back to Settings.
+  if (session.owner.signal.aborted) return { ...base, owner: null };
+  const owner = part('owner account', await (initial?.owner ?? resolveRead(session.owner.read, signal)));
+  if (owner === undefined) return { ...base, owner };
+  if (!initial) {
+    const previous = await session.owner.result;
+    if (!previous.ok || previous.value?.user.id !== owner?.user.id) {
+      // Let the layout retire the old owner's drafts before showing another owner's data.
+      return owner ? { ...base, owner: undefined, refreshSession: true } : { ...base, owner, expired: true };
+    }
+  }
+  if (!owner) return { ...base, owner };
+  signal.throwIfAborted();
+  const instance = await resolveRead(fetchInstanceSettings, signal);
+  if (!instance.ok && accessProblem(instance.error) === 'AUTH_REQUIRED') {
+    return { ...base, owner: null, expired: true };
+  }
+  const settings = part('instance settings', instance);
+  if (!settings) return { ...base, owner: undefined };
+  signal.throwIfAborted();
+  const runners = resolveRead(readRunners, signal);
+  const [connections, accounts, defaults] = await Promise.all([
+    initial?.connections ?? resolveRead(session.connections.read, signal),
+    settings.copilotEnabled ? initial?.accounts ?? resolveRead(session.accounts.read, signal) : undefined,
+    settings.copilotEnabled ? resolveRead(fetchRunDefaults, signal) : undefined,
+  ]);
+  const snapshot = { ...base, owner, settings, runners, connections: part('repository connections', connections)?.items };
+  if (!accounts || !defaults) return snapshot;
+  return { ...snapshot, accounts: part('Copilot accounts', accounts), defaults };
+}
 
 /**
  * Performs a traced JSON GET/request against `url`, throwing on non-2xx responses
@@ -32,6 +83,11 @@ export async function readSettingsJson<T>(
   return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
 }
 
+async function csrfHeaders(signal: AbortSignal, traceContext: Context) {
+  const { csrfToken } = await readSettingsJson<CsrfDto>('/api/auth/csrf', signal, undefined, traceContext);
+  return { 'X-CSRF-Token': csrfToken };
+}
+
 /**
  * Fetches `/api/auth/csrf` and performs a CSRF-authenticated JSON mutation against `path`.
  */
@@ -43,19 +99,14 @@ export async function mutateSettingsJson<T>(
   traceContext?: Context,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readSettingsJson<{ csrfToken: string }>(
-    '/api/auth/csrf',
-    signal,
-    undefined,
-    parentCtx,
-  );
+  const headers = await csrfHeaders(signal, parentCtx);
   return readSettingsJson<T>(
     path,
     signal,
     {
       method,
       headers: {
-        'X-CSRF-Token': csrfToken,
+        ...headers,
         ...(payload && { 'Content-Type': 'application/json' }),
       },
       ...(payload && { body: JSON.stringify(payload) }),
@@ -138,7 +189,7 @@ export const cancelDeviceAuthorizationFlow = (
 
 /** Reads `GET /api/settings/instance`. */
 export const fetchInstanceSettings = (signal: AbortSignal, traceContext?: Context) =>
-  readSettingsJson<InstanceSettings>('/api/settings/instance', signal, undefined, traceContext);
+  readPortal<InstanceSettings>('/api/settings/instance', signal, undefined, traceContext);
 
 /** Updates `PUT /api/settings/instance`. */
 export const saveInstanceSettings = (
@@ -158,19 +209,23 @@ export const saveInstanceSettings = (
 export const fetchConnections = (signal: AbortSignal, traceContext?: Context) =>
   readSettingsJson<ConnectionsDto>('/api/connections', signal, undefined, traceContext);
 
-/** Revokes repository authorization (`DELETE /api/connections/:id/authorization`). */
-export const revokeConnectionAuthorization = (
+/** Revokes authorization only if the review still holds after obtaining CSRF. */
+export async function revokeConnectionAuthorization(
   connectionId: string,
   signal: AbortSignal,
-  traceContext?: Context,
-) =>
-  mutateSettingsJson<void>(
+  isCurrent: () => boolean,
+  traceContext: Context = context.active(),
+): Promise<boolean> {
+  const headers = await csrfHeaders(signal, traceContext);
+  if (signal.aborted || !isCurrent()) return false;
+  await readSettingsJson<void>(
     `/api/connections/${encodeURIComponent(connectionId)}/authorization`,
-    'DELETE',
     signal,
-    undefined,
+    { method: 'DELETE', headers },
     traceContext,
   );
+  return true;
+}
 
 /** Triggers an artifact-branch lifecycle action (`POST /api/connections/:id/artifacts/branch/:action`). */
 export const triggerArtifactBranchAction = (
@@ -427,14 +482,30 @@ export const saveRunDefaultsAction = (
 export const disconnectRepositoryAction = (
   connectionId: string,
   signal: AbortSignal,
-  afterDisconnect: (ctx: Context) => Promise<void>,
+  review: {
+    ownerId: string;
+    isCurrent(): boolean;
+    onConnections(items: ConnectionsDto['items']): void;
+    afterDisconnect(): Promise<void>;
+  },
 ) =>
   trackAction(
     'ui.action.settings.disconnect_repo',
     { 'ui.component': MANAGEMENT_TELEMETRY_COMPONENT, 'connection.id': connectionId },
     async (ctx) => {
-      await revokeConnectionAuthorization(connectionId, signal, ctx);
-      await afterDisconnect(ctx);
+      // Revalidation must not join layout or provisioning reads started before consent.
+      supersedeGet('/api/me');
+      const owner = await readOwner(signal, ctx);
+      if (signal.aborted || owner?.user.id !== review.ownerId || !review.isCurrent()) return false;
+      supersedeGet('/api/connections');
+      const { items } = await fetchConnections(signal, ctx);
+      if (signal.aborted || !review.isCurrent()) return false;
+      if (!Array.isArray(items)) throw new Error('Invalid repository list');
+      review.onConnections(items);
+      if (!review.isCurrent()) return false;
+      const revoked = await revokeConnectionAuthorization(connectionId, signal, review.isCurrent, ctx);
+      if (revoked) await review.afterDisconnect();
+      return revoked;
     },
   );
 
