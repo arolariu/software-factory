@@ -507,8 +507,9 @@ it('clears loading when the scoped connection changes and ignores its late respo
   staleResponse.json = async () => { const result: unknown = await staleJson(); consumed.resolve(); return result; };
   pending.resolve(staleResponse);
   await consumed.promise;
-  await tick();
-  await expect.element(page.getByLabelText('Title')).toHaveValue('');
+  await new Promise(requestAnimationFrame);
+  expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
+  expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value).toBe('');
   scope = 'r1';
   updateScope();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Keep this draft');
@@ -570,10 +571,11 @@ it('cancels a pending draft on minimize and ignores its stale response and timer
     await consumed.promise;
     await tick();
     expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
-    expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
     await vi.advanceTimersByTimeAsync(5_000);
     await tick();
     expect(target.querySelector('progress')?.hasAttribute('value')).toBe(false);
+    expect((page.getByLabelText('Title').element() as HTMLInputElement).value).toBe('');
+    expect((page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement).value).toBe('');
     second.resolve(Response.json({ title: 'Fresh title', body: 'Fresh body', labels: ['fresh'] }));
     await waitFor(() => !target.querySelector('progress'));
   } finally {
