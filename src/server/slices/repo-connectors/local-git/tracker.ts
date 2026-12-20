@@ -26,6 +26,7 @@ export interface TrackerMutation {
   batch?: { id: string; issueUrl: string };
 }
 type Receipt = Pick<TrackerMutation, 'value' | 'batch'> & { refs: RefChange[] };
+type LoadPaths = () => Promise<ReadonlyMap<string, string>>;
 
 const writers = new Map<string, Promise<void>>();
 
@@ -132,8 +133,9 @@ export async function listRecords<S extends TSchema>(view: TrackerView, prefix: 
   return records;
 }
 
-async function prepareCommit(repo: GitRoot, old: string | null, entries: readonly LocalEntry[], marker: string) {
-  const paths = old ? await trackerPaths(repo, old) : new Map<string, string>();
+async function prepareCommit(repo: GitRoot, old: string | null, paths: ReadonlyMap<string, string>,
+  entries: readonly LocalEntry[], marker: string) {
+  checkRepository(repo);
   const directory = await mkdtemp(join(tmpdir(), 'factory-tracker-'));
   const index = join(directory, 'index');
   try {
@@ -243,7 +245,7 @@ export function createTracker(
     return { head: op.intendedHead, value: result.value };
   }
 
-  function mutate(requestId: string, command: unknown, build: (old: string | null) => Promise<TrackerMutation>,
+  function mutate(requestId: string, command: unknown, build: (old: string | null, paths: LoadPaths) => Promise<TrackerMutation>,
     expected?: string | null) {
     return serialized(target.identity, async () => {
       checkRepository(target);
@@ -258,8 +260,11 @@ export function createTracker(
       const old = await readHead();
       if (expected !== undefined && old !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
       if (expected !== null && (!old || old !== bound().head)) throw new ApiFailure('LOCAL_GIT_DRIFT');
-      const { entries, value, refs = [], batch } = await build(old);
-      const intendedHead = await prepareCommit(target, old, entries, sha256Hex(requestId));
+      // Preparation and the builder inspect the same immutable tree. Publication still checks live refs.
+      let tree: Promise<ReadonlyMap<string, string>> | undefined;
+      const paths: LoadPaths = () => tree ??= old ? trackerPaths(target, old) : Promise.resolve(new Map());
+      const { entries, value, refs = [], batch } = await build(old, paths);
+      const intendedHead = await prepareCommit(target, old, await paths(), entries, sha256Hex(requestId));
       const op: LocalOperation = { ownerId, requestId, repositoryId, generation, fingerprint, oldHead: old,
         intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
       // A restart must settle the image batch with the same receipt as the issue.
@@ -306,10 +311,10 @@ export function createTracker(
         } else throw new ApiFailure('LOCAL_GIT_DRIFT');
       });
     },
-    write(requestId: string, command: unknown, build: (head: string) => Promise<TrackerMutation>) {
-      return mutate(requestId, command, async (old) => {
+    write(requestId: string, command: unknown, build: (head: string, paths: LoadPaths) => Promise<TrackerMutation>) {
+      return mutate(requestId, command, async (old, paths) => {
         if (!old) throw new ApiFailure('LOCAL_GIT_DRIFT');
-        return build(old);
+        return build(old, paths);
       });
     },
     async publish(expected: string | null, requestId: string, entries: readonly LocalEntry[], refs: readonly RefChange[] = []) {

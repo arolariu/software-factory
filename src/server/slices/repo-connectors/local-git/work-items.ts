@@ -31,12 +31,18 @@ function issueEntry(item: LocalIssue) {
 }
 
 export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, repoId: string, effects: ArtifactEffectStore) {
-  async function read(head: string, key: string) {
+  async function find(head: string, key: string) {
     if (!/^[1-9]\d{0,15}$/.test(key)) throw new ApiFailure('INVALID_REQUEST');
     const { counters } = await tracker.readTracker(head);
-    if (Number(key) >= counters.nextIssue) throw new ApiFailure('NOT_FOUND');
+    if (Number(key) >= counters.nextIssue) return null;
     const item = await readRecord(binding, head, issuePath(key), LocalIssue);
     if (item.key !== key) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    return item;
+  }
+
+  async function read(head: string, key: string) {
+    const item = await find(head, key);
+    if (!item) throw new ApiFailure('NOT_FOUND');
     return item;
   }
 
@@ -111,6 +117,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
 
   return {
     create,
+    find,
     read,
     row,
     update: (key: string, input: UpdateIssueDto) =>

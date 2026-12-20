@@ -32,8 +32,8 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
   }) {
     const path = `runs/${run.id}.json`;
     const operationId = (version: number) => `checkpoint:${run.id}:${run.ownershipEpoch}:${version}`;
-    const result = await tracker.write(operationId(run.snapshotVersion), [run.id, run.ownershipEpoch, run.snapshotVersion], async (head) => {
-      const paths = await trackerPaths(binding, head);
+    const result = await tracker.write(operationId(run.snapshotVersion), [run.id, run.ownershipEpoch, run.snapshotVersion], async (head, loadPaths) => {
+      const paths = await loadPaths();
       const published = paths.get(path) ?? null;
       const previous = published ? await readRecord(binding, head, path, LocalCheckpoint) : null;
       // Recovery may bump the version before the run store acknowledges the last Git receipt.

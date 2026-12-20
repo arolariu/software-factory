@@ -1,12 +1,13 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunAccess } from '../../runs/access.js';
 import { seedRun } from '../../runs/fake-ports.js';
 import { createGitWorkspacePort, runBranchName } from '../../runs/runtimes/factory-managed/workspace/workspace.js';
 import { createRunStore } from '../../runs/store/store.js';
 import { connectedFixture } from './fixtures.js';
+import * as commands from './git.js';
 import { jsonEntry } from './tracker.js';
 
 async function fixture() {
@@ -101,6 +102,13 @@ it('binds a PR to the published branch, recovers it by name and rejects deletion
   await expect(unbound.createPull(pull)).rejects.toMatchObject({ code: 'ACTION_UNAVAILABLE' });
   await expect(host.createPull({ ...pull, base: 'unexpected' })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   await expect(host.createPull(pull)).rejects.toMatchObject({ code: 'LOCAL_GIT_CHANGED' });
+  const bytes = vi.spyOn(commands, 'gitBytes');
+  try {
+    expect(await host.issue(1)).toMatchObject({ number: 1, title: 'Change output' });
+    const paths = bytes.mock.calls.filter(([, args]) => args[0] === 'cat-file').map(([, args]) => args[2]);
+    expect(paths).toHaveLength(3);
+    expect(new Set(paths).size).toBe(3);
+  } finally { bytes.mockRestore(); }
   expect(await host.issue(2)).toBeNull();
   const { head } = await publish();
   const moved = git('commit-tree', 'HEAD^{tree}', '-p', head, '-m', 'Not the published result');

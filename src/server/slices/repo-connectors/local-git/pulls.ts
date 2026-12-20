@@ -112,8 +112,8 @@ export function createLocalRunHost(
     async issue(number): Promise<IssueInfo | null> {
       const key = String(number);
       const head = await tracker.currentHead();
-      if (number >= (await tracker.readTracker(head)).counters.nextIssue) return null;
-      let item = await items.read(head, key);
+      let item = await items.find(head, key);
+      if (!item) return null;
       if (run?.remoteBlobSha && run.workItemKey === key) {
         const path = `runs/${run.id}.json`;
         const checkpoint = await readRecord(binding, head, path, LocalCheckpoint);

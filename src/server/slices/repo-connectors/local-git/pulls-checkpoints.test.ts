@@ -1,9 +1,10 @@
 import { mkdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { connectedFixture } from './fixtures.js';
+import * as commands from './git.js';
 import { jsonEntry } from './tracker.js';
 import { validateCheckpointLinks } from './checkpoints.js';
 
@@ -23,7 +24,13 @@ it('fences stale checkpoint writers and refuses to replace, drop or replay earli
   store.appendRevision(runId, { summary: 'Add help', pieces: [{ id: 'help', title: 'Help', scope: 'CLI',
     acceptanceChecks: ['Shows usage'], dependsOn: [] }] }, { headSha: initial, outsideFiles: 0 });
   store.transition(runId, ['planning'], 'awaiting_approval');
-  await runs.localCheckpointWriter(owner, connectionId)!(runId, first.snapshotVersion);
+  const text = vi.spyOn(commands, 'gitText');
+  try {
+    await runs.localCheckpointWriter(owner, connectionId)!(runId, first.snapshotVersion);
+    const heads = text.mock.calls.filter(([, args]) => args[0] === 'ls-tree').map(([, args]) => args[2]);
+    expect(heads).toHaveLength(2);
+    expect(heads[0]).not.toBe(heads[1]);
+  } finally { text.mockRestore(); }
   const { snapshot, history, headSha } = await checkpoints.read(runId);
   expect(history).toHaveLength(1);
   const next = { ...store.run(runId)!, snapshotVersion: snapshot.snapshotVersion + 1 };
