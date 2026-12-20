@@ -9,17 +9,60 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-20T09:45:15.629Z
 startedAt: 2026-12-20T09:00:15.629Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-20T09:00:46.971Z
+durationSec: 31
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.427
+outcome: succeeded
+summary: "Desktop and BYOC Runner both failed on seven commits, including the reported main head. Issue #163 and draft
+  PR #164 already track the failures. No new issues were drafted: source files were unavailable to verify additional
+  refactoring findings."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (650fe1d): 20 open PRs, 18 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: b64ea0b2c88856899d33ea0485c7dbda968ef303dd3624ff950c169d44f2d55a
+output:
+  reportMarkdown: >-
+    # Daily grooming — 2026-12-20
+
+
+    **Priority for @​arolariu: use the latest paired failures to advance #163.** At `650fe1d4847b`, both
+    [Desktop](https://github.com/arolariu/software-factory/actions/runs/50602630078) and [BYOC
+    Runner](https://github.com/arolariu/software-factory/actions/runs/50602630084) failed. The snapshot shows the same
+    pairing on six earlier commits, so the pattern predates merge #174. Record the first failing step and error from
+    each workflow in #163, then compare them with the independent fixes planned in #164. Paired failures alone do not
+    establish a shared cause.
+
+
+    **Review scope:** Only repository metadata was available. I could not pull `main` or inspect project source, so the
+    following are review targets, not verified code smells.
+
+
+    | Refactoring area | Where to focus the source review |
+
+    | --- | --- |
+
+    | Core and tooling | PR #167 covers diff, YAML, cache, queue and cron logic; #175 covers coverage tooling and
+    Classic Git reads. Inspect their diffs before proposing further replacements in those areas. |
+
+    | Run orchestration | Review #170–#173 together. Trace one owner decision from approval through recovery to the
+    review UI, checking that the UI displays the recorded decision rather than deriving it separately. |
+
+    | Portal draft state | Before advancing #136, compare its new-issue resume flow with the brainstorm draft-ownership
+    changes in `a4ce95c98e2d` and the SvelteKit integration in `68e7a4879dc9`. Establish which flow owns unsaved edits
+    before proposing shared persistence. |
+
+    | Runtime integration | #118 and #120 both cover the factory MCP server in managed Copilot sessions. Clarify which
+    issue owns that shared requirement while preserving the distinct skills and BYOC work. |
+
+
+    No duplicate CI issue or speculative refactoring ticket was drafted.
+  truncated: false
 drafts: []
