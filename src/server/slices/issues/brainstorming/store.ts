@@ -25,6 +25,7 @@ export interface BoardBinding {
 }
 export interface LibraryQuery { repo?: string; state?: BrainstormNoticeDto['state']; cursor?: string }
 export interface RoundKey { id: string; round: number; guidanceSequence: number; attempt: number }
+export interface RecoveryContext { digest: string; verified: boolean }
 type StoredSeed = StartBrainstormDto['seed'] & Pick<BrainstormDetailDto, 'missingContext'>;
 export type BoardChange =
   | { kind: 'pause'; problem: ProblemCode }
@@ -163,7 +164,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       return { id, sequence: 1 };
     });
   }
-  function command(binding: BoardBinding, id: string, input: BrainstormCommandDto, contextDigest?: string) {
+  function command(binding: BoardBinding, id: string, input: BrainstormCommandDto, context?: RecoveryContext) {
     return execute(binding, id, input, () => {
       const row = requireBoard(binding, id);
       if (input.expectedSequence > row.sequence) changed();
@@ -175,8 +176,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       }
       const state = row.state;
       if (input.action === 'retry' || input.action === 'review_saved') {
-        if (!contextDigest) throw new ApiFailure('BRAINSTORM_CHANGED');
-        rounds.resume(row, contextDigest, input.action, input.attempt, input.planId);
+        if (!context) throw new ApiFailure('BRAINSTORM_CHANGED');
+        rounds.resume(row, context, input.action, input.attempt, input.planId);
       }
       row.sequence++;
       if (input.action !== 'rename') row.problem = null;
@@ -351,7 +352,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
         'SELECT connection_id AS connection FROM issue_brainstorms WHERE owner_id=? AND id=?').get(ownerId, id)?.connection;
     },
     validVerdicts: rounds.validVerdicts,
-    preview: (binding: BoardBinding, id: string, digest: string) => rounds.preview(requireBoard(binding, id), digest),
+    preview: (binding: BoardBinding, id: string, context: RecoveryContext) => rounds.preview(requireBoard(binding, id), context),
     history: (binding: BoardBinding, id: string, before?: number) => rounds.history(requireBoard(binding, id).id, before),
     pauseIfDiscussing(id: string, problem: ProblemCode) {
       const result = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?

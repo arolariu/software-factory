@@ -80,9 +80,11 @@
     library = undefined;
     untrack(() => void load());
     const refresh = () => {
-      if (!document.hidden && !busy && !updating && library && (library.counts.discussing || library.counts.publishing)) void load();
+      if (!document.hidden && !busy && !updating) void load();
     };
-    const timer = setInterval(refresh, 10_000);
+    const timer = setInterval(() => {
+      if (library?.counts.discussing || library?.counts.publishing) refresh();
+    }, 10_000);
     document.addEventListener('visibilitychange', refresh);
     return () => {
       clearInterval(timer);

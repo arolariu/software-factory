@@ -105,6 +105,7 @@ export const API_PROBLEMS = {
   BRAINSTORM_NO_CONSENSUS: [409, 'Approval requires unanimous agreement and the matching saved draft'],
   BRAINSTORM_CONTEXT_FULL: [409, 'The required discussion context is too long'],
   BRAINSTORM_ROUND_TIMEOUT: [504, 'The brainstorming round reached its time limit'],
+  BRAINSTORM_REPLY_TOO_LONG: [502, 'An agent exceeded the brainstorming reply limit'],
   PIECE_OF_ACTIVE_RUN: [409, 'This issue is a piece of an active run'],
   PLAN_REVISION_CHANGED: [409, 'The plan revision has changed'],
   PLAN_DECISION_CLOSED: [409, 'The plan decision is closed'],

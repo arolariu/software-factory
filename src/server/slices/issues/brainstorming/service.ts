@@ -18,10 +18,11 @@ import { discussionProblem, runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, resolveRoster } from './peer.js';
 import { createBrainstormPool, type PeerLease, type WorkerFactory } from './pool.js';
 import type { createBrainstormPublisher } from './publisher.js';
-import type { BoardBinding, BrainstormStore, LibraryQuery, RoundKey } from './store.js';
+import type { BoardBinding, BrainstormStore, LibraryQuery, RecoveryContext, RoundKey } from './store.js';
 
 interface Recovery {
   context: DraftContext;
+  evidence: RecoveryContext;
   plan: BrainstormRecoveryDto;
   key: RoundKey;
 }
@@ -115,9 +116,10 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     const signal = AbortSignal.timeout(85_000);
     const context = await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
     checkBinding(binding);
-    const plan = store.preview(binding, id, issueUpdateFingerprint(context));
+    const evidence = { digest: issueUpdateFingerprint(context), verified: !context.missingContext?.length };
+    const plan = store.preview(binding, id, evidence);
     const { round, guidanceSequence } = store.read(binding, id);
-    return { context, plan, key: { id, round, guidanceSequence, attempt: plan.attempt + 1 } };
+    return { context, evidence, plan, key: { id, round, guidanceSequence, attempt: plan.attempt + 1 } };
   }
 
   async function work(binding: BoardBinding, id: string, lease: PeerLease, controller: AbortController, recovery?: Recovery) {
@@ -157,7 +159,8 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
       .finally(async () => {
         try { await lease.release(); }
         catch { recordSafeFailure('BRAINSTORM_CLEANUP_FAILED'); }
-        active.delete(id);
+        // A spare slot is not proof the previous writer stopped. Do not block shutdown on a late stop.
+        void lease.stopped.then(() => active.delete(id));
       });
     active.set(id, { controller, done });
   }
@@ -175,7 +178,7 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     let receipt;
     try {
       receipt = id && 'action' in command
-        ? store.command(binding, id, command, recovery && issueUpdateFingerprint(recovery.context))
+        ? store.command(binding, id, command, recovery?.evidence)
         : store.start(binding, config);
     } catch (error) {
       await lease.release();

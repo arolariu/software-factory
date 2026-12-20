@@ -29,8 +29,9 @@ stateDiagram-v2
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
   A cleanup failure after consensus leaves the board ready for approval.
-- A writer timeout leaves the prior draft intact. With unchanged context
-  a confirmed retry finishes missing steps only. Changed context or a
+- A writer timeout leaves the prior draft intact. Once the previous workers
+  have stopped, a confirmed retry with verified, unchanged context finishes
+  missing steps only. Changed or unverifiable context or a
   complete legacy proposal set needs new verdicts. A legacy draft with
   unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
 - The owner can return through **Brainstorming** or **Issues > Brainstorms**.

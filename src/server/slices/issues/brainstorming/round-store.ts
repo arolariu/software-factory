@@ -6,7 +6,7 @@ import type {
 import { BRAINSTORM_CORRECTIONS } from '../../../../shared/slices/issues/constants.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
-import type { BoardRow, RoundKey } from './store.js';
+import type { BoardRow, RecoveryContext, RoundKey } from './store.js';
 
 type Checkpoint = RoundKey & {
   contextDigest: string; baseVersion: number; stage: BrainstormProgress['stage']; corrections: number;
@@ -67,10 +67,10 @@ export function createRoundStore(db: SQLite.Database) {
     if (round) return round.stage === 'complete' ? undefined : 'retry';
     return legacy(row) ? 'review_saved' : undefined;
   }
-  function preview(row: BoardRow, digest: string): BrainstormRecoveryDto {
+  function preview(row: BoardRow, { digest, verified }: RecoveryContext): BrainstormRecoveryDto {
     const round = current(row);
     if (!recovery(row, round)) return changed();
-    const context = !round ? 'unknown' : round.contextDigest === digest ? 'unchanged' : 'changed';
+    const context = !round || !verified ? 'unknown' : round.contextDigest === digest ? 'unchanged' : 'changed';
     const attempt = round?.attempt ?? 0;
     const n = count(row);
     const all = steps.all(row.id, row.round);
@@ -88,9 +88,10 @@ export function createRoundStore(db: SQLite.Database) {
     const extra = Math.min(normal - corrected, BRAINSTORM_CORRECTIONS - (round?.corrections ?? 0));
     return { context, attempt, stage, peers, normal, maximum: normal + extra, action, planId };
   }
-  function resume(row: BoardRow, digest: string, action: BrainstormRecoveryDto['action'], attempt: number, planId: string) {
-    const plan = preview(row, digest);
+  function resume(row: BoardRow, context: RecoveryContext, action: BrainstormRecoveryDto['action'], attempt: number, planId: string) {
+    const plan = preview(row, context);
     if (plan.action !== action || attempt !== plan.attempt || planId !== plan.planId) return changed();
+    const { digest } = context;
     if (!attempt) {
       create.run({ ...row, digest, stage: 'verdict' });
       db.prepare(`INSERT INTO issue_brainstorm_steps (board_id,round,stage,peer,status,post_sequence)

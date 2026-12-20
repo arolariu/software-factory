@@ -64,8 +64,12 @@ it('warms an isolated client, confines the session and accepts only the requeste
     expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({
       text: '{ "headers": { "Accept": "application/json" } }',
     });
-    for (const stage of ['contribute', 'contribute', 'contribute', 'contribute', 'revise', 'review'] as const) {
-      await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
+    for (const [stage, code] of [
+      ['contribute', 'DRAFT_INVALID_RESPONSE'], ['contribute', 'DRAFT_INVALID_RESPONSE'],
+      ['contribute', 'DRAFT_INVALID_INPUT'], ['contribute', 'BRAINSTORM_REPLY_TOO_LONG'],
+      ['revise', 'DRAFT_INVALID_RESPONSE'], ['review', 'DRAFT_INVALID_RESPONSE'],
+    ] as const) {
+      await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow(code);
     }
     expect(send).toHaveBeenCalledTimes(10);
   } finally { await worker.close(); }
@@ -95,8 +99,8 @@ it('gives synthesis its own deadline and never copies an invalid reply into a co
     stage: 'revise', posts: [], current: null, round: 1, omitted: false };
   try {
     const agent = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal, () => {});
-    await expect(agent.ask(request, signal)).rejects.toMatchObject({ correctable: true });
-    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ correctable: false });
+    await expect(agent.ask(request, signal)).rejects.toMatchObject({ code: 'DRAFT_INVALID_RESPONSE' });
+    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ code: 'DRAFT_INVALID_INPUT' });
     expect(waits).toEqual([90_000, 20_000]);
     expect(correction).toBe(true);
   } finally { await worker.close(); }

@@ -271,8 +271,8 @@ at `/brainstorming/:brainstormId` opens by ID. Both [reads](../../src/server/sli
 check the owner, grant and connection generation before returning a name,
 count or discussion. Leaving detaches the stream, not the server job.
 Returning does not restart the discussion or replay approval.
-The board distinguishes failed GitHub context
-reads from empty results and flags gaps in measured usage.
+The board distinguishes unavailable or stale recent issues and failed
+documentation or label reads from empty results. It flags gaps in measured usage.
 The portal compares complete catalog prices for its initial model suggestion;
 the owner can override it. The server validates the requested choices again.
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
@@ -285,9 +285,10 @@ The rotating writer sees both sets. Its recap and version commit together.
 Only required posts
 can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
 The [checkpoints](../../src/server/slices/issues/brainstorming/round-store.ts)
-protect completed work during an owner-confirmed retry. A changed context
-requires a fresh review. Invalid replies get at most one correction each,
-three per round. Timeouts do not automatically retry.
+protect completed work during an owner-confirmed retry. Changed or
+unverifiable context requires a fresh review. A malformed response gets at
+most one correction, three per round. Timeouts, sensitive text and oversized
+replies do not automatically retry.
 The browser reads the private board after post-commit notices. If the
 stream fills, the server waits for it to drain and rechecks access before
 sending the latest cursor. A single cursor can cover many posts. If the
@@ -298,9 +299,9 @@ log. Inspecting history stops following, not motion. Neither inspection nor
 pausing the animation sends a command. Peers judge the idea, not the final
 wording; guidance invalidates their verdicts. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an
-active round even if a peer posted since the last read. A timed-out client
-keeps its pool slot until shutdown is confirmed. Cleanup does not invalidate
-consensus. Only owner approval invokes the
+active round even if a peer posted since the last read. An unconfirmed
+stop holds both its pool slot and the session's model-work lock. Cleanup
+does not invalidate consensus. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

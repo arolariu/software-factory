@@ -80,6 +80,7 @@
   const unknown = $derived(board.roster.filter(p => p.credits === null).length);
   const partial = $derived(unknown > 0 || board.roster.some(p => p.usageIncomplete));
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
+  const sources = new Intl.ListFormat('en');
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   const agentNames = $derived(board.roster.map(agent => `Agent ${agent.peer} · ${agent.model}`));
   const stepNames = $derived(new Map(progress?.steps.map(s => [s.peer, s.status])));
@@ -227,8 +228,9 @@
     </div>
   {/if}
   {#if board.missingContext?.length}
+    {@const missing = board.missingContext.map(source => source === 'recent_issues' ? 'recent issues' : source)}
     <p class="notice missing" role="status" aria-label="Missing repository context">
-      Missing repository {board.missingContext.join(' and ')}. Check the draft.
+      {`Could not verify ${sources.format(missing)}. Check the draft.`}
     </p>
   {/if}
   {#if active && progress}
@@ -370,7 +372,7 @@
       {/if}
     {:else if tab === 2}
       {#key board.current?.version}
-        <BrainstormRecap {board} {connectionId} version={recapVersion} onShow={inspect} {onLost} />
+        <BrainstormRecap {board} {connectionId} bind:version={recapVersion} onShow={inspect} {onLost} />
       {/key}
     {:else if board.current}
       {@const candidate = board.current}

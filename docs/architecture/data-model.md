@@ -86,7 +86,7 @@ Each board pins the owner, original
 connection generation, provider, repository and Copilot account. Reconnecting
 does not transfer access. Shared posts, immutable versions and votes are
 application records, not SDK history. The private seed JSON can also name
-unavailable documentation or labels. These read statuses are not owner input
+unverified recent issues, documentation or labels. These read statuses are not owner input
 and are refreshed when a discussion continues. The roster records each peer's
 measured credits and gaps even when a turn was interrupted or its reply was
 invalid. Approval requires the completed round's unanimous verdicts and
@@ -99,7 +99,7 @@ operation. A proven refusal permits a new approval, not an automatic retry.
 
 On [recovery](diagrams/m3-draft-states.md) an interrupted discussion pauses.
 In-flight steps retain a usage gap. An explicit retry validates the reviewed
-plan against the current sequence, context and attempt. Newer context or a
+plan against the current sequence, context and attempt. Changed or unverifiable context or a
 legacy round without a fingerprint requires fresh verdicts. No free-text
 post becomes a ballot on upgrade.
 An undispatched reservation returns to ready; a dispatched, unconfirmed create

@@ -659,9 +659,10 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     }
   });
 
-  it('distinguishes unavailable GitHub context from successful empty documentation and label reads', async () => {
+  it('distinguishes unavailable GitHub context from successful empty issue, documentation and label reads', async () => {
     const noDraft = async (): Promise<never> => { throw new Error('No draft expected'); };
     let labelsAvailable = true;
+    const issues = vi.fn<() => IssuesSnapshotDto>(() => ({ ...sampleSnapshot, items: [] }));
     const index = vi.fn<RepositoryDocumentationPort['index']>(async () => ({ entries: [], cache: 'hit', durationMs: 1 }));
     const readTokens = vi.fn(async () => ({ accessToken: 'fixture' }));
     const coordinator = createIssueDraftCoordinator({
@@ -671,13 +672,19 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
           target: { host: 'github.com', scope: 'sample', name: 'app', project: null } }),
         readGrant: () => 'valid', readTokens,
       },
-      repositories: { issues: () => sampleSnapshot, issue: async () => sampleDetail },
+      repositories: { issues, issue: async () => sampleDetail },
       documentation: { index },
       fetcher: async () => labelsAvailable ? Response.json([]) : new Response(null, { status: 403 }),
       issueCreateOptions: noDraft, workItemDrafter: noDraft, workItemFieldDrafter: noDraft,
     });
     const read = () => coordinator.loadDraftContext(requester, 'c1', { prompt: 'Export' });
     expect((await read()).missingContext ?? []).toEqual([]);
+    issues.mockReturnValueOnce({ freshness: 'unavailable', items: null, nextCursor: null, fetchedAt: null });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
+    issues.mockImplementationOnce(() => { throw new Error('Snapshot read failed'); });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
+    issues.mockReturnValueOnce({ ...sampleSnapshot, freshness: 'stale' });
+    expect((await read()).missingContext).toEqual(['recent_issues']);
     index.mockResolvedValueOnce({ entries: [], cache: 'unavailable', durationMs: 1 });
     expect((await read()).missingContext).toEqual(['documentation']);
     index.mockRejectedValueOnce(new Error('Offline'));

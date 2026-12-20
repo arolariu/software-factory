@@ -131,8 +131,8 @@ pairing is required.
    agents alternate models, starting with the first. Five agents split
    three to two. The repository, account and team stay fixed for the session.
 2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
-   available repository context. If GitHub documentation or labels could
-   not be read, the board names what was missing. Check those details
+   available repository context. If recent issues, documentation or labels
+   could not be verified, the board names those sources. Check those details
    before approval. Each agent proposes an approach, then judges the idea
    in a fresh session with the other agents' proposals, not its own. A
    rotating writer uses all proposals and verdicts to save a recap and a
@@ -144,7 +144,8 @@ pairing is required.
    At most three agents work at a time
    across the factory, separately from coding runs. Larger groups take
    longer. If another discussion is running or workers are restarting,
-   retry shortly.
+   retry shortly. The factory blocks new model calls on this session until
+   its previous workers have stopped, even if other workers are free.
 3. Follow **Message board** for proposals, idea verdicts and objections. In Event
    horizon, select an agent to find its latest post or **View objection**
    to inspect a blocker. Only that agent's later verdict in a completed
@@ -185,17 +186,20 @@ pairing is required.
 
 ### Recover a paused brainstorm
 
-- **Invalid reply:** the factory asks just that agent to correct the format
+- **Invalid format:** the factory asks just that agent to correct the format
   once, up to three extra turns across the round. If this fails, review the
   incomplete agents and the estimate. Confirm one retry for the group.
   Successful replies are kept. Resolve account or quota problems first.
+  Sensitive or oversized replies never trigger automatic corrections.
 - **Writing timed out:** agreement alone does not save a version. If v1 is
   still current and five idea verdicts are saved, **Retry drafting** checks
   context. With no changes, **Confirm retry** normally costs one writer
   turn, not eleven. A retry finishes just this round. A restart pauses
   interrupted work; neither a timeout nor a restart resends a request.
-- **Changed or unknown context:** review the revised turn estimate. **Confirm
-  review** keeps proposals and collects fresh verdicts before writing.
+- **Changed or unknown context:** review the revised turn estimate. Even if
+  a source was unavailable both times, it cannot be verified. Sync recent
+  issues and check repository access. **Confirm review** keeps proposals
+  and collects fresh verdicts before writing.
   On an older board, "agree on v2" in a proposal is not a vote. **Review
   saved proposals** with five complete proposals needs five verdicts and
   one writer turn. An incomplete older set needs a new round instead.

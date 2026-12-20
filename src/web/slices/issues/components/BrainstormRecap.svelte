@@ -5,16 +5,15 @@
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import { boardProblem, readRounds } from '../brainstorm-api.js';
 
-  const { board, connectionId, version, onShow, onLost }: {
+  let { board, connectionId, version = $bindable(), onShow, onLost }: {
     board: BrainstormDetailDto; connectionId: string; version: number | undefined;
     onShow: (post: BrainstormPost) => void; onLost: (problem: unknown) => void;
   } = $props();
   const request = new AbortController();
   let items = $state.raw<BrainstormRoundDto[]>([]);
-  let selected = $state<number>();
   let next = $state<number | null>(null);
   let busy = $state(false), error = $state('');
-  const item = $derived(items.find(r => r.current.version === selected) ?? items[0]);
+  const item = $derived(items.find(r => r.current.version === version) ?? items[0]);
   const goal = $derived(board.posts.find(p => p.kind === 'idea'));
   const guidance = $derived(board.posts.find(p => p.kind === 'guidance' && p.sequence === item?.guidanceSequence));
   const proposals = $derived(new Map(board.posts.filter(p => p.round === item?.round && p.kind === 'proposal')
@@ -50,7 +49,6 @@
     } finally { busy = false; }
   }
   onMount(() => {
-    selected = version;
     void load();
     return () => request.abort();
   });
@@ -59,7 +57,7 @@
 <div class="history">
   <div class="choices" role="group" aria-label="Saved rounds">
     {#each items as round (round.current.version)}
-      <button type="button" aria-pressed={item === round} onclick={() => selected = round.current.version}>
+      <button type="button" aria-pressed={item === round} onclick={() => version = round.current.version}>
         {`Round ${round.round} · v${round.current.version}`}
       </button>
     {/each}

@@ -54,7 +54,7 @@ sequenceDiagram
     Owner->>Portal: Choose peers and start
     Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
     Factory->>Repo: Read bounded context
-    opt GitHub documentation or labels unavailable
+    opt Recent issues, documentation or labels unverified
       Factory-->>Portal: Name missing sources in the private board detail
     end
     Note over Factory,SDK: Fresh sessions per stage, one turn at a time on each of up to three processes

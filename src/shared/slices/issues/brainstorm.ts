@@ -124,7 +124,7 @@ const publication = strictObject({
   key: id, url: Type.Union([urlSchema, localIssueLink]),
   missingLabels: Type.Array(Type.String()), unverified: Type.Array(Type.Enum(['title', 'body', 'labels'])),
 });
-const contextSource = Type.Enum(['documentation', 'labels']);
+const contextSource = Type.Enum(['documentation', 'labels', 'recent_issues']);
 export type DraftContextSource = Static<typeof contextSource>;
 export const BrainstormDetail = strictObject({
   ...BrainstormSummary.properties,
@@ -132,7 +132,7 @@ export const BrainstormDetail = strictObject({
   round: count, remaining: Type.Integer({ minimum: 0, maximum: BRAINSTORM_ROUNDS }),
   guidanceSequence: positive,
   roster: Type.Array(member, { minItems: BRAINSTORM_MIN_AGENTS, maxItems: BRAINSTORM_MAX_AGENTS }),
-  missingContext: Type.Optional(Type.Array(contextSource, { maxItems: 2, uniqueItems: true })),
+  missingContext: Type.Optional(Type.Array(contextSource, { maxItems: 3, uniqueItems: true })),
   current: nullable(candidate), previous: nullable(candidate),
   votes: Type.Array(vote, { maxItems: BRAINSTORM_MAX_AGENTS }),
   posts: Type.Array(post, { maxItems: BRAINSTORM_PAGE_SIZE }), nextCursor: nullable(positive),

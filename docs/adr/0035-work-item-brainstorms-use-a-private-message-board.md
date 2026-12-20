@@ -55,9 +55,10 @@ is visible to repository readers.
    does not permit raw prompts, SDK transcripts, private reasoning or secrets.
    Events MUST be post-commit notices without discussion text. An archive
    MUST stay private to the factory and resumable without replaying a turn.
-5. One malformed reply MAY receive one correction, up to three per round.
-   Timeouts and interrupted work MUST NOT trigger automatic resends. Recovery
-   MUST disclose the remaining turns and require owner confirmation. It MUST
+5. A malformed reply MAY receive one correction, up to three per round.
+   Timeouts, interrupted work, sensitive text and oversized responses MUST
+   NOT trigger automatic resends. Recovery MUST wait for confirmed worker
+   shutdown, disclose the remaining turns and require owner confirmation. It MUST
    preserve successful steps with unchanged inputs. Changed or unverifiable
    context requires fresh verdicts. Older proposals MUST NOT count as votes.
 6. Only **Approve and create** on the current saved version MAY authorize

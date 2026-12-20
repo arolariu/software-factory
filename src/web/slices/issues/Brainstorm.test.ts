@@ -795,6 +795,20 @@ it('follows a creation to an uncertain result in the library without reissuing t
   expect(writes).toHaveLength(0);
 });
 
+it('discovers a session started elsewhere when an idle library becomes visible again', async () => {
+  const { control, writes, detail } = await open();
+  let started = false;
+  control.respond = url => url === '/api/brainstorms'
+    ? Response.json({ items: started ? [detail()] : [], nextCursor: null }) : undefined;
+  await button('Brainstorms').click();
+  await expect.element(page.getByText('No brainstorms yet')).toBeVisible();
+  started = true;
+  document.dispatchEvent(new Event('visibilitychange'));
+  await expect.element(button('Export orders')).toBeVisible();
+  await expect.element(button('Discussing 1')).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
 it('keeps the library repository and status filters when returning from a workspace', async () => {
   const { control, writes } = await open(false, url => url === '/api/connections' ? Response.json({ items: [
     ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/other' },
@@ -996,6 +1010,9 @@ it('names only missing repository context alongside a real alert and through con
   missingContext = ['documentation', 'labels'];
   change('ready');
   await expect.element(page.getByText(/documentation and labels/)).toBeVisible();
+  missingContext = ['recent_issues'];
+  change('ready');
+  await expect.element(warning).toMatchTextContent(/recent issues/);
   missingContext = [];
   change('ready');
   await expect.element(warning).not.toBeInTheDocument();
@@ -1268,6 +1285,9 @@ it('keeps the first draft absent and does not repeat review when a writer needs 
   await button('Export orders').click();
   const alert = page.getByRole('alert');
   await expect.element(alert).toMatchTextContent(/automatic correction limit.*v1 was not saved.*No draft yet/);
+  problem = 'BRAINSTORM_REPLY_TOO_LONG';
+  change('paused');
+  await expect.element(alert).toMatchTextContent(/reply limit.*no automatic retry/i);
   problem = 'COPILOT_REAUTH_REQUIRED';
   change('paused');
   await expect.element(alert).toMatchTextContent(/Connect your Copilot account.*2 idea verdicts saved/);
@@ -1359,6 +1379,34 @@ it('opens an older recap by version, deduplicates overlapping pages and jumps to
   await button('Show in log').click();
   await expect.element(page.getByRole('row', { name: /Check pagination/ })).toHaveAttribute('aria-current', 'true');
   expect(reads).toEqual(['latest', '3', '4']);
+  expect(writes).toHaveLength(0);
+});
+
+it('keeps the inspected recap selected as a later round saves a new version', async () => {
+  const { control, change, detail, writes } = await open();
+  const earlier = { round: 1, basis: 'draft', current: detail().previous, votes: [], guidanceSequence: 1 };
+  const later = { round: 2, basis: 'idea', current: detail().current, votes: detail().votes, guidanceSequence: 1 };
+  const latest = { ...later, round: 3, current: { ...later.current, version: 3, title: 'Third version' } };
+  control.respond = url => {
+    if (url.endsWith('/rounds')) return Response.json({
+      items: control.state === 'ready' ? [latest, later, earlier] : [later, earlier], nextCursor: null,
+    });
+    if (url.includes('/brainstorms/board?') && control.state === 'ready') {
+      return Response.json({ ...detail(), current: latest.current, previous: later.current, round: 3 });
+    }
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await tab(/Recaps/).click();
+  await button('Round 1 · v1').click();
+  await expect.element(page.getByText(/Saved work item v1/)).toBeVisible();
+  change('ready');
+  await expect.element(button('Round 3 · v3')).toBeVisible();
+  await expect.element(button('Round 1 · v1')).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByText(/Saved work item v1/)).toBeVisible();
+  await button('Review work item').click();
+  await expect.element(page.getByRole('heading', { name: 'Third version' })).toBeVisible();
   expect(writes).toHaveLength(0);
 });
 
@@ -1772,6 +1820,10 @@ it.each(['setup', 'start', 'publication'] as const)('ignores late %s results aft
   await vi.waitFor(() => expect(pending?.aborted).toBe(false));
   await backToIssues();
   expect(pending?.aborted).toBe(true);
+  if (stage === 'publication') {
+    await button('New work item').click();
+    await expect.element(title).toHaveValue('');
+  } else await expect.element(title).toHaveValue('Initial idea');
   await title.fill('Different idea');
   control.respond = undefined;
   delayed.resolve(Response.json(stage === 'publication' ? { issue: sampleIssue, description: { format: 'markdown', content: 'Published' } }

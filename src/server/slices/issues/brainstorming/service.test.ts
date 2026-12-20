@@ -6,7 +6,7 @@ import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import * as telemetry from '../../../core/telemetry/errors.js';
-import type { BrainstormNoticeDto, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
+import type { BrainstormNoticeDto, DraftContextSource, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
@@ -24,8 +24,9 @@ function setup() {
   const control = {
     generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
-    writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false,
-    missingContext: new Array<'documentation' | 'labels'>(),
+    writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false, pendingStop: undefined as Promise<void> | undefined,
+    missingContext: new Array<DraftContextSource>(),
+    recentIssues: new Array<string>(),
     timeoutWriter: false, timeoutPeers: new Set<number>(), stages: new Array<string>(),
   };
   const publisher = createBrainstormPublisher({
@@ -60,6 +61,7 @@ function setup() {
       async close() {
         control.stopped++;
         if (control.failStop && control.stopped === 1) throw new Error('Stop not confirmed');
+        return control.pendingStop && control.stopped === 1 ? { stopped: control.pendingStop } : undefined;
       },
       async open(member) {
         return { async ask({ stage }, signal) {
@@ -77,7 +79,7 @@ function setup() {
       },
     }),
     loadDraftContext: async (_owner, _id, seed) => ({
-      repoName: 'sample', recentIssues: [], input: seed, missingContext: control.missingContext,
+      repoName: 'sample', recentIssues: control.recentIssues, input: seed, missingContext: control.missingContext,
     }),
     prepareCandidate: draft => draft,
   });
@@ -85,12 +87,13 @@ function setup() {
   return { service, control, wait, store };
 }
 
-it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
+it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
   const { service, control, store, wait } = setup();
   const team = { ...input, agents: 5 };
   const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
   let id: string;
   wait.resolve();
+  if (mode === 'unverified') control.missingContext.push('recent_issues');
   if (mode === 'legacy') {
     id = store.start(binding, team).id;
     const first = store.beginRound(binding, id)!;
@@ -120,10 +123,12 @@ it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed ste
   control.stages.length = 0;
   control.timeoutPeers.clear();
   control.timeoutWriter = false;
-  if (mode === 'changed') control.missingContext.push('labels');
+  if (mode === 'changed') control.recentIssues.push('New issue since the review');
   const plan = await service.preview(owner, 'c', id);
   expect(plan.normal).toBe(mode === 'writer' ? 1 : mode === 'group' ? 3 : 6);
-  expect(plan.action).toBe(['changed','legacy'].includes(mode) ? 'review_saved' : 'retry');
+  expect(plan.action).toBe(['changed', 'legacy', 'unverified'].includes(mode) ? 'review_saved' : 'retry');
+  if (mode === 'unverified') expect(plan.context).toBe('unknown');
+  if (mode === 'changed') expect(plan.context).toBe('changed');
   expect(control.stages).toHaveLength(0);
   const command = { action: plan.action, planId: plan.planId, attempt: plan.attempt, requestId: 'recover', expectedSequence: read().sequence };
   const result = await service.command(owner, 'c', id, command);
@@ -184,6 +189,32 @@ it('leaves consensus approvable after worker cleanup fails', async () => {
   await service.command(owner, 'c', id, { action: 'approve', requestId: 'create', version: 1, expectedSequence: board.sequence });
   expect(control.writes).toBe(1);
   expect(control.calls).toBe(5);
+});
+
+it.each(['failed', 'pending'])('blocks a writer retry until its own lease has stopped (%s)', async mode => {
+  const { service, control, wait } = setup();
+  const stop = Promise.withResolvers<void>();
+  control.timeoutWriter = true;
+  if (mode === 'pending') control.pendingStop = stop.promise;
+  else control.failStop = true;
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', input);
+  await vi.waitFor(() => expect(control.workers).toBe(4));
+  const board = service.read(owner, 'c', id);
+  expect(board).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT', recovery: 'retry' });
+  expect((await service.options(owner, 'c')).available).toBe(2);
+  const command = { expectedSequence: board.sequence, requestId: 'resume' };
+  await expect(service.preview(owner, 'c', id)).rejects.toThrow('BRAINSTORM_BUSY');
+  await expect(service.command(owner, 'c', id, { ...command, action: 'continue' })).rejects.toThrow('BRAINSTORM_BUSY');
+  expect(control.calls).toBe(5);
+  if (mode === 'pending') {
+    stop.resolve();
+    control.timeoutWriter = false;
+    const plan = await vi.waitFor(() => service.preview(owner, 'c', id));
+    await service.command(owner, 'c', id, { ...command, action: 'retry', attempt: plan.attempt, planId: plan.planId });
+    await vi.waitFor(() => expect(service.read(owner, 'c', id).state).toBe('ready'));
+    expect(control.calls).toBe(6);
+  }
 });
 
 it('continues when a view disconnects, sends only committed notices, and denies a reconnected generation', async () => {
@@ -478,7 +509,7 @@ it('exposes comparable prices and recovers from a cold start without dispatching
 
 it('replays the latest notice without discussion text, serves scoped reads and closes the stream on logout', async () => {
   const { service, control, wait, app, sseRegistry, host, headers, root, post } = await portal();
-  control.missingContext.push('documentation', 'labels');
+  control.missingContext.push('documentation', 'labels', 'recent_issues');
   expect((await post(`${root}/options`, {})).json().available).toBe(20);
   const started = await post(root, input);
   expect(started.statusCode).toBe(202);
@@ -498,7 +529,7 @@ it('replays the latest notice without discussion text, serves scoped reads and c
   const detail = await app.inject({ url: `${path}?afterSeq=1`, headers });
   expect(detail.headers['cache-control']).toContain('no-store');
   expect(detail.json().posts).toHaveLength(5);
-  expect(detail.json().missingContext).toEqual(['documentation', 'labels']);
+  expect(detail.json().missingContext).toEqual(['documentation', 'labels', 'recent_issues']);
   expect((await post(`${path}/commands`, {
     action: 'archive', requestId: 'archive', expectedSequence: detail.json().sequence,
   })).statusCode).toBe(202);

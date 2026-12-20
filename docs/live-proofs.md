@@ -15,8 +15,10 @@ Keep receipts, keys, addresses and device codes private. The examples use
 After `npm run build`, `npm run test:browser -- Brainstorm.e2e.test.ts`
 uses two and five deterministic peers with a disposable Classic Git tracker
 and twenty with an injected GitHub transport. It checks motion and reduced
-motion, navigation and counts, a timed-out second draft, writer-only retry,
-round recaps, multi-page history and one creation despite a lost response.
+motion, navigation and counts, a timed-out second draft, round recaps,
+multi-page history and one creation despite a lost response. The synced
+Classic Git cases retry only the writer. With unavailable GitHub context,
+the owner must confirm twenty fresh verdicts and one writer turn.
 It checks for zero coding runs and no private guidance in browser storage,
 telemetry or the published issue. It does **not** verify live Copilot
 entitlement, model concurrency or real GitHub writes.

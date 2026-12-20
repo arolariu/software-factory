@@ -99,18 +99,17 @@ function promptFor(peer: number, input: PeerRequest) {
 
 export class InvalidPeerReply extends ApiFailure {
   readonly credits: number | null;
-  readonly correctable: boolean;
 
-  constructor(credits: number | null, correctable = true) {
-    super('DRAFT_INVALID_RESPONSE');
+  constructor(credits: number | null, code: 'DRAFT_INVALID_RESPONSE' | 'DRAFT_INVALID_INPUT' | 'BRAINSTORM_REPLY_TOO_LONG' = 'DRAFT_INVALID_RESPONSE') {
+    super(code);
     this.credits = credits;
-    this.correctable = correctable;
   }
 }
 
 function parseReply(raw: unknown, request: PeerRequest, credits: number | null, token: string): PeerReply {
   const invalid = new InvalidPeerReply(credits);
-  if (typeof raw !== 'string' || raw.length > MAX_FIELD_REPLY_LENGTH) throw invalid;
+  if (typeof raw !== 'string') throw invalid;
+  if (raw.length > MAX_FIELD_REPLY_LENGTH) throw new InvalidPeerReply(credits, 'BRAINSTORM_REPLY_TOO_LONG');
   let value: unknown;
   try {
     const text = raw.trim();
@@ -118,10 +117,10 @@ function parseReply(raw: unknown, request: PeerRequest, credits: number | null, 
     value = JSON.parse(opening && text.endsWith(MARKDOWN_CODE_FENCE)
       ? text.slice(opening[0].length, -MARKDOWN_CODE_FENCE.length) : text);
   } catch (error) {
-    if (error instanceof SyntaxError) throw containsSecrets(raw, [token]) ? new InvalidPeerReply(credits, false) : invalid;
+    if (error instanceof SyntaxError) throw containsSecrets(raw, [token]) ? new InvalidPeerReply(credits, 'DRAFT_INVALID_INPUT') : invalid;
     throw error;
   }
-  if (containsSecrets(value, [token])) throw new InvalidPeerReply(credits, false);
+  if (containsSecrets(value, [token])) throw new InvalidPeerReply(credits, 'DRAFT_INVALID_INPUT');
   const clean = (text: string) => {
     const safe = neutralizeGitHubText(text.trim());
     if (!safe || safe.length > BRAINSTORM_EXPLANATION_LIMIT) throw invalid;

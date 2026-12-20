@@ -72,7 +72,7 @@ try {
       const old = boards.read(binding, previous.id);
       assert.equal(old.state, 'paused');
       assert.equal(old.recovery, 'review_saved');
-      assert.equal(boards.preview(binding, previous.id, 'context').normal, 6);
+      assert.equal(boards.preview(binding, previous.id, { digest: 'context', verified: true }).normal, 6);
       assert.equal(old.votes.length, 0);
       assert.equal(old.current, null);
       assert.equal(db.prepare('SELECT count(*) FROM issue_brainstorm_publications').pluck().get(), 0);

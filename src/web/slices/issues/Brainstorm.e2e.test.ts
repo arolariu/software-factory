@@ -151,6 +151,11 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       }
       await app.listen({ host: '127.0.0.1', port });
       factory.start();
+      if (tracker) {
+        const repos = factory.portal.slices.repositories;
+        const sync = await repos.sync(owner, tracker.connectionId, { provisionArtifactBranch: false });
+        await expect.poll(async () => (await repos.read(owner, sync.operationId)).state, { timeout: 20_000 }).toBe('completed');
+      }
       await context.addCookies([{ name: 'factory_session', value: session, url: origin, httpOnly: true, sameSite: 'Lax' }]);
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       const main = page.getByRole('main');
@@ -238,11 +243,17 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       await page.getByRole('tab', { name: /Work item/ }).click();
       await expect(approve).toHaveCount(0);
       await button('Retry drafting').click();
-      await expect(main.getByText(/1 model turn to finish this round, up to 2/)).toBeVisible();
+      if (local) await expect(main.getByText(/1 model turn to finish this round, up to 2/)).toBeVisible();
+      else {
+        await expect(main.getByText(/Repository context could not be verified/)).toBeVisible();
+        await expect(main.getByText(/21 model turns to finish this round, up to 24/)).toBeVisible();
+      }
       expect(calls).toHaveLength(turns);
-      await button('Confirm retry').click();
+      await button(local ? 'Confirm retry' : 'Confirm review').click();
       await expect(page.getByRole('tab', { name: /Work item · v2/ })).toBeVisible();
-      expect(calls.slice(turns)).toEqual([`3:revise:${agents === 2 ? 1 : 3}`]);
+      const recovery = calls.slice(turns);
+      expect(recovery.at(-1)).toBe(`3:revise:${agents === 2 ? 1 : 3}`);
+      expect(recovery.slice(0, -1).sort()).toEqual(local ? [] : Array.from({ length: 20 }, (_, i) => `3:review:${i + 1}`).sort());
       await page.getByRole('tab', { name: /Message board/ }).click();
       await button('Round 3 recap').click();
       await expect(main.getByRole('article')).toHaveCount(agents);
@@ -261,13 +272,13 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
         await expect(page).toHaveURL(workspace);
         await button('Resume').click();
         await expect(button('Continue one round')).toBeEnabled();
-        expect(calls).toHaveLength(turns + 1);
+        expect(calls).toHaveLength(turns + 21);
         await button('Continue one round').click();
       }
       await expect(button('Review work item')).toBeVisible({ timeout: 20_000 });
-      const total = turns + (local ? 1 : 42);
+      const total = turns + (local ? 1 : 62);
       expect(calls).toHaveLength(total);
-      if (!local) await expect(main.getByRole('log').locator('tbody tr')).toHaveCount(126);
+      if (!local) await expect(main.getByRole('log').locator('tbody tr')).toHaveCount(146);
       await capture('board');
       for (const width of [390, 1080]) {
         await page.setViewportSize({ width, height: 720 });

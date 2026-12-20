@@ -157,6 +157,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
     case 'BRAINSTORM_CONTEXT_FULL':
       return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
     case 'BRAINSTORM_ROUND_TIMEOUT': return 'The round reached its time limit. Completed steps are saved.';
+    case 'BRAINSTORM_REPLY_TOO_LONG': return 'An agent exceeded the reply limit. No automatic retry was sent. Ask for a shorter answer or review the retry estimate.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
     case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';

@@ -72,13 +72,15 @@ it('retains an idea ballot across a writer failure but never approves it without
   const rename = { requestId: 'name', action: 'rename', name: 'Keep this name', expectedSequence: read().sequence } as const;
   store.command(binding, id, rename);
   expect(read()).toMatchObject({ displayName: rename.name, problem: 'DRAFT_TIMEOUT', recovery: 'retry' });
-  const preview = store.preview(binding, id, 'context');
+  const context = { digest: 'context', verified: true };
+  const preview = store.preview(binding, id, context);
   expect(preview).toMatchObject({ action: 'retry', normal: 1, peers: [1] });
   const command = { action: preview.action, attempt: preview.attempt, planId: preview.planId,
     requestId: 'retry', expectedSequence: read().sequence };
-  expect(() => store.command(binding, id, command, 'new-context')).toThrow('BRAINSTORM_CHANGED');
-  const accepted = store.command(binding, id, command, 'context');
-  expect(store.command(binding, id, command, 'context')).toEqual(accepted);
+  expect(() => store.command(binding, id, command, { ...context, verified: false })).toThrow('BRAINSTORM_CHANGED');
+  expect(() => store.command(binding, id, command, { ...context, digest: 'new-context' })).toThrow('BRAINSTORM_CHANGED');
+  const accepted = store.command(binding, id, command, context);
+  expect(store.command(binding, id, command, context)).toEqual(accepted);
   expect(store.record(key, revision)).toBe(false);
   expect(store.record({ ...key, attempt: key.attempt + 1 }, revision)).toBe(true);
   expect(read()).toMatchObject({ state: 'ready', displayName: rename.name, current: { version: 1 } });
@@ -93,10 +95,11 @@ it('offers explicit review of a full legacy proposal set but never treats agreem
   for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
   store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
   expect(read()).toMatchObject({ votes: [], current: null, recovery: 'review_saved' });
-  const preview = store.preview(binding, id, 'refreshed');
+  const context = { digest: 'refreshed', verified: true };
+  const preview = store.preview(binding, id, context);
   expect(preview).toMatchObject({ stage: 'verdict', context: 'unknown', normal: 3 });
   store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
-    planId: preview.planId, attempt: 0 }, 'refreshed');
+    planId: preview.planId, attempt: 0 }, context);
   expect(read().progress).toMatchObject({ proposals: 2, verdicts: 0, stage: 'verdict' });
 });
 

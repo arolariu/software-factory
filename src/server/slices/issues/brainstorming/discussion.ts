@@ -115,8 +115,7 @@ async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSign
     } catch (error) {
       if (error instanceof InvalidPeerReply) credits = error.credits;
       store.record(key, { kind: 'usage', peer, credits });
-      const unsafe = error instanceof InvalidPeerReply && !error.correctable;
-      const problem = unsafe ? 'DRAFT_INVALID_INPUT' : discussionProblem(error);
+      const problem = discussionProblem(error);
       logEvent('warn', 'BRAINSTORM_TURN_FAILED', {
         ...timing(), category: problem, timedOut: problem === 'DRAFT_TIMEOUT' || problem === 'BRAINSTORM_ROUND_TIMEOUT',
       });
@@ -125,7 +124,7 @@ async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSign
         return ask(stage, peer, { ...request, correction: true });
       }
       store.record(key, { ...progress, status: 'failed', problem });
-      if (problem === 'DRAFT_INVALID_RESPONSE' || problem === 'DRAFT_TIMEOUT') return problem;
+      if (problem === 'DRAFT_INVALID_RESPONSE' || problem === 'DRAFT_TIMEOUT' || problem === 'BRAINSTORM_REPLY_TOO_LONG') return problem;
       throw new ApiFailure(problem);
     }
     const recorded = store.record(key, change);

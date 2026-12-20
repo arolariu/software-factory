@@ -13,6 +13,7 @@ interface Worker {
 export type WorkerFactory = () => Promise<Worker>;
 export interface PeerLease {
   readonly peers: readonly Peer[];
+  readonly stopped: Promise<void>;
   open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal, checkAccess: () => void, selected?: readonly number[]): Promise<void>;
   fresh(selected: readonly number[], signal: AbortSignal): Promise<void>;
   release(): Promise<void>;
@@ -35,25 +36,26 @@ export async function forEachPeer(count: number, visit: (index: number, slot: nu
 export function createBrainstormPool(factory: WorkerFactory) {
   const idle: Worker[] = [];
   const leases = new Set<PeerLease>();
-  const unconfirmed = new Set<Worker>();
+  const unconfirmed = new Map<Worker, (() => void) | undefined>();
   let size = 0;
   let closed = false;
   let warming: Promise<void> | undefined;
 
-  async function retire(worker: Worker) {
+  async function retire(worker: Worker, onStopped?: () => void) {
     // An unconfirmed stop still consumes capacity. Never replace a possibly live worker.
     const confirmed = () => {
       unconfirmed.delete(worker);
       size--;
+      onStopped?.();
     };
     try {
       const pending = await worker.close();
       if (!pending) confirmed();
       else void pending.stopped.then(confirmed, () => {
-        unconfirmed.add(worker);
+        unconfirmed.set(worker, onStopped);
         recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
       });
-    } catch (error) { unconfirmed.add(worker); throw error; }
+    } catch (error) { unconfirmed.set(worker, onStopped); throw error; }
   }
 
   async function prepare() {
@@ -94,12 +96,15 @@ export function createBrainstormPool(factory: WorkerFactory) {
     }
     if (available() < count) throw new ApiFailure('BRAINSTORM_BUSY');
     const workers = idle.splice(0, Math.min(count, BRAINSTORM_SLOTS));
+    const stopped = Promise.withResolvers<void>();
+    let running = workers.length;
+    const confirmStop = () => { if (--running === 0) stopped.resolve(); };
     const peers: Peer[] = [];
     const lifetime = new AbortController();
     let releasing: Promise<void> | undefined;
     let openStage: PeerLease['fresh'] | undefined;
     const lease: PeerLease = {
-      peers,
+      peers, stopped: stopped.promise,
       async open(roster, token, signal, checkAccess, selected = roster.map(member => member.peer)) {
         if (openStage || releasing || roster.length !== count) throw new ApiFailure('BRAINSTORM_CHANGED');
         openStage = async (numbers, stageSignal) => {
@@ -132,7 +137,7 @@ export function createBrainstormPool(factory: WorkerFactory) {
       release() {
         lifetime.abort();
         openStage = undefined;
-        releasing ??= Promise.allSettled(workers.map(retire)).then(async results => {
+        releasing ??= Promise.allSettled(workers.map(worker => retire(worker, confirmStop))).then(async results => {
           leases.delete(lease);
           peers.length = 0;
           await warm();
@@ -150,9 +155,9 @@ export function createBrainstormPool(factory: WorkerFactory) {
     async close() {
       closed = true;
       const results = await Promise.allSettled([
-        warming, ...idle.splice(0).map(retire), ...[...leases].map(lease => lease.release()),
+        warming, ...idle.splice(0).map(worker => retire(worker)), ...[...leases].map(lease => lease.release()),
       ]);
-      const retries = await Promise.allSettled([...unconfirmed].map(retire));
+      const retries = await Promise.allSettled([...unconfirmed].map(([worker, confirm]) => retire(worker, confirm)));
       if ([...results, ...retries].some(r => r.status === 'rejected')) recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
     },
   };

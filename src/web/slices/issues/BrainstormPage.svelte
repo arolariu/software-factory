@@ -53,6 +53,8 @@
     polling = false;
     error = '';
     const target = connection, { id, publication } = board;
+    // The receipt is authoritative even if navigation cancels the optional issue refresh.
+    retirePublishedDraft(shell, target, id);
     if (publishRequested) {
       publishRequested = false;
       try {
@@ -65,7 +67,6 @@
         error = 'The issue was created. Sync the repository to refresh the Issues list.';
       }
     }
-    if (!signal.aborted) retirePublishedDraft(shell, target, id);
   }
 
   async function refresh() {

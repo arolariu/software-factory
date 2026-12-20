@@ -29,7 +29,7 @@ function scenario(agents: number, object = false) {
   }));
   const release = vi.fn(async () => {});
   const run = (checkAccess = () => {}) => runDiscussion({
-    id, binding, store, lease: { peers, release, open: async () => {}, fresh: async () => {} },
+    id, binding, store, lease: { peers, release, stopped: Promise.resolve(), open: async () => {}, fresh: async () => {} },
     context: { repoName: 'sample', input: seed, recentIssues: [], availableLabels: ['ui'] },
     prepareCandidate: draft => prepareIssueCandidate(draft, 'github', true), checkAccess,
   }, new AbortController().signal);
@@ -123,7 +123,7 @@ it('reserves at most three corrections across concurrent failures without droppi
 
 it('does not correct unsafe content or turn it into an endorsement', async () => {
   const f = scenario(2);
-  const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, false); });
+  const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, 'DRAFT_INVALID_INPUT'); });
   f.peers[0]!.ask = invalid;
   await f.run();
   expect(invalid).toHaveBeenCalledOnce();
@@ -131,7 +131,7 @@ it('does not correct unsafe content or turn it into an endorsement', async () =>
   expect(f.read().recovery).toBeUndefined();
 });
 
-it('keeps the measured cost of a malformed SDK reply without publishing it to the board', async () => {
+it.each(['malformed', 'oversized'])('meters %s SDK output without publishing it and corrects only safe format errors', async mode => {
   const f = scenario(2);
   let calls = 0;
   const worker = await createSdkWorkerFactory(async () => ({
@@ -139,7 +139,8 @@ it('keeps the measured cost of a malformed SDK reply without publishing it to th
     async createSession() {
       return {
         async sendAndWait() {
-          const content = ++calls === 1 ? '{"text":"Check limits"}' : '```json\n' + ' '.repeat(99_980) + 'invalid';
+          const content = ++calls === 1 ? '{"text":"Check limits"}' :
+            mode === 'oversized' ? 'x'.repeat(100_001) : '```json\n' + ' '.repeat(99_980) + 'invalid';
           return { data: { content } };
         },
         async disconnect() {},
@@ -154,8 +155,10 @@ it('keeps the measured cost of a malformed SDK reply without publishing it to th
     await worker.ping();
     f.peers[0] = await worker.open(f.read().roster[0]!, 'fixture', new AbortController().signal, () => {});
     await f.run();
-    expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null });
-    expect(f.read().roster[0]).toMatchObject({ credits: 0.75, usageIncomplete: false });
+    expect(calls).toBe(mode === 'oversized' ? 2 : 3);
+    expect(f.read()).toMatchObject({ state: 'paused', current: null,
+      problem: mode === 'oversized' ? 'BRAINSTORM_REPLY_TOO_LONG' : 'DRAFT_INVALID_RESPONSE' });
+    expect(f.read().roster[0]).toMatchObject({ credits: mode === 'oversized' ? 0.5 : 0.75, usageIncomplete: false });
     expect(f.read().posts.filter(p => p.kind === 'proposal')).toHaveLength(2);
     expect(f.read().posts.some(p => p.kind === 'revision')).toBe(false);
   } finally { await worker.close(); }
