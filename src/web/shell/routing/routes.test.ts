@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { params } from '../../params.js';
-import { describeRoute, lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
+import { describeRoute, lastConnectionOf, railEntries, railHref, routeOf, routeTemplateOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
 
 it('routes old settings links to the current configuration or shortcut dialog', () => {
   for (const hash of ['#crew', '#loadouts', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
@@ -49,9 +49,12 @@ it.each([
   ['/runs/run-1', route('run-detail', 'runs', 'Run', { runId: 'run-1' })],
   ['/runs/run%2Fbad', missing],
   ['/issues', route('issues', 'issues', 'Issues', { scoped: true })],
-  ['/brainstorming/', route('brainstorming', 'brainstorming', 'Brainstorming', { scoped: true })],
-  ['/brainstorming/board%3A3', route('brainstorm-detail', 'brainstorming', 'Brainstorm', { brainstormId: 'board:3' })],
-  ['/brainstorming/one%2Ftwo', missing],
+  ['/issues/brainstorming/', route('brainstorming', 'brainstorming', 'Brainstorming', { scoped: true })],
+  ['/issues/brainstorming/board%3A3', route('brainstorm-detail', 'brainstorming', 'Brainstorm', { brainstormId: 'board:3' })],
+  ['/issues/brainstorming/one%2Ftwo', missing],
+  ['/issues/brainstorming/one/two', missing],
+  ['/brainstorming', missing],
+  ['/brainstorming/board', missing],
   ['/pull-requests', route('pull-requests', 'pull-requests', 'Pull requests', { scoped: true })],
   ['/insights', insights],
   ['/statistics', insights],
@@ -93,7 +96,7 @@ const hrefs = (targets: RailTargets) => Object.fromEntries(railEntries.map(({ id
 
 it('links each rail entry to its canonical control room route', () => {
   expect(hrefs({ scope: null, connections, lastConnectionId: 'b:1' })).toEqual({
-    overview: '/overview', runs: '/runs', issues: '/issues', brainstorming: '/brainstorming',
+    overview: '/overview', runs: '/runs', issues: '/issues', brainstorming: '/issues/brainstorming',
     'pull-requests': '/pull-requests', insights: '/insights',
     information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins',
     skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', runners: '/settings/runners', settings: '/settings',
@@ -111,12 +114,18 @@ it('follows the scope on every scope-aware rail entry', () => {
   const targets = { scope: 'rb', connections, lastConnectionId: 'a' };
   expect(railHref('overview', targets)).toBe('/overview?repo=rb');
   expect(railHref('issues', targets)).toBe('/issues?repo=rb');
-  expect(railHref('brainstorming', targets)).toBe('/brainstorming?repo=rb');
+  expect(railHref('brainstorming', targets)).toBe('/issues/brainstorming?repo=rb');
   expect(railHref('pull-requests', targets)).toBe('/pull-requests?repo=rb');
   expect(railHref('runs', targets)).toBe('/runs?repo=rb');
   expect(railHref('insights', targets)).toBe('/insights?repo=rb');
   expect(railHref('information', targets)).toBe('/information');
   expect(railHref('runs', { ...targets, scope: 'github:9' })).toBe('/runs?repo=github%3A9');
+});
+
+it('keeps repository scope and private session IDs out of nested navigation telemetry', () => {
+  const library = new URL('/issues/brainstorming?repo=private', location.origin);
+  expect(routeTemplateOf(library)).toBe('/issues/brainstorming');
+  expect(routeTemplateOf(new URL('/issues/brainstorming/board.1', library))).toBe('/issues/brainstorming/:brainstormId');
 });
 
 it('builds a workbench path with the connection encoded, and the state when given', () => {

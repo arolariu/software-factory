@@ -4,7 +4,7 @@
   import { useShell } from '../../shell/context.js';
   import { accessProblem, PortalReadError, problemCode } from '../../shell/http/client.js';
   import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
-  import { narrowed } from '../../shell/routing/routes.js';
+  import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
   import { fetchIssueDetail } from './api.js';
   import { boardProblem, readBoard, sendBrainstormCommand, watchBoard, type BoardCommandOutcome } from './brainstorm-api.js';
   import { retirePublishedDraft } from './composer-drafts.svelte.js';
@@ -127,7 +127,7 @@
 <div class="session">
   <header>
     <div class="heading">
-      <a href={narrowed('/brainstorming', shell.scope)}>Brainstorming</a>
+      <a href={narrowed(brainstormingPath, shell.scope)}>Brainstorming</a>
       {#if connection}<span class="muted">{connection.name}</span>{/if}
     </div>
     <button type="button" class="quiet-action" onclick={() => shell.navigate(narrowed('/issues', shell.scope))}>Back to issues</button>

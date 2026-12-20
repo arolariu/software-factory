@@ -1,6 +1,6 @@
 import { onMount, tick, untrack } from 'svelte';
 import { useShell } from '../../shell/context.js';
-import { narrowed } from '../../shell/routing/routes.js';
+import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { supportsBrainstorm } from './brainstorm-api.js';
 import { createComposerDrafts, hasDraftWork } from './composer-drafts.svelte.js';
@@ -86,14 +86,14 @@ export function createComposerSession(view: {
 
   function browseBrainstorms() {
     rememberComposer();
-    shell.navigate(narrowed('/brainstorming', shell.scope));
+    shell.navigate(narrowed(brainstormingPath, shell.scope));
   }
 
   function brainstormFromDraft() {
     if (!connection || !supportsBrainstorm(connection)) return;
     drafts.captureBrainstorm(connection);
     rememberComposer();
-    const target = new URL(narrowed('/brainstorming', shell.scope), location.origin);
+    const target = new URL(narrowed(brainstormingPath, shell.scope), location.origin);
     target.searchParams.set('new', '1');
     shell.navigate(target.pathname + target.search);
   }

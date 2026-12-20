@@ -14,7 +14,7 @@ stay together in the repository.
    Write an issue yourself, ask Copilot for a quick draft, or use
    [Brainstorm with AI](docs/operations.md#brainstorm-a-work-item) to steer
    2 to 20 peers toward agreement on the idea, with up to three working at a time.
-   Reopen sessions in **Brainstorming** and review the wording yourself.
+   Reopen sessions under **Issues > Brainstorming** and review the wording yourself.
    Publishing an issue and starting a run are separate actions.
 2. **Review the plan.** Start a run on an open issue. Read the plan on the draft
    pull request, request changes, reject it or approve implementation.

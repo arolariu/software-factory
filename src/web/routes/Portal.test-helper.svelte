@@ -20,7 +20,7 @@
   function pagePath(current: Route) {
     if (current.page === 'not-found') return '/[...missing=portal]';
     if (current.page === 'run-detail') return '/runs/[runId=opaque]';
-    if (current.page === 'brainstorm-detail') return '/brainstorming/[brainstormId=opaque]';
+    if (current.page === 'brainstorm-detail') return '/issues/brainstorming/[brainstormId=opaque]';
     if (current.page === 'workbench') {
       if (!current.connectionId) return '/connections';
       return router.url.pathname.split('/')[3]

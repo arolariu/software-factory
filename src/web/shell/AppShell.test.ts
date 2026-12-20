@@ -71,9 +71,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Brainstorming', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Brainstorming Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
 });
 
 it.each([
@@ -81,7 +81,8 @@ it.each([
   ['/overview', 'Overview', 'Overview'],
   ['/runs', 'Runs', 'Runs'],
   ['/issues', 'Issues', 'Issues'],
-  ['/brainstorming', 'Brainstorming', 'Brainstorming'],
+  ['/issues/brainstorming', 'Brainstorming', 'Brainstorming'],
+  ['/issues/brainstorming/board.1', 'Brainstorming', 'Brainstorm'],
   ['/pull-requests', 'Pull requests', 'Pull requests'],
   ['/insights', 'Insights', 'Insights'],
   ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
@@ -395,6 +396,31 @@ it('narrows to ?repo= and remembers it', async () => {
   await expect.element(railLink('Runs')).toHaveAttribute('href', '/runs?repo=rb');
   await expect.element(railLink('Issues')).toHaveAttribute('href', '/issues?repo=rb');
   expect(where()).toBe('/statistics?repo=rb');
+});
+
+it('discloses Brainstorming under Issues without navigating and preserves the repository on either link', async () => {
+  const wire = show('/insights?repo=rb', undefined, connected());
+  await expect.poll(scopeLabel).toBe('contoso/web-portal');
+  const toggle = rail().getByRole('button', { name: 'Expand Issues' });
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(railLink('Brainstorming')).not.toBeInTheDocument();
+  await toggle.click();
+  const child = rail().getByRole('list', { name: 'Issues' }).getByRole('link', { name: 'Brainstorming' });
+  await expect.element(child).toHaveAttribute('href', '/issues/brainstorming?repo=rb');
+  expect(where()).toBe('/insights?repo=rb');
+  expect(reads(wire, '/api/brainstorms?repo=rb')).toBe(0);
+  await userEvent.keyboard('{Enter}');
+  await expect.element(toggle).toHaveAttribute('aria-expanded', 'false');
+  await userEvent.keyboard('{Space}{Tab}');
+  await expect.element(child).toHaveFocus();
+  await userEvent.keyboard('{Enter}');
+  await expect.poll(where).toBe('/issues/brainstorming?repo=rb');
+  expect(current()).toEqual(['Brainstorming']);
+  await railLink('Issues').click();
+  await expect.poll(where).toBe('/issues?repo=rb');
+  expect(current()).toEqual(['Issues']);
+  history.back();
+  await expect.element(child).toHaveAttribute('aria-current', 'page');
 });
 
 it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s return and withdraws revoked links', async (queue) => {
@@ -1946,7 +1972,7 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await bug.click();
   await page.getByRole('button', { name: 'Brainstorm with AI' }).click();
   const setup = page.getByRole('main');
-  await expect.poll(where).toContain('/brainstorming');
+  await expect.poll(where).toContain('/issues/brainstorming');
   await expect.element(setup.getByRole('alert')).toMatchTextContent(/Copilot account/);
   await setup.getByRole('button', { name: 'Back to issues' }).click();
   await expect.element(title).toHaveValue('Unpublished change');

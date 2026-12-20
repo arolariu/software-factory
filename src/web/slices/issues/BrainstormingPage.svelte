@@ -5,7 +5,7 @@
   import { useShell } from '../../shell/context.js';
   import { problemCode } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
-  import { narrowed } from '../../shell/routing/routes.js';
+  import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
   import { sameConnectionBinding } from '../../shell/routing/scope.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import {
@@ -117,7 +117,7 @@
       queues.put('brainstorm-status', filter);
       queues.put('brainstorm-repository', selected);
     }
-    shell.navigate(`/brainstorming/${encodeURIComponent(id)}`);
+    shell.navigate(`${brainstormingPath}/${encodeURIComponent(id)}`);
   }
   function start(id: string) {
     origin?.started(id);

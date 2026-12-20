@@ -111,7 +111,9 @@ from read-only Sync. Inspect unexpected branch changes before acknowledging drif
 
 ## Brainstorm a work item
 
-Open **Brainstorming** (`/brainstorming`) and choose **New brainstorm**.
+Expand **Issues** with the chevron in the navigation rail, select
+**Brainstorming** (`/issues/brainstorming`) and choose **New brainstorm**.
+Selecting the **Issues** label still opens the issue queue.
 To start with text from **Issues**, open **New work item** and select
 **Brainstorm with AI** beside **Create work item**. That handoff is in memory:
 if you reload before starting, return to Issues to bring the text over again.
@@ -162,8 +164,9 @@ pairing is required.
    is lost, retry the unchanged message in the same view. A started round
    still counts. The agents stop at agreement or after three automatic
    rounds. **Pause agents** stops sooner. Leaving the page does not stop work.
-5. Return via **Brainstorming**, **Issues > Brainstorms** or a direct link
-   (`/brainstorming/:brainstormId`). Filter by repository and status. **Rename**
+5. Return via **Issues > Brainstorming**, the **Brainstorms** button on the
+   Issues page or a direct link (`/issues/brainstorming/:brainstormId`).
+   Filter by repository and status. **Rename**
    changes the session name, not the issue title. **Archive** preserves the
    discussion here, not in the repository's Archived issues. **Resume**
    reopens it paused. Reading, renaming and resuming spend no model turns.

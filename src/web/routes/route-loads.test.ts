@@ -21,7 +21,7 @@ it('opens an opaque brainstorm deep link without reading an Issues queue or star
     if (url.includes('brainstorm') || url.endsWith('/issues')) requests.push(`${init?.method ?? 'GET'} ${url}`);
     return new Response(null, { status: 401 });
   });
-  history.replaceState(null, '', '/brainstorming/board%3A1');
+  history.replaceState(null, '', '/issues/brainstorming/board%3A1');
   instance = mount(Portal, { target: document.body, props: { depends } });
   await vi.waitFor(() => expect(requests).toEqual(['GET /api/brainstorms/board%3A1']));
   expect(depends).toHaveBeenCalledWith('factory:brainstorm');

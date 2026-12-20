@@ -168,7 +168,10 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       });
       await page.emulateMedia({ reducedMotion: agents === 5 ? 'reduce' : 'no-preference' });
       await page.goto(`${origin}/information`);
-      const issues = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues', exact: true });
+      const rail = page.getByRole('navigation', { name: 'Factory' });
+      const issues = rail.getByRole('link', { name: 'Issues', exact: true });
+      const library = rail.getByRole('link', { name: 'Brainstorming', exact: true });
+      await expect(library).toBeHidden();
       await issues.hover();
       await issues.click();
       await button('New work item').click();
@@ -176,14 +179,15 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       await title.fill('Ordinary draft');
       expect(boardRequests).toBe(0);
       await button('Brainstorm with AI').click();
-      await expect(page).toHaveURL(/\/brainstorming\?new=1$/);
+      await expect(page).toHaveURL(`${origin}/issues/brainstorming?new=1`);
+      await expect(library).toHaveAttribute('aria-current', 'page');
       await expect(page.getByRole('dialog')).toHaveCount(0);
       await page.getByLabel('What are you exploring?').fill('Download filtered orders');
       await page.getByLabel('Agents', { exact: true }).selectOption(String(agents));
       await page.getByLabel('Include a second model family').check();
       await capture('setup');
       await button('Start brainstorming').click();
-      await expect(page).toHaveURL(/\/brainstorming\/[\da-f-]+$/);
+      await expect(page).toHaveURL(/\/issues\/brainstorming\/[\da-f-]+$/);
       const workspace = page.url();
       await expect(main.getByText('Check the page limit.', { exact: true })).toBeVisible({ timeout: 20_000 });
       const horizon = main.getByRole('region', { name: 'Event horizon' });
@@ -230,14 +234,25 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
       expect(await page.evaluate(note => JSON.stringify([location.href, history.state, localStorage, sessionStorage])
         .includes(note), privateNote)).toBe(false);
-      await button('Brainstorms').click();
-      await expect(page).toHaveURL(`${origin}/brainstorming`);
+      if (agents === 5) {
+        await page.setViewportSize({ width: 390, height: 720 });
+        await button('Menu').click();
+        await button('Expand Issues').click();
+        await expect(library).toBeVisible();
+        await capture('issues-navigation-390');
+        await library.click();
+        await expect(rail).toBeHidden();
+        await page.setViewportSize({ width: 1080, height: 720 });
+      } else await button('Brainstorms').click();
+      await expect(page).toHaveURL(`${origin}/issues/brainstorming`);
       await button('Paused 1').click();
       await expect(button('All 1')).toBeVisible();
       await capture('library');
       await button('Export filtered orders').click();
       await expect(page).toHaveURL(workspace);
       if (!local) await page.reload();
+      await expect(library).toHaveAttribute('aria-current', 'page');
+      await expect(button('Collapse Issues')).toHaveAttribute('aria-expanded', 'true');
       await expect(button('Retry drafting')).toBeVisible();
       expect(starts).toBe(1);
       await page.getByRole('tab', { name: /Work item/ }).click();

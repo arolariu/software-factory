@@ -65,8 +65,10 @@ automatic publication, forced consensus or automatic retry of an issue write.
 
 Use the existing static SvelteKit portal and Fastify API per
 [ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md).
-Keep the feature in the Issues slice. Add **Brainstorming** beside **Issues**
-in Work, with normal scope, keyboard navigation, page titles and Back behavior.
+Keep the feature in the Issues slice. Nest **Brainstorming** under **Issues**
+in Work. The Issues link opens the queue, and its separate chevron expands
+or collapses the child without navigating. Open the group when entering
+the library or a session. Keep scope, keyboard navigation, titles and Back.
 
 ```text
 Brainstorming       All repositories                  New brainstorm
@@ -75,7 +77,7 @@ Name               Repository   Round    Status          Updated
 Export orders      Storefront   2        4/5 agree       Just now
 ```
 
-- `/brainstorming` lists accessible sessions, most recently updated first.
+- `/issues/brainstorming` lists accessible sessions, most recently updated first.
   Show state counts across the entire selected repository scope, not just
   the page. Include creating and uncertain sessions with a clear recovery
   action. Filter by state, paginate by update time and ID, deduplicate on
@@ -86,7 +88,7 @@ Export orders      Storefront   2        4/5 agree       Just now
   browser history or web storage. Losing that handoff must not silently
   start an empty discussion. Setup keeps the cost comparison, effort,
   second family, access checks and visible limits. Only **Start** spends turns.
-- `/brainstorming/:brainstormId` uses the opaque ID as a stable deep link.
+- `/issues/brainstorming/:brainstormId` uses the opaque ID as a stable deep link.
   Direct navigation, refresh and history restore read saved state only.
   Show the original repository and team, even if another filter is active.
   Changing repository scope never rebinds a board. Leaving detaches the view,

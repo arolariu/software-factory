@@ -266,8 +266,10 @@ reinserted without uploading again. Only images referenced by the description ar
 and Classic Git work items. The [Issues route](../../src/web/routes/issues/+page.ts)
 loads the queue, not the private board. The [composer session](../../src/web/slices/issues/composer-session.svelte.ts)
 hands the seed to inline setup in the [library](../../src/web/slices/issues/BrainstormingPage.svelte)
-at `/brainstorming` through owner-scoped memory. The [workspace](../../src/web/slices/issues/BrainstormPage.svelte)
-at `/brainstorming/:brainstormId` opens by ID. Both [reads](../../src/server/slices/issues/brainstorming/routes.ts)
+at `/issues/brainstorming` through owner-scoped memory. The [workspace](../../src/web/slices/issues/BrainstormPage.svelte)
+at `/issues/brainstorming/:brainstormId` opens by ID. Both routes expand
+**Issues** in the rail and select its **Brainstorming** child. Toggling the
+chevron alone does not navigate. Both [reads](../../src/server/slices/issues/brainstorming/routes.ts)
 check the owner, grant and connection generation before returning a name,
 count or discussion. Leaving detaches the stream, not the server job.
 Returning does not restart the discussion or replay approval.

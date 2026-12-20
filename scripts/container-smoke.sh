@@ -217,7 +217,7 @@ verify_engine() {
     bytes=$(curl_portal -fsS -o "$null_device" -w '%{size_download}' "$origin$path")
     [[ $bytes -gt 0 ]] || { printf '%s served an empty script at %s.\n' "$engine" "$path" >&2; return 1; }
   done <<< "$scripts"
-  for path in /brainstorming /brainstorming/example; do
+  for path in /issues/brainstorming /issues/brainstorming/example.1; do
     [[ $(curl_portal -fsS -H 'Accept: text/html' "$origin$path") == "$html" ]] ||
       { printf '%s did not serve the portal for %s.\n' "$engine" "$path" >&2; return 1; }
   done

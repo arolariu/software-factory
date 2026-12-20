@@ -10,11 +10,10 @@ flowchart LR
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
   I --> New["New work item"]
-  Work --> Saved["Brainstorming · /brainstorming"]
-  I -->|Brainstorms| Saved
+  I -->|Expand Issues or choose Brainstorms| Saved["Brainstorming · /issues/brainstorming"]
   New -->|Brainstorm with AI| Setup["Inline setup · owner draft in memory"]
   Saved -->|New brainstorm| Setup
-  Setup -->|Start| Brainstorm["/brainstorming/:brainstormId · Message board / Work item / Recaps"]
+  Setup -->|Start| Brainstorm["/issues/brainstorming/:brainstormId · Message board / Work item / Recaps"]
   Saved -->|Open session| Brainstorm
   Work --> P["Pull requests · /pull-requests"]
   I --> Thread["Issue discussion · retry, refresh or read earlier comments"]
@@ -91,7 +90,9 @@ example `/information?record=byoc-plan&short=1#information-report`. Searches,
 ordinary drafts, queue filters and selected file paths stay in memory. Kit may
 save numeric scroll offsets and history bookkeeping in tab storage.
 [Brainstorm boards](m3-draft-states.md) are private server records, not
-navigation state. The library follows scope. Opening a session checks its
+navigation state. The **Issues** link opens the queue. Its chevron reveals
+the **Brainstorming** child without navigating. The library follows scope.
+Opening a session checks its
 original binding rather than retargeting it to the current filter. Direct
 links and reloads do not start model work. Both sign-out controls and
 user-initiated scope changes on scoped pages consult the active

@@ -34,7 +34,8 @@ stateDiagram-v2
   missing steps only. Changed or unverifiable context or a
   complete legacy proposal set needs new verdicts. A legacy draft with
   unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
-- The owner can return through **Brainstorming** or **Issues > Brainstorms**.
+- The owner can return through **Issues > Brainstorming** in the rail or
+  the **Brainstorms** button on the Issues page.
   The original connection generation must still have access. Leaving a view or pausing
   the Event horizon animation does not pause the discussion.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub

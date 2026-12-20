@@ -120,7 +120,7 @@ it('opens without a title, pins the connection and two families, and never submi
   const { writes, control } = await open(false, url => url === '/api/connections'
     ? Response.json({ items: [{ ...connections[0], generation: 3 }] }) : undefined);
   await button('Brainstorm with AI').click();
-  await expect.poll(() => location.pathname).toBe('/brainstorming');
+  await expect.poll(() => location.pathname).toBe('/issues/brainstorming');
   await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   await expect.element(button('Start brainstorming')).toBeDisabled();
   await page.getByLabelText('What are you exploring?').fill('Export orders');
@@ -681,7 +681,7 @@ it('does not turn a reloaded composer handoff into a blank session or a model re
   const { writes } = await open(false, url => {
     if (url.includes('brainstorm')) requests.push(url);
     return undefined;
-  }, '/brainstorming?new=1');
+  }, '/issues/brainstorming?new=1');
   await expect.element(page.getByRole('alert')).toMatchTextContent(/draft is no longer available/);
   await expect.element(button('Start brainstorming')).not.toBeInTheDocument();
   await backToIssues();
@@ -709,7 +709,7 @@ it('does not retarget a scoped library to a different supported repository', asy
     if (url === '/api/connections') return Response.json({ items: [enterprise, ...connections] });
     if (url.endsWith('/brainstorms?repo=enterprise')) return Response.json({ items: [], nextCursor: null });
     return undefined;
-  }, '/brainstorming?repo=enterprise');
+  }, '/issues/brainstorming?repo=enterprise');
   await expect.element(button('New brainstorm')).toBeDisabled();
   await expect.element(page.getByText(/Choose a GitHub.com or Classic Git repository/)).toBeVisible();
   await expect.element(button('Export orders')).not.toBeInTheDocument();
@@ -722,7 +722,7 @@ it('uses the selected library destination for setup and retires the private idea
       { ...connections[0], id: 'c2', repoId: 'r2', name: 'Storefront', provider: 'local_git', host: 'local' }] });
     if (url.startsWith('/api/brainstorms')) return Response.json({ items: [], nextCursor: null });
     return undefined;
-  }, '/brainstorming');
+  }, '/issues/brainstorming');
   await expect.element(page.getByText('No brainstorms yet')).toBeVisible();
   await button('Archived 0').click();
   await expect.element(page.getByText('No sessions with this status')).toBeVisible();
