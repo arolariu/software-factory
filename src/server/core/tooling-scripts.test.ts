@@ -278,7 +278,6 @@ describe('tooling scripts', () => {
   });
 
   it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
-    const { existsSync, readFileSync } = await import('node:fs');
     const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
       runParallelTasks: (
         tasks: readonly { label: string; command: string }[],
@@ -291,7 +290,11 @@ describe('tooling scripts', () => {
     const sleeperScript = join(markerDir, 'sleeper.mjs');
     writeFileSync(
       sleeperScript,
-      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 10000);\n`,
+      `import { renameSync, writeFileSync } from 'node:fs';
+       const marker = ${JSON.stringify(pidFile)};
+       writeFileSync(marker + '.tmp', String(process.pid));
+       renameSync(marker + '.tmp', marker);
+       setTimeout(() => {}, 30000);`,
     );
     const childCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(sleeperScript)}`;
     const controller = new AbortController();
@@ -299,25 +302,16 @@ describe('tooling scripts', () => {
       write: () => {},
       signal: controller.signal,
     });
-    const waitStart = Date.now();
-    while (!existsSync(pidFile) && Date.now() - waitStart < 5_000) {
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    expect(existsSync(pidFile)).toBe(true);
-    const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
-
-    controller.abort();
-    const res = await pending;
-    expect(res.exitCode).not.toBe(0);
-
-    await new Promise((r) => setTimeout(r, 150));
-    let stillAlive = true;
     try {
-      process.kill(grandchildPid, 0);
-    } catch {
-      stillAlive = false;
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000, interval: 40 });
+    } finally {
+      controller.abort();
+      const res = await pending;
+      expect(res.exitCode).not.toBe(0);
     }
-    expect(stillAlive).toBe(false);
+    const grandchildPid = Number(readFileSync(pidFile, 'utf8'));
+    expect(grandchildPid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(grandchildPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
   });
 
   it.skipIf(process.platform === 'win32').each(['before', 'during'])('reaps a worker whose shell exits %s cancellation', async (when) => {
