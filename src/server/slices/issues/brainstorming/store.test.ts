@@ -60,6 +60,46 @@ it('invalidates votes when guidance arrives, rejects a late ballot and deduplica
   expect(store.list({ ...binding, ownerId: 'someone' }).items).toHaveLength(0);
 });
 
+it('retains an idea ballot across a writer failure but never approves it without the matching draft', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id, 'context')!;
+  const revision = { kind: 'candidate', peer: 1, draft, summary: 'First' } as const;
+  expect(store.record(key, revision)).toBe(false);
+  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Review this' });
+  for (const peer of [1, 2]) expect(store.record(key, { kind: 'verdict', peer, verdict: 'agree', explanation: 'Fits' })).toBe(true);
+  expect(read()).toMatchObject({ decisionBasis: 'idea', current: null, progress: { stage: 'draft', verdicts: 2 } });
+  store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  const rename = { requestId: 'name', action: 'rename', name: 'Keep this name', expectedSequence: read().sequence } as const;
+  store.command(binding, id, rename);
+  expect(read()).toMatchObject({ displayName: rename.name, problem: 'DRAFT_TIMEOUT', recovery: 'retry' });
+  const preview = store.preview(binding, id, 'context');
+  expect(preview).toMatchObject({ action: 'retry', normal: 1, peers: [1] });
+  const command = { action: preview.action, attempt: preview.attempt, planId: preview.planId,
+    requestId: 'retry', expectedSequence: read().sequence };
+  expect(() => store.command(binding, id, command, 'new-context')).toThrow('BRAINSTORM_CHANGED');
+  const accepted = store.command(binding, id, command, 'context');
+  expect(store.command(binding, id, command, 'context')).toEqual(accepted);
+  expect(store.record(key, revision)).toBe(false);
+  expect(store.record({ ...key, attempt: key.attempt + 1 }, revision)).toBe(true);
+  expect(read()).toMatchObject({ state: 'ready', displayName: rename.name, current: { version: 1 } });
+  expect(store.history(binding, id).items[0]).toMatchObject({ basis: 'idea', round: 1, votes: [{peer: 1},{peer: 2}] });
+  const approval = store.command(binding, id, { action: 'approve', requestId: 'publish', expectedSequence: read().sequence, version: 1 });
+  expect(approval.id).toBe(id);
+});
+
+it('offers explicit review of a full legacy proposal set but never treats agreement in text as a verdict', () => {
+  const { store, id, read } = setup();
+  const key = store.beginRound(binding, id)!;
+  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'Agree on v2' });
+  store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  expect(read()).toMatchObject({ votes: [], current: null, recovery: 'review_saved' });
+  const preview = store.preview(binding, id, 'refreshed');
+  expect(preview).toMatchObject({ stage: 'verdict', context: 'unknown', normal: 3 });
+  store.command(binding, id, { requestId: 'review', action: 'review_saved', expectedSequence: read().sequence,
+    planId: preview.planId, attempt: 0 }, 'refreshed');
+  expect(read().progress).toMatchObject({ proposals: 2, verdicts: 0, stage: 'verdict' });
+});
+
 it('requires all peers on one version, including after a refinement', () => {
   const { store, id, read } = setup();
   const key = store.beginRound(binding, id)!;

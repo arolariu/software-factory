@@ -154,6 +154,7 @@ const migrations: readonly Migration[] = [
   { version: 50, sql: readMigration('20261217210100-runs-local-history.sql') },
   { version: 51, sql: readMigration('20261218200000-issues-brainstorms.sql') },
   { version: 52, sql: readMigration('20261218223046-issues-brainstorm-rosters.sql') },
+  { version: 53, sql: readMigration('20261220120000-issues-brainstorm-rounds.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

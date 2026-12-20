@@ -3,7 +3,7 @@ import type SQLite from 'better-sqlite3';
 import type {
   BrainstormAcceptedDto, BrainstormCandidate, BrainstormCommandDto, BrainstormDetailDto,
   BrainstormListDto, BrainstormMember, BrainstormNoticeDto, BrainstormPost, BrainstormSummaryDto,
-  BrainstormVote, StartBrainstormDto,
+  BrainstormStage, BrainstormVote, StartBrainstormDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
 import {
   BRAINSTORM_PAGE_SIZE, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
@@ -14,6 +14,7 @@ import { containsSecrets } from '../../../core/security/activity-redact.js';
 import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { createPublicationStore } from './publication-store.js';
+import { createRoundStore } from './round-store.js';
 
 export interface BoardBinding {
   ownerId: string;
@@ -22,25 +23,29 @@ export interface BoardBinding {
   provider: 'github' | 'local_git';
   repositoryId: string;
 }
-export interface RoundKey { id: string; round: number; guidanceSequence: number }
+export interface RoundKey { id: string; round: number; guidanceSequence: number; attempt: number }
 type StoredSeed = StartBrainstormDto['seed'] & Pick<BrainstormDetailDto, 'missingContext'>;
 export type BoardChange =
   | { kind: 'pause'; problem: ProblemCode }
+  | { kind: 'progress'; stage: BrainstormStage; peer: number; status: 'working' | 'correcting' | 'failed'; problem?: ProblemCode }
+  | ({ kind: 'verdict'; credits?: number | null } & BrainstormVote)
   | { kind: 'usage'; peer: number; credits: number | null }
   | { kind: 'proposal'; peer: number; text: string; credits?: number | null }
   | { kind: 'candidate'; peer: number; draft: DraftedIssueDto; summary: string; credits?: number | null }
   | ({ kind: 'vote'; version: number; credits?: number | null } & BrainstormVote);
-type BoardRow = BrainstormNoticeDto & {
+export type BoardRow = BrainstormNoticeDto & {
   accountId: string; title: string; seed: string | null; roster: string;
+  displayName: string | null;
   round: number; remaining: number; version: number; guidanceSequence: number;
   updatedAt: number; problem: ProblemCode | null;
 };
 const scope = `owner_id=@ownerId AND connection_id=@connectionId AND generation=@generation
   AND provider=@provider AND repository_id=@repositoryId`;
-const columns = `id,title,sequence,state,updated_at AS updatedAt`;
+const columns = `id,title,display_name AS displayName,sequence,state,updated_at AS updatedAt`;
 const iso = (ms: number) => new Date(ms).toISOString();
-const summary = (row: Omit<BrainstormSummaryDto, 'updatedAt'> & { updatedAt: number }): BrainstormSummaryDto => ({
+const summary = (row: Pick<BoardRow, keyof BrainstormSummaryDto>): BrainstormSummaryDto => ({
   id: row.id, title: row.title, sequence: row.sequence, state: row.state, updatedAt: iso(row.updatedAt),
+  ...(row.displayName && { displayName: row.displayName }),
 });
 const changed = (): never => { throw new ApiFailure('BRAINSTORM_CHANGED'); };
 
@@ -68,20 +73,21 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     for (const listener of listeners.get(id) ?? []) listener({ id, sequence, state }, guidanceSequence);
   }
   const publication = createPublicationStore(db, now, notify);
+  const rounds = createRoundStore(db);
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
     (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
-  const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null) =>
-    insertPost.run(row.id, row.sequence, row.round, peer, row.version || null, kind, text, now());
-  const ballots = db.prepare<[string, number, number], BrainstormVote>(`SELECT peer,verdict,explanation
-    FROM issue_brainstorm_votes WHERE board_id=? AND version=? AND guidance_sequence=? ORDER BY peer`);
-  const votes = (row: BoardRow) => ballots.all(row.id, row.version, row.guidanceSequence);
+  const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null, version = row.version || null) =>
+    insertPost.run(row.id, row.sequence, row.round, peer, version, kind, text, now());
+  const votes = rounds.votes;
   const unanimous = (row: BoardRow) => {
+    const round = rounds.current(row);
+    if (round && (round.stage !== 'complete' || round.baseVersion + 1 !== row.version)) return false;
     const current = votes(row);
     return current.length === JSON.parse(row.roster).length && current.every(v => v.verdict === 'agree');
   };
   const update = db.prepare(`UPDATE issue_brainstorms SET state=@state,sequence=@sequence,
     guidance_sequence=@guidanceSequence,round=@round,remaining=@remaining,version=@version,roster=@roster,
-    title=@title,problem=@problem,updated_at=@updatedAt WHERE id=@id`);
+    title=@title,display_name=@displayName,problem=@problem,updated_at=@updatedAt WHERE id=@id`);
   function save(row: BoardRow) {
     update.run({ ...row, updatedAt: now() });
     return { id: row.id, sequence: row.sequence };
@@ -123,7 +129,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       return { id, sequence: 1 };
     });
   }
-  function command(binding: BoardBinding, id: string, input: BrainstormCommandDto) {
+  function command(binding: BoardBinding, id: string, input: BrainstormCommandDto, contextDigest?: string) {
     return execute(binding, id, input, () => {
       const row = requireBoard(binding, id);
       if (input.expectedSequence > row.sequence) changed();
@@ -134,9 +140,23 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
         if (row.state === 'ready') row.state = 'paused';
       }
       const state = row.state;
+      if (input.action === 'retry' || input.action === 'review_saved') {
+        if (!contextDigest) throw new ApiFailure('BRAINSTORM_CHANGED');
+        rounds.resume(row, contextDigest, input.action, input.attempt, input.planId);
+      }
       row.sequence++;
-      row.problem = null;
+      if (input.action !== 'rename') row.problem = null;
       switch (input.action) {
+        case 'rename':
+          if (state === 'published' || state === 'publishing' || state === 'uncertain') changed();
+          if (!input.name.trim() || containsSecrets(input.name)) throw new ApiFailure('DRAFT_INVALID_INPUT');
+          row.displayName = input.name.trim();
+          break;
+        case 'retry':
+        case 'review_saved':
+          row.state = 'discussing';
+          row.remaining = 0;
+          break;
         case 'post':
         case 'refine':
           if (input.action === 'refine' ? state !== 'ready' : state !== 'discussing' && state !== 'paused') changed();
@@ -177,35 +197,56 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       return save(row);
     });
   }
-  function beginRound(binding: BoardBinding, id: string): RoundKey | null {
+  const begin = db.transaction((binding: BoardBinding, id: string, contextDigest?: string) => {
     const row = requireBoard(binding, id);
     if (row.state !== 'discussing') return null;
     row.sequence++;
     if (!row.remaining) row.state = 'paused';
-    else { row.remaining--; row.round++; }
+    else {
+      row.remaining--;
+      row.round++;
+      if (contextDigest) rounds.start(row, contextDigest);
+    }
     save(row);
-    notify(id);
-    return row.state === 'paused' ? null : { id, round: row.round, guidanceSequence: row.guidanceSequence };
+    return row;
+  });
+  function beginRound(binding: BoardBinding, id: string, contextDigest?: string): RoundKey | null {
+    const row = begin.immediate(binding, id, contextDigest);
+    if (row) notify(id);
+    return !row || row.state === 'paused' ? null :
+      { id, round: row.round, guidanceSequence: row.guidanceSequence, attempt: contextDigest ? 1 : 0 };
   }
   const recordChange = db.transaction((key: RoundKey, change: BoardChange) => {
     const row = byId.get(key.id);
     if (!row) return false;
     // A cancelled turn can still cost credits, but must never post or vote on a newer round.
     if (change.kind !== 'usage' && (row.state !== 'discussing' || row.round !== key.round ||
-      row.guidanceSequence !== key.guidanceSequence)) return false;
+      row.guidanceSequence !== key.guidanceSequence || (rounds.current(row)?.attempt ?? 0) !== key.attempt)) return false;
     row.sequence++;
     if (change.kind === 'pause') {
       row.problem = change.problem;
       row.state = 'paused';
+    } else if (change.kind === 'progress') {
+      if (change.peer < 1 || change.peer > JSON.parse(row.roster).length ||
+          !rounds.step(row, change.stage, change.peer, change.status, change.problem)) return false;
     } else {
       const roster: BrainstormMember[] = JSON.parse(row.roster);
       const member = roster[change.peer - 1];
       if (!member) return false;
+      if (key.attempt && change.kind !== 'usage') {
+        if (change.kind === 'vote') return false;
+        const stage = change.kind === 'proposal' ? 'propose' : change.kind === 'verdict' ? 'verdict' : 'draft';
+        if (!rounds.step(row, stage, change.peer, 'submitted')) return false;
+      }
       if (change.kind === 'usage' && change.credits === null && member.usageIncomplete) return false;
       if (change.credits == null) member.usageIncomplete = true;
       else member.credits = (member.credits ?? 0) + change.credits;
       row.roster = JSON.stringify(roster);
       switch (change.kind) {
+        case 'verdict':
+          if (!key.attempt) return false;
+          post(row, change.verdict, change.explanation, change.peer, null);
+          break;
         case 'proposal':
           post(row, 'proposal', change.text, change.peer);
           break;
@@ -217,6 +258,10 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
             row.id, row.version, row.round, row.guidanceSequence, JSON.stringify(candidate), issueUpdateFingerprint(change.draft),
           );
           post(row, 'revision', change.summary, change.peer);
+          if (key.attempt) {
+            if (unanimous(row)) row.state = 'ready';
+            else if (!row.remaining) row.state = 'paused';
+          }
           break;
         }
         case 'vote': {
@@ -243,12 +288,17 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   function read(binding: BoardBinding, id: string, afterSeq = 0): BrainstormDetailDto {
     const row = requireBoard(binding, id);
     const seed: StoredSeed | null = row.seed && JSON.parse(row.seed);
+    const round = rounds.current(row);
+    const recovery = rounds.recovery(row, round);
     const [current, previous] = versions.all(id).map<BrainstormCandidate>(v => JSON.parse(v.candidate));
     const posts = page.all(id, afterSeq, BRAINSTORM_PAGE_SIZE + 1);
     const result = db.prepare<[string], { result: string }>(
       "SELECT result FROM issue_brainstorm_publications WHERE board_id=? AND state='confirmed'").get(id);
     return {
       ...summary(row), roster: JSON.parse(row.roster), guidanceSequence: row.guidanceSequence,
+      decisionBasis: round ? 'idea' : 'draft',
+      ...(round && { progress: rounds.progress(row, round) }),
+      ...(recovery && { recovery }),
       ...(seed?.missingContext?.length && { missingContext: seed.missingContext }),
       round: row.round, remaining: row.remaining, problem: row.problem, current: current ?? null,
       previous: previous ?? null, votes: votes(row), publication: result ? JSON.parse(result.result) : null,
@@ -258,6 +308,8 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound,
+    preview: (binding: BoardBinding, id: string, digest: string) => rounds.preview(requireBoard(binding, id), digest),
+    history: (binding: BoardBinding, id: string, before?: number) => rounds.history(requireBoard(binding, id).id, before),
     pauseIfDiscussing(id: string, problem: ProblemCode) {
       const result = db.prepare(`UPDATE issue_brainstorms SET state='paused',problem=?,sequence=sequence+1,updated_at=?
         WHERE id=? AND state='discussing'`).run(problem, now(), id);
@@ -308,10 +360,10 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       const rows = db.prepare<[number, number], { id: string }>(`SELECT id FROM issue_brainstorms
         WHERE state='published' AND seed IS NOT NULL AND updated_at<? LIMIT ?`).all(before, BRAINSTORM_PRUNE_BATCH_SIZE);
       for (const { id } of rows) {
-        for (const table of ['votes', 'versions', 'posts']) {
+        for (const table of ['rounds', 'votes', 'versions', 'posts']) {
           db.prepare(`DELETE FROM issue_brainstorm_${table} WHERE board_id=?`).run(id);
         }
-        db.prepare("UPDATE issue_brainstorms SET seed=NULL,title='Published work item' WHERE id=?").run(id);
+        db.prepare("UPDATE issue_brainstorms SET seed=NULL,display_name=NULL,title='Published work item' WHERE id=?").run(id);
       }
       return rows.length;
     }).immediate,

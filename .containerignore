@@ -123,6 +123,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217210100-runs-local-history.sql
 !src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql
 !src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql
+!src/server/core/persistence/migrations/20261220120000-issues-brainstorm-rounds.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -295,6 +296,7 @@ src/server/slices/issues/brainstorming/**
 !src/server/slices/issues/brainstorming/publication-store.ts
 !src/server/slices/issues/brainstorming/publisher.test.ts
 !src/server/slices/issues/brainstorming/publisher.ts
+!src/server/slices/issues/brainstorming/round-store.ts
 !src/server/slices/issues/brainstorming/routes.ts
 !src/server/slices/issues/brainstorming/service.test.ts
 !src/server/slices/issues/brainstorming/service.ts
