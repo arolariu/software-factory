@@ -61,8 +61,9 @@ engine via `rdctl`. Append `--browser` for the Podman browser check. The
 preloaded modules, startup, replacement, storage and backup on test volumes,
 not your live data. Its [fixture](../src/server/core/composition/portal.image.test.ts)
 claims a synthetic owner and checks that the connection survives replacement
-and restore. An interrupted 20-peer brainstorm must remain paused without
-publishing. The check needs no GitHub sign-in or provider credentials.
+and restore. It verifies both an interrupted 20-peer checkpoint and a legacy
+five-peer discussion. Neither may resume or publish on startup. The check
+needs no GitHub sign-in or provider credentials.
 
 ## Desktop
 
@@ -110,11 +111,22 @@ from read-only Sync. Inspect unexpected branch changes before acknowledging drif
 
 ## Brainstorm a work item
 
-In **Issues** open **New work item** and select **Brainstorm with AI** beside
-**Create work item**. Start with a rough idea or your current text. For a
-quick one-shot suggestion, use **Generate with AI** or **Enhance with AI**
-instead. Brainstorming supports GitHub.com and Classic Git repositories.
-Issue runs and runner pairing are not prerequisites.
+Expand **Issues** with the chevron in the navigation rail, select
+**Brainstorming** (`/issues/brainstorming`) and choose **New brainstorm**.
+Selecting the **Issues** label still opens the issue queue.
+To start with text from **Issues**, open **New work item** and select
+**Brainstorm with AI** beside **Create work item**. That handoff is in memory:
+if you reload before starting, return to Issues to bring the text over again.
+After a successful start, Back returns to the parked composer. If you
+navigate away before confirmation, check the library first. In the same
+tab, **Retry start** reuses the original request and settings. It can
+start paid turns only if the request was not already accepted. **Cancel**
+keeps this option. To use a different draft, choose **Start over** and
+confirm **Abandon request**. This forgets the retry, not your draft. It
+does not stop a session the factory already started.
+For a one-shot suggestion, keep using **Generate with AI** or **Enhance with AI**.
+Brainstorming supports GitHub.com and Classic Git. No coding run or runner
+pairing is required.
 
 1. Check the repository and choose 2 to 20 agents (default 2), a Copilot
    model and its reasoning effort. The initial suggestion compares enabled
@@ -126,47 +138,60 @@ Issue runs and runner pairing are not prerequisites.
    This comparison is not a quote or a speed guarantee.
    If you include a second model family,
    agents alternate models, starting with the first. Five agents split
-   three to two. Every agent proposes and reviews, including the one
-   writing this round's draft.
+   three to two. The repository, account and team stay fixed for the session.
 2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
-   available repository context. If GitHub documentation or labels could
-   not be read, the board names what was missing. Check those details
-   before approval. Each round can use two turns per agent
-   plus one revision. At 20 agents that's up to 41 turns per round or
-   **123 turns** across three automatic rounds. Review the maximum before
-   starting. Totals include measured calls even when the reply was rejected.
+   available repository context. If recent issues, documentation or labels
+   could not be verified, the board names those sources. Check those details
+   before approval. Each agent proposes an approach, then judges the idea
+   in a fresh session with the other agents' proposals, not its own. A
+   rotating writer uses all proposals and verdicts to save a recap and a
+   work item together. At 20 agents that's **41 turns per round**, up to
+   **44** with corrections (123 normally, 132 maximum for three rounds).
+   Totals include measured calls even when the reply was rejected.
    An interrupted or unmeasured call leaves the measured total marked
    **partial**. No readings means usage is unknown.
-   Each agent gets its own session. At most three agents work at a time
+   At most three agents work at a time
    across the factory, separately from coding runs. Larger groups take
    longer. If another discussion is running or workers are restarting,
-   retry shortly.
-3. Follow **Message board** for proposals, votes and objections. In Event
+   retry shortly. The factory blocks new model calls on this session until
+   its previous workers have stopped, even if other workers are free.
+3. Follow **Message board** for proposals, idea verdicts and objections. In Event
    horizon, select an agent to find its latest post or **View objection**
-   to inspect a blocker. Only a newer vote by that agent replaces its
-   objection. Select a sender in the log and use Up and Down to browse.
-   Inspecting history holds the picture still. **Back to latest** resumes
-   following new messages without replaying older ones. Expand
-   the usage total for individual models, efforts, costs and votes. **Pause
-   animation** only stops motion; it does not cancel calls or save credits.
-   The full log works with reduced motion or without canvas.
-   Post a message to steer everyone and invalidate earlier votes.
-   If the response is lost, retry the unchanged
-   message in the same dialog to avoid posting it twice. **Work item**
-   shows the candidate and changes. Closing the dialog does not stop work.
-   At consensus or after three automatic rounds, the agents stop. Use
-   **Pause** to stop sooner. After a pause, continue one round at a time.
-4. Open **Issues > Brainstorms** to return. **Archive** preserves the
-   unpublished discussion here, not in the repository's Archived issues.
-   **Resume** reopens it paused. A factory restart pauses interrupted work.
+   to inspect a blocker. Only that agent's later verdict in a completed
+   round replaces the objection. Use Up and Down on a sender to browse.
+   Reading history stops automatic scrolling, not live motion. **Back to
+   latest** resumes following. Bursts may share an animation; every post
+   stays in the log. The last arrivals can finish animating after agents
+   stop. With reduced motion, choose **Play animation** to
+   opt in for this visit. **Pause animation** does not stop calls or save
+   credits. The log also works without canvas.
+4. Open a **Round recap** or the **Recaps** tab to inspect each agent's
+   contribution, the goal, blockers and earlier drafts. **Work item** shows
+   the last saved version and a comparison. A draft with objections is
+   provisional. Post guidance to invalidate earlier verdicts. If the response
+   is lost, retry the unchanged message in the same view. A started round
+   still counts. The agents stop at agreement or after three automatic
+   rounds. **Pause agents** stops sooner. Leaving the page does not stop work.
+5. Return via **Issues > Brainstorming**, the **Brainstorms** button on the
+   Issues page or a direct link (`/issues/brainstorming/:brainstormId`).
+   Filter by repository and status. Live updates keep sessions in place
+   while the pointer or keyboard focus is in the list. A `?` means the
+   count is unavailable, not zero. **Rename**
+   changes the session name, not the issue title. **Archive** preserves the
+   discussion here, not in the repository's Archived issues. **Resume**
+   reopens it paused. Reading, renaming and resuming spend no model turns.
    A disconnected repository's boards do not transfer to a new connection.
    If creation was unresolved, check the original destination before doing
    anything else. Do not resubmit under a new connection.
-5. After unanimous agreement, **Refine** with another message, **Archive**,
-   or review **Work item** and choose **Approve and create**. This creates
+6. Agents agree on the **idea**, not the writer's exact wording. When the
+   corresponding draft is saved, **Refine** for one more round or review
+   **Work item** and choose **Approve and create**. Older sessions with a
+   unanimous draft review keep that decision. Approval creates
    one issue on GitHub or one Classic Git tracker record. It never starts
    a coding run. Publication clears only the unchanged draft that started
-   the discussion, even if you reopened it from **Brainstorms**. If GitHub
+   the discussion, even if you reopened it from **Brainstorms**. A confirmed
+   issue read keeps the new issue in the open queue across visits in this
+   tab until Sync includes it. If GitHub
    refuses the issue, review the work item and labels before approving
    again. If the outcome is unknown, use **Recheck**, not a
    second manual creation. If Classic Git proves the write never happened,
@@ -174,8 +199,41 @@ Issue runs and runner pairing are not prerequisites.
    the linked issue, including later body edits or unexpected GitHub labels.
    Published discussions lose their text after 30 days; the receipt remains.
 
+### Recover a paused brainstorm
+
+- **Invalid format:** the factory asks just that agent to correct the format
+  once, up to three extra turns across the round. If this fails, review the
+  incomplete agents and the estimate. Confirm one retry for the group.
+  A retried answer can receive one correction within the remaining round budget.
+  Successful replies are kept. Resolve account or quota problems first.
+  Sensitive or oversized replies never trigger automatic corrections. If
+  an agent reply was withheld, review the discussion and choose **Continue
+  one round** to proceed. You do not need to edit the withheld reply.
+- **Writing timed out:** agreement alone does not save a version. If v1 is
+  still current and five idea verdicts are saved, **Retry drafting** checks
+  context. With no changes, **Confirm retry** normally costs one writer
+  turn, not eleven. A retry finishes just this round. A restart pauses
+  interrupted work; neither a timeout nor a restart resends a request.
+  Only the writer's model and reasoning effort need to be available for
+  a writer-only retry.
+- **Connection to Copilot failed:** other agents can finish the current
+  step. Check the connection, then review the estimate for the remaining
+  work. There is no automatic resend.
+- **Changed or unknown context:** review the revised turn estimate. Even if
+  a source was unavailable both times, it cannot be verified. Sync recent
+  issues and check repository access. **Confirm review** keeps proposals
+  and collects fresh verdicts before writing. If the context changes while
+  agents are starting, the factory pauses before spending a turn. Check the
+  new estimate and confirm again.
+  On an older board, "agree on v2" in a proposal is not a vote. **Review
+  saved proposals** with five complete proposals needs five verdicts and
+  one writer turn. An incomplete older set needs a new round instead.
+- **New direction:** post guidance, then **Continue one round**. This is
+  new work, not a retry. These actions never retry issue creation.
+
 Brainstorming accepts text only: an idea up to 4,000 characters, title up to
-256, description up to 20,000 and at most ten labels. A round has three minutes
+256, description up to 20,000 and at most ten labels. Proposals and verdicts
+have 40 seconds each; writing has 90. A round has three minutes
 for up to three agents, plus 90 seconds for each additional group of up to
 three (12 minutes maximum). The discussion budget is 32,000 characters.
 Each agent beyond three adds 1,000 characters for owner guidance, current

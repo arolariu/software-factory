@@ -23,8 +23,11 @@ erDiagram
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ issue_brainstorms : scopes
   issue_brainstorms ||--o{ issue_brainstorm_posts : orders
+  issue_brainstorms ||--o{ issue_brainstorm_rounds : checkpoints
+  issue_brainstorm_rounds ||--o{ issue_brainstorm_steps : tracks
+  issue_brainstorm_posts |o--o{ issue_brainstorm_steps : substantiates
   issue_brainstorms ||--o{ issue_brainstorm_versions : proposes
-  issue_brainstorm_versions ||--o{ issue_brainstorm_votes : receives
+  issue_brainstorm_versions ||--o{ issue_brainstorm_votes : legacy
   issue_brainstorms ||--o{ issue_brainstorm_requests : deduplicates
   issue_brainstorms ||--o| issue_brainstorm_publications : reserves
   repo_connections ||--o{ runs : scopes
@@ -45,13 +48,15 @@ erDiagram
   runs ||--o{ byoc_tool_audit : audits
 ```
 
-This is a subset of `factory.sqlite` (schema `v52`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v53`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical
 binding to the original connection generation, not a cascading foreign key.
+An idea verdict is a submitted review step linked to its post. Earlier
+version-bound ballots are not migrated into review steps.
 Linked intents pin the original session and profile generation without a cascading
 session foreign key; their device codes and checkpointed tokens remain in the vault.
 The [data model](../data-model.md) lists the other tables, branch namespaces and

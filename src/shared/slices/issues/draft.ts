@@ -1,8 +1,14 @@
 import {
+  BRAINSTORM_CORRECTIONS,
   DRAFT_FAILURE_CATEGORIES,
   DRAFT_MODES,
   DRAFT_UNCHANGED_SUFFIX,
 } from './constants.js';
+
+export function brainstormTurns(agents: number) {
+  const normal = 2 * agents + 1;
+  return { normal, maximum: normal + BRAINSTORM_CORRECTIONS };
+}
 
 /** Normalized failure category produced when classifying AI drafting errors across server and browser boundaries. */
 export type DraftFailureCategory = (typeof DRAFT_FAILURE_CATEGORIES)[number];

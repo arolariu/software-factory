@@ -17,7 +17,7 @@ flowchart TB
   App -->|Fenced context| SDK["Local Copilot runtime"]
   SDK -->|Model requests| Copilot["Copilot"]
   SDK -->|Run tools only| Shell["Workspace and host shell"]
-  App -->|Fenced draft, context and contributions| Peers["B4 · Tool-free brainstorming peers"]
+  App -->|Fenced brief, context and stage-specific posts| Peers["B4 · Tool-free brainstorming peers"]
   Peers -->|Independent model requests| Copilot
   Peers -->|Untrusted JSON checked by Issues| App
   App <-->|Private stdio| Gateway["Runner gateway"]
@@ -33,9 +33,11 @@ commands run as the service account, not in an OS sandbox. Do not run untrusted 
 on a sensitive host. [T2](t2-telemetry-flow.md) shows the diagnostic path.
 
 Peer sessions have no checkout or tools. Sessions on a shared process
-belong to the same board and account. The owner reads the private
-[board](m3-draft-states.md) over authenticated HTTP; live notices contain
-no post text. Only the approved work item and connector metadata go to
+belong to the same board and account. Each fresh verdict session excludes
+that peer's current proposal and all current verdicts. The owner reads the
+library, [board](m3-draft-states.md) and recaps over authenticated HTTP
+under the original repository binding. Live notices contain no post text.
+Only the approved work item and connector metadata go to
 GitHub or Classic Git, not a discussion checkpoint.
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).

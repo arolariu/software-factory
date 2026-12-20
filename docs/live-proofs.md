@@ -13,13 +13,24 @@ Keep receipts, keys, addresses and device codes private. The examples use
 ## Work-item brainstorming
 
 After `npm run build`, `npm run test:browser -- Brainstorm.e2e.test.ts`
-uses two deterministic peers with a disposable Classic Git tracker and
-twenty with an injected GitHub transport. It exercises Event horizon,
-multi-page history, approval, lost-response recovery
-and privacy of the discussion. It does **not** verify live Copilot entitlement,
-model concurrency or real GitHub writes.
+uses two and five deterministic peers with a disposable Classic Git tracker
+and twenty with an injected GitHub transport. It checks motion and reduced
+motion, navigation and counts, a timed-out second draft, round recaps,
+multi-page history and one creation despite a lost response. The synced
+Classic Git cases retry only the writer. With unavailable GitHub context,
+the owner must confirm twenty fresh verdicts and one writer turn.
+It checks for zero coding runs and no private guidance in browser storage,
+telemetry or the published issue. It does **not** verify live Copilot
+entitlement, model concurrency or real GitHub writes.
 
-**Measured on Windows, 2026-12-19.** One authorized live round per size
+The migration suite restores a v52 backup with historical votes, five
+suggestions and creation receipts. The service suite checks that explicit
+review of five saved suggestions costs six normal turns, whereas five
+saved idea verdicts with unchanged context need only the writer.
+
+**Earlier draft-vote protocol, Windows, 2026-12-19.** These timings predate
+fresh verdict sessions. They are not benchmarks for the new workflow.
+One authorized live round per size
 used the built discussion service's worker pool, SDK 1.0.34, GPT-6 Luna
 with reasoning off, the same short synthetic idea and an in-memory board.
 No repository content, publisher, retries or extra rounds. Round time
@@ -59,7 +70,9 @@ than three simultaneous turns, no queued turns after stop, and no peer
 silently dropped. Steer during a turn and confirm that the original send
 settles and the SDK acknowledges cancellation before a different session
 uses that process. Keep a test objection open to check the three-round
-pause. Check one issue and no extra run after approval and a lost response.
+pause. Verify fresh review sessions exclude each peer's own proposal,
+and that a writer timeout keeps the verdicts without publishing anything.
+Check one issue and no extra run after approval and a lost response.
 Capture only counts, timings, versions and outcomes, never board text or grants.
 
 ## Factory-managed workspace

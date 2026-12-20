@@ -63,6 +63,7 @@
   let workspaceVersion = $state(0);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connectionSnapshot = $state.raw<ConnectionSnapshot | null>(null);
+  let connectionsFailed = $state(false);
   const connections = $derived(connectionSnapshot?.items ?? null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
@@ -108,7 +109,7 @@
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
-        route.page === 'run-detail' || route.page === 'jobs' ||
+        route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs' ||
         (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
       workspaceVersion++;
     }
@@ -244,6 +245,7 @@
   function bindSession(reads: SessionReads) {
     sessionController.abort();
     sessionController = new AbortController();
+    connectionsFailed = false;
     const { signal } = sessionController;
     checking = new Set();
     accessBatch = [];
@@ -280,6 +282,7 @@
     void reads.connections.result.then((result) => {
       if (signal.aborted) return;
       if (!result.ok || !Array.isArray(result.value?.items)) {
+        connectionsFailed = true;
         if (!result.ok && accessProblem(result.error) === 'AUTH_REQUIRED') {
           if (connections) retireDrafts();
           connectionSnapshot = null;
@@ -316,6 +319,8 @@
     get url() { return navigation.url; },
     get entry() { return entry; },
     get connectionsCount() { return connections?.length ?? null; },
+    get connections() { return connections; },
+    get connectionsFailed() { return connectionsFailed; },
     get copilotCount() { return copilot?.items.length ?? null; },
     signOut: () => signOut('Management'),
     sessionExpired: clearSession,

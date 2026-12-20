@@ -24,8 +24,10 @@
     collapsed?: boolean; onToggleCollapse?: () => void;
   } = $props();
   const uid = $props.id();
-  const work = railEntries.filter((entry) => entry.group === 'work');
+  const work = railEntries.filter((entry) => entry.group === 'work' && !entry.parent);
+  const issuePages = railEntries.filter((entry) => entry.parent === 'issues');
   const factory = railEntries.filter((entry) => entry.group === 'factory');
+  let issuesExpanded = $derived(route.rail === 'brainstorming');
   let rail: HTMLDivElement;
 
   $effect(() => {
@@ -37,7 +39,7 @@
 
 {#snippet link({ id, label, icon }: RailEntry)}
   {@const badge = badges[id]}
-  <li>
+  <li class:branch={id === 'issues'}>
     <a href={hrefs[id]} aria-current={route.rail === id ? 'page' : undefined}
       {@attach collapsed || badge?.label ? tooltip({ text: badge ? `${label}: ${badge.text} ${badge.label ?? ''}` : label, placement: 'right' }) : overflowTooltip(() => label)}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons[icon]} vector-effect="non-scaling-stroke" /></svg>
@@ -50,6 +52,19 @@
         </span>
       {/if}
     </a>
+    {#if id === 'issues'}
+      {@const action = issuesExpanded ? 'Collapse Issues' : 'Expand Issues'}
+      <button type="button" class="quiet-action row-toggle" aria-label={action}
+        aria-expanded={issuesExpanded} aria-controls={`${uid}-issues`}
+        onclick={() => issuesExpanded = !issuesExpanded} {@attach tooltip(action)}>
+        <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
+      </button>
+      <ul id={`${uid}-issues`} aria-label={label} hidden={!issuesExpanded}>
+        {#if issuesExpanded}
+          {#each issuePages as child (child.id)}{@render link(child)}{/each}
+        {/if}
+      </ul>
+    {/if}
   </li>
 {/snippet}
 
@@ -135,6 +150,10 @@
   .brand { display: flex; align-items: center; gap: var(--space-3); min-block-size: 30px; margin-block-end: 10px; padding-inline: var(--space-2); font-size: var(--text-section); font-weight: 700; }
   .mark { inline-size: 28px; block-size: 28px; color: var(--action); }
   .collapse { display: none; margin-inline-start: auto; padding: 0; min-inline-size: 24px; background: transparent; border: 0; }
+  .branch { display: grid; grid-template-columns: minmax(0, 1fr) 30px; align-items: center; }
+  .branch > ul { grid-column: 1 / -1; margin-inline-start: calc(var(--space-3) + 8px); padding-inline-start: var(--space-3); border-inline-start: 1px solid var(--line); }
+  .branch .row-toggle { padding: 0; }
+  .branch .disclosure { margin: 0; }
   @media (min-width: 768px) {
     .collapse { display: inline-grid; place-content: center; }
     .rail.collapsed { inline-size: 48px; padding-inline: var(--space-2); }
@@ -143,6 +162,9 @@
     .collapsed .brand > :not(button), .collapsed footer > :global(:not(button)), .collapsed .group { display: none; }
     .collapsed .nav-label, .collapsed .badge span, .collapsed .shortcuts span { position: absolute; inline-size: 1px; block-size: 1px; clip-path: inset(50%); overflow: hidden; }
     .collapsed nav a { position: relative; justify-content: center; }
+    .collapsed .branch { grid-template-columns: minmax(0, 1fr); }
+    .collapsed .branch > ul { padding: 0; margin: 0; border: 0; }
+    .collapsed .row-toggle { min-height: var(--target); }
     .collapsed nav ul + p + ul { border-top: 1px solid var(--line); margin-top: var(--space-3); padding-top: var(--space-3); }
     .collapsed .badge { position: absolute; inset: 1px 1px auto auto; padding: 0; inline-size: 7px; block-size: 7px; background: var(--slate-mark); border-radius: 50%; }
     .collapsed .badge[data-tone=decision] { background: var(--amber-mark); }

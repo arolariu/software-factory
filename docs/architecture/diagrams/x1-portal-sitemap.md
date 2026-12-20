@@ -10,9 +10,11 @@ flowchart LR
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
   I --> New["New work item"]
-  New --> Brainstorm["Brainstorm with AI · Message board / Work item"]
-  I --> Saved["Brainstorms · saved discussions"]
-  Saved --> Brainstorm
+  I -->|Expand Issues or choose Brainstorms| Saved["Brainstorming · /issues/brainstorming"]
+  New -->|Brainstorm with AI| Setup["Inline setup · owner draft in memory"]
+  Saved -->|New brainstorm| Setup
+  Setup -->|Start| Brainstorm["/issues/brainstorming/:brainstormId · Message board / Work item / Recaps"]
+  Saved -->|Open session| Brainstorm
   Work --> P["Pull requests · /pull-requests"]
   I --> Thread["Issue discussion · retry, refresh or read earlier comments"]
   P --> Lookup["Retry run lookup · read only"]
@@ -88,7 +90,12 @@ example `/information?record=byoc-plan&short=1#information-report`. Searches,
 ordinary drafts, queue filters and selected file paths stay in memory. Kit may
 save numeric scroll offsets and history bookkeeping in tab storage.
 [Brainstorm boards](m3-draft-states.md) are private server records, not
-navigation state. Both sign-out controls and user-initiated scope changes on scoped pages consult the active
+navigation state. The **Issues** link opens the queue. Its chevron reveals
+the **Brainstorming** child without navigating. The library follows scope.
+Opening a session checks its
+original binding rather than retargeting it to the current filter. Direct
+links and reloads do not start model work. Both sign-out controls and
+user-initiated scope changes on scoped pages consult the active
 editor's leave guard before changing the session or scope. Review drafts links
 to affected areas without leaving a guarded edit. Revoked access does not wait
 for confirmation. See [AppShell](../../../src/web/shell/AppShell.svelte),

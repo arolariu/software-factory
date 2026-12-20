@@ -265,31 +265,61 @@ reinserted without uploading again. Only images referenced by the description ar
 **Brainstorm with AI** is a separate, text-only path for new GitHub.com
 and Classic Git work items. The [Issues route](../../src/web/routes/issues/+page.ts)
 loads the queue, not the private board. The [composer session](../../src/web/slices/issues/composer-session.svelte.ts)
-opens the dialog only on an owner action. Leaving the route detaches the
-board stream and keeps the ordinary draft in memory for the same connection
-generation. Returning does not restart the discussion or replay approval.
-The board distinguishes failed GitHub context
-reads from empty results and flags gaps in measured usage.
+hands the seed to inline setup in the [library](../../src/web/slices/issues/BrainstormingPage.svelte)
+at `/issues/brainstorming` through owner-scoped memory. The [workspace](../../src/web/slices/issues/BrainstormPage.svelte)
+at `/issues/brainstorming/:brainstormId` opens by ID. Both routes expand
+**Issues** in the rail and select its **Brainstorming** child. Toggling the
+chevron alone does not navigate. Both [reads](../../src/server/slices/issues/brainstorming/routes.ts)
+check the owner, grant and connection generation before returning a name,
+count or discussion. Leaving detaches the stream, not the server job.
+Returning does not restart the discussion or replay approval.
+The session library signs each original time and ID boundary against the
+authorized connections and filters. It restarts at page one if that scope
+changes. Live updates defer reordering while the list has focus or the
+pointer is over it. Archive and Resume results apply only to the originating
+view. An unconfirmed Start keeps its request ID, inputs and draft origin
+in connection-bound memory. Opening the matching workspace reconciles its
+Start receipt without another command. The owner can explicitly forget a
+pending start without cancelling any accepted work. A successful issue detail
+read keeps the created row in the checked Issues queue for that binding
+until the repository snapshot contains it.
+The board distinguishes unavailable or stale recent issues and failed
+documentation or label reads from empty results. It flags gaps in measured usage.
 The portal compares complete catalog prices for its initial model suggestion;
 the owner can override it. The server validates the requested choices again.
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
-leases up to three isolated SDK processes for 2 to 20 distinct Copilot
-sessions. Each process serves one board and dispatches one turn at a time.
+leases up to three isolated SDK processes for 2 to 20 peers.
+Each process serves one board and dispatches one turn at a time. Redirection
+preserves roster slots and drains cancelled opens and resets before reuse.
 The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
-runs on the server, independently of the owner's dialog. Peers in one stage
-receive the same ordered posts without timestamps. Only required posts
+runs independent proposals, then fresh tool-free verdict sessions. Each
+reviewer sees the ordered proposals except its own and no current verdicts.
+The rotating writer sees both sets. Its recap and version commit together.
+Only required posts
 can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
-The browser reads
-the private board after post-commit notices. If a notice arrives but the read
-fails, it polls from the last applied sequence, not the last event ID.
+The [checkpoints](../../src/server/slices/issues/brainstorming/round-store.ts)
+protect completed work during an owner-confirmed retry. One peer's network
+failure does not cancel the others in its stage. Recovery validates only
+the remaining models and efforts, including the writer, and checks the
+context again after session setup. Changed or unverifiable context requires
+a fresh review. A malformed response gets at
+most one correction, three per round. Timeouts, sensitive text and oversized
+replies do not automatically retry.
+The browser reads the private board after post-commit notices. If the
+stream fills, the server waits for it to drain and rechecks access before
+sending the latest cursor. A single cursor can cover many posts. If the
+read fails, the portal polls from the last applied sequence, not the last event ID.
 [Event horizon](../../src/web/slices/issues/components/BrainstormHorizon.svelte)
-visualizes those posts locally. Neither inspecting a message nor pausing
-the animation sends a command. Each peer
-reviews the same version; guidance invalidates its votes. Retries of unconfirmed
+visualizes committed posts with a bounded animation queue independent of the
+log. The last live batch drains even if it arrives with the final state,
+unless motion is disabled. Inspecting history stops following, not motion. Neither inspection nor
+pausing the animation sends a command. Peers judge the idea, not the final
+wording; guidance invalidates their verdicts. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an
-active round even if a peer posted since the last read. A timed-out client
-keeps its pool slot until shutdown is confirmed. Cleanup does not invalidate
-consensus. Only owner approval invokes the
+active round even if a peer posted since the last read. An unconfirmed
+stop holds both its pool slot and the session's model-work lock until the
+SDK confirms shutdown, even if confirmation arrives after the deadline. Cleanup
+does not invalidate consensus. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and
 [proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).
@@ -543,7 +573,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
 | [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
 | [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v52`), instance lock and SQLite database lifecycle |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

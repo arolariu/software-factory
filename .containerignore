@@ -123,6 +123,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261217210100-runs-local-history.sql
 !src/server/core/persistence/migrations/20261218200000-issues-brainstorms.sql
 !src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql
+!src/server/core/persistence/migrations/20261220120000-issues-brainstorm-rounds.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts
@@ -295,6 +296,7 @@ src/server/slices/issues/brainstorming/**
 !src/server/slices/issues/brainstorming/publication-store.ts
 !src/server/slices/issues/brainstorming/publisher.test.ts
 !src/server/slices/issues/brainstorming/publisher.ts
+!src/server/slices/issues/brainstorming/round-store.ts
 !src/server/slices/issues/brainstorming/routes.ts
 !src/server/slices/issues/brainstorming/service.test.ts
 !src/server/slices/issues/brainstorming/service.ts
@@ -947,6 +949,14 @@ src/web/routes/insights/**
 src/web/routes/issues/**
 !src/web/routes/issues/[+]page.svelte
 !src/web/routes/issues/[+]page.ts
+!src/web/routes/issues/brainstorming/
+src/web/routes/issues/brainstorming/**
+!src/web/routes/issues/brainstorming/[+]page.svelte
+!src/web/routes/issues/brainstorming/[+]page.ts
+!src/web/routes/issues/brainstorming/[[]brainstormId=opaque]/
+src/web/routes/issues/brainstorming/[[]brainstormId=opaque]/**
+!src/web/routes/issues/brainstorming/[[]brainstormId=opaque]/[+]page.svelte
+!src/web/routes/issues/brainstorming/[[]brainstormId=opaque]/[+]page.ts
 !src/web/routes/jobs/
 src/web/routes/jobs/**
 !src/web/routes/jobs/[+]page.svelte
@@ -1186,6 +1196,8 @@ src/web/slices/issues/**
 !src/web/slices/issues/brainstorm-horizon.ts
 !src/web/slices/issues/Brainstorm.e2e.test.ts
 !src/web/slices/issues/Brainstorm.test.ts
+!src/web/slices/issues/BrainstormPage.svelte
+!src/web/slices/issues/BrainstormingPage.svelte
 !src/web/slices/issues/ChoicePicker.svelte
 !src/web/slices/issues/composer-drafts.svelte.ts
 !src/web/slices/issues/composer-session.svelte.ts
@@ -1209,7 +1221,8 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
 !src/web/slices/issues/components/BrainstormBoard.svelte
-!src/web/slices/issues/components/BrainstormDialog.svelte
+!src/web/slices/issues/components/BrainstormRecap.svelte
+!src/web/slices/issues/components/BrainstormSetup.svelte
 !src/web/slices/issues/components/BrainstormHorizon.svelte
 !src/web/slices/issues/components/CharacterCount.svelte
 !src/web/slices/issues/components/DraftReview.svelte

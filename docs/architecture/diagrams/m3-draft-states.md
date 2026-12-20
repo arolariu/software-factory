@@ -6,9 +6,9 @@ When can peers work, when can the owner publish and what survives a restart?
 stateDiagram-v2
   [*] --> discussing : Start with 2 to 20 peers
   discussing --> discussing : Objection or guidance with rounds left
-  discussing --> paused : Limit, pause, error or restart
-  discussing --> ready : All peers agree on current version and guidance
-  paused --> discussing : Continue one round
+  discussing --> paused : Limit, pause, error, restart or changed recovery context
+  discussing --> ready : Unanimous idea verdicts and matching saved draft
+  paused --> discussing : Continue one round or confirm recovery
   ready --> discussing : Refine for one round
   discussing --> archived : Archive
   paused --> archived : Archive
@@ -29,8 +29,18 @@ stateDiagram-v2
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
   A cleanup failure after consensus leaves the board ready for approval.
-- The owner can return through **Issues > Brainstorms**. The original
-  connection generation must still have access. Closing a view or pausing
+- After a network failure, other peers can finish the same stage. The next
+  stage waits for recovery. A stop deadline does not free a worker slot.
+  A later confirmed stop frees the slot and counts toward releasing the
+  board for another attempt.
+- A writer timeout leaves the prior draft intact. Once the previous workers
+  have stopped, a confirmed retry with verified, unchanged context finishes
+  missing steps only. Changed or unverifiable context or a
+  complete legacy proposal set needs new verdicts. A legacy draft with
+  unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
+- The owner can return through **Issues > Brainstorming** in the rail or
+  the **Brainstorms** button on the Issues page.
+  The original connection generation must still have access. Leaving a view or pausing
   the Event horizon animation does not pause the discussion.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub
   marker evidence or the Classic Git operation receipt; it never sends a

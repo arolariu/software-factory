@@ -46,40 +46,67 @@ sequenceDiagram
     end
   end
   alt Brainstorm a new text-only issue
+    Portal->>Factory: Read authorized library or open workspace by ID
+    Factory-->>Portal: Scoped counts and sessions or saved board, no model work
     Portal->>Factory: Request availability and enabled models
     Factory-->>Portal: Capacity, supported effort and available token prices
     Portal->>Portal: Suggest a cost-aware starting choice
     Owner->>Portal: Choose peers and start
     Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
+    opt Start confirmation lost during navigation
+      alt Check the library or retry the same request
+        Portal->>Factory: Open the saved board or explicitly retry the original request ID
+        Factory-->>Portal: Return the existing receipt if accepted
+      else Confirm Start over
+        Portal->>Portal: Forget the pending request without cancelling server work
+      end
+    end
     Factory->>Repo: Read bounded context
-    opt GitHub documentation or labels unavailable
+    opt Recent issues, documentation or labels unverified
       Factory-->>Portal: Name missing sources in the private board detail
     end
-    Factory->>SDK: Open one session per peer on up to three processes
-    Note over Factory,SDK: One turn per process at a time. Same bounded board context per stage.
+    Note over Factory,SDK: Fresh sessions per stage, one turn at a time on each of up to three processes
     loop Up to three automatic rounds
       Factory->>SDK: Each peer proposes independently
       SDK-->>Factory: Validated contributions
-      Factory->>SDK: Rotating writer revises
-      SDK-->>Factory: Candidate for connector preparation
-      Factory->>Factory: Save immutable version
-      Factory->>SDK: All peers review that version
-      SDK-->>Factory: Individual votes and objections
+      Factory->>SDK: Each peer reviews the idea with all other proposals
+      SDK-->>Factory: Individual verdicts and reasons
+      Factory->>SDK: Rotating writer sees all proposals and verdicts
+      SDK-->>Factory: Summary and candidate for connector preparation
+      Factory->>Factory: Commit recap and immutable version together
+      Note over Factory,SDK: At most one format correction per reply and three per round
       Factory->>Factory: Account for calls even if replies are invalid or cancelled
       Factory-->>Portal: After each commit, send ID, sequence and state
       Portal->>Factory: Read new posts and current version
-      Portal->>Portal: Show committed messages in Event horizon and the log
+      Portal->>Portal: Show committed messages and recaps independently of animation
       opt Owner steers during discussion
         Portal->>Factory: Save guidance, cancel stale work and invalidate votes
+        Factory->>SDK: Drain old sessions before reopening the same roster
       end
     end
     Factory->>Factory: Release team without changing saved consensus
-    opt Owner approves unanimous version
+    opt Paused before a draft was saved
+      Portal->>Factory: Check remaining steps and repository context
+      Factory-->>Portal: Retry estimate or fresh review estimate
+      Owner->>Portal: Confirm the reviewed cost and scope
+      Portal->>Factory: Submit attempt, sequence and plan ID
+      Factory->>Factory: Validate remaining models and open the required sessions
+      Factory->>Repo: Recheck context before the first recovery turn
+      alt Still matches the confirmed plan
+        Factory->>SDK: Finish only the authorized work
+      else Context changed during setup
+        Factory-->>Portal: Pause for a new estimate and confirmation
+      end
+    end
+    opt Owner reviews wording after unanimous idea verdicts or legacy draft vote
       Portal->>Factory: Approve version and sequence
       Factory->>Factory: Reserve one creation and recheck content
       Factory->>Repo: Create with GitHub marker or Classic Git request ID
       Repo-->>Factory: Confirmation or unresolved outcome
       Factory-->>Portal: Created issue or recovery action
+      opt Confirmed issue detail available
+        Portal->>Portal: Carry row into the matching Issues queue until Sync catches up
+      end
     end
   else Minimize draft
     Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID
@@ -127,7 +154,7 @@ The server reads documentation without cloning the repository. [Classic Git](../
 stores complete issues and comments on the artifact branch. A failed suggestion
 does not replace the current editor contents. A run start is separate from publishing.
 [M3](m3-draft-states.md) covers pausing, archiving, continuing one round and
-rechecking an uncertain creation. Closing the dialog only detaches the view.
+rechecking an uncertain creation. Leaving the workspace only detaches the view.
 
 [Composer](../../../src/web/slices/issues/IssuesPage.svelte) · [HTTP routes](../../../src/server/core/composition/portal-routes.ts) ·
 [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) ·

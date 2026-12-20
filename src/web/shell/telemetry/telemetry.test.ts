@@ -306,6 +306,7 @@ describe('tracedFetch and normalizeApiRoute', () => {
       '/api/connections/:id/jobs/:jobId/runs/:id/drafts/:draftId/publish',
     );
     expect(normalizeApiRoute('/api/connections/conn-1/issues/draft?x=1')).toBe('/api/connections/:id/issues/draft');
+    expect(normalizeApiRoute('/api/brainstorms/private-id')).toBe('/api/brainstorms/:key');
     expect(normalizeApiRoute('/api/connections/conn-1/issues/brainstorms/private-id/stream?afterSeq=3')).toBe(
       '/api/connections/:id/issues/brainstorms/:key/stream',
     );

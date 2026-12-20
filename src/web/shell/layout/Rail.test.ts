@@ -1,14 +1,15 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import { railEntries, routeOf, type RailId } from '../routing/routes.js';
+import { railEntries, railHref, routeOf, type RailId } from '../routing/routes.js';
 import Rail from './Rail.svelte';
 import '../../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 
-const hrefs = Object.fromEntries(railEntries.map(({ id }) => [id, `/${id}`])) as Record<RailId, string>;
+const hrefs = Object.fromEntries(railEntries.map(({ id }) =>
+  [id, railHref(id, { scope: null, connections: [], lastConnectionId: null })])) as Record<RailId, string>;
 const route = routeOf(new URL('http://localhost/overview'));
 
 beforeEach(async () => {
@@ -29,6 +30,12 @@ it('keeps named destinations and a way to expand the compact desktop rail', asyn
     collapsed: true, onToggleCollapse } });
   expect(target.querySelector('#rail')!.getBoundingClientRect().width).toBe(48);
   await expect.element(page.getByRole('link', { name: 'Runs', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Expand Issues' }).click();
+  const child = page.getByRole('link', { name: 'Brainstorming' });
+  await expect.element(child).toHaveAttribute('href', '/issues/brainstorming');
+  const rail = target.querySelector('#rail')!;
+  expect(rail.scrollWidth).toBe(rail.clientWidth);
+  expect(onToggleCollapse).not.toHaveBeenCalled();
   await page.getByRole('button', { name: 'Expand navigation' }).click();
   expect(onToggleCollapse).toHaveBeenCalledOnce();
 });

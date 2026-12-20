@@ -104,3 +104,7 @@ Proposed with Waves 2 and 3. They take effect when the ADRs they cite are accept
   Issues stores the owner's and peers' shared board posts, versions, votes and
   publication receipts locally as protected application state. This excludes
   private reasoning, raw SDK transcripts, credentials and prompt envelopes.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  this protected state also includes private session names, recaps and
+  per-round checkpoints. Recovery compares a context fingerprint rather
+  than storing repository excerpts. Publication receipts outlive the discussion.

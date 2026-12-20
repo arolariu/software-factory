@@ -425,7 +425,8 @@ export function createConfiguredPortal(
   }
 
   const issuesModule = createIssuesModule({
-    db,
+    db, cursorKey,
+    connections: listRepositories,
     catalog, brainstormWorkerFactory,
     fetcher: request,
     identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess },

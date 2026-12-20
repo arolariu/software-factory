@@ -1,10 +1,11 @@
 import { context } from '@opentelemetry/api';
 import type {
-  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormListDto,
-  BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
+  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormLibraryDto,
+  BrainstormHistoryDto, BrainstormOptionsDto, BrainstormRecoveryDto, BrainstormSummaryDto,
+  BrainstormWorkspaceDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
 import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
-import { readPortal } from '../../shell/http/client.js';
+import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { fetchCsrfToken } from './api.js';
@@ -13,6 +14,10 @@ const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/
 const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
 
 export type BoardCommandOutcome = 'accepted' | 'rejected' | 'uncertain';
+
+export function commandRejected(problem: unknown) {
+  return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429;
+}
 
 export function supportsBrainstorm(connection: Connection) {
   return connection.provider === 'local_git' || (connection.provider === 'github' && connection.host === 'github.com');
@@ -59,12 +64,29 @@ export const startBrainstorm = (id: string, input: StartBrainstormDto, signal: A
   post<BrainstormAcceptedDto>(root(id), input, signal);
 export const sendBrainstormCommand = (id: string, key: string, input: BrainstormCommandDto, signal: AbortSignal) =>
   post<BrainstormAcceptedDto>(`${room(id, key)}/commands`, input, signal);
-export const listBrainstorms = (id: string, cursor: string | null, signal: AbortSignal) =>
-  readPortal<BrainstormListDto>(`${root(id)}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, signal);
+export const readRecovery = (id: string, key: string, signal: AbortSignal) =>
+  post<BrainstormRecoveryDto>(`${room(id, key)}/recovery`, {}, signal);
+export const readRounds = (id: string, key: string, before: number | null, signal: AbortSignal) =>
+  readPortal<BrainstormHistoryDto>(`${room(id, key)}/rounds${before ? `?before=${before}` : ''}`, signal);
 
-export async function readBoard(id: string, key: string, signal: AbortSignal, previous?: BrainstormDetailDto) {
-  const posts = [...(previous?.posts ?? [])];
-  let cursor = previous?.sequence ?? 0;
+export function readLibrary(repo: string | null, state: BrainstormSummaryDto['state'] | null, cursor: string | null, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (repo) query.set('repo', repo);
+  if (state) query.set('state', state);
+  if (cursor) query.set('cursor', cursor);
+  return readPortal<BrainstormLibraryDto>(`/api/brainstorms${query.size ? `?${query}` : ''}`, signal);
+}
+
+export async function readWorkspace(key: string, signal: AbortSignal): Promise<BrainstormWorkspaceDto> {
+  const result = await readPortal<BrainstormWorkspaceDto>(`/api/brainstorms/${encodeURIComponent(key)}`, signal);
+  if (result.board.id !== key) throw new Error('Invalid brainstorm identity');
+  if (result.board.nextCursor === null) return result;
+  return { ...result, board: await readBoard(result.connectionId, key, signal, result.board) };
+}
+
+export async function readBoard(id: string, key: string, signal: AbortSignal, previous: BrainstormDetailDto) {
+  const posts = [...previous.posts];
+  let cursor = previous.nextCursor ?? previous.sequence;
   let page: BrainstormDetailDto;
   do {
     page = await readPortal<BrainstormDetailDto>(`${room(id, key)}?afterSeq=${cursor}`, signal);
@@ -138,9 +160,13 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
       return 'The discussion changed. Review the latest version before continuing.';
     case 'BRAINSTORM_CONTEXT_FULL':
       return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
+    case 'BRAINSTORM_ROUND_TIMEOUT': return 'The round reached its time limit. Completed steps are saved.';
+    case 'BRAINSTORM_REPLY_TOO_LONG': return 'An agent exceeded the reply limit. No automatic retry was sent. Ask for a shorter answer or review the retry estimate.';
+    case 'BRAINSTORM_REPLY_WITHHELD': return 'An agent reply was withheld because it may contain sensitive information. No automatic retry was sent. Review the discussion, then choose Continue one round.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
+    case 'DRAFT_NETWORK': return 'The connection to Copilot failed. Check your connection before retrying.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
-    case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Review the draft and continue when ready.';
+    case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';
     case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';
     case 'LOCAL_GIT_CHECKED_OUT': return 'Switch every worktree away from the artifact branch before approving again.';
     case 'PROVIDER_ERROR': return 'Check that the repository and provider are reachable, then try again.';

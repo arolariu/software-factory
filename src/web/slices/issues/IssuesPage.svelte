@@ -33,9 +33,9 @@
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
+  import { pendingPublications } from './composer-drafts.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
-  import BrainstormDialog from './components/BrainstormDialog.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
   import IssueEditDialog from './IssueEditDialog.svelte';
@@ -76,6 +76,8 @@
     targetConnectionId: '', recoveries: [], uploadsPending: 0, createBusy: false,
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
+  let publishedRows = $state.raw<CreatedIssue[]>([]);
+  const unsyncedRows = $derived([...publishedRows, ...createdRows]);
   let startingConnection = $state<string | null>(null);
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
 
@@ -95,7 +97,9 @@
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
-        editedRows = applied.editedRows; createdRows = applied.createdRows;
+        publishedRows = pendingPublications(shell, splitScopeConnections(data.connections, shell.scope).checked, data.rows);
+        editedRows = applied.editedRows;
+        createdRows = applied.createdRows;
         rowsOverride = null; remainingTruncated = null;
         return { data, freshness };
       };
@@ -112,14 +116,14 @@
     },
   );
 
-  const discussion = createDiscussion(loader.signal, () => createdRows, (signedOut) => {
+  const discussion = createDiscussion(loader.signal, () => unsyncedRows, (signedOut) => {
     if (signedOut) loader.markSignedOut();
     else void loader.load(true);
   });
   const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
-  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows));
+  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => sameConnectionBinding(cur, c));
   const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
@@ -142,15 +146,7 @@
     signal: loader.signal, resetTransientState: () => composerPanel?.resetTransientState(),
     clearAiRequest: () => composerPanel?.clearAiRequest(),
   });
-  const brainstorm = $derived(session.brainstorm);
   const brainstormTargets = $derived(session.brainstormTargets);
-  function brainstormPublished(connection: Connection, boardId: string, result?: IssueCreatedDto) {
-    if (!brainstorm || !sameConnectionBinding(brainstorm.connection, connection) || !inCheckedScope(connection)) return;
-    session.discardIfUnchanged(connection, boardId);
-    if (!result) return;
-    recordCreated({ connection, ...result });
-    shell.refreshSummary?.();
-  }
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
   const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
@@ -172,12 +168,11 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
-    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) session.closeBrainstorm();
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
       discussion.clear();
-      pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
+      pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });
 
@@ -336,6 +331,7 @@
       const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
       if (!currentPage()) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
+      publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
       remainingTruncated = more.truncated;
     } catch (error) { if (currentPage()) throw error; }
     finally { if (generation === snapshotGeneration) loadingMore = false; }
@@ -426,14 +422,6 @@
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={session.discard} onIssueCreated={handleIssueCreated} />
-  {/if}
-
-  {#if brainstorm && !loader.signedOut && inCheckedScope(brainstorm.connection)}
-    {#key brainstorm}
-      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.origin?.seed} targets={brainstormTargets}
-        lifetime={loader.signal} onClose={session.closeBrainstorm}
-        onRepository={session.browseBrainstorms} onStarted={brainstorm.origin?.started} onPublished={brainstormPublished} />
-    {/key}
   {/if}
 
   {#if loader.signedOut}

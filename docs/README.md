@@ -6,8 +6,8 @@ the [glossary](../GLOSSARY.md). The [product brief](../PRODUCT.md) and
 
 ## Run, diagnose and contribute
 
-- [Brainstorm a work item](operations.md#brainstorm-a-work-item): configure
-  peers, steer the discussion and approve one version for publication.
+- [Brainstorm a work item](operations.md#brainstorm-a-work-item): find sessions,
+  steer the discussion, recover interrupted drafts and approve one version.
 - [Operations](operations.md): deploy a container, build the desktop app, configure
   GitHub access, pair a runner and recover an instance.
 - [Troubleshooting](../SUPPORT.md) · [Telemetry](telemetry.md) · [Security and private reporting](../SECURITY.md)
@@ -32,7 +32,7 @@ accepted. Check today's behavior in the implementation references above.
 
 | Area | Detailed designs |
 |---|---|
-| Issues | [Brainstorm with AI](superpowers/specs/2026-12-18-work-item-brainstorming-design.md) · [Proposed ADR 0035](adr/0035-work-item-brainstorms-use-a-private-message-board.md) |
+| Issues | [Brainstorming workspace and round recovery](superpowers/specs/2026-12-20-brainstorming-workspace-design.md) · [Proposed ADR 0035](adr/0035-work-item-brainstorms-use-a-private-message-board.md) |
 | Runs | [Runtime contract](superpowers/specs/2026-11-29-runtime-contract-design.md) · [Instruction and document schemas](superpowers/specs/2026-12-07-github-managed-instruction-schemas-design.md) · [Local orchestration](superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [BYOC runtime integration](superpowers/specs/2026-12-13-byoc-runtime-integration-design.md) · [Bundled packages](superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md) |
 | Observation | [Run activity](superpowers/specs/2026-12-13-unified-run-activity-design.md) · [Insights](superpowers/specs/2026-12-12-insights-infographic-overhaul-design.md) |
 | Repository-backed storage | [Metadata sync and ownership](superpowers/specs/2026-12-10-branch-metadata-sync-design.md) · [Scheduled jobs](superpowers/specs/2026-12-10-scheduled-jobs-artifact-branch-design.md) |

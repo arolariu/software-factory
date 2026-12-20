@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-work-issuespage-svelte"
 primary_target: "src/web/work/IssuesPage.svelte"
-related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte","src/web/slices/issues/components/BrainstormBoard.svelte","src/web/slices/issues/components/BrainstormHorizon.svelte","src/web/slices/issues/components/BrainstormDialog.svelte"]
+related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte","src/web/slices/issues/BrainstormingPage.svelte","src/web/slices/issues/BrainstormPage.svelte","src/web/slices/issues/components/BrainstormSetup.svelte","src/web/slices/issues/components/BrainstormBoard.svelte","src/web/slices/issues/components/BrainstormHorizon.svelte","src/web/slices/issues/components/BrainstormRecap.svelte"]
 ---
 
 # Issues: Inline work order
@@ -28,11 +28,11 @@ editing, publication and launch separate.
 
 **THESIS:** See each agent's contribution enter a shared discussion. The text log is the record, not a simulated exchange.
 
-**OWN-WORLD:** A dark star field, rose disk and luminous rim inside the light, ruled Issues dialog. Keep the portal's type, status colors and approval actions.
+**OWN-WORLD:** A dark star field, rose disk and luminous rim inside the light, ruled workspace. Keep the portal's type, status colors and approval actions.
 
-**STORY:** The owner can follow incoming posts, inspect an agent or objection, steer the next revision and review the exact work item.
+**STORY:** Start from Issues or the session library. Follow incoming posts, inspect an agent or objection, steer the next round and review the exact work item. Agents judge the idea; the owner reviews the wording.
 
-**FIRST VIEWPORT:** Topic, agreement and usage above the two tabs. Agents flank the black hole above a scrollable message table. Keep the composer and discussion controls within reach.
+**FIRST VIEWPORT:** Show the topic, agreement, usage and current stage or recovery above Message board, Work item and Recaps. Agents flank the black hole above a scrollable message table. Keep the composer and discussion controls within reach.
 
 **FORM:** Event horizon, `seed: none (pinned)`. "The event horizon design looks incredible. Let's go with that and make sure that it scales, works efficiently and looks as such."
 

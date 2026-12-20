@@ -3,11 +3,11 @@ import type { IconName } from '../ui/icons.js';
 
 /** Identifier for every top-level portal page resolved by {@link routeOf}. */
 export type PageId =
-  | 'overview' | 'runs' | 'run-detail' | 'issues' | 'pull-requests' | 'insights'
+  | 'overview' | 'runs' | 'run-detail' | 'issues' | 'brainstorming' | 'brainstorm-detail' | 'pull-requests' | 'insights'
   | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'runners' | 'not-found';
 
-/** Identifier for every primary navigation link rendered in the left rail. */
-export type RailId = 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
+/** Identifier for every navigation link rendered in the left rail. */
+export type RailId = 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
 
 /** Sub-view identifier for `/connections/:connectionId/:view` workbench routes. */
 export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
@@ -21,10 +21,11 @@ export interface Route {
   connectionId: string | null;   // a workbench path's connection, decoded
   view: WorkbenchView | null;    // a workbench path's view
   runId: string | null;          // a /runs/:runId path's run id, decoded
+  brainstormId?: string;
 }
 
 /** Metadata for a single navigation link in the shell rail. */
-export interface RailEntry { id: RailId; label: string; icon: IconName; group: 'work' | 'factory' }
+export interface RailEntry { id: RailId; label: string; icon: IconName; group: 'work' | 'factory'; parent?: RailId }
 
 /** Scope and connection state used to compute canonical rail `href` targets. */
 export interface RailTargets {
@@ -38,6 +39,7 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'overview', label: 'Overview', icon: 'overview', group: 'work' },
   { id: 'runs', label: 'Runs', icon: 'runs', group: 'work' },
   { id: 'issues', label: 'Issues', icon: 'issues', group: 'work' },
+  { id: 'brainstorming', label: 'Brainstorming', icon: 'brainstorming', group: 'work', parent: 'issues' },
   { id: 'pull-requests', label: 'Pull requests', icon: 'pull-requests', group: 'work' },
   { id: 'insights', label: 'Insights', icon: 'insights', group: 'work' },
   { id: 'information', label: 'Information', icon: 'information', group: 'factory' },
@@ -53,6 +55,7 @@ export const railEntries: readonly RailEntry[] = [
 /** Canonical `<h1>` and document title prefix for each non-workbench page. */
 export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
+  brainstorming: 'Brainstorming', 'brainstorm-detail': 'Brainstorm',
   insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', jobs: 'Jobs', settings: 'Settings',
   agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', runners: 'Runners', 'not-found': 'Page not found',
 };
@@ -90,10 +93,14 @@ export function portalPath(pathname: string) {
   return aliases.get(path) ?? path;
 }
 
+export const brainstormingPath = '/issues/brainstorming';
+const brainstormDetail = `${brainstormingPath}/[brainstormId=opaque]`;
+
 const pages = new Map<string, Route>([
   ['/overview', page('overview', 'overview', true)],
   ['/runs', page('runs', 'runs', true)],
   ['/issues', page('issues', 'issues', true)],
+  [brainstormingPath, page('brainstorming', 'brainstorming', true)],
   ['/pull-requests', page('pull-requests', 'pull-requests', true)],
   ['/insights', page('insights', 'insights', true)],
   ['/active-sessions', page('active-sessions', 'runs', true)],
@@ -127,6 +134,9 @@ function decodeOpaque(segment: string): string | null {
 /** Describe the route selected by Kit; this does not choose or import a page. */
 export function describeRoute(id: string | null, params: Readonly<Record<string, string | undefined>>): Route {
   if (id === '/runs/[runId=opaque]' && params['runId']) return page('run-detail', 'runs', false, params['runId']);
+  if (id === brainstormDetail && params['brainstormId']) {
+    return { ...page('brainstorm-detail', 'brainstorming'), brainstormId: params['brainstormId'] };
+  }
   if (!id?.startsWith('/connections')) return pages.get(id ?? '') ?? notFound;
   const view = views.get(params['view'] ?? 'issues');
   const connectionId = params['connectionId'] ?? null;
@@ -139,6 +149,10 @@ export function routeOf(url: URL): Route {
   const path = portalPath(url.pathname);
   const [, base, segment, view, extra] = path.split('/');
   if (extra !== undefined) return notFound;
+  if (view !== undefined && path.startsWith(`${brainstormingPath}/`)) {
+    const brainstormId = decodeOpaque(view);
+    return brainstormId ? describeRoute(brainstormDetail, { brainstormId }) : notFound;
+  }
   const id = segment === undefined ? undefined : decodeOpaque(segment);
   if (id === null) return notFound;
   if (base === 'runs' && id && view === undefined) return describeRoute('/runs/[runId=opaque]', { runId: id });
@@ -155,6 +169,7 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
     case 'overview': return narrowed('/overview', scope);
     case 'runs': return narrowed('/runs', scope);
     case 'issues': return narrowed('/issues', scope);
+    case 'brainstorming': return narrowed(brainstormingPath, scope);
     case 'pull-requests': return narrowed('/pull-requests', scope);
     case 'insights': return narrowed('/insights', scope);
     case 'information': return '/information';
@@ -187,6 +202,8 @@ export function routeTemplateOf(url: URL): string {
     case 'runs': return '/runs';
     case 'run-detail': return '/runs/:runId';
     case 'issues': return '/issues';
+    case 'brainstorming': return brainstormingPath;
+    case 'brainstorm-detail': return `${brainstormingPath}/:brainstormId`;
     case 'pull-requests': return '/pull-requests';
     case 'insights': return '/insights';
     case 'active-sessions': return '/active-sessions';

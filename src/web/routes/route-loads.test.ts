@@ -14,6 +14,19 @@ afterEach(async () => {
   vi.unstubAllGlobals();
 });
 
+it('opens an opaque brainstorm deep link without reading an Issues queue or starting work', async () => {
+  const depends = vi.fn();
+  const requests: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url.includes('brainstorm') || url.endsWith('/issues')) requests.push(`${init?.method ?? 'GET'} ${url}`);
+    return new Response(null, { status: 401 });
+  });
+  history.replaceState(null, '', '/issues/brainstorming/board%3A1');
+  instance = mount(Portal, { target: document.body, props: { depends } });
+  await vi.waitFor(() => expect(requests).toEqual(['GET /api/brainstorms/board%3A1']));
+  expect(depends).toHaveBeenCalledWith('factory:brainstorm');
+});
+
 it('starts the list and detail as independent reads and declares narrow invalidation keys', async () => {
   const depends = vi.fn();
   const transport = vi.fn(async () => new Response(null, { status: 401 }));

@@ -3,6 +3,7 @@ import type { ToastInput, ToastNotification } from './feedback/toasts.svelte.js'
 import type { ConfirmRequest } from './feedback/confirm.svelte.js';
 import type { ShellPulse } from './shell-pulse.svelte.js';
 import type { Freshness } from './layout/freshness.js';
+import type { Connection } from './routing/scope.js';
 import type { ReadKey } from './http/route-read.svelte.js';
 import type { Outcome } from './http/pending.js';
 import type { RegisterId, RegisterPage } from './http/register-read.svelte.js';
@@ -115,6 +116,8 @@ export interface ShellPorts {
   readonly url: URL;
   readonly entry: PortalEntry;
   readonly connectionsCount: number | null;
+  readonly connections?: readonly Connection[] | null;
+  readonly connectionsFailed?: boolean;
   readonly copilotCount: number | null;
   signOut(): Promise<void>;
   sessionExpired?(): void;
@@ -143,7 +146,7 @@ export interface ShellPorts {
   /** Enqueues an actionable or informational toast in the bottom-right toast host. */
   showToast(message: string, activate?: () => void): void;
   /** Navigates to `href` inside the SPA router. */
-  navigate(href: string, options?: { remount?: boolean }): void;
+  navigate(href: string, options?: { remount?: boolean; replace?: boolean }): void;
   /** Refreshes top-bar run and online-runner summary counts. */
   refreshSummary?(): void;
   /** Reloads authenticated owner, Copilot account, and connection session state. */

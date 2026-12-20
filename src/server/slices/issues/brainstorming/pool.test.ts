@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { COPILOT_FORCE_STOP_TIMEOUT_MS } from '../../../core/copilot/constants.js';
 import { DRAFT_SESSION_START_TIMEOUT_MS } from '../constants.js';
 import { createSdkWorkerFactory } from './peer.js';
 import { createBrainstormPool, type WorkerFactory } from './pool.js';
@@ -61,6 +62,34 @@ it('tears down the other sessions if the last worker cannot join', async () => {
   await pool.close();
 });
 
+it('does not tear down a sibling still resetting when another reset fails', async () => {
+  const finish = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let spawned = 0;
+  const pool = createBrainstormPool(async () => {
+    const id = ++spawned;
+    return {
+      async ping() {}, async open() { return { ask: vi.fn() }; },
+      async reset() {
+        if (id === 1) throw new Error('Disconnect failed');
+        await finish.promise;
+        events.push('reset');
+      },
+      async close() { if (id === 2) events.push('closed'); },
+    };
+  });
+  try {
+    await pool.warm();
+    const lease = pool.acquire(2), signal = new AbortController().signal;
+    await lease.open(roster.slice(0, 2), 'test', signal, () => {});
+    const replacing = expect(lease.fresh([1, 2], signal).finally(() => lease.release())).rejects.toThrow('Disconnect failed');
+    await new Promise(resolve => setImmediate(resolve));
+    finish.resolve();
+    await replacing;
+    expect(events).toEqual(['reset', 'closed']);
+  } finally { finish.resolve(); await pool.close(); }
+});
+
 it.each([false, true])('bounds a 20-session lease to three clients and disconnects every opened session (refusal: %s)', async refuse => {
   let clients = 0, opened = 0, disconnected = 0;
   let concurrentOpen = false;
@@ -102,6 +131,16 @@ it.each([false, true])('bounds a 20-session lease to three clients and disconnec
       await opening;
       expect(new Set(lease.peers).size).toBe(20);
       expect(opened).toBe(20);
+      const contributors = new Set(lease.peers);
+      await lease.fresh(team.map(p => p.peer), new AbortController().signal);
+      expect(lease.peers.some(p => contributors.has(p))).toBe(false);
+      expect(disconnected).toBe(20);
+      expect(opened).toBe(40);
+      await lease.fresh([8], new AbortController().signal);
+      expect(lease.peers[7]).toBeDefined();
+      expect(lease.peers.filter(Boolean)).toHaveLength(1);
+      expect(disconnected).toBe(40);
+      expect(opened).toBe(41);
       expect(clients).toBe(3);
     }
     await lease.release();
@@ -160,9 +199,10 @@ it('keeps a failed SDK startup in its slot until shutdown can confirm terminatio
   expect(live.size).toBe(0);
 });
 
-it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late startup and a second stop (%s)', async outcome => {
+it.each(['confirmed', 'delayed', 'unconfirmed'])('reserves a timed-out slot through late startup and a second stop (%s)', async outcome => {
   vi.useFakeTimers();
   const starting = Promise.withResolvers<void>();
+  const firstStop = Promise.withResolvers<void>();
   const stopping = Promise.withResolvers<void>();
   let spawned = 0, stops = 0;
   const pool = createBrainstormPool(createSdkWorkerFactory(async () => {
@@ -173,6 +213,7 @@ it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late st
       async forceStop() {
         if (id !== 1) return;
         stops++;
+        if (stops === 1 && outcome === 'delayed') await firstStop.promise;
         if (stops === 2) await stopping.promise;
         if (outcome === 'unconfirmed' && stops < 3) throw new Error('Stop not confirmed');
       },
@@ -181,28 +222,36 @@ it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late st
   }));
   try {
     const warm = pool.warm();
-    await vi.advanceTimersByTimeAsync(DRAFT_SESSION_START_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(DRAFT_SESSION_START_TIMEOUT_MS + COPILOT_FORCE_STOP_TIMEOUT_MS);
     await warm;
     expect(stops).toBe(1);
     await pool.warm();
     expect(spawned).toBe(3);
     starting.resolve();
     await vi.advanceTimersByTimeAsync(0);
+    if (outcome === 'delayed') {
+      expect(stops).toBe(1);
+      firstStop.resolve();
+      await vi.advanceTimersByTimeAsync(COPILOT_FORCE_STOP_TIMEOUT_MS);
+    }
     expect(stops).toBe(2);
     await pool.warm();
     expect(pool.available()).toBe(2);
     stopping.resolve();
     await vi.advanceTimersByTimeAsync(0);
+    expect(spawned).toBe(3);
     await pool.warm();
-    expect(spawned).toBe(outcome === 'confirmed' ? 4 : 3);
-    expect(pool.available()).toBe(outcome === 'confirmed' ? 20 : 2);
+    expect(spawned).toBe(outcome === 'unconfirmed' ? 3 : 4);
+    expect(pool.available()).toBe(outcome === 'unconfirmed' ? 2 : 20);
   } finally {
     starting.resolve();
+    firstStop.resolve();
     stopping.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     await pool.close();
     vi.useRealTimers();
   }
-  expect(stops).toBe(outcome === 'confirmed' ? 2 : 3);
+  expect(stops).toBe(outcome === 'unconfirmed' ? 3 : 2);
 });
 
 it('drains late workers during shutdown even if another slot never started', async () => {

@@ -90,22 +90,23 @@ export function createIssueDraftCoordinator(
     const access = identity.readGrant(connectionId, requester);
     if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
 
+    const missingContext = new Set<DraftContextSource>();
     let recentIssues: string[] = [];
     try {
       const snapshot = repositories.issues(requester, connectionId, {
         state: 'open',
         limit: String(RECENT_ISSUES_CONTEXT_LIMIT),
       });
+      if (snapshot.freshness !== 'current') missingContext.add('recent_issues');
       recentIssues = (snapshot.items ?? [])
         .map((item) => item.title)
         .slice(0, RECENT_ISSUES_CONTEXT_LIMIT);
     } catch {
-      recentIssues = [];
+      missingContext.add('recent_issues');
     }
 
     let availableLabels: string[] = [];
     let repositoryDocuments: ReturnType<typeof selectRepositoryDocumentation> = [];
-    const missingContext = new Set<DraftContextSource>();
     if (connection.grantId === null && deps.localDocumentation && access === 'valid') {
       const documents = await deps.localDocumentation(connectionId, requester, signal);
       repositoryDocuments = selectRepositoryDocumentation(documents, [input.prompt, input.title, input.body].filter(Boolean).join('\n'));

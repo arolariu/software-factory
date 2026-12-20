@@ -64,13 +64,46 @@ it('warms an isolated client, confines the session and accepts only the requeste
     expect(await peer.ask({ ...common, stage: 'contribute' }, signal)).toMatchObject({
       text: '{ "headers": { "Accept": "application/json" } }',
     });
-    for (const stage of ['contribute', 'contribute', 'contribute', 'contribute', 'revise', 'review'] as const) {
-      await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow('DRAFT_INVALID_RESPONSE');
+    for (const [stage, code] of [
+      ['contribute', 'DRAFT_INVALID_RESPONSE'], ['contribute', 'DRAFT_INVALID_RESPONSE'],
+      ['contribute', 'BRAINSTORM_REPLY_WITHHELD'], ['contribute', 'BRAINSTORM_REPLY_TOO_LONG'],
+      ['revise', 'DRAFT_INVALID_RESPONSE'], ['review', 'DRAFT_INVALID_RESPONSE'],
+    ] as const) {
+      await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow(code);
     }
     expect(send).toHaveBeenCalledTimes(10);
   } finally { await worker.close(); }
   expect(stopped).toHaveBeenCalledOnce();
   expect(existsSync(home)).toBe(false);
+});
+
+it('gives synthesis its own deadline and never copies an invalid reply into a correction', async () => {
+  const waits: number[] = [];
+  let correction = false;
+  const worker = await createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      return {
+        async sendAndWait({ prompt }, timeout) {
+          waits.push(timeout!);
+          if (waits.length === 2) correction = prompt.includes('Correct') && !prompt.includes('invalid fixture');
+          return { data: { content: waits.length === 1 ? 'invalid fixture' : '{"text":"fixture-sensitive-value"}' } };
+        },
+        async disconnect() {},
+        rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+      };
+    },
+  }))();
+  const signal = new AbortController().signal;
+  const request: PeerRequest = { context: { repoName: 'sample', input: input.seed, recentIssues: [] },
+    stage: 'revise', posts: [], current: null, round: 1, omitted: false };
+  try {
+    const agent = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal, () => {});
+    await expect(agent.ask(request, signal)).rejects.toMatchObject({ code: 'DRAFT_INVALID_RESPONSE' });
+    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ code: 'BRAINSTORM_REPLY_WITHHELD' });
+    expect(waits).toEqual([90_000, 20_000]);
+    expect(correction).toBe(true);
+  } finally { await worker.close(); }
 });
 
 it('disconnects a session that finishes opening after a cancelled lease has already been released', async () => {
@@ -97,6 +130,36 @@ it('disconnects a session that finishes opening after a cancelled lease has alre
   starting.resolve();
   await starting.promise;
   await vi.waitFor(() => expect(connected).toBe(false));
+});
+
+it('drains a cancelled SDK open and its late disconnect before resetting the client for new guidance', async () => {
+  const created = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const worker = await createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      await created.promise;
+      events.push('opened');
+      return {
+        async sendAndWait() { throw new Error('No turn expected'); },
+        async disconnect() { await disconnected.promise; events.push('disconnected'); },
+        rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+      };
+    },
+  }))();
+  try {
+    const redirect = new AbortController();
+    const opening = worker.open(resolveRoster(options, input)[0]!, 'fixture', redirect.signal, () => {});
+    redirect.abort();
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+    const resetting = worker.reset!().then(() => events.push('reset'));
+    await new Promise(resolve => setImmediate(resolve));
+    created.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    disconnected.resolve();
+    await resetting;
+    expect(events).toEqual(['opened', 'disconnected', 'reset']);
+  } finally { created.resolve(); disconnected.resolve(); await worker.close(); }
 });
 
 it.each(['confirmed', 'failed', 'revoked'])('rechecks authorization after the preceding turn aborts (%s)', async outcome => {

@@ -62,6 +62,7 @@ export const MARKDOWN_CODE_FENCE = '```';
 export const MAX_CONCURRENT_DRAFTS = 3;
 
 export const BRAINSTORM_PRUNE_BATCH_SIZE = 50;
+export const BRAINSTORM_WRITER_TIMEOUT_MS = 90_000;
 
 /** Retry-After seconds returned on `429 RATE_LIMITED` when concurrent draft slots are saturated. */
 export const DRAFT_RATE_LIMIT_RETRY_AFTER_SECONDS = 5;

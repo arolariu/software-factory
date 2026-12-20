@@ -1,44 +1,34 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
-  import type {
-    BrainstormCommandDto, BrainstormDetailDto, BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
-  } from '../../../../shared/slices/issues/brainstorm.js';
+  import { onMount, untrack } from 'svelte';
+  import type { BrainstormOptionsDto, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
   import {
     BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
   } from '../../../../shared/slices/issues/constants.js';
-  import type { DraftIssueDto, IssueCreatedDto } from '../../../../shared/slices/issues/schemas.js';
-  import { accessProblem, PortalReadError, problemCode } from '../../../shell/http/client.js';
-  import DialogShell from '../../../shell/feedback/DialogShell.svelte';
-  import StatusChip from '../../../shell/ui/StatusChip.svelte';
+  import { brainstormTurns } from '../../../../shared/slices/issues/draft.js';
+  import type { DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
+  import { useShell } from '../../../shell/context.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import type { Connection } from '../../workbench/scope-sync.js';
-  import { fetchIssueDetail } from '../api.js';
-  import {
-    boardProblem, boardStatuses, brainstormOptions, listBrainstorms, readBoard, sendBrainstormCommand,
-    startBrainstorm, suggestBrainstormModel, watchBoard, type BoardCommandOutcome,
-  } from '../brainstorm-api.js';
+  import { boardProblem, brainstormOptions, commandRejected, startBrainstorm, suggestBrainstormModel } from '../brainstorm-api.js';
+  import { brainstormStarts, type BrainstormOrigin } from '../composer-drafts.svelte.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
-  import BrainstormBoard from './BrainstormBoard.svelte';
-
-  const { connection, targets, seed, lifetime, onClose, onStarted, onPublished, onRepository }: {
+  const { connection, origin, onClose, onStarted }: {
     connection: Connection;
-    targets: readonly Connection[];
-    seed?: DraftIssueDto | undefined;
-    lifetime: AbortSignal;
+    origin: BrainstormOrigin | undefined;
     onClose: () => void;
-    onStarted: ((id: string) => void) | undefined;
-    onPublished: (connection: Connection, boardId: string, result?: IssueCreatedDto) => void;
-    onRepository: (connection: Connection) => void;
+    onStarted: (id: string) => void;
   } = $props();
   const uid = $props.id();
+  const shell = useShell();
+  const starts = untrack(() => brainstormStarts(shell, connection));
+  const seed = $derived<DraftIssueDto>(origin?.seed ?? { prompt: '' });
+  let pending = $state.raw(starts.pending());
   const controller = new AbortController();
-  const signal = $derived(AbortSignal.any([controller.signal, lifetime]));
+  const { signal } = controller;
   let busy = $state(false);
   let error = $state('');
   let revoked = $state(false);
   let options = $state.raw<BrainstormOptionsDto>();
-  let history = $state.raw<BrainstormSummaryDto[]>([]);
-  let cursor = $state<string | null>(null);
-  let board = $state.raw<BrainstormDetailDto>();
   let idea = $state('');
   const counts = Array.from({ length: BRAINSTORM_MAX_AGENTS - BRAINSTORM_MIN_AGENTS + 1 }, (_, i) => i + BRAINSTORM_MIN_AGENTS);
   let agents = $state<number>(BRAINSTORM_MIN_AGENTS);
@@ -47,13 +37,7 @@
   let effort = $state('');
   let otherEffort = $state('');
   let cross = $state(false);
-  let polling = $state(false);
-  let stale = $state(false);
   let attempt: { input: string; requestId: string } | undefined;
-  let stopWatching: (() => void) | undefined;
-  let publishRequested = false;
-  let reading: Promise<void> | undefined;
-  let dirty = false;
 
   const main = $derived(options?.models.find(m => m.id === mainId));
   const otherModels = $derived(options?.models.filter(m => main?.family && m.family && m.family !== main.family) ?? []);
@@ -63,7 +47,7 @@
   const effortUnavailable = $derived((effort && !main?.reasoning.includes(effort)) ||
     (cross && otherEffort && !other?.reasoning.includes(otherEffort)));
   const capacity = $derived(!!options && options.available >= agents);
-  const maxTurns = $derived((2 * agents + 1) * BRAINSTORM_ROUNDS);
+  const turns = $derived(brainstormTurns(agents));
   const proposedSeed = $derived(draftSeed());
   const canStart = $derived(options?.availability.available && options.accountId && main && proposedSeed &&
     (!cross || other) && !effortUnavailable && capacity && !busy);
@@ -73,8 +57,6 @@
     if (accessProblem(problem) || problemCode(problem) === 'NOT_FOUND') {
       revoked = true;
       controller.abort();
-      board = undefined;
-      history = [];
       options = undefined;
       idea = '';
       attempt = undefined;
@@ -82,80 +64,24 @@
     error = boardProblem(problemCode(problem), source);
   }
 
-  async function load(more = false) {
+  async function load(startError = '') {
     busy = true;
-    error = '';
+    error = startError;
     try {
-      if (seed) {
-        const result = await brainstormOptions(connection.id, signal);
-        if (signal.aborted) return;
-        options = result;
-        if (!mainId) { mainId = suggested.id; effort = suggested.effort; }
-        if (!otherId) { otherId = alternate.id; otherEffort = alternate.effort; }
-      } else {
-        const result = await listBrainstorms(connection.id, more ? cursor : null, signal);
-        if (signal.aborted) return;
-        history = more ? [...history, ...result.items.filter(item => !history.some(old => old.id === item.id))] : result.items;
-        cursor = result.nextCursor;
-      }
+      const result = await brainstormOptions(connection.id, signal);
+      if (signal.aborted) return;
+      options = result;
+      if (!mainId) { mainId = suggested.id; effort = suggested.effort; }
+      if (!otherId) { otherId = alternate.id; otherEffort = alternate.effort; }
     } catch (problem) { fail(problem, 'repository'); }
-    finally { busy = false; }
-  }
-
-  async function refresh(key: string) {
-    if (board?.publication) return;
-    if (reading) { dirty = true; return reading; }
-    reading = (async () => {
-      do {
-        dirty = false;
-        const next = await readBoard(connection.id, key, signal, board);
-        if (signal.aborted) return;
-        if (stale) { error = ''; stale = false; }
-        board = next;
-        if (next.publication) {
-          stopWatching?.();
-          polling = false;
-          error = '';
-          let result: IssueCreatedDto | undefined;
-          if (publishRequested) {
-            publishRequested = false;
-            try {
-              const { issue, description } = await fetchIssueDetail(connection.id, next.publication.key, signal);
-              result = { issue, description };
-            } catch (problem) {
-              if (accessProblem(problem)) throw problem;
-              error = 'The issue was created. Sync the repository to refresh the Issues list.';
-            }
-          }
-          if (!signal.aborted) onPublished(connection, next.id, result);
-          return;
-        }
-      } while (dirty && !signal.aborted);
-    })().finally(() => { reading = undefined; });
-    return reading;
-  }
-
-  async function enter(key: string) {
-    await refresh(key);
-    if (signal.aborted || !board || board.publication) return;
-    stopWatching?.();
-    stopWatching = watchBoard(connection.id, key, board.sequence,
-      () => refresh(key), signal, () => { polling = true; }, problem => { stale = true; fail(problem); });
-  }
-
-  async function openSaved(key: string) {
-    busy = true;
-    error = '';
-    try { await enter(key); }
-    catch (problem) { fail(problem, 'repository'); }
     finally { busy = false; }
   }
 
   function draftSeed(): StartBrainstormDto['seed'] | undefined {
     const prompt = idea.trim();
-    const title = seed?.title?.trim();
-    const body = seed?.body;
-    const labels = seed?.labels ?? [];
+    const title = seed.title?.trim();
+    const body = seed.body;
+    const labels = seed.labels ?? [];
     if (prompt) return { prompt, ...(title && { title }), ...(body && { body }), labels };
     if (title) return { title, ...(body && { body }), labels };
     if (body?.trim()) return { body, labels };
@@ -172,65 +98,68 @@
     };
     const fingerprint = JSON.stringify(config);
     if (attempt?.input !== fingerprint) attempt = { input: fingerprint, requestId: crypto.randomUUID() };
-    busy = true;
-    error = '';
-    try {
-      const receipt = await startBrainstorm(connection.id, { ...config, requestId: attempt.requestId }, signal);
-      if (signal.aborted) return;
-      onStarted?.(receipt.id);
-      await enter(receipt.id);
-    } catch (problem) { fail(problem); }
-    finally { busy = false; }
+    const request = { ...config, requestId: attempt.requestId };
+    starts.save(request, origin);
+    await submit(request);
   }
 
-  async function command(input: BrainstormCommandDto): Promise<BoardCommandOutcome> {
-    if (!board || busy) return 'rejected';
-    const key = board.id;
-    let accepted = false;
+  async function submit(input: StartBrainstormDto) {
     busy = true;
     error = '';
-    publishRequested = input.action === 'approve' || input.action === 'recheck';
     try {
-      await sendBrainstormCommand(connection.id, key, input, signal);
-      accepted = true;
-      if (!signal.aborted) await refresh(key);
-      return 'accepted';
+      const receipt = await startBrainstorm(connection.id, input, signal);
+      if (signal.aborted) return;
+      starts.settle(input.requestId, receipt.id);
+      onStarted(receipt.id);
     } catch (problem) {
-      if (board?.publication && !accessProblem(problem)) return 'accepted';
+      if (signal.aborted) return;
+      if (commandRejected(problem)) {
+        starts.settle(input.requestId);
+        pending = undefined;
+      } else pending = input;
       fail(problem);
-      if (board && !signal.aborted) await refresh(key).catch(fail);
-      if (accepted) return 'accepted';
-      return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429
-        ? 'rejected' : 'uncertain';
+      if (!pending && !options && !revoked) await load(error);
     } finally { busy = false; }
   }
 
+  async function startOver(input: StartBrainstormDto) {
+    const confirmed = await shell.confirm?.({
+      title: 'Abandon unconfirmed start?',
+      message: 'The previous discussion may already be running. Check the session library before starting another one.',
+      detail: 'This forgets the retry request. It does not stop a discussion or discard your draft.',
+      cancelLabel: 'Keep request', confirmLabel: 'Abandon request', tone: 'danger',
+    });
+    if (!confirmed || signal.aborted || busy || pending !== input) return;
+    starts.settle(input.requestId);
+    pending = undefined;
+    attempt = undefined;
+    await load();
+  }
+
   onMount(() => {
-    idea = seed?.prompt ?? '';
-    void load();
+    idea = seed.prompt ?? '';
+    if (!pending) void load();
     return () => { controller.abort(); };
   });
 </script>
 
-{#snippet setupActions()}
-  <button type="button" onclick={onClose}>Cancel</button>
-  <button type="button" class="primary" disabled={!canStart} onclick={() => void start()}>Start brainstorming</button>
-{/snippet}
-
-{#snippet topic()}<span class="topic">{board?.title}</span>{/snippet}
-
-<DialogShell open title={board ? topic : seed ? 'Brainstorm with AI' : 'Brainstorms'}
-  subtitle={`${board ? 'Brainstorm with AI · ' : ''}${connection.name} · ${connection.provider === 'local_git' ? 'Classic Git' : 'GitHub'}`}
-  width={board ? '1060px' : '660px'} height={board?.posts.length ? '840px' : undefined}
-  {onClose} {...(!revoked && seed && !board ? { footer: setupActions } : {})}>
-  <div class="content" class:discussion={!!board}>
+  <div class="content">
     {#if error}<p class="notice" role="alert">{error}</p>{/if}
     {#if revoked}
       <p class="muted">Reopen Brainstorms after restoring access.</p>
-    {:else if board}
-      {#if polling}<p class="muted" role="status">Live updates disconnected. Checking every five seconds.</p>{/if}
-      <BrainstormBoard {board} busy={busy || stale} local={connection.provider === 'local_git'} onCommand={command} />
-    {:else if seed}
+    {:else if pending}
+      {@const request = pending}
+      <p role="status">The previous start was not confirmed. Check your saved sessions or retry the same request. It will start work only if the factory did not accept it.</p>
+      <div class="summary">
+        <strong class="copy">{request.seed.prompt || request.seed.title || request.seed.body}</strong>
+        <span>{`${request.agents} agents · ${request.primary.model}${request.secondary ? ` + ${request.secondary.model}` : ''} · up to ${brainstormTurns(request.agents).maximum * BRAINSTORM_ROUNDS} model turns`}</span>
+      </div>
+      <div class="actions">
+        <button type="button" onclick={onClose}>Cancel</button>
+        <button type="button" class="danger-action" disabled={busy} onclick={() => void startOver(request)}>Start over</button>
+        <button type="button" class="primary" disabled={busy} onclick={() => void submit(request)}>Retry start</button>
+      </div>
+    {:else}
       <label for={`${uid}-idea`}>What are you exploring?</label>
       <textarea id={`${uid}-idea`} rows="3" bind:value={idea} maxlength={COMPOSER_PROMPT_MAX_LENGTH}
         placeholder="Describe the idea, question, or problem…" disabled={busy}></textarea>
@@ -303,55 +232,32 @@
             {#if cross && suggested.priced && !alternate.priced}
               <p>No complete token prices are available for a second family.</p>
             {/if}
-            <p>{`Everyone proposes and reviews. Up to ${maxTurns} model turns across ${BRAINSTORM_ROUNDS} rounds.`}</p>
+            <p>{`Across ${BRAINSTORM_ROUNDS} rounds: ${turns.normal * BRAINSTORM_ROUNDS} model turns normally, up to ${turns.maximum * BRAINSTORM_ROUNDS} with corrections.`}</p>
             {#if agents > BRAINSTORM_SLOTS}
               <p>{`Up to ${BRAINSTORM_SLOTS} agents work at once. Larger groups take longer and can use more credits.`}</p>
             {/if}
-            <p>Closing this dialog keeps the discussion going until agreement or the round limit.</p>
+            <p>Leaving the page keeps the discussion running until agreement or the round limit.</p>
           </div>
         {/if}
       {:else if busy}
         <p role="status">Checking agents and available models…</p>
       {:else}
-        {#if options}<p role="alert">{boardProblem(options.availability.available ? undefined : options.availability.reasonCode, 'repository')}</p>{/if}
+        {#if options && !options.availability.available}
+          <p role="alert">{boardProblem(options.availability.reasonCode, 'repository')}</p>
+        {/if}
         <button type="button" onclick={() => void load()}>Retry setup</button>
       {/if}
       <p class="muted">Copilot receives your draft and available repository context. More agents and higher effort can use more credits. The board stays private to this Factory.</p>
-    {:else}
-      {#if targets.length > 1}
-        <label for={`${uid}-repo`}>Repository</label>
-        <select id={`${uid}-repo`} value={connection.id} onchange={e => onRepository(targets.find(t => t.id === e.currentTarget.value)!)}>
-          {#each targets as target}<option value={target.id}>{target.name}</option>{/each}
-        </select>
-      {/if}
-      <p class="muted">Reopen a discussion without starting more work. Archived brainstorms are not repository issues.</p>
-      <div class="history">
-        {#each history as item (item.id)}
-          <button class="saved" type="button" disabled={busy} onclick={() => void openSaved(item.id)}>
-            <span>{item.title}</span><StatusChip status={boardStatuses[item.state]} />
-            <time datetime={item.updatedAt}>{new Date(item.updatedAt).toLocaleString()}</time>
-          </button>
-        {/each}
+      <div class="actions">
+        <button type="button" onclick={onClose}>Cancel</button>
+        <button type="button" class="primary" disabled={!canStart} onclick={() => void start()}>Start brainstorming</button>
       </div>
-      {#if busy}<p role="status">Loading brainstorms…</p>
-      {:else if error}<button type="button" onclick={() => void load()}>Retry</button>
-      {:else if !history.length}<p>No brainstorms yet. Open New work item and choose Brainstorm with AI.</p>
-      {:else if cursor}<button type="button" onclick={() => void load(true)}>Load more</button>{/if}
     {/if}
   </div>
-</DialogShell>
 
 <style>
   .content { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-4) var(--space-5); }
-  .discussion { display: flex; flex-direction: column; block-size: 100%; padding: 0; }
-  .discussion > p { margin: var(--space-3) var(--space-5) 0; }
-  .topic {
-    font-size: var(--text-title); font-weight: 680; line-height: 1.25; letter-spacing: -.02em;
-    display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; line-clamp: 2; overflow: hidden;
-  }
-  @media (max-width: 680px) {
-    .topic { font-size: var(--text-decision); }
-  }
+  .actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-2); }
   .models { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-3); }
   .models > div { display: grid; gap: var(--space-1); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
@@ -359,11 +265,7 @@
   textarea, select { min-inline-size: 0; font: inherit; }
   textarea { resize: vertical; }
   p { margin: 0; }
-  .copy { white-space: pre-wrap; }
+  .copy { white-space: pre-wrap; overflow-wrap: anywhere; }
   .summary { display: grid; gap: var(--space-1); padding: var(--space-3); background: var(--quiet); border-radius: var(--radius); }
-  .history { display: grid; }
-  .saved { display: flex; gap: var(--space-2); flex-wrap: wrap; align-items: center; padding: var(--space-3) 0; border: 0; border-top: 1px solid var(--line); border-radius: 0; text-align: start; }
-  .saved > span { flex: 1 1 18ch; }
-  time { color: var(--muted); font-size: var(--text-label); }
   @media (max-width: 500px) { .models { grid-template-columns: minmax(0, 1fr); } }
 </style>
