@@ -163,7 +163,8 @@ shared schema does not by itself make a capability available.
   the first known build for the loaded document, even after a session refresh.
 - The [TypeScript build](../../tsconfig.build.json) starts from the server,
   desktop sidecar and development CLIs. Test fixtures and the architecture
-  scanner stay out of the compiled application. [Build artifacts](../../scripts/build-artifacts.mjs)
+  scanner stay out of the compiled application. Rebuilds clear the server and
+  shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
   include migrations, bundled agent packages and build metadata.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from

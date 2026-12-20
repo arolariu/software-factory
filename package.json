@@ -12,7 +12,7 @@
   },
   "packageManager": "npm@12.2.3",
   "scripts": {
-    "build": "node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs",
+    "build": "node scripts/build-artifacts.mjs --clean-server && node scripts/run-parallel.mjs \"web=vite build\" \"server=tsc -p tsconfig.build.json\" && node scripts/build-artifacts.mjs",
     "check": "svelte-kit sync && node scripts/run-parallel.mjs \"tsc:server=tsc -p tsconfig.server.json\" \"tsc:test=tsc -p tsconfig.test.json\" \"svelte=node scripts/run-svelte-check.mjs --tsconfig ./tsconfig.json --tsgo --incremental\"",
     "desktop:dev": "bash scripts/package-desktop-sidecar.sh --dev",
     "desktop:package": "bash scripts/package-desktop-sidecar.sh",

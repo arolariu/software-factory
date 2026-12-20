@@ -8,11 +8,19 @@ import {
   readOwner,
   readPortal,
   requestVersion,
+  sendStore,
 } from './client.js';
+import { trackAction } from '../telemetry/actions.js';
+import { initBrowserTelemetry, type BrowserTelemetryHandle } from '../telemetry/bootstrap/bootstrap.js';
 
-afterEach(() => {
+afterEach(async () => {
+  const telemetry = activeTelemetry;
+  activeTelemetry = null;
+  if (telemetry) await telemetry.shutdown();
   vi.unstubAllGlobals();
 });
+
+let activeTelemetry: BrowserTelemetryHandle | null = null;
 
 describe('PortalReadError and problem classifiers', () => {
   it('extracts problem code, validation fields, existingId, and X-Effect-State from failed responses', async () => {
@@ -158,5 +166,128 @@ describe('readPortal, readOwner, and readCopilotCatalog', () => {
       return Response.json({ csrfToken: 'unused' });
     }));
     await expect(readCopilotCatalog('acct:2', preAborted.signal)).rejects.toThrow();
+  });
+});
+
+describe('sendStore', () => {
+  it('sends a CSRF-protected JSON mutation and parses its JSON response', async () => {
+    const signal = new AbortController().signal;
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => {
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-fixture' });
+      return Response.json({ id: 'item-fixture', enabled: true }, { status: 201 });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendStore<{ id: string; enabled: boolean }>(
+      '/api/settings/items',
+      'POST',
+      { name: 'synthetic item', enabled: true },
+      signal,
+    )).resolves.toEqual({ id: 'item-fixture', enabled: true });
+
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(fetchMock.mock.calls[0]?.[0]).toBe('/api/auth/csrf');
+    expect(fetchMock.mock.calls[0]?.[1]).toMatchObject({ signal });
+    const [, mutationInit] = fetchMock.mock.calls[1]!;
+    expect(mutationInit).toMatchObject({ method: 'POST', signal });
+    expect(new Headers(mutationInit?.headers).get('X-CSRF-Token')).toBe('csrf-fixture');
+    expect(new Headers(mutationInit?.headers).get('Content-Type')).toBe('application/json');
+    expect(mutationInit?.body).toBe(JSON.stringify({ name: 'synthetic item', enabled: true }));
+  });
+
+  it('surfaces CSRF-read errors without sending the mutation', async () => {
+    const fetchMock = vi.fn(async () => Response.json(
+      { code: 'AUTH_REQUIRED' },
+      { status: 401 },
+    ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendStore('/api/settings/items', 'PUT', { enabled: false }, new AbortController().signal))
+      .rejects.toMatchObject({ status: 401, code: 'AUTH_REQUIRED' });
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves mutation problem details and effect failure state', async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => url === '/api/auth/csrf'
+      ? Response.json({ csrfToken: 'csrf-fixture' })
+      : Response.json(
+        { code: 'CONFLICT_EXISTS', fields: [{ field: 'name', code: 'DUPLICATE' }] },
+        { status: 409, headers: { 'X-Effect-State': 'failed' } },
+      ));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendStore('/api/settings/items', 'PUT', { name: 'synthetic item' }, new AbortController().signal))
+      .rejects.toMatchObject({
+        status: 409,
+        code: 'CONFLICT_EXISTS',
+        fields: [{ field: 'name', code: 'DUPLICATE' }],
+        effectFailed: true,
+      });
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends bodyless DELETE requests and resolves 204 with undefined', async () => {
+    const fetchMock = vi.fn(async (url: string, _init?: RequestInit) => url === '/api/auth/csrf'
+      ? Response.json({ csrfToken: 'csrf-fixture' })
+      : new Response(null, { status: 204 }));
+    vi.stubGlobal('fetch', fetchMock);
+
+    await expect(sendStore('/api/settings/items/item-fixture', 'DELETE', undefined, new AbortController().signal))
+      .resolves.toBeUndefined();
+
+    const [, mutationInit] = fetchMock.mock.calls[1]!;
+    expect(mutationInit?.method).toBe('DELETE');
+    expect(new Headers(mutationInit?.headers).get('X-CSRF-Token')).toBe('csrf-fixture');
+    expect(new Headers(mutationInit?.headers).has('Content-Type')).toBe(false);
+    expect(mutationInit?.body).toBeUndefined();
+  });
+
+  it('forwards an explicit action trace context to the CSRF read and mutation', async () => {
+    const traceparentByUrl = new Map<string, string | null>();
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === '/api/telemetry/config') {
+        return Response.json({
+          enabled: true,
+          serviceName: 'software-factory-web',
+          serviceVersion: 'test',
+          deploymentEnvironment: 'test',
+          samplingRatio: 1,
+          ingestPath: '/api/telemetry/ingest',
+          flushIntervalMs: 60_000,
+        });
+      }
+      if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
+      traceparentByUrl.set(url, new Headers(init?.headers).get('traceparent'));
+      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'csrf-trace' });
+      return Response.json({ saved: true });
+    });
+    vi.stubGlobal('fetch', fetchMock);
+
+    const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
+    activeTelemetry = telemetry;
+    await telemetry.ready;
+    const actionContext = await trackAction('ui.store.update', { 'ui.component': 'Test' }, (ctx) => ctx);
+
+    await expect(sendStore('/api/settings/items', 'PUT', { enabled: true }, new AbortController().signal, actionContext))
+      .resolves.toEqual({ saved: true });
+    await telemetry.flush();
+
+    const actionSpan = fetchMock.mock.calls
+      .filter(([url, init]) => String(url) === '/api/telemetry/ingest' && init?.method === 'POST')
+      .flatMap(([, init]) => {
+        const payload = JSON.parse(String(init?.body)) as {
+          records?: { signal: string; name: string; traceId: string }[];
+        };
+        return payload.records ?? [];
+      })
+      .find((record) => record.signal === 'trace' && record.name === 'ui.action.store.update');
+    expect(actionSpan).toBeDefined();
+    expect(traceparentByUrl.get('/api/auth/csrf')).toMatch(
+      new RegExp(`^00-${actionSpan?.traceId}-[0-9a-f]{16}-01$`),
+    );
+    expect(traceparentByUrl.get('/api/settings/items')).toMatch(
+      new RegExp(`^00-${actionSpan?.traceId}-[0-9a-f]{16}-01$`),
+    );
   });
 });

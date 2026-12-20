@@ -13,6 +13,12 @@ function fail(name) {
   throw new Error(`Invalid ${name}`);
 }
 
+function cleanServerBuildOutputs(rootDir = resolve(import.meta.dirname, '..')) {
+  for (const dir of ['server', 'shared']) {
+    rmSync(join(rootDir, 'dist', dir), { recursive: true, force: true });
+  }
+}
+
 export function buildArtifacts(options = {}) {
   const rootDir = options.rootDir ? resolve(options.rootDir) : resolve(import.meta.dirname, '..');
   const env = options.env ?? process.env;
@@ -81,7 +87,8 @@ export function buildArtifacts(options = {}) {
 
 if (import.meta.main) {
   try {
-    buildArtifacts();
+    if (process.argv[2] === '--clean-server') cleanServerBuildOutputs();
+    else buildArtifacts();
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
     process.exit(1);
