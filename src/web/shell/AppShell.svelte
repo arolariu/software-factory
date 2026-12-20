@@ -32,7 +32,7 @@
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
   import { lastConnectionOf, railEntries, railHref, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
-  import { canonicalUrl, requestedScope, resolveScope, type Connection } from './routing/scope.js';
+  import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
   import { icons } from './ui/icons.js';
@@ -101,7 +101,7 @@
 
   function retireLostConnections(next: readonly Connection[]) {
     const lost = connections?.filter((previous) => previous.access === 'checked' &&
-      !next.some((item) => item.id === previous.id && item.repoId === previous.repoId && item.access === 'checked'));
+      !next.some((item) => sameConnectionBinding(item, previous) && item.access === 'checked'));
     if (!lost?.length) return;
     review = null;
     pulse.recordPulse(null);

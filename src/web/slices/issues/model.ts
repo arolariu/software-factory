@@ -50,9 +50,11 @@ export function issueRowId(connectionId: string, key: string): string {
 
 /** Builds the canonical shell draft-store slot key for a repository connection. */
 export function composerSlotKey(
-  connection: Pick<Connection, 'id' | 'repoId'> | null,
+  connection: Pick<Connection, 'id' | 'repoId' | 'generation'> | null,
 ): string | null {
-  return connection && JSON.stringify(['issue', connection.repoId, connection.id]);
+  if (!connection) return null;
+  const { repoId, id, generation } = connection;
+  return JSON.stringify(generation === undefined ? ['issue', repoId, id] : ['issue', repoId, id, generation]);
 }
 
 /** Restore the editable fields and their attachment batch without replacing transient UI state. */

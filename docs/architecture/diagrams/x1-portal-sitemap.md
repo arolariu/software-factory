@@ -9,6 +9,10 @@ flowchart LR
   Work --> O["Overview · /overview"]
   Work --> R["Runs · /runs"]
   Work --> I["Issues · /issues"]
+  I --> New["New work item"]
+  New --> Brainstorm["Brainstorm with AI · Message board / Work item"]
+  I --> Saved["Brainstorms · saved discussions"]
+  Saved --> Brainstorm
   Work --> P["Pull requests · /pull-requests"]
   I --> Thread["Issue discussion · retry, refresh or read earlier comments"]
   P --> Lookup["Retry run lookup · read only"]
@@ -81,11 +85,12 @@ Selecting Settings in the rail from a Settings tab re-enters the page and
 asks before discarding unsaved edits. Switching tabs alone keeps those edits.
 Information links can select a published topic, for
 example `/information?record=byoc-plan&short=1#information-report`. Searches,
-drafts, queue filters and selected file paths stay in memory. Kit may save numeric
-scroll offsets and history bookkeeping in tab storage. Both sign-out
-controls and user-initiated scope changes on scoped pages consult the active
+ordinary drafts, queue filters and selected file paths stay in memory. Kit may
+save numeric scroll offsets and history bookkeeping in tab storage.
+[Brainstorm boards](m3-draft-states.md) are private server records, not
+navigation state. Both sign-out controls and user-initiated scope changes on scoped pages consult the active
 editor's leave guard before changing the session or scope. Review drafts links
 to affected areas without leaving a guarded edit. Revoked access does not wait
 for confirmation. See [AppShell](../../../src/web/shell/AppShell.svelte),
 [ADR 0002](../../adr/0002-frontend-svelte-static-app-on-the-factory-origin.md) and
-[ADR 0035](../../adr/0035-serve-a-static-sveltekit-portal-from-fastify.md).
+[ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md).

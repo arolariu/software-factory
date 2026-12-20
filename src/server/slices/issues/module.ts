@@ -1,6 +1,10 @@
 import type SQLite from 'better-sqlite3';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { LocalWorkItems } from '../repo-connectors/module.js';
+import { createBrainstormService, type BrainstormService, type BrainstormServiceDeps } from './brainstorming/service.js';
+import { createBrainstormStore } from './brainstorming/store.js';
+import { createBrainstormPublisher } from './brainstorming/publisher.js';
+export type { WorkerFactory as BrainstormWorkerFactory } from './brainstorming/pool.js';
 import type { MaybePromise, Requester } from '../../../shared/core/types.js';
 import type {
   CloseIssueDto,
@@ -43,6 +47,7 @@ import {
 import {
   createBatchPublishLock,
   createIssueMutations,
+  prepareIssueCandidate,
   type IssueMutations,
   type IssueMutationsDeps,
 } from './mutations.js';
@@ -127,6 +132,8 @@ export {
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
 export interface IssuesModuleOptions {
+  readonly catalog?: BrainstormServiceDeps['catalog'];
+  readonly brainstormWorkerFactory?: BrainstormServiceDeps['workerFactory'];
   readonly localItems?: ((id: string, owner: Requester) => LocalWorkItems | undefined) | undefined;
   readonly localDocumentation?: IssueDraftCoordinatorDeps['localDocumentation'];
   readonly db: SQLite.Database;
@@ -169,6 +176,7 @@ export interface IssuesModuleOptions {
 
 /** Composed `issues` vertical slice module surface. */
 export interface IssuesModule {
+  readonly brainstorms: BrainstormService;
   readonly updates: IssueUpdatesStore;
   readonly routesPort: IssueRoutesPort;
   issues(requester: Requester, connectionId: string, query: IssueQueryDto): IssuesSnapshotDto;
@@ -332,7 +340,19 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
       return { issue: { ...issue, state: 'closed' as const } };
     });
   };
+  const boardStore = createBrainstormStore(db, now);
+  const prepareCandidate: BrainstormServiceDeps['prepareCandidate'] = (draft, provider) =>
+    prepareIssueCandidate(draft, provider, options.isVisualEvidenceEnabled?.() === true, options.appendVisualEvidenceBonus);
+  const brainstorms = createBrainstormService({
+    identity, store: boardStore, catalog: options.catalog, workerFactory: options.brainstormWorkerFactory,
+    loadDraftContext: draftCoordinator.loadDraftContext, prepareCandidate, now,
+    publisher: createBrainstormPublisher({
+      store: boardStore, prepareCandidate, publishHosted: mutations.publishBrainstorm,
+      localItems: (id, owner) => options.localItems?.(id, owner), sync: repositories.sync,
+    }),
+  });
   const routesPort: IssueRoutesPort = {
+    brainstorms,
     issues,
     issue,
     issueCreateOptions,
@@ -359,6 +379,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
 
   return {
     updates,
+    brainstorms,
     routesPort,
     issues,
     issue,

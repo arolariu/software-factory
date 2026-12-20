@@ -36,5 +36,5 @@ server authorizes and executes remote HTTPS MCP calls with vault secrets (local
 stdio MCP returns `SANDBOX_UNAVAILABLE`).
 
 [Server components](c3a-factory-server-components.md) · [Data model](../data-model.md) ·
-[ADR 0035](../../adr/0035-serve-a-static-sveltekit-portal-from-fastify.md) ·
+[ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md) ·
 [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)

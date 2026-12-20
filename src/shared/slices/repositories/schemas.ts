@@ -31,6 +31,7 @@ export const SyncRequestSchema = strictObject({
 const connectionFields = {
   id,
   repoId: id,
+  generation: Type.Optional(Type.Integer({ minimum: 1 })),
   name: nonempty,
   accountLabel: nonempty,
   state: names(...CONNECTION_STATES),

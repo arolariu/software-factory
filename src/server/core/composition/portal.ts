@@ -21,6 +21,7 @@ import {
 import { createInsightsModule } from '../../slices/insights/module.js';
 import {
   createIssuesModule,
+  type BrainstormWorkerFactory,
   createIssueUpdates,
   untilAborted,
   type WorkItemDrafter,
@@ -118,6 +119,7 @@ export function createConfiguredPortal(
   automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy,
   draftWorkItem?: WorkItemDrafter,
   draftWorkItemField?: WorkItemFieldDrafter,
+  brainstormWorkerFactory?: BrainstormWorkerFactory,
 ) {
   const workerContext = createPortalWorkerContext(fetcher);
   const { request } = workerContext;
@@ -315,6 +317,7 @@ export function createConfiguredPortal(
     getTasks: () => tasksModule,
     getRuns: () => teamRuns,
     getJobs: () => jobsModule,
+    getIssues: () => issuesModule,
     closeResources() {
       cursorKey.fill(0);
       vault.close();
@@ -423,6 +426,7 @@ export function createConfiguredPortal(
 
   const issuesModule = createIssuesModule({
     db,
+    catalog, brainstormWorkerFactory,
     fetcher: request,
     identity: { ...identity, repositoryContext: resolveRepository, readGrant: repositoryAccess },
     localItems: (id, owner) => localGit?.resolve(id, owner) ? localGit.workItems(id, owner) : undefined,

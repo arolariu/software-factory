@@ -256,9 +256,28 @@ it.each(['failed', 'partial'])('retries only the %s repository from the last man
   expect(target.textContent).not.toContain('repo-5:');
 });
 
+it('does not start repository requests after leaving a queue during connection parsing', async () => {
+  const controller = new AbortController();
+  const parsing = Promise.withResolvers<void>();
+  const body = Promise.withResolvers<{ items: typeof connections }>();
+  const transport = vi.fn(async () => Response.json({ items: [] }));
+  vi.stubGlobal('fetch', transport);
+  const parser = vi.spyOn(Response.prototype, 'json').mockImplementationOnce(() => {
+    parsing.resolve();
+    return body.promise;
+  });
+  try {
+    const queue = readIssueQueue(null, 'closed', [], controller.signal);
+    await parsing.promise;
+    controller.abort();
+    body.resolve({ items: connections });
+    await expect(queue).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledOnce();
+  } finally { parser.mockRestore(); }
+});
+
 it('manual Sync targets only repositories that are not already syncing', async () => {
   const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
-  let c2Reads = 0;
   const synced: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
@@ -274,8 +293,7 @@ it('manual Sync targets only repositories that are not already syncing', async (
       freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
     });
     if (url.includes('/c2/issues?')) {
-      c2Reads += 1;
-      return c2Reads === 1
+      return !synced.includes('/api/connections/c2/sync')
         ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
         : Response.json({
           freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',

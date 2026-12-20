@@ -160,6 +160,7 @@ export async function loadScopedSnapshots<Item>(
   truncated: TruncatedSnapshot[];
   freshness: Freshness | null;
 }> {
+  signal.throwIfAborted();
   const parentCtx = context.active();
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({

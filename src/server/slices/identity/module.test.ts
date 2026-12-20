@@ -177,6 +177,7 @@ it('does not promote delegated identities to portal principals and never rebinds
   await start(identity, signed, open)();
   const connection = identity.connections(signed.requester).items[0];
   if (!connection) throw new Error('Missing connection');
+  expect(connection).toMatchObject({ generation: 1 });
   redeem.mockResolvedValueOnce(other);
   await start(identity, signed, open)();
   expect(identity.connections(signed.requester).items.map(({ id }) => id)).toEqual([connection.id]);
@@ -190,6 +191,7 @@ it('does not promote delegated identities to portal principals and never rebinds
   await expect(start(identity, signed, reconnect)()).rejects.toMatchObject({ code: 'CONNECTION_ACCOUNT_CONFLICT' });
   redeem.mockResolvedValueOnce(other);
   await start(identity, signed, reconnect)();
+  expect(identity.connections(signed.requester).items).toMatchObject([{ id: connection.id, generation: 3 }]);
   expect(identity.markConnectionDenied(connection.id, signed.requester, 1)).toBe(false);
   expect(identity.readGrant(connection.id, signed.requester, now)).toBe('valid');
   expect(identity.readGrant(connection.id, signed.requester, now - 1)).toBe('unverified');

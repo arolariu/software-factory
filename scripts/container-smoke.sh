@@ -197,7 +197,7 @@ expect_bad_storage() {
 }
 
 verify_engine() {
-  local data=${volumes[0]} restored=${volumes[1]} volume path code html script_path null_device=/dev/null
+  local data=${volumes[0]} restored=${volumes[1]} volume path code html scripts bytes null_device=/dev/null
   if [[ $engine == podman ]] && command -v cygpath >/dev/null; then null_device=NUL; fi
   for volume in "$data" "$restored"; do
     if [[ $engine == podman ]]; then podman volume create "$volume" >/dev/null
@@ -207,12 +207,16 @@ verify_engine() {
   expect_bad_storage
   portal "$data"
   html=$(curl_portal -fsS -H 'Accept: text/html' "$origin/connections/example/issues")
-  local -a entries
-  mapfile -t entries < <(grep -oE '/assets/immutable/entry/[a-zA-Z0-9._-]+\.js' <<< "$html" | sort -u)
-  [[ ${#entries[@]} -gt 0 ]]
-  for script_path in "${entries[@]}"; do
-    [[ -n $(curl_portal -fsS "$origin$script_path") ]]
-  done
+  # Check both Kit's entry modules and the chunks it preloads.
+  if ! scripts=$(grep -oE '/assets/immutable/[a-zA-Z0-9._/-]+\.js' <<< "$html" | sort -u) ||
+      ! grep -q '^/assets/immutable/entry/' <<< "$scripts"; then
+    printf '%s served no portal entry scripts.\n' "$engine" >&2
+    return 1
+  fi
+  while IFS= read -r path; do
+    bytes=$(curl_portal -fsS -o "$null_device" -w '%{size_download}' "$origin$path")
+    [[ $bytes -gt 0 ]] || { printf '%s served an empty script at %s.\n' "$engine" "$path" >&2; return 1; }
+  done <<< "$scripts"
   curl_portal -fsS "$origin/api/build" | grep -q '"revision":null,"builtAt":null,"runUrl":null'
   for path in /api/missing /auth/github/missing /assets/missing.js "/$token.txt"; do
     code=$(curl_portal -sS -o "$null_device" -w '%{http_code}' -H 'Accept: text/html' "$origin$path")

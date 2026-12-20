@@ -8,11 +8,11 @@
 
 **Tech Stack:** Node 24.22.3, npm 12.2.3, TypeScript 6.0.2 plus the existing native compiler, Svelte 5.58.0, Vite 8.3.8, `@sveltejs/vite-plugin-svelte` 7.3.1, `@sveltejs/kit` 3.5.2, `@sveltejs/adapter-static` 4.0.1, Fastify 5, TypeBox, better-sqlite3, Vitest in Node and Chromium, Playwright.
 
-**Spec:** [Approved design](../specs/2026-12-18-sveltekit-static-portal-design.md) and [accepted ADR 0035](../../adr/0035-serve-a-static-sveltekit-portal-from-fastify.md). The owner selected native execution and accepted the decision on 2026-12-18.
+**Spec:** [Approved design](../specs/2026-12-18-sveltekit-static-portal-design.md) and [accepted ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md). The owner selected native execution and accepted the decision on 2026-12-18.
 
 ## Global Constraints
 
-- Read [AGENTS.md](../../../AGENTS.md), [the architecture](../../architecture/README.md) and [ADR index](../../adr/README.md). Obtain the owner's decision on 0035 before changing the accepted routing policy. Do not edit accepted decision text.
+- Read [AGENTS.md](../../../AGENTS.md), [the architecture](../../architecture/README.md) and [ADR index](../../adr/README.md). Obtain the owner's decision on 0036 before changing the accepted routing policy. Do not edit accepted decision text.
 - Keep `/api`, `/auth`, `/healthz`, `/assets`, cookies, CSRF, desktop proxy, workers, vault, SQLite schema and every existing wire contract. No SSR, BFF, service worker, second router, additional data library or feature flag.
 - No speculative data or commands. Keep active reads tab-local, invalidate narrowly, abort retired work and reject stale completions. A failed read is not an empty list, confirmed logout or zero credits.
 - Preserve existing URLs, design, accessibility, update cadence, guard behavior, telemetry sanitation, draft isolation and merge confirmation. Only Kit's numeric viewport offsets and ordinary router bookkeeping are newly permitted in tab storage.

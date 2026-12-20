@@ -67,6 +67,10 @@ packaging and desktop entry points; a static build alone is not proof of parity.
 ## References
 
 - Owner's written decision on 2026-12-18: "Accept ADR 0035 in writing and proceed with native implementation."
+  This SvelteKit record was numbered 0035 at approval. It became 0036 under
+  [ADR 0000, rule 12](0000-record-decisions-as-adrs-and-diagrams-as-code.md#lifecycle)
+  because [work-item brainstorming](0035-work-item-brainstorms-use-a-private-message-board.md)
+  merged first. The decision is unchanged.
 - [Design and acceptance criteria](../superpowers/specs/2026-12-18-sveltekit-static-portal-design.md)
 - [ADR 0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) and
   [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)

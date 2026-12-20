@@ -4,7 +4,7 @@
 
 **Status:** Approved by the owner on 2026-12-18. [Implementation plan](../plans/2026-12-18-sveltekit-static-portal.md).
 
-**Decision:** [Accepted ADR 0035](../../adr/0035-serve-a-static-sveltekit-portal-from-fastify.md)
+**Decision:** [Accepted ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)
 
 ## Intent
 

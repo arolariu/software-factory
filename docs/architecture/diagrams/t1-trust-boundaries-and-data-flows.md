@@ -6,7 +6,7 @@ Which data leaves the process, and which data is visible to repository readers?
 flowchart TB
   Owner["Owner browser or WebView"] <-->|Session, owner actions, rendered data| HTTP["Fastify routes"]
   HTTP --> App["Factory modules"]
-  App <-->|Application records| DB[("factory.sqlite")]
+  App <-->|Application records including private boards| DB[("factory.sqlite")]
   App <-->|Purpose-bound credentials| Vault[("Encrypted vault")]
   App <-->|Device flows, API and Git| GitHub["GitHub.com"]
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
@@ -17,6 +17,9 @@ flowchart TB
   App -->|Fenced context| SDK["Local Copilot runtime"]
   SDK -->|Model requests| Copilot["Copilot"]
   SDK -->|Run tools only| Shell["Workspace and host shell"]
+  App -->|Fenced draft, context and contributions| Peers["B4 · Tool-free brainstorming peers"]
+  Peers -->|Independent model requests| Copilot
+  Peers -->|Untrusted JSON checked by Issues| App
   App <-->|Private stdio| Gateway["Runner gateway"]
   Gateway <-->|iroh| Runner["Owner's runner"]
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
@@ -28,6 +31,12 @@ The artifact branch has repository visibility. Instructions, feedback or screens
 can disclose information even when no credential is present. Factory-managed shell
 commands run as the service account, not in an OS sandbox. Do not run untrusted code
 on a sensitive host. [T2](t2-telemetry-flow.md) shows the diagnostic path.
+
+Peer sessions have no checkout or tools. Sessions on a shared process
+belong to the same board and account. The owner reads the private
+[board](m3-draft-states.md) over authenticated HTTP; live notices contain
+no post text. Only the approved work item and connector metadata go to
+GitHub or Classic Git, not a discussion checkpoint.
 
 This shows current paths, not every proposed boundary in the [threat model](../threat-model.md).
 See [ADR 0023](../../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)

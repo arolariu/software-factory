@@ -75,7 +75,14 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
+function rollbackBrainstorms(db: SQLite.Database) {
+  db.exec(`DROP TABLE issue_brainstorm_publications; DROP TABLE issue_brainstorm_requests;
+    DROP TABLE issue_brainstorm_votes; DROP TABLE issue_brainstorm_versions;
+    DROP TABLE issue_brainstorm_posts; DROP TABLE issue_brainstorms;`);
+}
+
 function rollbackMigrations43To45(db: SQLite.Database) {
+  rollbackBrainstorms(db);
   db.exec('DROP TABLE run_local_history');
   db.exec('DROP TABLE local_git_operations; DROP TABLE local_git_bindings; DROP TABLE local_git_selections;');
   const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
@@ -264,10 +271,48 @@ const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_arti
 
 const readSql = (name: string) => readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8');
 
-it.each([45, 46, 48, 49])('upgrades v%s without guessing hosted connector authorization', (version) => {
+it('upgrades v51 brainstorms without losing a ballot, request or unresolved publication', () => {
   const db = migrated();
   try {
-    db.exec('DROP TABLE run_local_history');
+    rollbackBrainstorms(db);
+    db.exec(readSql('20261218200000-issues-brainstorms'));
+    db.pragma('user_version = 51');
+    db.exec(`
+      INSERT INTO issue_brainstorms VALUES
+        ('b','o','c',1,'github','r','a','Orders','{}','[{},{}]','uncertain',4,1,1,2,1,NULL,1);
+      INSERT INTO issue_brainstorm_posts VALUES ('b',3,1,2,1,'agree','Checked',1);
+      INSERT INTO issue_brainstorm_versions VALUES ('b',1,1,1,'{}','digest');
+      INSERT INTO issue_brainstorm_votes VALUES ('b',1,1,2,'agree','Checked');
+      INSERT INTO issue_brainstorm_requests VALUES ('o','approve','fp','b',4);
+      INSERT INTO issue_brainstorm_publications VALUES ('b','effect',1,'uncertain',NULL,1);
+    `);
+    migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare(`SELECT b.roster,p.text,v.verdict,r.request_id,e.effect_id,e.state
+      FROM issue_brainstorms b JOIN issue_brainstorm_posts p ON p.board_id=b.id
+      JOIN issue_brainstorm_votes v USING(board_id,version,peer)
+      JOIN issue_brainstorm_requests r USING(board_id)
+      JOIN issue_brainstorm_publications e USING(board_id)`).get()).toEqual({
+      roster: '[{},{}]', text: 'Checked', verdict: 'agree', request_id: 'approve', effect_id: 'effect', state: 'uncertain',
+    });
+    const resize = db.prepare('UPDATE issue_brainstorms SET roster=? WHERE id=?');
+    resize.run(JSON.stringify(Array(20).fill({})), 'b');
+    db.exec(`
+      INSERT INTO issue_brainstorm_posts VALUES ('b',5,1,20,1,'object','Check pagination',2);
+      INSERT INTO issue_brainstorm_votes VALUES ('b',1,1,20,'object','Check pagination');
+    `);
+    expect(() => resize.run(JSON.stringify(Array(21).fill({})), 'b')).toThrow('CHECK');
+    expect(() => db.exec('UPDATE issue_brainstorm_votes SET peer=21 WHERE peer=20')).toThrow('CHECK');
+    expect(() => db.exec('UPDATE issue_brainstorm_posts SET peer=21 WHERE peer=20')).toThrow('CHECK');
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+  } finally { db.close(); }
+});
+
+it.each([45, 46, 48, 49, 50])('upgrades v%s without guessing hosted connector authorization', (version) => {
+  const db = migrated();
+  try {
+    rollbackBrainstorms(db);
+    if (version < 50) db.exec('DROP TABLE run_local_history');
     if (version < 49) db.exec('DROP TABLE identity_linked_flows');
     if (version < 48) {
       db.exec('DROP TABLE repo_connector_bindings; DROP TABLE connector_profiles; DROP TABLE identity_grant_bindings;');
@@ -287,7 +332,7 @@ it.each([45, 46, 48, 49])('upgrades v%s without guessing hosted connector author
     db.pragma(`user_version = ${version}`);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
-    for (const table of ['identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings', 'identity_linked_flows', 'run_local_history']) {
+    for (const table of ['identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings', 'identity_linked_flows', 'run_local_history', 'issue_brainstorms']) {
       expect(db.prepare(`SELECT count(*) AS total FROM ${table}`).get()).toEqual({ total: 0 });
     }
     expect(db.prepare('SELECT identity_id,generation FROM repo_connections WHERE id=?').get('connection'))
@@ -815,7 +860,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
 });
 
 it('migration 36 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(52);
   const db = migrated();
   try {
     db.exec(`
@@ -874,7 +919,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
 });
 
 it('migration 37 adds local session telemetry columns and run_local_session_events table with indexes', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(52);
   const db = migrated();
   try {
     db.exec(`
@@ -1049,7 +1094,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
 });
 
 it('migration 42 adds agent attribution columns to run_local_turns and backfills pre-v42 rows', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(52);
   const db = migrated();
   try {
     db.exec(`
@@ -1631,7 +1676,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 
     migrate(db);
 
-    expect(schemaVersion).toBe(50);
+    expect(schemaVersion).toBe(52);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
 
@@ -1811,7 +1856,7 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 });
 
 it('migrations 43-45 add BYOC work mode, run loadouts, and BYOC lease/question/audit tables with strict checks and FKs', () => {
-  expect(schemaVersion).toBe(50);
+  expect(schemaVersion).toBe(52);
   const db = migrated();
   try {
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);

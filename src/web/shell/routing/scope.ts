@@ -8,6 +8,10 @@ export const scopeStorageKey = SCOPE_STORAGE_KEY;
 /** Connected repository item returned by `GET /api/connections`. */
 export type Connection = ConnectionsDto['items'][number];
 
+export function sameConnectionBinding(first: Connection, second: Connection): boolean {
+  return first.id === second.id && first.repoId === second.repoId && first.generation === second.generation;
+}
+
 /** Extracts the requested repository ID from `?repo=` (or legacy `?repository=` on Active Sessions). */
 export function requestedScope(url: URL, route: Route): string | undefined {
   return url.searchParams.get('repo') || (route.page === 'active-sessions' ? url.searchParams.get('repository') : null) || undefined;

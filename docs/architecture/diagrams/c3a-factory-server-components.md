@@ -19,6 +19,8 @@ flowchart TB
     profiles -->|Injected public descriptors| identity
     identity -->|Host and name validation constants| connectorContract["shared repo-connectors<br/>URL inspection & non-secret DTOs"]
     repos --> drafts["issues/drafting"]
+    repos --> boards["issues/brainstorming<br/>Boards, peers and publication"]
+    boards -->|Read context| drafts
     identity --> drafts
     runs --> cloud["GitHub-managed phases"]
     runs --> local["Factory-managed phases"]
@@ -46,7 +48,8 @@ flowchart TB
   identity --> vault[("Credential vault")]
   stores --> vault
   mcpGw --> vault
-  repos --> db[("Application SQLite (v50)<br/>run_loadout_blobs, byoc_leases,<br/>byoc_questions, byoc_tool_audit")]
+  repos --> db[("Application SQLite (v52)<br/>issue_brainstorms, run_loadout_blobs,<br/>byoc_leases, byoc_questions, byoc_tool_audit")]
+  boards --> db
   classic --> db
   classic --> localRepo["Host-approved Git repository"]
   identity --> db
@@ -58,8 +61,9 @@ flowchart TB
   activity --> db
   ledger --> db
   jobs --> db
-  local --> sdk["Local SDK and Git workspace"]
+  local --> sdk["Local Copilot SDK"]
   drafts --> sdk
+  boards -->|Isolated tool-free sessions| sdk
   jobs --> sdk
   cloud --> github["GitHub.com"]
   identity -->|Pinned linked device flow and identity proof| githubAuth["GitHub.com or configured GHE cloud"]
@@ -74,7 +78,7 @@ flowchart TB
   classDef internal fill:#1168bd,color:#fff,stroke:#08427b
   classDef external fill:#6b6b6b,color:#fff
   class portal,http,management,identity,profiles,connectorContract,repos,stores,runs,jobs,byoc,mcpGw,telemetry,drafts,cloud,local,byocPhases,ledger,activity,insights,evidence,artifacts,vault,db,gateway internal
-  class classic internal
+  class classic,boards internal
   class github,githubAuth,sdk,remoteMcp,sink,localRepo external
 ```
 

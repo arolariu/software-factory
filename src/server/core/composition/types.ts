@@ -15,6 +15,7 @@ import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js
 import type { IdentityPort } from '../../slices/identity/types.js';
 import type { InsightsRoutesPort } from '../../slices/insights/routes.js';
 import type { IssueRoutesPort } from '../../slices/issues/routes.js';
+import type { BrainstormWorkerFactory, IssuesModule } from '../../slices/issues/module.js';
 import type { createJobsModule } from '../../slices/jobs/module.js';
 import type { JobRoutesPort } from '../../slices/jobs/routes.js';
 import type { LocalGitConnector } from '../../slices/repo-connectors/module.js';
@@ -107,6 +108,7 @@ export interface ManagementCapabilityStores {
 
 /** Startup configuration options accepted by `openManagementRuntime`. */
 export interface ManagementOptions {
+  readonly brainstormWorkerFactory?: BrainstormWorkerFactory;
   readonly publicOrigin: string;
   readonly githubClientId?: string | undefined;
   /** Release identifier recorded when seeding built-in skills, agents, and MCP servers. */
@@ -164,6 +166,7 @@ export interface CreatePortalWorkersDeps {
   readonly getTasks: () => ReturnType<typeof createTasksModule>;
   readonly getRuns: () => ReturnType<typeof createRuns> | undefined;
   readonly getJobs: () => ReturnType<typeof createJobsModule>;
+  readonly getIssues: () => IssuesModule;
   readonly closeResources: () => void;
 }
 

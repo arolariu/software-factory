@@ -4,7 +4,7 @@ date: 2026-12-16
 supersedes: []
 superseded_by: []
 amends: ["0002", "0003", "0021"]
-amended_by: ["0035"]
+amended_by: ["0036"]
 ---
 
 # Organize shared, server and portal code as vertical slices around a thin acyclic core
@@ -115,7 +115,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 
 ## Amendments
 
-- 2026-12-18: Accepted [ADR 0035](0035-serve-a-static-sveltekit-portal-from-fastify.md)
+- 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
   adds SvelteKit route composition and web entry files to points 3 and 8,
   retaining the existing shell and feature slices.
 
