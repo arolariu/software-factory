@@ -740,6 +740,7 @@ src/server/slices/skills/**
 !src/server/slices/skills/format.ts
 !src/server/slices/skills/generation.test.ts
 !src/server/slices/skills/generation.ts
+!src/server/slices/skills/historical-skill.test-helper.ts
 !src/server/slices/skills/module.ts
 !src/server/slices/skills/routes.test.ts
 !src/server/slices/skills/routes.ts
@@ -890,6 +891,8 @@ src/shared/slices/settings/**
 !src/shared/slices/skills/
 src/shared/slices/skills/**
 !src/shared/slices/skills/constants.ts
+!src/shared/slices/skills/frontmatter.test.ts
+!src/shared/slices/skills/frontmatter.ts
 !src/shared/slices/skills/schemas.test.ts
 !src/shared/slices/skills/schemas.ts
 !src/shared/slices/skills/skill-name.ts
@@ -1315,6 +1318,7 @@ src/web/slices/workbench/**
 !src/web/slices/workbench/constants.ts
 !src/web/slices/workbench/queue-filters.svelte.ts
 !src/web/slices/workbench/queue-inspection.svelte.ts
+!src/web/slices/workbench/scope-sync.test.ts
 !src/web/slices/workbench/scope-sync.ts
 !src/web/slices/workbench/WorkbenchPage.svelte
 !src/web/slices/workbench/WorkbenchPage.test.ts

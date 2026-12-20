@@ -23,6 +23,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { readZipArchive, writeZipArchive, ZipArchiveError } from '../../core/security/zip-archive.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
+import { invalidSkillHeaders, type StoredSkillHeader } from '../skills/module.js';
 import { DEFAULT_PLUGIN_PAGE_LIMIT, MAX_PLUGIN_PAGE_LIMIT } from './constants.js';
 import {
   buildLoadoutPreview,
@@ -211,6 +212,11 @@ export function createPluginStore(
   );
   const versionContents = db.prepare<[string, number], FileRecord>(
     'SELECT path, mode, encoding, content, part_kind FROM plugin_files WHERE plugin_id = ? AND version = ? ORDER BY path',
+  );
+  const selectedHeaders = db.prepare<[string], StoredSkillHeader>(
+    `SELECT selected.key AS id, f.encoding, f.content FROM json_each(?) selected
+     JOIN plugin_files f ON f.plugin_id = selected.key AND f.version = selected.value
+     WHERE f.path GLOB 'skills/*/SKILL.md' AND f.path NOT GLOB 'skills/*/*/*'`,
   );
   const insertPlugin = db.prepare<[string, string, string, PluginSourceKind, number]>(
     'INSERT INTO plugins (id, name, description, source_kind, created_at) VALUES (?, ?, ?, ?, ?)',
@@ -770,6 +776,10 @@ export function createPluginStore(
         },
         id,
       );
+    },
+
+    needsSkillRepair(selected: ReadonlyMap<string, number>) {
+      return invalidSkillHeaders(selectedHeaders.iterate(JSON.stringify(Object.fromEntries(selected))));
     },
 
     latestVersions(): Map<string, LatestPluginVersion> {

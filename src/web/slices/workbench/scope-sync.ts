@@ -1,10 +1,12 @@
 import { context, type Context } from '@opentelemetry/api';
+import pLimit from 'p-limit';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
 import { accessProblem, PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
 import type { Freshness } from '../../shell/layout/freshness.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
 import {
+  MAX_CONCURRENT_SNAPSHOT_READS,
   MAX_SNAPSHOT_PAGES,
   SCOPE_SYNC_MAX_WAIT_MS,
   SCOPE_SYNC_POLL_INTERVAL_MS,
@@ -93,6 +95,13 @@ export interface TruncatedSnapshot {
   nextCursor: string;
 }
 
+interface SnapshotRows<Item> {
+  rows: { connection: Connection; item: Item }[];
+  truncated: TruncatedSnapshot[];
+}
+
+export type SnapshotPagination<Item> = Partial<SnapshotRows<Item>> & { loading: boolean };
+
 /** Per-connection failure reason captured while loading scoped snapshots. */
 export interface SnapshotFailure {
   connection: Connection;
@@ -113,13 +122,15 @@ export interface SyncConnectionsResult {
   successful: boolean;
 }
 
+const readSnapshot = pLimit(MAX_CONCURRENT_SNAPSHOT_READS);
+
 async function readPagesFrom<Item>(
   basePath: string,
   signal: AbortSignal,
-  startCursor: string | null = null,
-  traceContext?: Context,
+  startCursor: string | null,
+  parentCtx: Context,
 ): Promise<SnapshotPage<Item>> {
-  const parentCtx = traceContext ?? context.active();
+  signal.throwIfAborted();
   const firstUrl = startCursor
     ? `${basePath}&cursor=${encodeURIComponent(startCursor)}`
     : basePath;
@@ -164,9 +175,10 @@ export async function loadScopedSnapshots<Item>(
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
       connection,
-      snapshot: await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx),
+      snapshot: await readSnapshot(readPagesFrom<Item>, pathFor(connection), signal, null, parentCtx),
     })),
   );
+  signal.throwIfAborted();
   const entries: { connection: Connection; item: Item }[] = [];
   const unsynced: Connection[] = [];
   const syncing: Connection[] = [];
@@ -238,19 +250,45 @@ export async function loadMoreSnapshotPages<Item>(
   const entries: { connection: Connection; item: Item }[] = [];
   const truncated: TruncatedSnapshot[] = [];
   const reloadedIds = new Set<string>();
-  for (const { connection, nextCursor } of remaining) {
-    let snapshot: SnapshotPage<Item>;
-    try {
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor, parentCtx);
-    } catch (error) {
-      if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
-      reloadedIds.add(connection.id);
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx);
-    }
+  const requests = remaining.map((entry) => ({ ...entry, path: pathFor(entry.connection) }));
+  for (const { connection, nextCursor, path } of requests) {
+    const snapshot = await readSnapshot(async () => {
+      try {
+        return await readPagesFrom<Item>(path, signal, nextCursor, parentCtx);
+      } catch (error) {
+        if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
+        reloadedIds.add(connection.id);
+        return readPagesFrom<Item>(path, signal, null, parentCtx);
+      }
+    });
+    signal.throwIfAborted();
     for (const item of snapshot.items ?? []) entries.push({ connection, item });
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   return { entries, truncated, reloadedIds };
+}
+
+/** Append to the current view only; a refresh supersedes both the cursor and its pending read. */
+export async function appendSnapshotPages<Item>(
+  pages: SnapshotPagination<Item>,
+  initial: SnapshotRows<Item>,
+  pathFor: (connection: Connection) => string,
+  loader: { readonly inFlight: boolean; readonly readSignal: AbortSignal },
+) {
+  if (pages.loading || loader.inFlight) return;
+  const signal = loader.readSignal;
+  pages.loading = true;
+  try {
+    const more = await loadMoreSnapshotPages<Item>(pages.truncated ?? initial.truncated, pathFor, signal);
+    if (signal.aborted) return;
+    const retained = (pages.rows ?? initial.rows).filter((row) => !more.reloadedIds.has(row.connection.id));
+    pages.rows = [...retained, ...more.entries];
+    pages.truncated = more.truncated;
+  } catch (error) {
+    if (!signal.aborted) throw error;
+  } finally {
+    if (!signal.aborted) pages.loading = false;
+  }
 }
 
 async function waitForSyncOperation(

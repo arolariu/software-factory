@@ -33,22 +33,27 @@ export function createPageLoader<T>(
   const reads = requestVersion();
   const access = $derived({ version: shell.accessVersion, scope: options.watchScope ? shell.scope : undefined });
   let loadedFor = $state.raw<typeof access>();
+  let currentRead: AbortController | undefined;
   let data = $state<T | null>(null);
   let loading = $state(true);
   let signedOut = $state(false);
   let errorText = $state('');
-  let inFlight = 0;
+  let inFlight = $state(false);
 
   async function load(clearData = false, cause: 'poll' | 'access' | 'scope' | 'explicit' = 'explicit') {
+    if (lifetime.signal.aborted) return;
     const ticket = reads.next();
     const requestedFor = access;
-    inFlight += 1;
+    currentRead?.abort();
+    currentRead = new AbortController();
+    const { signal } = currentRead;
+    inFlight = true;
     if (clearData) data = null;
     loading = data === null;
     errorText = '';
     options.onBeforeLoad?.(cause);
     try {
-      const result = await fetcher(lifetime.signal);
+      const result = await fetcher(signal);
       if (!reads.current(ticket) || requestedFor !== access || 'deferred' in result) return;
       data = result.data;
       loadedFor = requestedFor;
@@ -73,8 +78,10 @@ export function createPageLoader<T>(
         );
       }
     } finally {
-      inFlight -= 1;
-      if (reads.current(ticket)) loading = false;
+      if (reads.current(ticket)) {
+        inFlight = false;
+        loading = false;
+      }
     }
   }
 
@@ -91,7 +98,7 @@ export function createPageLoader<T>(
     void load();
     const timer = options.pollMs
       ? setInterval(() => {
-          if (document.visibilityState !== 'visible' || signedOut || inFlight > 0) return;
+          if (document.visibilityState !== 'visible' || signedOut || inFlight) return;
           if (options.pollWhile && (!data || !options.pollWhile(data))) return;
           void load(false, 'poll');
         }, options.pollMs)
@@ -100,6 +107,7 @@ export function createPageLoader<T>(
       if (timer !== undefined) clearInterval(timer);
       reads.next();
       lifetime.abort();
+      currentRead?.abort();
       shell.reportFreshness(null);
     };
   });
@@ -115,6 +123,9 @@ export function createPageLoader<T>(
     get loading() {
       return loading;
     },
+    get inFlight() {
+      return inFlight;
+    },
     get signedOut() {
       return signedOut;
     },
@@ -122,6 +133,10 @@ export function createPageLoader<T>(
       return errorText;
     },
     signal: lifetime.signal,
+    /** Continuations belong to this load, not to the lifetime of the page. */
+    get readSignal() {
+      return currentRead?.signal ?? lifetime.signal;
+    },
     load,
     markSignedOut() {
       signedOut = true;

@@ -53,6 +53,7 @@
     failedRepos,
     truncatedRepos,
     loadingMore,
+    refreshing,
     notSyncedRepos,
     syncingRepos,
     manualSyncDisabled,
@@ -91,6 +92,7 @@
     failedRepos: readonly Connection[];
     truncatedRepos: readonly TruncatedSnapshot[];
     loadingMore: boolean;
+    refreshing: boolean;
     notSyncedRepos: readonly Connection[];
     syncingRepos: readonly Connection[];
     manualSyncDisabled: boolean;
@@ -167,7 +169,7 @@
 {#if truncatedRepos.length > 0}
   <p class="sheet notice sync-banner" role="status">
     {`Showing partial results for ${truncatedRepos.map((t) => t.connection.name).join(', ')}.`}
-    <button type="button" class="quiet-action" onclick={onLoadMore} disabled={loadingMore}>
+    <button type="button" class="quiet-action" onclick={onLoadMore} disabled={loadingMore || refreshing}>
       {loadingMore ? 'Loading…' : 'Load more'}
     </button>
   </p>

@@ -1,6 +1,6 @@
 import { countHidden, textInvalid } from '../../../shared/slices/agents/format.js';
+import { readSkillFrontmatter, type SkillHeaderResult } from '../../../shared/slices/skills/frontmatter.js';
 import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
-import { readFrontmatter } from './frontmatter.js';
 import {
   bundleLinks,
   formatBytes,
@@ -16,14 +16,12 @@ export interface InspectionResult {
   paths: readonly string[];
 }
 
-function frontmatter(text: string): InspectionResult {
-  const { name, description, compatibility, problems, invalidCompatibility } = readFrontmatter(text);
-  const valid = !problems.length && compatibility.length <= limits.compatibility && !invalidCompatibility;
+function frontmatter({ ok: valid, lengths }: SkillHeaderResult): InspectionResult {
   return {
     check: 'Frontmatter',
     state: valid ? 'clear' : 'error',
     paths: valid ? [] : ['SKILL.md'],
-    summary: `${valid ? '' : 'Check YAML and required fields. '}Name ${name.length}/${limits.name}, description ${description.length}/${limits.description}, compatibility ${compatibility.length}/${limits.compatibility}`,
+    summary: `${valid ? '' : 'Check YAML and required fields. '}Name ${lengths.name}/${limits.name}, description ${lengths.description}/${limits.description}, compatibility ${lengths.compatibility}/${limits.compatibility}`,
   };
 }
 
@@ -86,7 +84,8 @@ export async function inspectBundle(
   if (tooLarge || signal.aborted) return;
   await yieldToBrowser();
   if (signal.aborted) return;
-  report(frontmatter(main && 'text' in main ? main.text : ''));
+  const header = readSkillFrontmatter(main && 'text' in main ? main.text : '');
+  report(frontmatter(header));
   const paths = new Set<string>();
   const invalid: string[] = [];
   const encoding: string[] = [];
@@ -111,7 +110,7 @@ export async function inspectBundle(
     if ('text' in file) {
       if (textInvalid(file.text)) encoding.push(path);
       const text = path === 'SKILL.md' ? file.text.replace(/^\uFEFF/, '') : file.text;
-      if (countHidden(text) || countHidden(path)) hidden.push(path);
+      if (countHidden(text) || countHidden(path) || (file === main && header.ok && header.escapedHidden)) hidden.push(path);
     } else {
       try {
         if (file === main || btoa(atob(file.base64)) !== file.base64) encoding.push(path);

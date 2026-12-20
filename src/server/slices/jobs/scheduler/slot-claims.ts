@@ -457,7 +457,6 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
       throwOnConflict,
       pinnedStartedMs,
     } = params;
-    let lastCheckedBlobSha = params.checkedBlobSha;
     const path = runFilePath(jobId, runKey);
     const failOrYield = (code: ApiFailure['code']): null => {
       if (throwOnConflict) throw new ApiFailure(code);
@@ -469,6 +468,9 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
       if (!job || (trigger === 'schedule' && job.status !== 'active')) {
         return failOrYield('NOT_FOUND');
       }
+      // A scheduled minute belongs to the definition that produced it. Re-evaluate edits on the next tick.
+      const changed = job.blobSha !== params.checkedBlobSha;
+      if (trigger === 'schedule' && changed) return null;
 
       if (store.getJobRun(connectionId, jobId, runKey)) {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
@@ -479,9 +481,10 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
       }
 
-      if (attempt > 0 || job.blobSha !== lastCheckedBlobSha) {
+      // Pin the claim to this same projection, not a newer head synced during the availability check.
+      const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
+      if (attempt > 0 || changed) {
         await checkJobRuntimeAvailability(requester, connectionId, job);
-        lastCheckedBlobSha = job.blobSha;
         if (store.getJobRun(connectionId, jobId, runKey)) {
           return failOrYield('JOB_RUN_ALREADY_ACTIVE');
         }
@@ -508,7 +511,6 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
         startedMs,
       });
       const bytes = serializeJobRunYaml(claimDoc);
-      const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
       const requestId = attempt === 0 ? baseRequestId : `${baseRequestId}-cas-${attempt}`;
 
       try {

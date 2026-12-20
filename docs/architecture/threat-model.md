@@ -151,7 +151,9 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   and explicitly acknowledges drift (fail-closed until every changed file is
   viewed and passes schema/referential validation), cleans up a foreign branch,
   or re-initializes it. The factory never force-pushes, resets or deletes remote
-  branch history, and treats every remote read (`manifest.json`, metadata JSON,
+  branch history. A missing line diff requires explicit confirmation of external
+  review at the pinned GitHub revisions, not just a successful schema check.
+  The factory treats every remote read (`manifest.json`, metadata JSON,
   `jobs/` YAML files, and attachment blobs) as untrusted data neutralized and
   capped before storage. Scheduled-job outputs and staged drafts committed to
   `jobs/<job-id>/runs/<run-key>.yaml` MUST pass `neutralizeGitHubText`, explicit

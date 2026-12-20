@@ -589,6 +589,72 @@ it('protects instructions typed before a new job has a name, including when swit
   expect(unsafe()).toBe(false);
 });
 
+it('shares the repeated-hour preview with the header and pairs both offsets with local time', async () => {
+  vi.setSystemTime(new Date('2026-11-01T04:59Z'));
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, cron: '*/30 1 * * *', timezone: 'America/New_York' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  const first = 'Sun Nov 1 01:00 New_York (UTC-04:00)';
+  const header = page.getByText(/Next fire:/);
+  await expect.element(header).toMatchTextContent(`Next fire: ${first}`);
+  const next = page.getByRole('list', { name: 'Next scheduled times' });
+  const times = next.getByRole('listitem').elements().map((row) => row.querySelector('time')!);
+  expect(times.map((time) => time.dateTime)).toEqual([
+    '2026-11-01T05:00:00.000Z', '2026-11-01T05:30:00.000Z', '2026-11-01T06:00:00.000Z',
+  ]);
+  expect(times[0]?.textContent).toMatch(/01:00.*GMT-4/);
+  expect(times[2]?.textContent).toMatch(/01:00.*GMT-5/);
+  vi.setSystemTime(new Date('2026-11-03T00:00Z'));
+  await page.getByRole('searchbox', { name: 'Find timezone' }).fill('York');
+  await expect.element(header).toMatchTextContent(`Next fire: ${first}`);
+  expect(next.element().querySelector('time')?.dateTime).toBe('2026-11-01T05:00:00.000Z');
+  await expect.element(page.getByText(/\+MON/)).toBeVisible();
+  await page.getByLabelText('Schedule & timezone').fill('0 9 1 * +MON');
+  await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeEnabled();
+  await page.getByLabelText('Schedule & timezone').fill('@weekly');
+  await expect.element(page.getByRole('button', { name: 'Save contract' })).toBeDisabled();
+  await expect.element(page.getByText(/Check cron syntax/)).toBeVisible();
+});
+
+it('shows a valid leap day outside the window without reporting a syntax error', async () => {
+  vi.setSystemTime(new Date('2026-04-01T00:00Z'));
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, cron: '0 9 29 2 *', timezone: 'UTC' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText('No scheduled times in the preview window.', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Check cron syntax/)).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await expect.element(page.getByText(/\+MON/)).toBeVisible();
+});
+
+it('identifies an unsupported job timezone without blaming valid cron and lets the owner correct it', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.contract = { ...job.contract, timezone: 'Mars/Olympus' };
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await expect.element(page.getByText(/Check timezone/)).toBeVisible();
+  await expect.element(page.getByText(/Choose a valid timezone/)).toBeVisible();
+  await page.getByLabelText('Schedule & timezone').fill('0 8 * * *');
+  const save = page.getByRole('button', { name: 'Save contract' });
+  await expect.element(save).toBeDisabled();
+  expect(page.getByText('Invalid cron').query()).toBeNull();
+  await page.getByLabelText('Timezone', { exact: true }).selectOptions('UTC');
+  await expect.element(save).toBeEnabled();
+  await expect.element(page.getByText(/Next fire:/)).toBeVisible();
+});
+
+it('shows an unavailable comparison rather than a blank instruction diff', async () => {
+  const job = makeSeededJobs()[0]!;
+  job.versions[0]!.instructions = 'x\n'.repeat(2001);
+  installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target });
+  await page.getByRole('tab', { name: /Diff v1 → v2/ }).click();
+  await expect.element(page.getByRole('region', { name: 'Instruction line diff' }))
+    .toHaveTextContent('Too large to compare');
+});
+
 it('filters the run ledger independently from the pinned output and keeps zero different from missing cost', async () => {
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));
@@ -1716,6 +1782,13 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   await expect.element(page.getByText(/No changed job files found/i)).toBeVisible();
   await page.getByRole('button', { name: 'Close' }).click();
 
+  state.driftByConn!['conn-drift'] = { ...validDrift, files: [{ ...validDrift.files[0]!, patch: null }] };
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(page.getByText(/comparison could not be verified/)).toBeVisible();
+  await expect.element(page.getByRole('checkbox', { name: /I reviewed/ })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Close' }).click();
+
   // Switch to valid drift -> Acknowledge drift is enabled and calls POST .../acknowledge-drift
   state.driftByConn!['conn-drift'] = validDrift;
   await page.getByRole('button', { name: 'Review drift' }).click();
@@ -2515,10 +2588,37 @@ it('paginates drift review files and keeps Acknowledge drift disabled until all 
 
   await page.getByRole('button', { name: 'Close' }).click();
 
+  // Finishing pagination must not hide an unavailable comparison from an earlier page.
+  page1.files[0]!.patch = null;
+  page1.reviewUrl = page2.reviewUrl = `https://github.com/org/paged-drift-repo/compare/${page1.baseSha}..${page1.headSha}`;
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
+  await expect.element(page.getByText('Showing 2 of 2 changed files')).toBeVisible();
+  expect(page.getByRole('button', { name: 'Acknowledge drift' }).element()).toBeDisabled();
+  await expect.element(page.getByText(/Diff unavailable/)).toBeVisible();
+  await expect.element(page.getByRole('link', { name: 'Compare on GitHub' }))
+    .toHaveAttribute('href', `https://github.com/org/paged-drift-repo/compare/${page1.baseSha}..${page1.headSha}`);
+  expect(calls.some((call) => call.url.endsWith('/acknowledge-drift'))).toBe(false);
+  const reviewed = page.getByRole('checkbox', { name: /I reviewed/ });
+  await reviewed.click();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeEnabled();
+  await reviewed.click();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  await reviewed.click();
+  await page.getByRole('button', { name: 'Close' }).click();
+
+  await page.getByRole('button', { name: 'Review drift' }).click();
+  await expect.element(reviewed).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Load all remaining files' }).click();
+  await expect.element(reviewed).not.toBeChecked();
+  await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
+  await page.getByRole('button', { name: 'Close' }).click();
+
   // Fail closed when compare itself was truncated with omittedCount > 0 even when hasMore is false
   truncatedFinal = true;
   await page.getByRole('button', { name: 'Review drift' }).click();
   await expect.element(page.getByText('Load all remaining changed files before acknowledging drift.')).toBeVisible();
+  await expect.element(reviewed).not.toBeInTheDocument();
   await expect.element(page.getByRole('button', { name: 'Acknowledge drift' })).toBeDisabled();
 });
 

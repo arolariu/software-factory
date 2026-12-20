@@ -5455,6 +5455,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       const adoptDiff = await adoptBad.service.getDriftDiff(alice, 'conn-1');
       expect(Value.Check(ArtifactBranchDriftResponse, adoptDiff)).toBe(true);
       expect(adoptDiff.baseSha).toBeNull();
+      expect(adoptDiff.reviewUrl).toBe(`https://github.com/org/repo/tree/${adoptDiff.headSha}/jobs`);
       expect(adoptDiff.valid).toBe(false);
       expect(adoptDiff.files).toHaveLength(1);
       expect(adoptDiff.files[0]).toMatchObject({
@@ -5498,6 +5499,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect(Value.Check(ArtifactBranchDriftResponse, diff)).toBe(true);
       expect(diff.baseSha).toBe(v1Commit);
       expect(diff.headSha).toBe(badHead);
+      expect(diff.reviewUrl).toBe(`https://github.com/org/repo/compare/${v1Commit}..${badHead}`);
       expect(diff.valid).toBe(false);
       expect(diff.files).toHaveLength(2);
       const editedFile = diff.files.find((x) => x.path === 'jobs/ci-triage/job.yaml')!;
@@ -6831,13 +6833,17 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect(refGetCount() - ref0).toBe(1);
 
       // 2nd inspectBranch on unchanged ready branch with ETag -> 0 GET /repos calls, 1 conditional GET /git/ref (304)
+      f.clock.now += 899_999;
       const r1 = repoGetCount();
       const ref1 = refGetCount();
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r1).toBe(0);
       expect(refGetCount() - ref1).toBe(1);
 
-      // Advance clock by 15 minutes -> cache expires -> fresh GET /repos call
+      // A successful conditional check renews verification, but only until the next deadline.
+      f.clock.now += 1;
+      await f.service.inspectBranch(alice, 'conn-1');
+      expect(repoGetCount()).toBe(r1);
       f.clock.now += 15 * 60_000;
       const r2 = repoGetCount();
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
@@ -6898,16 +6904,20 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       expect(repoGetCount() - r8).toBe(1);
 
-      // FIFO eviction when verifiedRepoCache exceeds 256 entries
-      for (let gen = 2; gen <= 258; gen += 1) {
+      for (let gen = 2; gen <= 256; gen += 1) {
         f.setConnection({ ...githubConnection, generation: gen });
         expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
       }
-      // Generation 1 was evicted, so switching back to generation 1 triggers a fresh GET /repos call
-      f.setConnection({ ...githubConnection, generation: 1 });
-      const r9 = repoGetCount();
-      expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
-      expect(repoGetCount() - r9).toBe(1);
+      const rechecks = async (generation: number) => {
+        f.setConnection({ ...githubConnection, generation });
+        const before = repoGetCount();
+        expect((await f.service.inspectBranch(alice, 'conn-1')).state).toBe('ready');
+        return repoGetCount() - before;
+      };
+      expect(await rechecks(1)).toBe(0);
+      expect(await rechecks(257)).toBe(1);
+      expect(await rechecks(1)).toBe(0);
+      expect(await rechecks(2)).toBe(1);
     });
 
     it('auto-fast-forwards owner-verified add-only workers/ commits and trips drift on workers/ modifications, deletions, or invalid paths', async () => {

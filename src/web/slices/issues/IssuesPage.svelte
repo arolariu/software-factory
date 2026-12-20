@@ -25,12 +25,11 @@
   import { queueKeys } from '../../shell/ui/keys.js';
   import { icons } from '../../shell/ui/icons.js';
   import {
-    failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
-    type Connection, type SnapshotFailure, type TruncatedSnapshot,
+    appendSnapshotPages, failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
+    type Connection, type SnapshotFailure, type SnapshotPagination,
   } from '../workbench/scope-sync.js';
   import {
-    fetchMoreIssueSnapshotPages,
-    fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
+    fetchScopedIssuesSnapshot, issueSnapshotPath, launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
@@ -66,9 +65,8 @@
   const clearFilters = createFilterReset(() => stateFilter, () => ({ query, factoryOnly, hasRunOnly, unassignedOnly }),
     (values) => { ({ query, factoryOnly, hasRunOnly, unassignedOnly } = values); }, emptyFilters);
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
-  let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
-  let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let snapshotGeneration = 0, snapshotLoad = 0;
+  let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState());
+  let pages = $state<SnapshotPagination<IssueRow>>({ loading: false });
 
   let composer = $state<ComposerDraftState>({
     creating: new URLSearchParams(location.search).get('new') === '1',
@@ -90,22 +88,15 @@
 
   const loader = createPageLoader<IssuesData>(
     async (signal) => {
-      const load = ++snapshotLoad;
-      const generation = snapshotGeneration;
       const view = stateFilter;
       const { data, freshness, targets } = await fetchScopedIssuesSnapshot(shell.scope, view, signal);
-      if (targets.length === 0) return { data, freshness };
-      const reconciled = view === 'open'
-        ? await reconcileOpenEditedIssues(editedRows, targets, {
-            entries: data.rows, unsynced: data.unsynced, syncing: data.syncing, failed: data.failed, truncated: data.truncated,
-          }, signal)
-        : [];
       signal.throwIfAborted();
-      if (load === snapshotLoad && generation === snapshotGeneration) {
-        const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
-        editedRows = applied.editedRows; createdRows = applied.createdRows;
+      if (view === 'open' && targets.length && editedRows.length) {
+        const reconciled = await reconcileOpenEditedIssues(editedRows, targets, { ...data, entries: data.rows }, signal);
+        signal.throwIfAborted();
+        ({ editedRows, createdRows } = applyReconciledEdits(reconciled, editedRows, createdRows));
       }
-      if (generation === snapshotGeneration) { rowsOverride = null; remainingTruncated = null; }
+      pages = { loading: false };
       return { data, freshness };
     },
     'Issues could not be loaded. Try again.',
@@ -113,7 +104,7 @@
       watchScope: true, pollMs: ISSUES_POLL_MS,
       pollWhile: (d) => shouldPollIssuesPage(d, shell.scope, editedRows, syncingConnections),
       onBeforeLoad: (cause) => {
-        snapshotGeneration += 1; loadingMore = false;
+        pages.loading = false;
         if (cause === 'poll' || (cause !== 'scope' && untrack(() => discussion.connection?.provider === 'local_git'))) return;
         discussion.clear(); startedRunId = null;
       },
@@ -126,7 +117,7 @@
   });
   const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
-  const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
+  const loadedRows = $derived(pages.rows ?? loader.data?.rows ?? []);
   const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => sameConnectionBinding(cur, c));
@@ -336,22 +327,10 @@
     });
   });
 
-  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
-    const generation = snapshotGeneration;
-    loadingMore = true;
-    try {
-      const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
-      if (generation !== snapshotGeneration) return;
-      rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
-      remainingTruncated = more.truncated;
-    } catch (error) { if (generation === snapshotGeneration) throw error; }
-    finally { if (generation === snapshotGeneration) loadingMore = false; }
-  }
-
   function handleIssueSaved(issue: IssueRow, baselineRevision: string, entry = editing) {
     if (!entry) return;
-    const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: rowsOverride ?? loader.data?.rows ?? [], editedRows, createdRows });
-    rowsOverride = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;
+    const next = applySavedIssueOverlay({ entry, issue, baselineRevision, baseRows: loadedRows, editedRows, createdRows });
+    pages.rows = next.rowsOverride; editedRows = next.editedRows; createdRows = next.createdRows;
     editing = null;
     if (expandedKey === issueRowId(entry.connection.id, entry.item.key)) discussion.clear();
     syncNote = { connection: entry.connection, message: `${issue.state === 'closed' ? 'Closed' : 'Updated'} work item #${issue.key} in ${entry.connection.name}.` };
@@ -369,7 +348,7 @@
     if (stateFilter === next) return;
     discussion.clear();
     autoSync = createAutomaticSyncState({ recoveryEpisode: autoSync.recoveryEpisode });
-    stateFilter = next; rowsOverride = null; remainingTruncated = null; void loader.load();
+    stateFilter = next; pages = { loading: false }; void loader.load();
   }
 
 </script>
@@ -460,7 +439,8 @@
       <a class="primary" href="/settings/repository">Connect a repository</a>
     </div>
   {:else}
-    {@const truncatedRepos = remainingTruncated ?? loader.data.truncated}
+    {@const snapshot = loader.data}
+    {@const truncatedRepos = pages.truncated ?? snapshot.truncated}
     {@const filtered = filterIssueRows(rows, { query, sort, factoryOnly, hasRunOnly, unassignedOnly })}
     {@const automaticSyncProgressLabel = formatAutomaticSyncProgressLabel({
       automaticScopeSyncing, scopeSyncing, failedRepos: loader.data.failed, syncingRepos: loader.data.syncing,
@@ -477,10 +457,12 @@
       {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} {pendingStarts}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
-      {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
+      {truncatedRepos} loadingMore={pages.loading} refreshing={loader.inFlight}
+      notSyncedRepos={snapshot.unsynced} syncingRepos={snapshot.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void showIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
-      onRunStarted={(runId) => { startedRunId = runId; }} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
+      onRunStarted={(runId) => { startedRunId = runId; }}
+      onLoadMore={() => void appendSnapshotPages(pages, snapshot, issueSnapshotPath(stateFilter), loader)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>

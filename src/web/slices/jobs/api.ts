@@ -500,7 +500,8 @@ export async function loadDriftPages(connectionId: string, first: ArtifactBranch
     const offset = current.files.length;
     const page = await getBranchDrift(connectionId, { offset, signal });
     signal.throwIfAborted();
-    if (page.baseSha !== first.baseSha || page.headSha !== first.headSha || page.totalFiles !== first.totalFiles ||
+    if (page.baseSha !== first.baseSha || page.headSha !== first.headSha || page.reviewUrl !== first.reviewUrl ||
+      page.totalFiles !== first.totalFiles ||
       page.offset !== offset || !page.files.length || offset + page.files.length > first.totalFiles ||
       new Set(page.files.map((file) => file.path)).size !== page.files.length ||
       page.files.some((file) => paths.has(file.path))) {

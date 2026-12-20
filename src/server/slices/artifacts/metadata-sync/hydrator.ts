@@ -1,3 +1,4 @@
+import pLimit from 'p-limit';
 import type { Requester } from '../../../../shared/core/types.js';
 import {
   compileBranchMetadataSchemaArtifact,
@@ -15,6 +16,7 @@ import {
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
+import { METADATA_WINDOW_MULTIPLIER } from '../constants.js';
 import type { ArtifactGitHubService, MetadataTreeEntry } from '../github/types.js';
 import type {
   ArtifactBranchStore,
@@ -142,7 +144,6 @@ export function createMetadataHydrator(deps: {
     let hadTransientFailure = false;
     let firstTransientError: unknown;
     const syncedToRecord: Array<{ repositoryPath: string; blobSha: string }> = [];
-    let cursor = 0;
 
     async function processEntry(entry: MetadataTreeEntry): Promise<void> {
       const isWorkItem = entry.repositoryPath.startsWith('work-items/');
@@ -241,25 +242,25 @@ export function createMetadataHydrator(deps: {
       runsHydrated += 1;
     }
 
-    const workerCount = Math.min(Math.max(1, maxBlobConcurrency), changed.length);
-    await Promise.all(
-      Array.from({ length: workerCount }, async () => {
-        while (cursor < changed.length) {
-          const next = changed[cursor]!;
-          cursor += 1;
-          try {
-            await processEntry(next);
-          } catch (error) {
-            hadTransientFailure = true;
-            if (firstTransientError === undefined) firstTransientError = error;
-            logEvent('warn', 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', {
-              'connection.id': connectionId,
-              'reason.code': 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED',
-            }, error);
-          }
-        }
-      }),
-    );
+    async function processAndRecordFailure(entry: MetadataTreeEntry): Promise<void> {
+      try {
+        await processEntry(entry);
+      } catch (error) {
+        if (!hadTransientFailure) firstTransientError = error;
+        hadTransientFailure = true;
+        logEvent('warn', 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', {
+          'connection.id': connectionId,
+          'reason.code': 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED',
+        }, error);
+      }
+    }
+
+    const width = Math.min(Math.max(1, maxBlobConcurrency), changed.length);
+    const limit = pLimit(width);
+    const windowSize = METADATA_WINDOW_MULTIPLIER * width;
+    for (let start = 0; start < changed.length; start += windowSize) {
+      await limit.map(changed.slice(start, start + windowSize), processAndRecordFailure);
+    }
 
     if (syncedToRecord.length > 0) {
       metadata.recordSyncedBlobs(connectionId, headSha, syncedToRecord);

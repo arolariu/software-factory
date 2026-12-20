@@ -18,7 +18,6 @@ import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
 import {
-  loadMoreSnapshotPages,
   loadScopedSnapshots,
   splitScopeConnections,
   syncConnections,
@@ -26,7 +25,6 @@ import {
   type SnapshotFailure,
   type SyncConnectionsResult,
   type SyncProgress,
-  type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
@@ -462,6 +460,10 @@ export function runTracedIssueCreate(input: {
   });
 }
 
+export function issueSnapshotPath(view: IssueStateFilter) {
+  return (conn: Connection) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`;
+}
+
 /** Loads connections and scoped issue snapshots for `IssuesPage.svelte`. */
 export async function fetchScopedIssuesSnapshot(
   scope: string | null,
@@ -491,11 +493,7 @@ export async function fetchScopedIssuesSnapshot(
       targets: [],
     };
   }
-  const loaded = await loadScopedSnapshots<IssueRow>(
-    targets,
-    (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
-    signal,
-  );
+  const loaded = await loadScopedSnapshots<IssueRow>(targets, issueSnapshotPath(view), signal);
   return {
     data: {
       episode,
@@ -552,17 +550,4 @@ export function logAutoSyncStartFailed(): void {
     'ui.component': 'IssuesPage',
     'reason.code': 'SYNC_REQUEST_FAILED',
   });
-}
-
-/** Loads additional paginated issue snapshot pages for truncated repositories. */
-export function fetchMoreIssueSnapshotPages(
-  list: readonly TruncatedSnapshot[],
-  view: IssueStateFilter,
-  signal: AbortSignal,
-) {
-  return loadMoreSnapshotPages<IssueRow>(
-    list,
-    (conn) => `/api/connections/${encodeURIComponent(conn.id)}/issues?state=${view}`,
-    signal,
-  );
 }

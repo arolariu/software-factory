@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import type { SpanContext } from '@opentelemetry/api';
 import type { Requester } from '../../../../shared/core/types.js';
-import { dueSlotsInWindow, formatUtcSlotKey } from '../../../../shared/slices/jobs/cron.js';
+import { dueSlotsInWindow, formatUtcSlotKey, isValidCron, validateTimezone } from '../../../../shared/slices/jobs/cron.js';
 import type { JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
@@ -147,12 +147,25 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
       const windowStartMs = Number.isFinite(createdAtMs)
         ? Math.max(currentMs - catchUpWindowMs, createdAtMs)
         : currentMs - catchUpWindowMs;
-      const dueSlots = dueSlotsInWindow(
-        job.contract.cron,
-        job.contract.timezone,
-        windowStartMs,
-        currentMs,
-      );
+      const { cron, timezone } = job.contract;
+      let dueSlots: number[] = [];
+      let problem: string | undefined;
+      let calendarError: unknown;
+      try {
+        if (!isValidCron(cron)) problem = 'INVALID_CRON';
+        else if (!validateTimezone(timezone)) problem = 'INVALID_TIMEZONE';
+        else dueSlots = dueSlotsInWindow(cron, timezone, windowStartMs, currentMs);
+      } catch (error) {
+        problem = 'INTERNAL_ERROR';
+        calendarError = error;
+      }
+      if (problem) {
+        logEvent('warn', 'SCHEDULED_JOB_SLOT_SKIPPED', {
+          reasonCode: problem, 'connection.id': job.connectionId, 'job.id': job.jobId,
+        }, calendarError);
+        store.recordScheduleProblem(job.connectionId, job.jobId, problem, new Date(currentMs).toISOString());
+        continue;
+      }
       if (dueSlots.length === 0) continue;
 
       const latestSlotMs = dueSlots[dueSlots.length - 1]!;

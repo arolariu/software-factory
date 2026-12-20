@@ -2362,7 +2362,10 @@ it('pins loadouts on BYOC start, revokes leases on BYOC stop, and rebinds runner
       VALUES ('${runnerA}','alice','box-a','pk-a','linux','x64','1.0.0',1,'paired',1,2,1,1),
              ('${runnerB}','alice','box-b','pk-b','linux','x64','1.0.0',1,'paired',0,2,1,1);
   `);
-  const pinLoadout = vi.fn();
+  const pinLoadout = vi.fn().mockImplementationOnce(() => {
+    throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: 'roles.planner.guide', code: 'SKILL_NEEDS_REPAIR' }]);
+  });
+  const onRunChanged = vi.fn();
   const onStopByoc = vi.fn();
   let nextOnlineRunner: string | null = runnerB;
   const selectOnlineRunner = vi.fn(() => nextOnlineRunner);
@@ -2376,17 +2379,23 @@ it('pins loadouts on BYOC start, revokes leases on BYOC stop, and rebinds runner
     access: () => 'valid',
     requestKey: new Uint8Array(32).fill(1),
     pinLoadout,
+    onRunChanged,
     onStopByoc,
     selectOnlineRunner,
   });
 
-  const started = await byocCommands.start(alice, 'conn', {
+  const request: StartRunDto = {
     startRequestId: 'start-byoc-1',
     workItemKey: '77',
     copilotAccountId: 'copilot',
     workMode: 'byoc',
     runnerId: runnerA,
-  });
+  };
+  await expect(byocCommands.start(alice, 'conn', request)).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect(store.activeRunForIssue('repo', '77')).toBeFalsy();
+  expect(onRunChanged).not.toHaveBeenCalled();
+  const started = await byocCommands.start(alice, 'conn', request);
+  expect(onRunChanged).toHaveBeenCalledOnce();
   expect(pinLoadout).toHaveBeenCalledWith(alice, started.runId);
   expect(store.run(started.runId)!.runnerId).toBe(runnerA);
 

@@ -378,18 +378,14 @@ it('reserves schema and manifest capacity in metadata batches and defers when br
   expect(metadata.pendingCount('conn-1')).toBe(0);
 });
 
-it('hydrates only new or changed work-items blobs, skips unchanged blobs on second run, and skips malformed blobs safely', async () => {
-  const branches = seedReadyBranch(2, sha('a'));
-  const metadata = createMetadataStore(db, () => clock);
-  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
-
-  const validMeta: WorkItemBranchMetadata = {
+function workItemBytes(workItemKey: string) {
+  return Buffer.from(JSON.stringify({
     schemaVersion: 1,
     kind: 'software-factory-work-item',
     provider: 'github',
     repositoryId: '123456',
-    workItemKey: '42',
-    issueUrl: 'https://github.com/octo/widgets/issues/42',
+    workItemKey,
+    issueUrl: `https://github.com/octo/widgets/issues/${workItemKey}`,
     title: 'Synced from desktop',
     createdInFactory: true,
     origin: 'composer',
@@ -398,8 +394,75 @@ it('hydrates only new or changed work-items blobs, skips unchanged blobs on seco
     createdBy: { ownerAlias: 'octo', deviceId: 'dev-1', deviceName: 'Alex-Desktop' },
     attachments: [],
     runs: [],
-  };
-  const validBytes = Buffer.from(JSON.stringify(validMeta), 'utf8');
+  } satisfies WorkItemBranchMetadata));
+}
+
+it.each([4, 1])('bounds hydration windows at width %i and retries only the failed blob', async (width) => {
+  const head = sha('a');
+  const branches = seedReadyBranch(2, head);
+  const metadata = createMetadataStore(db, () => clock);
+  const records = Array.from({ length: 17 }, (_, index) => {
+    const key = String(10 + index);
+    const bytes = workItemBytes(key);
+    return { repositoryPath: `work-items/${key}.json`, blobSha: gitBlob(bytes), size: bytes.length, bytes };
+  });
+  const hold = Promise.withResolvers<void>();
+  const stalled = Promise.withResolvers<void>();
+  const full = Promise.withResolvers<void>();
+  const firstError = new ApiFailure('PROVIDER_ERROR');
+  const started: number[] = [];
+  let active = 0;
+  let peak = 0;
+  const artifacts = makeArtifactsMock({
+    listMetadataTree: async () => [...records].reverse(),
+    readBlobBySha: async (_req, _id, blobSha) => {
+      const index = records.findIndex((row) => row.blobSha === blobSha);
+      started.push(index);
+      peak = Math.max(peak, ++active);
+      if (active === width) full.resolve();
+      try {
+        const rejectFirst = started.length === 1;
+        await full.promise;
+        if (rejectFirst) throw firstError;
+        if (index === width * 4 - 1) {
+          stalled.resolve();
+          await hold.promise;
+        }
+        return records[index]!.bytes;
+      } finally {
+        active--;
+      }
+    },
+  });
+  const sync = createMetadataSyncService({
+    db, metadata, branches, artifacts,
+    instance: createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock }),
+    resolveConnection: () => connection,
+    resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
+    now: () => clock,
+    maxBlobConcurrency: width === 1 ? 1 : undefined,
+  });
+  const hydration = sync.hydrateConnection(requester, 'conn-1', head);
+  await stalled.promise;
+  await new Promise<void>((resolve) => setImmediate(resolve));
+  const admitted = started.length;
+  hold.resolve();
+  await expect(hydration).rejects.toBe(firstError);
+  expect(admitted).toBe(width * 4);
+  expect(peak).toBe(width);
+  expect(started).toEqual(records.map((_, index) => index));
+  expect(metadata.listSyncedBlobs('conn-1').size).toBe(16);
+  expect(branches.getForUser('conn-1', requester.id)?.lastHydratedCommitSha).toBeNull();
+  await expect(sync.hydrateConnection(requester, 'conn-1', head)).resolves.toMatchObject({ workItemsHydrated: 1 });
+  expect(started.slice(17)).toEqual([0]);
+  expect(branches.getForUser('conn-1', requester.id)?.lastHydratedCommitSha).toBe(head);
+});
+
+it('hydrates only new or changed work-items blobs, skips unchanged blobs on second run, and skips malformed blobs safely', async () => {
+  const branches = seedReadyBranch(2, sha('a'));
+  const metadata = createMetadataStore(db, () => clock);
+  const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Laptop', newId: () => 'dev-2', now: () => clock });
+  const validBytes = workItemBytes('42');
   const validSha = gitBlob(validBytes);
   const badBytes = Buffer.from('{ "broken": true }', 'utf8');
   const badSha = gitBlob(badBytes);

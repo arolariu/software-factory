@@ -23,8 +23,10 @@ export const LOADOUT_ROLES = ['planner', 'implementer', 'reviewer'] as const;
 export const LOADOUT_PROBLEM_CODES = [
   'SKILL_ARCHIVED',
   'SKILL_MISSING',
+  'SKILL_NEEDS_REPAIR',
   'PLUGIN_ARCHIVED',
   'PLUGIN_MISSING',
+  'PLUGIN_SKILL_NEEDS_REPAIR',
   'SERVER_ARCHIVED',
   'SECRET_UNSET',
   'SECRET_UNCONFIRMED',

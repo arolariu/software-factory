@@ -14,6 +14,63 @@ afterEach(resetSkillsTestHarness);
 
 const crlf = (text: string) => text.replaceAll('\n', '\r\n');
 
+it('keeps a repair-only built-in inspectable without offering an owner edit or invalid duplication', async () => {
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(planner),
+    'GET /api/settings/skills/factory-planner-id': () => json(detailOf(planner)),
+    'GET /api/settings/skills/factory-planner-id/versions/2': () => json({
+      version: 2, body: 'Plan.', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR',
+      files: [{ path: 'SKILL.md', text: '---\nname: factory-planner\ndescription: Plan\nextra: &old text\n---\nPlan.' }],
+    }),
+  });
+  await open(mountSkills(), planner.name);
+  await expect.element(page.getByText(/v2 needs repair.*Update the factory/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Edit' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
+  await page.getByRole('tab', { name: /Raw SKILL\.md/ }).click();
+  await expect.element(page.getByText(/extra: &old/)).toBeVisible();
+});
+
+it('shows repair-only YAML, keeps companions through a conflict and can revisit the original', async () => {
+  const legacy = tabs.replace('description:', 'extra: &ignored text\ndescription:');
+  const companion = { path: 'notes.md', text: 'Keep this.\r\n' };
+  const files = (text: string) => [{ path: 'SKILL.md', text }, companion];
+  const posts: unknown[] = [];
+  const detail = (latestVersion: number) => detailOf({ ...conventions, latestVersion },
+    Array.from({ length: latestVersion - 1 }, (_, i) => summary(latestVersion - i)));
+  serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detail(posts.length ? 3 : 2)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json({
+      version: 2, files: files(legacy), body: 'Use tabs.\n', frontmatter: null, frontmatterProblem: 'SKILL_NEEDS_REPAIR',
+    }),
+    'GET /api/settings/skills/repo-conventions-id/versions/3': () => json(versionOf(3, files(spaces), 'Use spaces.\n')),
+    'GET /api/settings/skills/repo-conventions-id/versions/4': () => json(versionOf(4, files(tabs), 'Use tabs.\n')),
+    'POST /api/settings/skills/repo-conventions-id/versions': (body) => {
+      posts.push(body);
+      return posts.length === 1 ? problem(409, 'SKILL_CHANGED') : json({ detail: detail(4), version: 4, created: true }, 201);
+    },
+  });
+  await open(mountSkills(), conventions.name);
+  const warning = page.getByText(/v2 needs repair/);
+  await expect.element(warning).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeDisabled();
+  await page.getByRole('tab', { name: /Raw SKILL\.md/ }).click();
+  await expect.element(page.getByText(/extra: &ignored text/)).toBeVisible();
+  await page.getByRole('button', { name: 'Edit' }).click();
+  const editor = page.getByLabelText('SKILL.md', { exact: true });
+  await expect.element(editor).toHaveValue(legacy);
+  await editor.fill(tabs);
+  await page.getByRole('button', { name: 'Save', exact: true }).click();
+  await page.getByRole('button', { name: 'Save on top of v3' }).click();
+  await expect.element(page.getByText('Saved repo-conventions v4.')).toBeVisible();
+  expect(posts).toEqual([{ baseVersion: 2, files: files(tabs) }, { baseVersion: 3, files: files(tabs) }]);
+  await expect.element(warning).not.toBeInTheDocument();
+  await page.getByRole('combobox', { name: 'Version' }).selectOptions('v2');
+  await expect.element(warning).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Duplicate' })).toBeEnabled();
+});
+
 it.each(['Bundle files', 'Edit'])('keeps each file’s original line endings through edits and undo in %s', async (layer) => {
   const original = [
     { path: 'SKILL.md', text: crlf(spaces) },
