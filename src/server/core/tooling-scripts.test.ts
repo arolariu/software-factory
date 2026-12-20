@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -58,25 +58,45 @@ describe('tooling scripts', () => {
     expect(full).toContain('beta-1\nbeta-2');
   });
 
-  it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
+  it.each(['server', 'ui'])('terminates the other coverage task and reports the error when %s fails', async (failing) => {
     const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
       runParallelTasks: (
         tasks: readonly { label: string; command: string }[],
         options?: { write?: (text: string) => void },
       ) => Promise<{ exitCode: number }>;
     };
+    const root = mkdtempSync(join(tmpdir(), 'sf-parallel-stage-'));
+    tempDirs.push(root);
+    const script = join(root, 'stage.cjs');
+    const marker = join(root, 'sibling.pid');
+    writeFileSync(script, `
+      const fs = require('node:fs');
+      const marker = require('node:path').join(__dirname, 'sibling.pid');
+      if (process.argv[2] === 'sleep') {
+        fs.writeFileSync(marker, String(process.pid));
+        setTimeout(() => {}, 30000);
+      } else {
+        const wait = setInterval(() => {
+          if (!fs.existsSync(marker)) return;
+          clearInterval(wait);
+          console.error('boom-msg');
+          process.exitCode = 2;
+        }, 10);
+        setTimeout(() => process.exit(3), 9000).unref();
+      }
+    `);
+    const tasks = ['server', 'ui'].map(label => ({
+      label, command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)} ${label === failing ? 'fail' : 'sleep'}`,
+    }));
     const chunks: string[] = [];
     const start = Date.now();
-    const res = await runParallelTasks(
-      [
-        { label: 'fail-fast', command: `${JSON.stringify(process.execPath)} -e "console.error('boom-msg'); process.exit(2)"` },
-        { label: 'slow-sibling', command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 30000)"` },
-      ],
-      { write: (t) => chunks.push(t) },
-    );
+    const res = await runParallelTasks(tasks, { write: (t) => chunks.push(t) });
     expect(res.exitCode).toBe(2);
     expect(Date.now() - start).toBeLessThan(10_000);
     expect(chunks.join('')).toContain('boom-msg');
+    expect(chunks.join('')).toContain(`[${failing}]`);
+    const pid = Number(readFileSync(marker, 'utf8'));
+    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
   });
 
   it('drains large piped compiler diagnostics before the parallel CLI exits', () => {
