@@ -3,7 +3,7 @@ import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helpe
 import { ApiFailure } from '../../../core/http/problems.js';
 import { prepareIssueCandidate } from '../mutations.js';
 import { runDiscussion } from './discussion.js';
-import { createSdkWorkerFactory, type Peer, type PeerReply, type PeerRequest } from './peer.js';
+import { createSdkWorkerFactory, InvalidPeerReply, type Peer, type PeerReply, type PeerRequest } from './peer.js';
 import { createBrainstormStore } from './store.js';
 
 function scenario(agents: number, object = false) {
@@ -37,7 +37,7 @@ function scenario(agents: number, object = false) {
   return { run, store, id, binding, read, peers, calls, release };
 }
 
-it.each([[2, 5], [3, 7], [5, 11], [10, 21], [20, 41]] as const)('every one of %i peers critiques the same normalized candidate', async (n, turns) => {
+it.each([[2, 5], [3, 7], [5, 11], [10, 21], [20, 41]] as const)('every one of %i peers reviews the other proposals before synthesis', async (n, turns) => {
   const f = scenario(n);
   const busy = new Set<number>();
   let peak = 0, overlap = false;
@@ -59,10 +59,16 @@ it.each([[2, 5], [3, 7], [5, 11], [10, 21], [20, 41]] as const)('every one of %i
   expect(f.calls).toHaveLength(turns);
   const reviews = f.calls.filter(c => c.request.stage === 'review');
   expect(new Set(reviews.map(c => c.peer)).size).toBe(n);
-  expect(reviews.every(c => c.request.current?.version === 1)).toBe(true);
+  expect(reviews.every(c => c.request.current === null)).toBe(true);
   expect(reviews.every(c => c.request.posts.every(p => p.kind !== 'agree'))).toBe(true);
-  expect(reviews[0]!.request.current?.body).toContain('## Before and after');
-  expect(reviews[0]!.request.posts.filter(p => p.kind === 'proposal')).toHaveLength(n);
+  for (const review of reviews) {
+    expect(review.request.posts.filter(p => p.kind === 'proposal')).toHaveLength(n - 1);
+    expect(review.request.posts.some(p => p.peer === review.peer)).toBe(false);
+  }
+  expect(f.calls.at(-1)?.request.stage).toBe('revise');
+  expect(f.calls.at(-1)?.request.posts.filter(p => p.kind === 'agree')).toHaveLength(n);
+  expect(f.calls.at(-1)?.request.posts.filter(p => p.kind === 'proposal')).toHaveLength(n);
+  expect(f.read().current?.body).toContain('## Before and after');
   expect(f.read().state).toBe('ready');
   expect(f.read().roster[0]!.credits).toBeNull();
   expect(f.release).toHaveBeenCalledOnce();
@@ -97,6 +103,34 @@ it('keeps measured credits and a persistent gap when a middle round omits a read
   ]);
 });
 
+it('reserves at most three corrections across concurrent failures without dropping valid siblings', async () => {
+  const f = scenario(5);
+  const attempts = new Map<number, number>();
+  f.peers.forEach((peer, index) => {
+    const ask = peer.ask;
+    peer.ask = async (request, signal) => {
+      attempts.set(index, (attempts.get(index) ?? 0) + 1);
+      if (index < 4 && !request.correction) throw new InvalidPeerReply(0.25);
+      return ask(request, signal);
+    };
+  });
+  await f.run();
+  expect([...attempts.values()].sort()).toEqual([1, 1, 2, 2, 2]);
+  expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE',
+    progress: { corrections: 3, proposals: 4, stage: 'propose' }, recovery: 'retry' });
+  expect(f.read().roster.slice(0, 4).map(p => p.credits)).toEqual([0.25, 0.25, 0.25, 0.25]);
+});
+
+it('does not correct unsafe content or turn it into an endorsement', async () => {
+  const f = scenario(2);
+  const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, false); });
+  f.peers[0]!.ask = invalid;
+  await f.run();
+  expect(invalid).toHaveBeenCalledOnce();
+  expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_INPUT', votes: [] });
+  expect(f.read().recovery).toBeUndefined();
+});
+
 it('keeps the measured cost of a malformed SDK reply without publishing it to the board', async () => {
   const f = scenario(2);
   let calls = 0;
@@ -121,8 +155,9 @@ it('keeps the measured cost of a malformed SDK reply without publishing it to th
     f.peers[0] = await worker.open(f.read().roster[0]!, 'fixture', new AbortController().signal, () => {});
     await f.run();
     expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null });
-    expect(f.read().roster[0]).toMatchObject({ credits: 0.5, usageIncomplete: false });
-    expect(f.read().posts).toHaveLength(3);
+    expect(f.read().roster[0]).toMatchObject({ credits: 0.75, usageIncomplete: false });
+    expect(f.read().posts.filter(p => p.kind === 'proposal')).toHaveLength(2);
+    expect(f.read().posts.some(p => p.kind === 'revision')).toBe(false);
   } finally { await worker.close(); }
 });
 
@@ -148,12 +183,12 @@ it.each(['post', 'pause', 'archive'] as const)('honors %s across live replies an
   delayed.resolve({ stage: 'review', verdict: 'agree', explanation: 'Obsolete', credits: null });
   await done;
   expect(f.read().posts.some(p => p.text === 'Obsolete')).toBe(false);
-  expect(f.read().roster[0]).toMatchObject({ credits: action === 'post' ? 2 : 1, usageIncomplete: true });
+  expect(f.read().roster[0]).toMatchObject({ credits: action === 'post' ? 1.5 : 0.5, usageIncomplete: true });
   expect(f.read().state).toBe(action === 'post' ? 'ready' : action === 'pause' ? 'paused' : 'archived');
   expect(() => f.store.command(f.binding, f.id, { action: 'archive', requestId: 'late', expectedSequence }))
     .toThrow('BRAINSTORM_CHANGED');
   if (action === 'post') {
-    expect(f.read().current?.version).toBe(2);
+    expect(f.read().current?.version).toBe(1);
     expect(f.calls.at(-1)?.request.posts.some(p => p.kind === 'guidance')).toBe(true);
   }
 });
@@ -199,7 +234,7 @@ it('never settles a partial team, a reply for the wrong stage, or a draft exceed
   wrong.peers[0]!.ask = async () => ({ stage: 'review', verdict: 'agree', explanation: 'Premature', credits: 0.75 });
   await wrong.run();
   expect(wrong.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', votes: [] });
-  expect(wrong.read().roster[0]).toMatchObject({ credits: 0.75, usageIncomplete: false });
+  expect(wrong.read().roster[0]).toMatchObject({ credits: 1.5, usageIncomplete: false });
 
   const oversize = scenario(2);
   const original = oversize.peers[0]!.ask;
@@ -208,7 +243,8 @@ it('never settles a partial team, a reply for the wrong stage, or a draft exceed
         draft: { title: 'Export', body: 'X'.repeat(20_000), labels: ['ui'] } })
     : original(request, signal);
   await oversize.run();
-  expect(oversize.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null, votes: [] });
+  expect(oversize.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_RESPONSE', current: null,
+    votes: [{ verdict: 'agree' }, { verdict: 'agree' }], progress: { stage: 'draft' } });
 });
 
 it('fits every distinct long proposal and last objection at 20 peers without spending the reserve on history', async () => {
@@ -231,14 +267,16 @@ it('fits every distinct long proposal and last objection at 20 peers without spe
   expect(f.calls).toHaveLength(123);
   const last = f.calls.at(-1)!.request;
   expect(last.omitted).toBe(true);
-  expect(last.posts).toHaveLength(42);
+  expect(last.posts).toHaveLength(41);
   expect(last.posts[0]).toMatchObject({ kind: 'guidance', text: guidance });
   expect(last.posts.every(post => !('at' in post))).toBe(true);
   for (let peer = 1; peer <= 20; peer++) {
-    expect(last.posts.find(p => p.kind === 'object' && p.peer === peer)?.text).toBe(note(peer, 2));
+    expect(last.posts.find(p => p.kind === 'agree' && p.peer === peer)?.text).toBe(note(peer, 3));
     expect(last.posts.find(p => p.kind === 'proposal' && p.peer === peer)?.text).toBe(note(peer, 3));
   }
   expect(JSON.stringify(last.posts).length).toBeLessThanOrEqual(49_000);
+  const review = f.calls.find(c => c.request.stage === 'review' && c.request.round === 3)!.request;
+  expect(review.posts.filter(p => p.kind === 'object' && p.round === 2)).toHaveLength(20);
   const before = f.calls.filter(c => c.request.stage === 'contribute' && c.request.round === 3)[0]!.request;
   expect(JSON.stringify(before.posts).length).toBeLessThanOrEqual(32_000);
 });
@@ -257,10 +295,10 @@ it('preserves owner messages and the latest blocker when a long board drops opti
     f.store.command(f.binding, f.id, { action: 'continue', requestId: `more-${n}`, expectedSequence: f.read().sequence });
     await f.run();
   }
-  const last = f.calls.at(-1)!.request;
+  const last = f.calls.findLast(c => c.request.stage === 'review')!.request;
   expect(last.omitted).toBe(true);
   expect(last.posts.filter(p => p.kind === 'guidance')).toHaveLength(6);
   expect(last.posts.filter(p => p.kind === 'object')).toMatchObject([{ peer: 1, round: 7, text: 'Check limits' }]);
-  expect(last.posts.filter(p => p.kind === 'proposal' && p.round === 8)).toHaveLength(3);
+  expect(last.posts.filter(p => p.kind === 'proposal' && p.round === 8)).toHaveLength(2);
   expect(JSON.stringify(last.posts).length).toBeLessThanOrEqual(32_000);
 });

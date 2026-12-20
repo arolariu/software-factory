@@ -194,6 +194,9 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
           row.state = 'publishing';
           break;
       }
+      if (state === 'discussing' && (input.action === 'post' || input.action === 'pause' || input.action === 'archive')) {
+        rounds.interrupt(id, 'DRAFT_CANCELLED');
+      }
       return save(row);
     });
   }
@@ -224,6 +227,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       row.guidanceSequence !== key.guidanceSequence || (rounds.current(row)?.attempt ?? 0) !== key.attempt)) return false;
     row.sequence++;
     if (change.kind === 'pause') {
+      rounds.interrupt(row.id, change.problem);
       row.problem = change.problem;
       row.state = 'paused';
     } else if (change.kind === 'progress') {
@@ -308,6 +312,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound,
+    validVerdicts: rounds.validVerdicts,
     preview: (binding: BoardBinding, id: string, digest: string) => rounds.preview(requireBoard(binding, id), digest),
     history: (binding: BoardBinding, id: string, before?: number) => rounds.history(requireBoard(binding, id).id, before),
     pauseIfDiscussing(id: string, problem: ProblemCode) {
@@ -352,6 +357,15 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
       };
     },
     recoverInterrupted: db.transaction(() => {
+      for (const row of db.prepare<[], BoardRow>(`SELECT id,roster,round FROM issue_brainstorms WHERE state='discussing'`).all()) {
+        const interrupted = db.prepare<[string, number], { peer: number }>(`SELECT peer FROM issue_brainstorm_steps
+          WHERE board_id=? AND round=? AND status IN ('working','correcting')`).all(row.id, row.round);
+        if (!interrupted.length) continue;
+        const roster: BrainstormMember[] = JSON.parse(row.roster);
+        for (const { peer } of interrupted) roster[peer - 1]!.usageIncomplete = true;
+        db.prepare('UPDATE issue_brainstorms SET roster=? WHERE id=?').run(JSON.stringify(roster), row.id);
+        rounds.interrupt(row.id, 'DRAFT_CANCELLED');
+      }
       db.prepare(`UPDATE issue_brainstorms SET state='paused',problem='DRAFT_CANCELLED',
         sequence=sequence+1,updated_at=? WHERE state='discussing'`).run(now());
       publication.recover();

@@ -145,5 +145,16 @@ export function createRoundStore(db: SQLite.Database) {
   return {
     current, votes, progress, recovery, preview, resume, step, history,
     start(row: BoardRow, digest: string) { create.run({ ...row, digest, stage: 'propose' }); },
+    validVerdicts(key: RoundKey) {
+      const rows = db.prepare<[string, number], { sequence: number }>(`SELECT s.post_sequence AS sequence
+        FROM issue_brainstorm_steps s JOIN issue_brainstorm_rounds r USING(board_id,round)
+        WHERE s.board_id=? AND s.stage='verdict' AND s.status='submitted' AND (r.stage='complete' OR s.round=?)`)
+        .all(key.id, key.round);
+      return new Set(rows.map(row => row.sequence));
+    },
+    interrupt(id: string, problem: string) {
+      db.prepare(`UPDATE issue_brainstorm_steps SET status='failed',problem=?
+        WHERE board_id=? AND status IN ('working','correcting')`).run(problem, id);
+    },
   };
 }

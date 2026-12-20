@@ -1,6 +1,7 @@
 import Fastify from 'fastify';
 import { expect, it, onTestFinished, vi } from 'vitest';
 import { createSessionGuards } from '../../../core/http/guards.js';
+import { ApiFailure } from '../../../core/http/problems.js';
 import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
@@ -25,6 +26,7 @@ function setup() {
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
     writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false,
     missingContext: new Array<'documentation' | 'labels'>(),
+    timeoutWriter: false, timeoutPeers: new Set<number>(), stages: new Array<string>(),
   };
   const publisher = createBrainstormPublisher({
     store, prepareCandidate: draft => draft, localItems: () => undefined, sync() {},
@@ -58,11 +60,15 @@ function setup() {
         control.stopped++;
         if (control.failStop && control.stopped === 1) throw new Error('Stop not confirmed');
       },
-      async open() {
+      async open(member) {
         return { async ask({ stage }, signal) {
           control.signal = signal;
           control.calls++;
+          control.stages.push(`${stage}:${member.peer}`);
           await wait.promise;
+          if ((stage === 'revise' && control.timeoutWriter) || (stage === 'review' && control.timeoutPeers.has(member.peer))) {
+            throw new ApiFailure('DRAFT_TIMEOUT');
+          }
           if (stage === 'contribute') return { stage, text: 'A proposal', credits: 1 };
           if (stage === 'review') return { stage, verdict: 'agree', explanation: 'Complete.', credits: 1 };
           return { stage, summary: 'Combined', draft: { title: 'Export', body: 'Download orders.', labels: [] }, credits: 1 };
@@ -77,6 +83,46 @@ function setup() {
   onTestFinished(async () => { wait.resolve(); await service.close(); db.close(); });
   return { service, control, wait, store };
 }
+
+it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed steps after a timeout (%s)', async mode => {
+  const { service, control, store, wait } = setup();
+  const team = { ...input, agents: 5 };
+  const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
+  let id: string;
+  wait.resolve();
+  if (mode === 'legacy') {
+    id = store.start(binding, team).id;
+    const key = store.beginRound(binding, id)!;
+    for (let peer = 1; peer <= 5; peer++) store.record(key, { kind: 'proposal', text: 'Consider version two', peer });
+    store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
+  } else {
+    if (mode === 'group') control.timeoutPeers = new Set([2, 4]);
+    else control.timeoutWriter = true;
+    id = (await service.start(owner, 'c', team)).id;
+  }
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('paused'));
+  expect(read().current).toBeNull();
+  if (mode === 'writer') expect(read().votes).toHaveLength(5);
+  if (mode === 'group') expect(read().votes).toHaveLength(3);
+  control.stages.length = 0;
+  control.timeoutPeers.clear();
+  control.timeoutWriter = false;
+  if (mode === 'changed') control.missingContext.push('labels');
+  const plan = await service.preview(owner, 'c', id);
+  expect(plan.normal).toBe(mode === 'writer' ? 1 : mode === 'group' ? 3 : 6);
+  expect(plan.action).toBe(['changed','legacy'].includes(mode) ? 'review_saved' : 'retry');
+  expect(control.stages).toHaveLength(0);
+  const command = { action: plan.action, planId: plan.planId, attempt: plan.attempt, requestId: 'recover', expectedSequence: read().sequence };
+  const result = await service.command(owner, 'c', id, command);
+  expect(await service.command(owner, 'c', id, command)).toEqual(result);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.stages).toHaveLength(plan.normal);
+  expect(control.stages.at(-1)).toBe('revise:1');
+  expect(control.stages).not.toContain('contribute:1');
+  if (mode === 'group') expect(control.stages.slice(0, 2).sort()).toEqual(['review:2','review:4']);
+  expect(read()).toMatchObject({ round: 1, current: { version: 1 }, decisionBasis: 'idea' });
+});
 
 it('yields between full retention batches and cancels a scheduled follow-up on shutdown', async () => {
   const { service, store } = setup();
