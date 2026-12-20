@@ -9,7 +9,7 @@ try {
   process.exitCode = await runParallelCli([
     { label: 'server', command: 'vitest run --coverage --testTimeout=15000 --maxWorkers=30%' },
     { label: 'ui', command: 'vitest run --config vitest.ui.config.ts --coverage --testTimeout=15000 --maxWorkers=40%' },
-  ], { ...process.env, TMP: scratch, TEMP: scratch, TMPDIR: scratch });
+  ], { ...process.env, SF_COVERAGE_TMP: scratch });
 } finally {
   rmSync(scratch, { recursive: true, force: true, maxRetries: 5 });
 }

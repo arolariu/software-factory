@@ -73,9 +73,11 @@ describe('tooling scripts', () => {
       const marker = require('node:path').join(__dirname, 'sibling.pid');
       const stage = process.argv.includes('--config') ? 'ui' : 'server';
       if (stage !== '${failing}') {
-        const scratch = require('node:path').join(require('node:os').tmpdir(), 'incomplete');
+        const lockDir = require('node:os').tmpdir();
+        const scratch = require('node:path').join(process.env.SF_COVERAGE_TMP || lockDir, 'incomplete');
         fs.writeFileSync(scratch, 'pending');
-        fs.writeFileSync(marker, process.pid + '\\n' + scratch);
+        fs.writeFileSync(marker + '.tmp', [process.pid, scratch, lockDir].join('\\n'));
+        fs.renameSync(marker + '.tmp', marker);
         setTimeout(() => {}, 30000);
       } else {
         const wait = setInterval(() => {
@@ -95,7 +97,9 @@ describe('tooling scripts', () => {
     expect(Date.now() - start).toBeLessThan(10_000);
     expect(result.stdout).toContain('boom-msg');
     expect(result.stdout).toContain(`[${failing}]`);
-    const [pid, scratch] = readFileSync(marker, 'utf8').split('\n');
+    const [pid, scratch, lockDir] = readFileSync(marker, 'utf8').split('\n');
+    expect(lockDir).toBe(root);
+    expect(Number(pid)).toBeGreaterThan(0);
     await vi.waitFor(() => expect(() => process.kill(Number(pid), 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
     expect(existsSync(scratch!)).toBe(false);
   });
