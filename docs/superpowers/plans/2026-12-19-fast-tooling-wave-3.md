@@ -218,3 +218,28 @@ Reuse `I/work-pages.test-helper.ts`.
 - [ ] Time `npm run build`, then `npm run test:browser` with the isolated local server. Report build and Playwright separately, including `LocalGit.e2e.test.ts`. Require every scenario to pass.
 - [ ] Check the offline container inputs and `git diff --check`. Do not claim completion for a missed budget; document the limiting operation and next experiment.
 - [ ] Commit the verified schedule and evidence as `perf(tooling): balance full coverage on Windows`.
+
+## Measured results
+
+Windows, Git Bash, Node 24.22.3, npm 12.2.3, Git 2.56.1, 16 logical
+processors. These observations are not portable deadlines. The control
+included the merged portal changes. Its full server gate timed out; a
+failure is not a baseline for claiming a full-suite speedup.
+
+Warm Vitest watch, three successful saves after warm-up; startup excluded.
+For the shared edit, take the later consumer on each save. The server and
+shared groups include six additional regression cases. Host load varied,
+particularly during the original server measurements.
+
+| Edit | Control median | Candidate median | Observed ratio | 10x |
+| --- | ---: | ---: | ---: | --- |
+| Tracker | 438.981 s | 163.286 s | 2.69x | Miss |
+| Issues page, 818 cases | 53.190 s | 46.061 s | 1.15x | Miss |
+| Shared identifier | 425.470 s | 218.352 s | 1.95x | Miss |
+
+After splitting, the ordinary portal watcher selected 696 cases (38.029 s
+median). The table uses an expanded comparison that included all 818
+original cases instead. Earlier expanded trials saw intermittent failures
+in screenshot recovery and a narrow confirmation dialog. Injected failures
+in each consumer were detected after source edits and cleared after
+restoring the inputs. No artificial edits or trigger overrides ship.
