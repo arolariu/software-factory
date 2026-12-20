@@ -229,17 +229,17 @@ changes. Timings include Git Bash startup and process exit.
 
 ### Full coverage
 
-| Solo command | Before (`025d887f2`) | After (`920793711`) | Under 120 s |
+| Solo command | Before (`025d887f2`) | After (`10e075b69`) | Under 120 s |
 | --- | ---: | ---: | --- |
-| Cold, dependencies installed | 488.216 s | 343.991 s | No |
-| Warm, new coverage | 458.648 s | 328.766 s | No |
-| Warm, new coverage | 472.192 s | 331.918 s | No |
+| Cold, dependencies installed | 488.216 s | 370.624 s | No |
+| First warm, new coverage | 458.648 s | 311.943 s | No |
+| Second warm, new coverage | 472.192 s | 328.253 s | No |
 
-All six commands passed both gates. Median elapsed time fell by 140.274 s
-(29.7%, 1.42x). **The two-minute goal remains open.** Two overlapping
-checkouts passed in 516.869 s and 517.482 s. In each final run, server/shared
-passed 4,049 tests with 7 platform skips and Chromium passed 1,802. The
-lowest branch coverage was 95.06% for each suite across these five runs.
+All six commands passed both gates. Median elapsed time fell by 143.939 s
+(30.5%, 1.44x). **The two-minute goal remains open.** Two overlapping
+checkouts passed in 516.346 s and 515.348 s. In each final run, server/shared
+passed 4,052 tests with 7 platform skips and Chromium passed 1,802. The
+lowest branch coverage was 95.06% for server/shared and 95.04% for Chromium.
 The other three measures exceeded 97% in both suites.
 
 Six server workers and eight browser workers were fast in isolation but a
@@ -248,7 +248,9 @@ but took 361.819 s solo. The chosen 30% and 40% yield five and six workers
 on this host. The command retains the original timeouts. It isolates Vite
 caches and reclaims temporary files even when a sibling is cancelled.
 Controlled server failure and a temporary UI threshold of 100% both
-produced a nonzero exit; neither override ships.
+produced a nonzero exit; neither override ships. Two runs targeting the
+same report directory are different from two worktrees: Vitest rejects
+the competitor and the original retains its reports.
 
 The server still determines elapsed time. A separate instrumented run of
 the continuous proof and its mirror assertions took 75.04 s, with a Git
@@ -277,6 +279,12 @@ particularly during the original server measurements.
 | Tracker | 438.981 s | 163.286 s | 2.69x | Miss |
 | Issues page, 818 cases | 53.190 s | 46.061 s | 1.15x | Miss |
 | Shared identifier | 425.470 s | 218.352 s | 1.95x | Miss |
+
+| Workload | Control samples (s) | Candidate samples (s) | Passing cases per save |
+| --- | --- | --- | --- |
+| Tracker | 405.658, 438.981, 460.192 | 175.193, 163.286, 156.237 | 210 to 216 |
+| Issues page | 53.190, 57.073, 53.035 | 46.065, 45.100, 46.061 | 818 on both |
+| Shared identifier | 420.050, 425.470, 431.011 | 218.352, 211.823, 227.353 | 4,479 to 4,485 |
 
 After splitting, the ordinary portal watcher selected 696 cases (38.029 s
 median). The table uses an expanded comparison that included all 818
