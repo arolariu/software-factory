@@ -222,11 +222,52 @@ Reuse `I/work-pages.test-helper.ts`.
 ## Measured results
 
 Windows, Git Bash, Node 24.22.3, npm 12.2.3, Git 2.56.1, 16 logical
-processors. These observations are not portable deadlines. The control
-included the merged portal changes. Its full server gate timed out; a
-failure is not a baseline for claiming a full-suite speedup.
+processors. These observations are not portable deadlines. The original
+21-minute **failed** command is not a baseline for claiming a speedup.
+For a like-for-like comparison, both revisions include the merged portal
+changes. Timings include Git Bash startup and process exit.
 
-Warm Vitest watch, three successful saves after warm-up; startup excluded.
+### Full coverage
+
+| Solo command | Before (`025d887f2`) | After (`920793711`) | Under 120 s |
+| --- | ---: | ---: | --- |
+| Cold, dependencies installed | 488.216 s | 343.991 s | No |
+| Warm, new coverage | 458.648 s | 328.766 s | No |
+| Warm, new coverage | 472.192 s | 331.918 s | No |
+
+All six commands passed both gates. Median elapsed time fell by 140.274 s
+(29.7%, 1.42x). **The two-minute goal remains open.** Two overlapping
+checkouts passed in 516.869 s and 517.482 s. In each final run, server/shared
+passed 4,049 tests with 7 platform skips and Chromium passed 1,802. The
+lowest branch coverage was 95.06% for each suite across these five runs.
+The other three measures exceeded 97% in both suites.
+
+Six server workers and eight browser workers were fast in isolation but a
+takeover test timed out under overlap. Four and eight passed under overlap
+but took 361.819 s solo. The chosen 30% and 40% yield five and six workers
+on this host. The command retains the original timeouts. It isolates Vite
+caches and reclaims temporary files even when a sibling is cancelled.
+Controlled server failure and a temporary UI threshold of 100% both
+produced a nonzero exit; neither override ships.
+
+The server still determines elapsed time. A separate instrumented run of
+the continuous proof and its mirror assertions took 75.04 s, with a Git
+process active for 73.29 s. Of 994 launches, 299 were `for-each-ref`, 151
+`cat-file` and 101 `config`. The next experiment should count repeated
+checks **within each read-only phase** and test alternatives against
+concurrent changes of tip and configuration. Do not cache mutable refs or
+remove the fresh checks protecting publication. More workers alone did not
+close the gap.
+
+Cold/warm `npm run check` took 19.31/6.77 s with no diagnostics. The
+production build took 8.58 s. All 17 Playwright tests passed in 29.80 s
+including invocation; the Classic Git scenario took 15.8 s.
+
+### Repeat edits
+
+Warm Vitest watch at `4f1072053`, three successful saves after warm-up;
+startup excluded. These are intermediate measurements, not a claim about
+the final schedule.
 For the shared edit, take the later consumer on each save. The server and
 shared groups include six additional regression cases. Host load varied,
 particularly during the original server measurements.
@@ -240,6 +281,8 @@ particularly during the original server measurements.
 After splitting, the ordinary portal watcher selected 696 cases (38.029 s
 median). The table uses an expanded comparison that included all 818
 original cases instead. Earlier expanded trials saw intermittent failures
-in screenshot recovery and a narrow confirmation dialog. Injected failures
+in screenshot recovery and a narrow confirmation dialog. The former was
+fixed by holding the recheck request only after the upload reached the
+server, not when file selection returned. Injected failures
 in each consumer were detected after source edits and cleared after
 restoring the inputs. No artificial edits or trigger overrides ship.
