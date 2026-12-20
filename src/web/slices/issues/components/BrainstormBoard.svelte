@@ -53,6 +53,13 @@
   const active = $derived(board.state === 'discussing');
   const paused = $derived(board.state === 'paused');
   const ready = $derived(board.state === 'ready');
+  const approvedForCreation = $derived(board.state === 'publishing' || board.state === 'uncertain' || board.state === 'published');
+  const recoveryProblem = $derived(board.problem === 'BRAINSTORM_CHANGED'
+    ? 'The discussion or repository context changed. Review the new turn estimate before confirming.'
+    : board.problem && boardProblem(board.problem));
+  const incompleteLegacy = $derived(paused && board.decisionBasis === 'draft' && !progress && !board.recovery &&
+    board.round > 0 && board.problem !== 'BRAINSTORM_CONTEXT_FULL' &&
+    !board.posts.some(post => post.round === board.round && post.kind === 'revision'));
   const writing = $derived(!tab && (active || paused || (ready && (refining || !!text.trim()))));
   const approved = $derived(board.votes.filter(vote => vote.verdict === 'agree').length);
   const verdicts = $derived(new Map(board.votes.map(vote => [vote.peer, vote.verdict])));
@@ -195,7 +202,7 @@
 <div class="board">
   <div class="summary">
     <StatusChip status={boardStatuses[board.state]} />
-    <span class="round" data-numeric>{board.round ? `Round ${board.round}` : 'Preparing agents'}</span>
+    <span class="round" data-numeric>{board.round ? `Round ${board.round}` : active ? 'Preparing agents' : 'No rounds yet'}</span>
     {#if active}<span class="muted remaining">{`${board.remaining} automatic round${board.remaining === 1 ? '' : 's'} left`}</span>{/if}
     <button type="button" class="usage" aria-expanded={details}
       {@attach tooltip('Agent models, effort and measured usage')} onclick={() => details = !details}>
@@ -251,7 +258,7 @@
         {:else if progress?.stage === 'draft'}
           {#if board.problem === 'DRAFT_INVALID_RESPONSE'}The writer could not produce a valid work item within the automatic correction limit.
           {:else if board.problem === 'DRAFT_TIMEOUT'}Writing timed out.
-          {:else if board.problem}{boardProblem(board.problem)}
+          {:else if recoveryProblem}{recoveryProblem}
           {:else}Writing stopped.{/if}
           {`Draft v${targetVersion} was not saved.`} {board.current ? `v${board.current.version} is unchanged.` : 'No draft yet.'}
           {`${progress.verdicts} idea verdicts saved.`}
@@ -259,7 +266,7 @@
           {#if board.problem === 'DRAFT_INVALID_RESPONSE'}
             {progress?.stage === 'verdict' ? 'Idea verdicts' : 'Proposals'} incomplete after automatic correction. Valid replies are saved.
           {:else if board.problem === 'DRAFT_TIMEOUT'}An agent timed out. Valid replies are saved.
-          {:else}{board.problem ? boardProblem(board.problem) : 'Discussion paused.'}{/if}
+          {:else}{recoveryProblem || 'Discussion paused.'}{/if}
           {#if failed.length}Incomplete: {failed.map(s => `Agent ${s.peer}`).join(', ')}.{/if}
         {/if}
       </p>
@@ -283,6 +290,11 @@
       {/if}
       {#if recoveryError}<p role="alert">{recoveryError}</p>{/if}
     </div>
+  {:else if incompleteLegacy}
+    <p class="notice" role="alert">
+      {#if board.problem}{boardProblem(board.problem)} {/if}
+      The factory couldn't verify one proposal per agent for the current guidance. Choose Continue one round to collect fresh proposals.
+    </p>
   {:else if board.problem}
     <p class="notice" role="alert">{boardProblem(board.problem, ready && !local ? 'github-publication' : undefined)}</p>
   {:else if paused}
@@ -342,7 +354,10 @@
                     {#if post.kind === 'revision' && post.version}
                       {@const version = post.version}
                       <button type="button" class="recap-link" onclick={() => select(2, version)}>{`Round ${post.round} recap`}</button>
-                    {:else}<span class="kind" data-kind={post.kind}>{postLabel(post)}</span>{/if}
+                    {:else}
+                      <span class="kind" data-kind={post.kind} class:blocker={paused && post.round === board.round &&
+                        post.kind === 'object' && post.peer !== null && verdicts.get(post.peer) === 'object'}>{postLabel(post)}</span>
+                    {/if}
                   </td>
                   <td>
                     {#if post.kind === 'revision'}
@@ -377,8 +392,13 @@
     {:else if board.current}
       {@const candidate = board.current}
       {#if board.decisionBasis === 'idea'}
-        <strong>{ready ? 'Review the exact text before creating the issue.' :
-          progress?.stage === 'complete' ? 'Provisional draft' : `Last saved draft · v${candidate.version}`}</strong>
+        <strong>
+          {#if ready}Review the exact text before creating the issue.
+          {:else if board.publication}Published work item
+          {:else if approvedForCreation}Approved draft
+          {:else if progress?.stage === 'complete' && board.votes.some(vote => vote.verdict === 'object')}Provisional draft
+          {:else}Last saved draft · v{candidate.version}{/if}
+        </strong>
       {/if}
       <h3>{candidate.title}</h3>
       <p class="muted">Labels: {candidate.labels.join(', ') || 'None'}</p>
@@ -397,7 +417,7 @@
           <p><strong>{`${agentNames[vote.peer - 1]} ${headings[vote.verdict].toLowerCase()}:`}</strong> {vote.explanation}</p>
         {:else}<p class="muted">No votes on the current direction yet.</p>{/each}
       </div>
-      <p class="muted">Only approval creates a work item. This never starts a coding run.</p>
+      {#if !approvedForCreation}<p class="muted">Only approval creates a work item. This never starts a coding run.</p>{/if}
     {:else}
       <p class="muted">{board.publication ? 'The published discussion is no longer retained.' : 'No draft yet.'}</p>
     {/if}
@@ -500,7 +520,7 @@
   time { font-family: var(--mono); }
   .sender { display: block; max-inline-size: 100%; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 650; }
   .kind { font-weight: 600; }
-  .kind[data-kind='object'] { color: var(--amber-ink); }
+  .kind.blocker { color: var(--amber-ink); }
   .kind[data-kind='agree'] { color: var(--green-ink); }
   .kind[data-kind='revision'] { color: var(--blue-ink); }
   tr[aria-current='true'] { background: color-mix(in srgb, var(--selection) 54%, var(--surface)); }

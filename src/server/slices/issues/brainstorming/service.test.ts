@@ -1,12 +1,17 @@
 import Fastify from 'fastify';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { COPILOT_FORCE_STOP_TIMEOUT_MS } from '../../../core/copilot/constants.js';
 import { createSessionGuards } from '../../../core/http/guards.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createRouteRegistrar } from '../../../core/http/route-builder.js';
 import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import * as telemetry from '../../../core/telemetry/errors.js';
-import type { BrainstormNoticeDto, DraftContextSource, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
+import type {
+  BrainstormNoticeDto, BrainstormRecoveryDto, DraftContextSource, StartBrainstormDto,
+} from '../../../../shared/slices/issues/brainstorm.js';
+import { createSdkWorkerFactory } from './peer.js';
+import type { WorkerFactory } from './pool.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
@@ -17,18 +22,24 @@ const input: StartBrainstormDto = {
   requestId: 'start', accountId: 'a', seed: { prompt: 'Export' }, agents: 2,
   primary: { model: 'gpt-5' }, secondary: { model: 'claude-sonnet' },
 };
-function setup() {
+const effortTeam = { ...input, primary: { model: 'gpt-5', reasoningEffort: 'high' },
+  secondary: { model: 'claude-sonnet', reasoningEffort: 'high' } };
+function recoveryCommand({ action, planId, attempt }: BrainstormRecoveryDto, expectedSequence: number, requestId: string) {
+  return { action, planId, attempt, expectedSequence, requestId };
+}
+function setup(workerFactory?: WorkerFactory) {
   const db = openMigratedTestDb();
   const store = createBrainstormStore(db);
   const wait = Promise.withResolvers<void>();
   const control = {
     generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
-    beforeContext: vi.fn(async () => {}),
+    disabledModel: '', unsupportedEffort: '',
+    beforeContext: vi.fn(async () => {}), beforeOpen: vi.fn(async () => {}),
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
     writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false, pendingStop: undefined as Promise<void> | undefined,
     missingContext: new Array<DraftContextSource>(),
     recentIssues: new Array<string>(),
-    timeoutWriter: false, timeoutPeers: new Set<number>(), stages: new Array<string>(),
+    timeoutWriter: false, timeoutStage: 'review', timeoutPeers: new Set<number>(), stages: new Array<string>(),
   };
   const publisher = createBrainstormPublisher({
     store, prepareCandidate: draft => draft, localItems: () => undefined, sync() {},
@@ -51,10 +62,11 @@ function setup() {
       readCopilotToken: async () => 'test',
     },
     catalog: async () => ({ models: control.model ? ['gpt-5', 'claude-sonnet', 'custom', 'auto'].map(id => ({
-      id, name: id, policy: 'enabled' as const, reasoning: ['high'], defaultReasoning: 'high',
+      id, name: id, policy: id === control.disabledModel ? 'disabled' as const : 'enabled' as const,
+      reasoning: id === control.unsupportedEffort ? [] : ['high'], defaultReasoning: 'high',
       ...(id === 'gpt-5' && { tokenPricing: { unit: 'nano_aiu' as const, batchSize: 100, inputPrice: 5, outputPrice: 12 } }),
     })) : null }),
-    workerFactory: async () => ({
+    workerFactory: workerFactory ?? (async () => ({
       async ping() {
         control.workers++;
         if (control.failStartup) throw new Error('Runtime unavailable');
@@ -65,12 +77,13 @@ function setup() {
         return control.pendingStop && control.stopped === 1 ? { stopped: control.pendingStop } : undefined;
       },
       async open(member) {
+        await control.beforeOpen();
         return { async ask({ stage }, signal) {
           control.signal = signal;
           control.calls++;
           control.stages.push(`${stage}:${member.peer}`);
           await wait.promise;
-          if ((stage === 'revise' && control.timeoutWriter) || (stage === 'review' && control.timeoutPeers.has(member.peer))) {
+          if ((stage === 'revise' && control.timeoutWriter) || (stage === control.timeoutStage && control.timeoutPeers.has(member.peer))) {
             throw new ApiFailure('DRAFT_TIMEOUT');
           }
           if (stage === 'contribute') return { stage, text: 'A proposal', credits: 1 };
@@ -78,7 +91,7 @@ function setup() {
           return { stage, summary: 'Combined', draft: { title: 'Export', body: 'Download orders.', labels: [] }, credits: 1 };
         } };
       },
-    }),
+    })),
     loadDraftContext: async (_owner, _id, seed) => {
       await control.beforeContext();
       return { repoName: 'sample', recentIssues: control.recentIssues, input: seed, missingContext: control.missingContext };
@@ -132,7 +145,7 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   if (mode === 'unverified') expect(plan.context).toBe('unknown');
   if (mode === 'changed') expect(plan.context).toBe('changed');
   expect(control.stages).toHaveLength(0);
-  const command = { action: plan.action, planId: plan.planId, attempt: plan.attempt, requestId: 'recover', expectedSequence: read().sequence };
+  const command = recoveryCommand(plan, read().sequence, 'recover');
   const result = await service.command(owner, 'c', id, command);
   expect(await service.command(owner, 'c', id, command)).toEqual(result);
   await vi.waitFor(() => expect(read().state).toBe('ready'));
@@ -144,6 +157,103 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   expect(read()).toMatchObject({ round: version, current: { version }, decisionBasis: 'idea' });
 });
 
+it.each([
+  { writer: 1, required: 'gpt-5', completed: 'claude-sonnet', credits: [3, 2] },
+  { writer: 2, required: 'claude-sonnet', completed: 'gpt-5', credits: [5, 5] },
+])('validates only writer $writer for draft recovery and keeps the numbered roster', async ({ writer, required, completed, credits }) => {
+  const { service, control, wait } = setup();
+  control.timeoutWriter = writer === 1;
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', effortTeam);
+  const read = () => service.read(owner, 'c', id);
+  if (writer === 2) {
+    await vi.waitFor(() => expect(read().state).toBe('ready'));
+    control.timeoutWriter = true;
+    await service.command(owner, 'c', id, { action: 'refine', text: 'Include all pages',
+      requestId: 'refine', expectedSequence: read().sequence });
+  }
+  await vi.waitFor(() => expect(read().state).toBe('paused'));
+  const plan = await service.preview(owner, 'c', id);
+  expect(plan).toMatchObject({ stage: 'draft', peers: [writer], normal: 1 });
+  const command = recoveryCommand(plan, read().sequence, 'recover');
+  control.timeoutWriter = false;
+  control.stages.length = 0;
+  control.disabledModel = required;
+  await expect(service.command(owner, 'c', id, command)).rejects.toThrow('INVALID_REQUEST');
+  control.disabledModel = completed;
+  control.unsupportedEffort = required;
+  await expect(service.command(owner, 'c', id, command)).rejects.toThrow('INVALID_REQUEST');
+  expect(control.stages).toEqual([]);
+  control.unsupportedEffort = '';
+  const receipt = await service.command(owner, 'c', id, command);
+  expect(await service.command(owner, 'c', id, command)).toEqual(receipt);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.stages).toEqual([`revise:${writer}`]);
+  expect(read().roster).toMatchObject([
+    { peer: 1, model: 'gpt-5', reasoningEffort: 'high', credits: credits[0], usageIncomplete: writer === 1 },
+    { peer: 2, model: 'claude-sonnet', reasoningEffort: 'high', credits: credits[1], usageIncomplete: writer === 2 },
+  ]);
+});
+
+it.each([
+  { stage: 'contribute', peer: 3, needsSecondary: true, turns: ['contribute:3', 'review:1', 'review:2', 'review:3', 'revise:1'] },
+  { stage: 'review', peer: 2, needsSecondary: true, turns: ['review:2', 'revise:1'] },
+  { stage: 'review', peer: 3, needsSecondary: false, turns: ['review:3', 'revise:1'] },
+])('checks pending reviewers and writer after $stage fails for peer $peer', async ({ stage, peer, needsSecondary, turns }) => {
+  const { service, control, wait } = setup();
+  control.timeoutStage = stage;
+  control.timeoutPeers.add(peer);
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', { ...effortTeam, agents: 3 });
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('paused'));
+  const plan = await service.preview(owner, 'c', id);
+  expect(plan).toMatchObject({ peers: [peer], normal: turns.length });
+  const command = recoveryCommand(plan, read().sequence, 'recover');
+  control.timeoutPeers.clear();
+  control.stages.length = 0;
+  control.unsupportedEffort = 'gpt-5';
+  await expect(service.command(owner, 'c', id, command)).rejects.toThrow('INVALID_REQUEST');
+  control.unsupportedEffort = '';
+  control.disabledModel = 'claude-sonnet';
+  if (needsSecondary) {
+    await expect(service.command(owner, 'c', id, command)).rejects.toThrow('INVALID_REQUEST');
+    control.disabledModel = '';
+  }
+  await service.command(owner, 'c', id, command);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.stages).toEqual(turns);
+});
+
+it.each(['retry', 'review_saved'])('requires renewed review if context changes while opening a %s session', async action => {
+  const { service, control, wait } = setup();
+  control.timeoutWriter = true;
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', input);
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('paused'));
+  const saved = read();
+  if (action === 'review_saved') control.recentIssues = ['First change'];
+  const plan = await service.preview(owner, 'c', id);
+  expect(plan.action).toBe(action);
+  const command = recoveryCommand(plan, saved.sequence, 'recover');
+  control.timeoutWriter = false;
+  control.stages.length = 0;
+  control.beforeOpen.mockImplementationOnce(async () => { control.recentIssues = ['Changed during open']; });
+  const receipt = await service.command(owner, 'c', id, command);
+  await vi.waitFor(() => expect(read().state).not.toBe('discussing'));
+  expect(control.stages).toEqual([]);
+  expect(read()).toMatchObject({ state: 'paused', problem: 'BRAINSTORM_CHANGED', current: null,
+    roster: saved.roster, progress: { proposals: 2, corrections: 0 } });
+  expect(await service.command(owner, 'c', id, command)).toEqual(receipt);
+  const next = await service.preview(owner, 'c', id);
+  expect(next).toMatchObject({ context: 'changed', action: 'review_saved', stage: 'verdict', normal: 3 });
+  await service.command(owner, 'c', id, recoveryCommand(next, read().sequence, 'review'));
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  expect(control.stages).toEqual(['review:1', 'review:2', 'revise:1']);
+  expect(read().posts.filter(p => p.kind === 'proposal')).toEqual(saved.posts.filter(p => p.kind === 'proposal'));
+});
+
 it.each(['same', 'revoked'])('rechecks the receipt when an overlapping recovery wins during context loading (%s binding)', async mode => {
   const { service, control, wait } = setup();
   control.timeoutWriter = true;
@@ -152,8 +262,7 @@ it.each(['same', 'revoked'])('rechecks the receipt when an overlapping recovery 
   const read = () => service.read(owner, 'c', id);
   await vi.waitFor(() => expect(read().state).toBe('paused'));
   const plan = await service.preview(owner, 'c', id);
-  const command = { action: plan.action, planId: plan.planId, attempt: plan.attempt,
-    requestId: 'same-retry', expectedSequence: read().sequence };
+  const command = recoveryCommand(plan, read().sequence, 'same-retry');
   const waiting = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
   control.timeoutWriter = false;
   control.beforeContext.mockImplementationOnce(() => { waiting.resolve(); return resume.promise; });
@@ -240,6 +349,61 @@ it.each(['failed', 'pending'])('blocks a writer retry until its own lease has st
     await service.command(owner, 'c', id, { ...command, action: 'retry', attempt: plan.attempt, planId: plan.planId });
     await vi.waitFor(() => expect(service.read(owner, 'c', id).state).toBe('ready'));
     expect(control.calls).toBe(6);
+  }
+});
+
+it.each(['confirmed', 'failed', 'shutdown'])('holds the board and slot through an SDK stop timeout (%s)', async outcome => {
+  const stopping = Promise.withResolvers<void>();
+  let spawned = 0, stops = 0, turns = 0;
+  const { service } = setup(createSdkWorkerFactory(async () => {
+    const worker = ++spawned;
+    return {
+      async start() {}, async ping() {},
+      async forceStop() { if (worker === 1 && ++stops === 1) await stopping.promise; },
+      async createSession() {
+        return {
+          async sendAndWait() { turns++; throw new ApiFailure('DRAFT_TIMEOUT'); },
+          async disconnect() {},
+          rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+        };
+      },
+    };
+  }));
+  vi.useFakeTimers();
+  try {
+    const { id } = await service.start(owner, 'c', input);
+    await vi.advanceTimersByTimeAsync(COPILOT_FORCE_STOP_TIMEOUT_MS);
+    const board = service.read(owner, 'c', id);
+    expect(board).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT' });
+    expect(spawned).toBe(4);
+    expect((await service.options(owner, 'c')).available).toBe(2);
+    await expect(service.preview(owner, 'c', id)).rejects.toThrow('BRAINSTORM_BUSY');
+    await expect(service.command(owner, 'c', id, { action: 'continue', expectedSequence: board.sequence,
+      requestId: 'resume' })).rejects.toThrow('BRAINSTORM_BUSY');
+    if (outcome === 'shutdown') {
+      let closed = false;
+      const closing = service.close().then(() => { closed = true; });
+      await vi.advanceTimersByTimeAsync(COPILOT_FORCE_STOP_TIMEOUT_MS);
+      expect(closed).toBe(true);
+      await closing;
+    }
+    expect(stops).toBe(1);
+    if (outcome === 'failed') stopping.reject(new Error('Stop failed'));
+    else stopping.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    if (outcome === 'confirmed') {
+      await expect(service.preview(owner, 'c', id)).resolves.toMatchObject({ action: 'retry', normal: 5 });
+      expect(spawned).toBe(5);
+      expect((await service.options(owner, 'c')).available).toBe(20);
+    } else {
+      await expect(service.preview(owner, 'c', id)).rejects.toThrow('BRAINSTORM_BUSY');
+      expect(spawned).toBe(4);
+    }
+    expect(turns).toBe(2);
+  } finally {
+    stopping.resolve();
+    await vi.advanceTimersByTimeAsync(0);
+    vi.useRealTimers();
   }
 });
 

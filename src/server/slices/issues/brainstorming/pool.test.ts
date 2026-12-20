@@ -1,4 +1,5 @@
 import { expect, it, vi } from 'vitest';
+import { COPILOT_FORCE_STOP_TIMEOUT_MS } from '../../../core/copilot/constants.js';
 import { DRAFT_SESSION_START_TIMEOUT_MS } from '../constants.js';
 import { createSdkWorkerFactory } from './peer.js';
 import { createBrainstormPool, type WorkerFactory } from './pool.js';
@@ -198,9 +199,10 @@ it('keeps a failed SDK startup in its slot until shutdown can confirm terminatio
   expect(live.size).toBe(0);
 });
 
-it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late startup and a second stop (%s)', async outcome => {
+it.each(['confirmed', 'delayed', 'unconfirmed'])('reserves a timed-out slot through late startup and a second stop (%s)', async outcome => {
   vi.useFakeTimers();
   const starting = Promise.withResolvers<void>();
+  const firstStop = Promise.withResolvers<void>();
   const stopping = Promise.withResolvers<void>();
   let spawned = 0, stops = 0;
   const pool = createBrainstormPool(createSdkWorkerFactory(async () => {
@@ -211,6 +213,7 @@ it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late st
       async forceStop() {
         if (id !== 1) return;
         stops++;
+        if (stops === 1 && outcome === 'delayed') await firstStop.promise;
         if (stops === 2) await stopping.promise;
         if (outcome === 'unconfirmed' && stops < 3) throw new Error('Stop not confirmed');
       },
@@ -219,28 +222,36 @@ it.each(['confirmed', 'unconfirmed'])('reserves a timed-out slot through late st
   }));
   try {
     const warm = pool.warm();
-    await vi.advanceTimersByTimeAsync(DRAFT_SESSION_START_TIMEOUT_MS);
+    await vi.advanceTimersByTimeAsync(DRAFT_SESSION_START_TIMEOUT_MS + COPILOT_FORCE_STOP_TIMEOUT_MS);
     await warm;
     expect(stops).toBe(1);
     await pool.warm();
     expect(spawned).toBe(3);
     starting.resolve();
     await vi.advanceTimersByTimeAsync(0);
+    if (outcome === 'delayed') {
+      expect(stops).toBe(1);
+      firstStop.resolve();
+      await vi.advanceTimersByTimeAsync(COPILOT_FORCE_STOP_TIMEOUT_MS);
+    }
     expect(stops).toBe(2);
     await pool.warm();
     expect(pool.available()).toBe(2);
     stopping.resolve();
     await vi.advanceTimersByTimeAsync(0);
+    expect(spawned).toBe(3);
     await pool.warm();
-    expect(spawned).toBe(outcome === 'confirmed' ? 4 : 3);
-    expect(pool.available()).toBe(outcome === 'confirmed' ? 20 : 2);
+    expect(spawned).toBe(outcome === 'unconfirmed' ? 3 : 4);
+    expect(pool.available()).toBe(outcome === 'unconfirmed' ? 2 : 20);
   } finally {
     starting.resolve();
+    firstStop.resolve();
     stopping.resolve();
+    await vi.advanceTimersByTimeAsync(0);
     await pool.close();
     vi.useRealTimers();
   }
-  expect(stops).toBe(outcome === 'confirmed' ? 2 : 3);
+  expect(stops).toBe(outcome === 'unconfirmed' ? 3 : 2);
 });
 
 it('drains late workers during shutdown even if another slot never started', async () => {

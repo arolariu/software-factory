@@ -252,6 +252,27 @@ it('selects real posts and current objections locally without mistaking motion c
   } finally { await emulate(motion); }
 });
 
+it('does not imply agents are starting on a session paused or archived before round one', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.respond = url => {
+    const board = { ...detail(), round: 0, current: null, previous: null, votes: [], posts: [detail().posts[0]] };
+    if (url === '/api/brainstorms') return Response.json({ items: [board], nextCursor: null });
+    if (url.includes('/brainstorms/board?')) return Response.json(board);
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await expect.element(page.getByText(/No rounds yet · 2 agents/)).toBeVisible();
+  await button('Export orders').click();
+  await expect.element(button('Continue one round')).toBeVisible();
+  await expect.element(page.getByText('No rounds yet', { exact: true })).toBeVisible();
+  await button('Archive').click();
+  await expect.element(button('Resume')).toBeVisible();
+  await expect.element(page.getByText('No rounds yet', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Preparing agents')).not.toBeInTheDocument();
+  expect(writes.map(w => w.input['action'])).toEqual(['archive']);
+});
+
 it('attributes the initial idea to the owner and submits keyboard guidance without spending a blank turn', async () => {
   const { control, detail, writes, change } = await open();
   control.sequence = 1;
@@ -507,6 +528,8 @@ it('keeps a blocker visible across guidance and a new draft until that same agen
   change('ready');
   await expect.element(button('Review work item')).toBeVisible();
   await expect.element(button('View objection')).not.toBeInTheDocument();
+  const labelColor = (label: RegExp) => getComputedStyle(page.getByRole('log').getByText(label).element()).color;
+  expect(labelColor(/Objects · v1/)).toBe(labelColor(/Guidance · v1/));
   expect(writes).toHaveLength(0);
 });
 
@@ -835,6 +858,35 @@ it('keeps an ambiguous start across navigation and explains a definitive retry r
   expect(writes[1]).toEqual(writes[0]);
 });
 
+it('requires confirmation to abandon an uncertain start before using a newer composer draft', async () => {
+  const { control, writes } = await open();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? Promise.reject(new TypeError('Response lost')) : undefined;
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('First idea');
+  await button('Brainstorm with AI').click();
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await button('Cancel').click();
+  await title.fill('Replacement idea');
+  await button('Brainstorm with AI').click();
+  await button('Start over').click();
+  const dialog = page.getByRole('dialog', { name: 'Abandon unconfirmed start?' });
+  await expect.element(dialog).toMatchTextContent(/may already.*library/i);
+  await button('Keep request').click();
+  await expect.element(page.getByText('First idea', { exact: true })).toBeVisible();
+  await button('Start over').click();
+  await button('Abandon request').click();
+  await expect.element(button('Start brainstorming')).toBeEnabled();
+  expect(writes).toHaveLength(1);
+  control.respond = undefined;
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]!.input['requestId']).not.toBe(writes[0]!.input['requestId']);
+  expect(writes[1]!.input['seed']).toMatchObject({ title: 'Replacement idea' });
+});
+
 it('does not turn a reloaded composer handoff into a blank session or a model request', async () => {
   const requests: string[] = [];
   const { writes } = await open(false, url => {
@@ -849,7 +901,7 @@ it('does not turn a reloaded composer handoff into a blank session or a model re
   expect(writes).toHaveLength(0);
 });
 
-it('cancels setup without sending a board request when model selection is still pending', async () => {
+it.each(['Cancel', 'Back to issues'])('removes consumed setup from history on %s while model selection is pending', async exit => {
   const { control, writes } = await open();
   const delayed = Promise.withResolvers<Response>();
   control.respond = url => url.endsWith('/options') ? delayed.promise : undefined;
@@ -857,8 +909,13 @@ it('cancels setup without sending a board request when model selection is still 
   await title.fill('Original idea');
   await button('Brainstorm with AI').click();
   await expect.element(page.getByText(/Checking agents/)).toBeVisible();
-  await button('Cancel').click();
+  await button(exit).click();
   delayed.reject(new DOMException('Left setup', 'AbortError'));
+  await expect.element(title).toHaveValue('Original idea');
+  const popped = new Promise<void>(resolve => window.addEventListener('popstate', () => resolve(), { once: true }));
+  history.back();
+  await popped;
+  expect(location.pathname).toBe('/issues');
   await expect.element(title).toHaveValue('Original idea');
   expect(writes).toHaveLength(0);
 });
@@ -906,6 +963,78 @@ it('uses the selected library destination for setup and retires the private idea
   await expect.element(page.getByText(/Reopen Brainstorms after restoring access/)).toBeVisible();
   await expect.element(field).not.toBeInTheDocument();
   expect(writes).toMatchObject([{ url: '/api/connections/c2/issues/brainstorms', input: { seed: { prompt: 'For the local tracker' } } }]);
+});
+
+it.each(['pointer', 'keyboard'])('keeps the Archive target still during a live reorder under the %s', async input => {
+  const { control, detail, writes } = await open();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let changed = false;
+  control.respond = url => {
+    if (url !== '/api/brainstorms') return;
+    const paused = { ...detail(), state: 'paused', title: 'Saved discussion' };
+    const live = { ...detail(), id: 'other', title: 'Live discussion', stage: changed ? 'verdict' : 'propose' };
+    return Response.json({ items: changed ? [live, paused] : [paused, live], nextCursor: null });
+  };
+  await button('Brainstorms').click();
+  const first = button('Archive').nth(0);
+  await expect.element(first).toHaveAccessibleDescription('Saved discussion');
+  const outside = button('New brainstorm');
+  await outside.hover();
+  if (input === 'pointer') await first.hover();
+  else (first.element() as HTMLButtonElement).focus();
+  changed = true;
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect.element(page.getByText('Idea verdicts', { exact: true })).toBeVisible();
+  await expect.element(first).toHaveAccessibleDescription('Saved discussion');
+  if (input === 'pointer') await outside.hover();
+  else {
+    await expect.element(first).toHaveFocus();
+    (outside.element() as HTMLButtonElement).focus();
+  }
+  await expect.element(first).toHaveAccessibleDescription('Live discussion');
+  expect(writes).toHaveLength(0);
+});
+
+it.each(['repository', 'status'])('ignores an old archive failure after changing the %s filter', async filter => {
+  const { control, detail, writes } = await open(false, url => url === '/api/connections' ? Response.json({ items: [
+    ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/other' },
+  ] }) : undefined);
+  const delayed = Promise.withResolvers<Response>();
+  control.respond = url => {
+    if (url.endsWith('/commands')) return delayed.promise;
+    if (url.startsWith('/api/brainstorms?')) return Response.json({
+      items: [{ ...detail(), id: 'other', title: 'New results' }], nextCursor: null,
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Archive').click();
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  const main = page.getByRole('main');
+  if (filter === 'repository') await main.getByLabelText('Repository', { exact: true }).selectOptions('r2');
+  else await button('Discussing 1').click();
+  await expect.element(button('New results')).toBeVisible();
+  delayed.resolve(Response.json({ code: 'BRAINSTORM_CHANGED' }, { status: 409 }));
+  await main.getByRole('heading', { name: 'Brainstorming' }).hover();
+  await expect.element(main.getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(button('Archive')).toHaveAccessibleDescription('New results');
+  expect(writes).toHaveLength(1);
+});
+
+it('distinguishes unavailable library counts from a successful empty response', async () => {
+  const { control } = await open();
+  let failed = true;
+  control.respond = url => url === '/api/brainstorms'
+    ? failed ? new Response(null, { status: 503 }) : Response.json({ items: [], nextCursor: null })
+    : undefined;
+  await button('Brainstorms').click();
+  await expect.element(button('Retry')).toBeVisible();
+  const filters = page.getByRole('group', { name: 'Session status' });
+  expect(filters.element().textContent).not.toContain('0');
+  failed = false;
+  await button('Retry').click();
+  await expect.element(button('All 0')).toBeVisible();
+  await expect.element(button('Paused 0')).toBeVisible();
 });
 
 it('refreshes live stages and reconciles an archive error by re-reading instead of sending a second command', async () => {
@@ -1131,6 +1260,22 @@ it('isolates a paginated archive from a previous repository and drops late respo
   expect(writes).toHaveLength(0);
 });
 
+it('retries a failed repository lookup before revealing an already loaded discussion', async () => {
+  let offline = true;
+  const { writes } = await open(false, url => url === '/api/connections' && offline
+    ? new Response(null, { status: 503 }) : undefined, '/issues/brainstorming/board');
+  const main = page.getByRole('main');
+  await expect.element(main.getByRole('alert')).toMatchTextContent(/could not load repositories/i);
+  await expect.element(main.getByText('Export orders')).not.toBeInTheDocument();
+  await expect.element(main.getByRole('log')).not.toBeInTheDocument();
+  offline = false;
+  await main.getByRole('button', { name: 'Retry' }).click();
+  await expect.element(main.getByRole('heading', { name: 'Export orders' })).toBeVisible();
+  await expect.element(main.getByRole('log')).toMatchTextContent(/Check pagination/);
+  await expect.element(main.getByRole('alert')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
 it('retires in-flight board reads on access loss, even if a late page still returns private content', async () => {
   const { control, change, detail } = await open();
   await button('Brainstorms').click();
@@ -1339,6 +1484,20 @@ it('distinguishes proposals, a correcting reviewer, writing and a saved provisio
   expect(writes).toHaveLength(0);
 });
 
+it('explains why an incomplete earlier proposal set needs a new round instead of a retry', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), decisionBasis: 'draft', problem: 'DRAFT_TIMEOUT', votes: [], current: detail().previous, previous: null,
+  }) : undefined;
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/one proposal per agent.*Continue one round/i);
+  await expect.element(button('Continue one round')).toBeEnabled();
+  await expect.element(button('Review saved proposals')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
 it('offers six turns, not approval, for a legacy v1 with five saved proposals mentioning agreement on v2', async () => {
   const { control, detail, writes } = await open();
   control.state = 'paused';
@@ -1489,11 +1648,39 @@ it('keeps the first draft absent and does not repeat review when a writer needs 
   problem = 'COPILOT_REAUTH_REQUIRED';
   change('paused');
   await expect.element(alert).toMatchTextContent(/Connect your Copilot account.*2 idea verdicts saved/);
+  problem = 'DRAFT_NETWORK';
+  change('paused');
+  await expect.element(alert).toMatchTextContent(/connection to Copilot.*2 idea verdicts saved/i);
+  problem = 'BRAINSTORM_CHANGED';
+  change('paused');
+  await expect.element(alert).toMatchTextContent(/context changed.*estimate/i);
   problem = null;
   change('paused');
   await expect.element(alert).toMatchTextContent(/Writing stopped.*2 idea verdicts saved/);
   await expect.element(button('Retry drafting')).toBeEnabled();
   await expect.element(button('Continue one round')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('distinguishes approval, uncertain creation and a published work item from a provisional draft', async () => {
+  const { control, detail, change, writes } = await open();
+  control.state = 'publishing';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), decisionBasis: 'idea',
+    progress: { stage: 'complete', attempt: 1, proposals: 2, verdicts: 2, writer: 2, steps: [], corrections: 0 },
+  }) : undefined;
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await tab(/Work item/).click();
+  const panel = page.getByRole('tabpanel');
+  await expect.element(panel).toMatchTextContent(/Approved draft/);
+  change('uncertain');
+  await expect.element(button('Recheck')).toBeEnabled();
+  await expect.element(panel).toMatchTextContent(/Approved draft/);
+  change('published');
+  await expect.element(panel).toMatchTextContent(/Published work item/);
+  await expect.element(page.getByText('Provisional draft')).not.toBeInTheDocument();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 });
 
@@ -1503,7 +1690,10 @@ it('labels idea agreement honestly and opens the attributed recap and a previous
   control.respond = url => {
     if (url.endsWith('/rounds')) return Response.json({ nextCursor: null, items: [
       { round: 2, basis: 'idea', current: detail().current, votes: detail().votes, guidanceSequence: 1 },
-      { round: 1, basis: 'draft', current: detail().previous, votes: [], guidanceSequence: 1 },
+      { round: 1, basis: 'draft', current: detail().previous, guidanceSequence: 1, votes: [
+        { peer: 1, verdict: 'object', explanation: 'Needs pagination.' },
+        { peer: 2, verdict: 'agree', explanation: 'One page works.' },
+      ] },
     ] });
     if (url.includes('/brainstorms/board?')) return Response.json({ ...detail(), decisionBasis: 'idea',
       progress: { stage: 'complete', proposals: 2, verdicts: 2, writer: 2, steps: [], corrections: 1 },
@@ -1522,6 +1712,9 @@ it('labels idea agreement honestly and opens the attributed recap and a previous
   await expect.element(page.getByText('Check pagination', { exact: true })).toBeVisible();
   await button('Round 1 · v1').click();
   await expect.element(page.getByText('One page', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Agent 1.*Objected/)).toBeVisible();
+  const background = (text: string) => getComputedStyle(page.getByText(text, { exact: true }).element()).backgroundColor;
+  expect(background('Needs pagination.')).toBe(background('One page works.'));
   await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
   await button('Review work item').click();
   await expect.element(page.getByText(/Review the exact text/)).toBeVisible();
@@ -1880,8 +2073,24 @@ it.each(['same', 'replaced'])('carries a published issue over a stale snapshot o
   const created = page.getByRole('button', { name: new RegExp(sampleIssue.title) });
   if (binding === 'same') {
     await expect.element(created).toBeVisible();
+    await button('Brainstorms').click();
+    await backToIssues();
+    await expect.element(created).toBeVisible();
+    expect(created.elements()).toHaveLength(1);
     await created.click();
     await expect.element(page.getByText('All pages', { exact: true })).toBeVisible();
+    await button('Brainstorms').click();
+    control.respond = url => url.includes('/issues?') ? Response.json({
+      freshness: 'current', fetchedAt: at, items: [{ ...sampleIssue, title: 'Synced export', run: null }], nextCursor: null,
+    }) : undefined;
+    await backToIssues();
+    await expect.element(page.getByRole('button', { name: /Synced export/ })).toBeVisible();
+    await expect.element(created).not.toBeInTheDocument();
+    await button('Brainstorms').click();
+    control.respond = undefined;
+    await backToIssues();
+    await expect.element(button('Brainstorms')).toBeVisible();
+    await expect.element(created).not.toBeInTheDocument();
   } else await expect.element(created).not.toBeInTheDocument();
   expect(writes.map(w => w.input['action'])).toEqual(['approve']);
 });

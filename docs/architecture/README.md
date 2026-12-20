@@ -275,10 +275,14 @@ count or discussion. Leaving detaches the stream, not the server job.
 Returning does not restart the discussion or replay approval.
 The session library signs each original time and ID boundary against the
 authorized connections and filters. It restarts at page one if that scope
-changes. An unconfirmed Start keeps its request ID, inputs and draft origin
+changes. Live updates defer reordering while the list has focus or the
+pointer is over it. Archive and Resume results apply only to the originating
+view. An unconfirmed Start keeps its request ID, inputs and draft origin
 in connection-bound memory. Opening the matching workspace reconciles its
-Start receipt without another command. A successful issue detail read
-passes the created row to the checked Issues queue for that same binding.
+Start receipt without another command. The owner can explicitly forget a
+pending start without cancelling any accepted work. A successful issue detail
+read keeps the created row in the checked Issues queue for that binding
+until the repository snapshot contains it.
 The board distinguishes unavailable or stale recent issues and failed
 documentation or label reads from empty results. It flags gaps in measured usage.
 The portal compares complete catalog prices for its initial model suggestion;
@@ -294,8 +298,11 @@ The rotating writer sees both sets. Its recap and version commit together.
 Only required posts
 can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
 The [checkpoints](../../src/server/slices/issues/brainstorming/round-store.ts)
-protect completed work during an owner-confirmed retry. Changed or
-unverifiable context requires a fresh review. A malformed response gets at
+protect completed work during an owner-confirmed retry. One peer's network
+failure does not cancel the others in its stage. Recovery validates only
+the remaining models and efforts, including the writer, and checks the
+context again after session setup. Changed or unverifiable context requires
+a fresh review. A malformed response gets at
 most one correction, three per round. Timeouts, sensitive text and oversized
 replies do not automatically retry.
 The browser reads the private board after post-commit notices. If the
@@ -310,7 +317,8 @@ pausing the animation sends a command. Peers judge the idea, not the final
 wording; guidance invalidates their verdicts. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an
 active round even if a peer posted since the last read. An unconfirmed
-stop holds both its pool slot and the session's model-work lock. Cleanup
+stop holds both its pool slot and the session's model-work lock until the
+SDK confirms shutdown, even if confirmation arrives after the deadline. Cleanup
 does not invalidate consensus. Only owner approval invokes the
 [publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
 See [states and recovery](diagrams/m3-draft-states.md) and

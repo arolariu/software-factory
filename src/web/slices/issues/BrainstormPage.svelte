@@ -151,6 +151,9 @@
   {#if error}<p class="notice" role="alert">{error}</p>{/if}
   {#if revoked}
     <p>Reopen Brainstorms after restoring access.</p>
+  {:else if binding && !shell.connections && shell.connectionsFailed}
+    <p role="alert" class="notice">Could not load repositories to verify access to this discussion.</p>
+    <button type="button" onclick={() => void shell.refreshSession?.()}>Retry</button>
   {:else if binding && shell.connections && !connection}
     <p>Reopen Brainstorms after restoring access to the original repository.</p>
   {:else if board && connection}

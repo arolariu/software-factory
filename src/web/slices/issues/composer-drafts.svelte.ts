@@ -2,10 +2,11 @@ import { untrack } from 'svelte';
 import type { StartBrainstormDto } from '../../../shared/slices/issues/brainstorm.js';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
+import { sameConnectionBinding } from '../../shell/routing/scope.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
 import { composerDraftFields, composerSlotKey } from './model.js';
-import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type CreatedIssue, type LocalCreateRequestId } from './types.js';
+import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type CreatedIssue, type LocalCreateRequestId, type ScopedIssue } from './types.js';
 
 export function hasDraftWork(c: ComposerDraftState): boolean {
   return Boolean(c.prompt || c.title || c.body || c.labels.length || c.receipts.length ||
@@ -77,13 +78,16 @@ export function rememberPublication(shell: ShellPorts, connection: Connection, d
   store.put(key, rows);
 }
 
-export function takePublications(shell: ShellPorts, checked: readonly Connection[]) {
+export function pendingPublications(shell: ShellPorts, checked: readonly Connection[], snapshot: readonly ScopedIssue[]) {
   return checked.flatMap(connection => {
     const store = shell.drafts.forConnection(connection.id);
     const key = `brainstorm-created:${composerSlotKey(connection)}`;
     const rows = store.read(key, isPublished);
     if (!rows) return [];
-    store.drop(key);
+    for (const row of snapshot) {
+      if (sameConnectionBinding(row.connection, connection)) rows.delete(row.item.key);
+    }
+    if (!rows.size) store.drop(key);
     return [...rows.values()];
   });
 }

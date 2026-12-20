@@ -70,6 +70,7 @@
   {:else if busy}<p role="status">Reading saved rounds…</p>{/if}
   {#if item}
     {@const agreed = item.votes.filter(v => v.verdict === 'agree').length}
+    {@const actionable = board.state === 'paused' && item.round === board.round && item.guidanceSequence === board.guidanceSequence}
     <div class="recap">
       <strong>{`Round ${item.round} recap · ${item.basis === 'idea' ? 'Idea verdicts' : 'Earlier draft review'}`}</strong>
       <span>{`${agreed} of ${board.roster.length} agree`}</span>
@@ -87,7 +88,7 @@
           <p>{proposal.text}</p>
           <button type="button" class="quiet-action" onclick={() => onShow(proposal)}>Show in log</button>
         {/if}
-        {#if vote}<p class:blocked={vote.verdict === 'object'}>{vote.explanation}</p>{/if}
+        {#if vote}<p class:blocked={actionable && vote.verdict === 'object'}>{vote.explanation}</p>{/if}
       </article>
     {/each}
     <h3>{`Saved work item v${item.current.version} · ${item.current.title}`}</h3>

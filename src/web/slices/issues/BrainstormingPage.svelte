@@ -42,14 +42,26 @@
   let error = $state('');
   let pending: AbortController | undefined;
   const lifetime = new AbortController();
-  let updating = $state(false);
-  const total = $derived(filters.reduce((sum, [key]) => sum + (library?.counts[key] ?? 0), 0));
+  let updating = $state<string>();
+  const total = $derived(library ? Object.values(library.counts).reduce((sum, count) => sum + count, 0) : '?');
+  let sessions = $state<HTMLElement>();
+  let pinned = $state.raw<Map<string, number>>();
+  const orderedItems = $derived.by(() => {
+    const rows = library?.items ?? [];
+    const order = pinned;
+    if (!order) return rows;
+    return rows.toSorted((a, b) => (order.get(a.id) ?? order.size) - (order.get(b.id) ?? order.size));
+  });
+  function releaseOrder(event: FocusEvent | PointerEvent) {
+    if (event.relatedTarget instanceof Node && sessions?.contains(event.relatedTarget)) return;
+    if (!sessions?.matches(':hover, :focus-within')) pinned = undefined;
+  }
 
-  async function load(more = false) {
+  async function load(more = false, live = false) {
     pending?.abort();
     pending = new AbortController();
     const { signal } = pending;
-    busy = true;
+    busy = !live;
     error = '';
     const pages = more ? 1 : Math.max(1, Math.ceil((library?.items.length ?? 0) / BRAINSTORM_PAGE_SIZE));
     let result = more ? library : undefined;
@@ -64,6 +76,10 @@
         result = { ...page, items: [...(result?.items ?? []), ...items] };
         if (!page.nextCursor) break;
       }
+      // Refresh progress and remove inaccessible rows without moving actions under the pointer or focus.
+      if (live && result?.items.length && sessions?.matches(':hover, :focus-within')) {
+        pinned = new Map(orderedItems.map(({ id }, index) => [id, index]));
+      } else if (!more) pinned = undefined;
       library = result;
     } catch (problem) {
       if (signal.aborted) return;
@@ -75,18 +91,22 @@
         return;
       }
       error = boardProblem(code, 'repository');
-    } finally { if (!signal.aborted) busy = false; }
+    } finally {
+      if (!signal.aborted) { busy = false; pending = undefined; }
+    }
   }
   $effect(() => {
     void shell.accessVersion;
     void repo;
     void filter;
     void read;
+    updating = undefined;
+    pinned = undefined;
     if (setup) return;
     library = undefined;
     untrack(() => void load());
     const refresh = () => {
-      if (!document.hidden && !busy && !updating) void load();
+      if (!document.hidden && !pending && !updating) void load(false, true);
     };
     const timer = setInterval(() => {
       if (library?.counts.discussing || library?.counts.publishing) refresh();
@@ -102,20 +122,22 @@
 
   async function archive(item: BrainstormLibraryDto['items'][number]) {
     if (busy || updating) return;
-    updating = true;
+    pending?.abort();
+    const requestId = crypto.randomUUID();
+    updating = requestId;
     const { signal } = lifetime;
     try {
       await sendBrainstormCommand(item.connectionId, item.id, {
         action: item.state === 'archived' ? 'resume' : 'archive',
-        expectedSequence: item.sequence, requestId: crypto.randomUUID(),
+        expectedSequence: item.sequence, requestId,
       }, signal);
-      if (!signal.aborted && !setup) await load();
+      if (!signal.aborted && updating === requestId) await load();
     } catch (problem) {
-      if (!signal.aborted) {
+      if (!signal.aborted && updating === requestId) {
         library = undefined;
         error = boardProblem(problemCode(problem));
       }
-    } finally { updating = false; }
+    } finally { if (updating === requestId) updating = undefined; }
   }
 
   function openWorkspace(id: string) {
@@ -125,7 +147,7 @@
     }
     shell.navigate(`${brainstormingPath}/${encodeURIComponent(id)}`, { replace: fromDraft });
   }
-  const back = () => shell.navigate(narrowed('/issues', shell.scope));
+  const back = () => shell.navigate(narrowed('/issues', shell.scope), { replace: fromDraft });
 </script>
 
 <PageHeader title="Brainstorming" context={setup ? 'New discussion' : 'Private sessions'}>
@@ -165,7 +187,7 @@
       <button type="button" aria-pressed={!filter} onclick={() => filter = null}>All <span>{total}</span></button>
       {#each filters as [key, label]}
         {#if (library?.counts[key] ?? 0) > 0 || filter === key || !['publishing','uncertain'].includes(key)}
-          <button type="button" aria-pressed={filter === key} onclick={() => filter = key}>{label} <span>{library?.counts[key] ?? 0}</span></button>
+          <button type="button" aria-pressed={filter === key} onclick={() => filter = key}>{label} <span>{library ? library.counts[key] ?? 0 : '?'}</span></button>
         {/if}
       {/each}
     </div>
@@ -191,18 +213,19 @@
         'Start with a rough idea. Your agents will propose changes, review the idea and draft a work item.'}</p>
     </div>
   {:else}
-    <section class="sheet sessions" aria-label="Brainstorming sessions">
+    <section class="sheet sessions" aria-label="Brainstorming sessions" bind:this={sessions}
+      onpointerleave={releaseOrder} onfocusout={releaseOrder}>
       <div class="line headings" aria-hidden="true">
         <span>Discussion</span><span>Repository</span><span>Progress</span><span>Status</span><span>Updated</span><span></span>
       </div>
-      {#each library.items as item (item.id)}
+      {#each orderedItems as item (item.id)}
         <div class="line">
           <button type="button" id={`${uid}-${item.id}`} class="topic" onclick={() => openWorkspace(item.id)}>
             {item.displayName ?? item.title}
           </button>
           <span>{targets.find(c => c.id === item.connectionId)?.name ?? 'Repository unavailable'}</span>
           <span data-numeric>
-            {`${item.round ? `Round ${item.round}` : 'Preparing'} · ${item.agents} agents`}
+            {`${item.round ? `Round ${item.round}` : item.state === 'discussing' ? 'Preparing' : 'No rounds yet'} · ${item.agents} agents`}
             {#if item.stage && item.stage !== 'complete' && (item.state === 'paused' || item.state === 'discussing')}
               <span class="stage">{item.stage === 'propose' ? 'Proposals' : item.stage === 'verdict' ? 'Idea verdicts' : 'Drafting'}</span>
             {/if}
@@ -211,13 +234,13 @@
           <time datetime={item.updatedAt}>{new Date(item.updatedAt).toLocaleString()}</time>
           {#if ['discussing', 'ready', 'paused', 'archived'].includes(item.state)}
             <button type="button" class="quiet-action" aria-describedby={`${uid}-${item.id}`}
-              disabled={busy || updating} onclick={() => void archive(item)}>{item.state === 'archived' ? 'Resume' : 'Archive'}</button>
+              disabled={busy || !!updating} onclick={() => void archive(item)}>{item.state === 'archived' ? 'Resume' : 'Archive'}</button>
           {/if}
         </div>
       {/each}
     </section>
     {#if library.nextCursor}
-      <button type="button" disabled={busy} onclick={() => void load(true)}>Load more</button>
+      <button type="button" disabled={busy || !!updating} onclick={() => void load(true)}>Load more</button>
     {/if}
   {/if}
 {/if}

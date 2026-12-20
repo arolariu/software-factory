@@ -124,7 +124,8 @@ async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSign
         return ask(stage, peer, { ...request, correction: true });
       }
       store.record(key, { ...progress, status: 'failed', problem });
-      if (problem === 'DRAFT_INVALID_RESPONSE' || problem === 'DRAFT_TIMEOUT' || problem === 'BRAINSTORM_REPLY_TOO_LONG') return problem;
+      if (problem === 'DRAFT_INVALID_RESPONSE' || problem === 'DRAFT_TIMEOUT' ||
+          problem === 'DRAFT_NETWORK' || problem === 'BRAINSTORM_REPLY_TOO_LONG') return problem;
       throw new ApiFailure(problem);
     }
     const recorded = store.record(key, change);

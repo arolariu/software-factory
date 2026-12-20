@@ -47,15 +47,20 @@ export function createBrainstormPool(factory: WorkerFactory) {
 
   async function retire(worker: Worker, onStopped?: () => void) {
     // An unconfirmed stop still consumes capacity. Never replace a possibly live worker.
+    unconfirmed.delete(worker);
     const confirmed = () => {
-      unconfirmed.delete(worker);
       size--;
       onStopped?.();
     };
     try {
       const pending = await worker.close();
       if (!pending) confirmed();
-      else void pending.stopped.then(confirmed, () => {
+      else void pending.stopped.then(() => {
+        confirmed();
+        // Replenish a released lease, but never loop on a failed startup with no new demand.
+        if (!onStopped) return;
+        void Promise.resolve(warming).then(warm, warm).catch(() => recordSafeFailure('BRAINSTORM_WORKER_START_FAILED'));
+      }, () => {
         unconfirmed.set(worker, onStopped);
         recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
       });

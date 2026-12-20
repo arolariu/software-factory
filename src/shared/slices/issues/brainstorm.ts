@@ -3,7 +3,7 @@ import { at, availability, cursorSchema, id, nullable, reasonCodeSchema, strictO
 import { CopilotTokenPricing } from '../identity/schemas.js';
 import { localIssueLink } from '../repo-connectors/local-git.js';
 import {
-  BRAINSTORM_CORRECTIONS, BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS,
+  BRAINSTORM_EXPLANATION_LIMIT, BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_PAGE_SIZE, BRAINSTORM_ROUNDS,
   ISSUE_DRAFT_BODY_MAX_LENGTH, ISSUE_DRAFT_PROMPT_MAX_LENGTH, ISSUE_TITLE_MAX_LENGTH,
 } from './constants.js';
 import { DraftedIssueResponse, DraftIssueRequest } from './schemas.js';
@@ -19,10 +19,6 @@ const effort = nonblank(32);
 const recoveryAction = Type.Enum(['retry', 'review_saved']);
 const stage = Type.Enum(['propose', 'verdict', 'draft']);
 export type BrainstormStage = Static<typeof stage>;
-export function brainstormTurns(agents: number) {
-  const normal = 2 * agents + 1;
-  return { normal, maximum: normal + BRAINSTORM_CORRECTIONS };
-}
 const choice = strictObject({ model, reasoningEffort: Type.Optional(effort) });
 const { prompt, title, body, labels } = DraftIssueRequest.properties;
 const seed = Type.Union([

@@ -42,23 +42,25 @@ export interface Peer {
   ask(input: PeerRequest, signal: AbortSignal): Promise<PeerReply>;
 }
 
-export function resolveRoster(options: BrainstormOptionsDto, input: StartBrainstormDto): BrainstormMember[] {
+export function validateModels(options: BrainstormOptionsDto, accountId: string,
+  choices: readonly (StartBrainstormDto['primary'] | BrainstormMember)[]) {
   if (!options.availability.available && options.availability.reasonCode === 'COPILOT_REAUTH_REQUIRED') {
     throw new ApiFailure('COPILOT_REAUTH_REQUIRED');
   }
-  if (!options.availability.available || options.accountId !== input.accountId) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-  const validate = (choice: StartBrainstormDto['primary']) => {
+  if (!options.availability.available || options.accountId !== accountId) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+  return choices.map(choice => {
     const match = options.models.find(m => m.id === choice.model);
     if (!match || (choice.reasoningEffort && !match.reasoning.includes(choice.reasoningEffort))) {
       throw new ApiFailure('INVALID_REQUEST');
     }
     return match.family;
-  };
-  const primary = validate(input.primary);
-  if (input.secondary) {
-    const secondary = validate(input.secondary);
-    if (!primary || !secondary || primary === secondary) throw new ApiFailure('INVALID_REQUEST');
-  }
+  });
+}
+
+export function resolveRoster(options: BrainstormOptionsDto, input: StartBrainstormDto): BrainstormMember[] {
+  const [primary, secondary] = validateModels(options, input.accountId,
+    input.secondary ? [input.primary, input.secondary] : [input.primary]);
+  if (input.secondary && (!primary || !secondary || primary === secondary)) throw new ApiFailure('INVALID_REQUEST');
   return rosterFor(input);
 }
 
@@ -197,9 +199,12 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
       try { await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS); }
       catch { recordSafeFailure('BRAINSTORM_DISCONNECT_FAILED'); }
     }
-    const stop = () => deadline(client.forceStop(), COPILOT_FORCE_STOP_TIMEOUT_MS);
+    async function stopDuringStartup() {
+      try { await client.forceStop(); }
+      catch { recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED'); }
+    }
     async function finish() {
-      try { await stop(); }
+      try { await client.forceStop(); }
       finally { home.remove(); }
     }
     async function drain() {
@@ -229,12 +234,17 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
         sessions.clear();
         const pending = starting;
         if (pending) {
-          // A stop before start settles cannot rule out a subsequent spawn, even on rejection.
-          try { await stop(); }
-          catch { recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED'); }
-          return { stopped: pending.then(finish, finish) };
+          // Startup can still spawn after the first stop. Never overlap that stop with the final one.
+          return { stopped: Promise.allSettled([pending, stopDuringStartup()]).then(finish) };
         }
-        return finish();
+        const stopped = finish();
+        try { return await deadline(stopped, COPILOT_FORCE_STOP_TIMEOUT_MS); }
+        catch (error) {
+          if (!(error instanceof DOMException && error.name === 'TimeoutError')) throw error;
+          // Bound the caller's wait, not the proof that this client actually exited.
+          recordSafeFailure('BRAINSTORM_WORKER_STOP_FAILED');
+          return { stopped };
+        }
       },
       async open(member, token, signal, checkAccess) {
         signal.throwIfAborted();

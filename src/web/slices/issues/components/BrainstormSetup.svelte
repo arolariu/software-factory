@@ -1,11 +1,10 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
-  import {
-    brainstormTurns, type BrainstormOptionsDto, type StartBrainstormDto,
-  } from '../../../../shared/slices/issues/brainstorm.js';
+  import type { BrainstormOptionsDto, StartBrainstormDto } from '../../../../shared/slices/issues/brainstorm.js';
   import {
     BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
   } from '../../../../shared/slices/issues/constants.js';
+  import { brainstormTurns } from '../../../../shared/slices/issues/draft.js';
   import type { DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
   import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
@@ -123,6 +122,20 @@
     } finally { busy = false; }
   }
 
+  async function startOver(input: StartBrainstormDto) {
+    const confirmed = await shell.confirm?.({
+      title: 'Abandon unconfirmed start?',
+      message: 'The previous discussion may already be running. Check the session library before starting another one.',
+      detail: 'This forgets the retry request. It does not stop a discussion or discard your draft.',
+      cancelLabel: 'Keep request', confirmLabel: 'Abandon request', tone: 'danger',
+    });
+    if (!confirmed || signal.aborted || busy || pending !== input) return;
+    starts.settle(input.requestId);
+    pending = undefined;
+    attempt = undefined;
+    await load();
+  }
+
   onMount(() => {
     idea = seed.prompt ?? '';
     if (!pending) void load();
@@ -143,6 +156,7 @@
       </div>
       <div class="actions">
         <button type="button" onclick={onClose}>Cancel</button>
+        <button type="button" class="danger-action" disabled={busy} onclick={() => void startOver(request)}>Start over</button>
         <button type="button" class="primary" disabled={busy} onclick={() => void submit(request)}>Retry start</button>
       </div>
     {:else}
@@ -243,7 +257,7 @@
 
 <style>
   .content { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: var(--space-4) var(--space-5); }
-  .actions { display: flex; justify-content: end; gap: var(--space-2); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: end; gap: var(--space-2); }
   .models { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: var(--space-3); }
   .models > div { display: grid; gap: var(--space-1); }
   .row { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }

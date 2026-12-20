@@ -117,6 +117,7 @@ export interface ShellPorts {
   readonly entry: PortalEntry;
   readonly connectionsCount: number | null;
   readonly connections?: readonly Connection[] | null;
+  readonly connectionsFailed?: boolean;
   readonly copilotCount: number | null;
   signOut(): Promise<void>;
   sessionExpired?(): void;

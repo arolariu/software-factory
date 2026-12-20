@@ -1,6 +1,7 @@
 import Value from 'typebox/value';
 import { expect, it } from 'vitest';
-import { BrainstormCommand, BrainstormDetail, BrainstormNotice, StartBrainstorm, brainstormTurns } from './brainstorm.js';
+import { BrainstormCommand, BrainstormDetail, BrainstormNotice, StartBrainstorm } from './brainstorm.js';
+import { brainstormTurns } from './draft.js';
 
 it('accepts configured peers but no authority or empty work', () => {
   const input = {

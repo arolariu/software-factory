@@ -122,6 +122,33 @@ it('reserves at most three corrections across concurrent failures without droppi
   expect(f.read().roster.slice(0, 4).map(p => p.credits)).toEqual([0.25, 0.25, 0.25, 0.25]);
 });
 
+it.each([
+  { stage: 'contribute', error: new ApiFailure('DRAFT_NETWORK'), proposals: 4, verdicts: 0 },
+  { stage: 'review', error: new Error('Connection reset'), proposals: 5, verdicts: 4 },
+] as const)('finishes eligible peers after an isolated $stage network failure without retrying', async ({ stage, error, proposals, verdicts }) => {
+  const f = scenario(5);
+  const first = f.peers[0]!.ask, second = f.peers[1]!.ask;
+  let failures = 0;
+  f.peers[0]!.ask = async (request, signal) => {
+    if (request.stage !== stage) return first(request, signal);
+    failures++;
+    throw error;
+  };
+  f.peers[1]!.ask = async (request, signal) => {
+    if (request.stage === stage) await new Promise(resolve => setImmediate(resolve));
+    return second(request, signal);
+  };
+  await f.run();
+  const board = f.read();
+  expect(board).toMatchObject({ state: 'paused', problem: 'DRAFT_NETWORK', recovery: 'retry', current: null,
+    progress: { proposals, verdicts, corrections: 0 } });
+  expect(board.progress?.steps[0]).toMatchObject({ peer: 1, status: 'failed', problem: 'DRAFT_NETWORK' });
+  expect(board.roster[0]?.usageIncomplete).toBe(true);
+  expect(failures).toBe(1);
+  expect(f.calls.filter(c => c.request.stage === stage).map(c => c.peer).sort()).toEqual([2, 3, 4, 5]);
+  expect(f.calls).toHaveLength(proposals + verdicts);
+});
+
 it('does not correct unsafe content or turn it into an endorsement', async () => {
   const f = scenario(2);
   const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, 'BRAINSTORM_REPLY_WITHHELD'); });

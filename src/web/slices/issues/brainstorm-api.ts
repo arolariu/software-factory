@@ -164,6 +164,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
     case 'BRAINSTORM_REPLY_TOO_LONG': return 'An agent exceeded the reply limit. No automatic retry was sent. Ask for a shorter answer or review the retry estimate.';
     case 'BRAINSTORM_REPLY_WITHHELD': return 'An agent reply was withheld because it may contain sensitive information. No automatic retry was sent. Review the discussion, then choose Continue one round.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
+    case 'DRAFT_NETWORK': return 'The connection to Copilot failed. Check your connection before retrying.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
     case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';
     case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';

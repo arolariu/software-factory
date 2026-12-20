@@ -2,7 +2,8 @@ import type { Requester } from '../../../../shared/core/types.js';
 import type { CopilotCatalogDto } from '../../../../shared/slices/identity/schemas.js';
 import { modelProvider } from '../../../../shared/slices/insights/analytics.js';
 import type {
-  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormNoticeDto, BrainstormOptionsDto, BrainstormRecoveryDto, StartBrainstormDto,
+  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormMember, BrainstormNoticeDto, BrainstormOptionsDto, BrainstormRecoveryDto,
+  StartBrainstormDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
 import { BRAINSTORM_MAX_AGENTS } from '../../../../shared/slices/issues/constants.js';
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
@@ -15,7 +16,7 @@ import type { IssueDraftCoordinator } from '../drafting/coordinator.js';
 import type { DraftContext, IssueIdentityPort } from '../types.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { discussionProblem, runDiscussion } from './discussion.js';
-import { createSdkWorkerFactory, resolveRoster } from './peer.js';
+import { createSdkWorkerFactory, resolveRoster, validateModels } from './peer.js';
 import { createBrainstormPool, type PeerLease, type WorkerFactory } from './pool.js';
 import type { createBrainstormPublisher } from './publisher.js';
 import type { BoardBinding, BrainstormStore, LibraryQuery, RecoveryContext, RoundKey } from './store.js';
@@ -24,6 +25,7 @@ interface Recovery {
   context: DraftContext;
   evidence: RecoveryContext;
   plan: BrainstormRecoveryDto;
+  required: BrainstormMember[];
   key: RoundKey;
 }
 
@@ -118,8 +120,11 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     checkBinding(binding);
     const evidence = { digest: issueUpdateFingerprint(context), verified: !context.missingContext?.length };
     const plan = store.preview(binding, id, evidence);
-    const { round, guidanceSequence } = store.read(binding, id);
-    return { context, evidence, plan, key: { id, round, guidanceSequence, attempt: plan.attempt + 1 } };
+    const { round, guidanceSequence, roster, progress } = store.read(binding, id);
+    // The plan names just the opening stage. Every proposal still needs the whole ballot, then the writer.
+    const required = roster.filter(({ peer }) =>
+      plan.stage === 'propose' || plan.peers.includes(peer) || peer === progress?.writer);
+    return { context, evidence, plan, required, key: { id, round, guidanceSequence, attempt: plan.attempt + 1 } };
   }
 
   async function work(binding: BoardBinding, id: string, lease: PeerLease, controller: AbortController, recovery?: Recovery) {
@@ -138,13 +143,20 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     }, 5_000).unref();
     try {
       checkAccess();
-      const context = recovery?.context ?? await deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
+      const loadContext = () => deadline(deps.loadDraftContext(owner, binding.connectionId, input, signal), 85_000, signal);
+      let context = recovery?.context ?? await loadContext();
       checkAccess();
       store.setMissingContext(id, context.missingContext);
       const token = await deadline(identity.readCopilotToken(accountId, owner), 20_000, signal);
       checkAccess();
       await lease.open(store.read(binding, id).roster, token, signal, checkAccess, recovery?.plan.peers);
       checkAccess();
+      if (recovery) {
+        // Token retrieval and session setup can outlive the reviewed repository snapshot.
+        context = await loadContext();
+        checkAccess();
+        if (issueUpdateFingerprint(context) !== recovery.evidence.digest) throw new ApiFailure('BRAINSTORM_CHANGED');
+      }
       await runDiscussion({
         id, store, binding, lease, context, checkAccess, ...(recovery && { resume: recovery.key }),
         prepareCandidate: draft => deps.prepareCandidate(draft, binding.provider),
@@ -184,7 +196,8 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     const replay = store.replay(binding, id, command);
     if (replay) return replay;
     if (closed || (id && active.has(id))) throw new ApiFailure('BRAINSTORM_BUSY');
-    resolveRoster(options, config);
+    if (recovery) validateModels(options, config.accountId, recovery.required);
+    else resolveRoster(options, config);
     const lease = pool.acquire(config.agents);
     let receipt;
     try {

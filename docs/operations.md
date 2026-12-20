@@ -120,7 +120,10 @@ if you reload before starting, return to Issues to bring the text over again.
 After a successful start, Back returns to the parked composer. If you
 navigate away before confirmation, check the library first. In the same
 tab, **Retry start** reuses the original request and settings. It can
-start paid turns only if the request was not already accepted.
+start paid turns only if the request was not already accepted. **Cancel**
+keeps this option. To use a different draft, choose **Start over** and
+confirm **Abandon request**. This forgets the retry, not your draft. It
+does not stop a session the factory already started.
 For a one-shot suggestion, keep using **Generate with AI** or **Enhance with AI**.
 Brainstorming supports GitHub.com and Classic Git. No coding run or runner
 pairing is required.
@@ -171,7 +174,9 @@ pairing is required.
    rounds. **Pause agents** stops sooner. Leaving the page does not stop work.
 5. Return via **Issues > Brainstorming**, the **Brainstorms** button on the
    Issues page or a direct link (`/issues/brainstorming/:brainstormId`).
-   Filter by repository and status. **Rename**
+   Filter by repository and status. Live updates keep sessions in place
+   while the pointer or keyboard focus is in the list. A `?` means the
+   count is unavailable, not zero. **Rename**
    changes the session name, not the issue title. **Archive** preserves the
    discussion here, not in the repository's Archived issues. **Resume**
    reopens it paused. Reading, renaming and resuming spend no model turns.
@@ -185,8 +190,8 @@ pairing is required.
    one issue on GitHub or one Classic Git tracker record. It never starts
    a coding run. Publication clears only the unchanged draft that started
    the discussion, even if you reopened it from **Brainstorms**. A confirmed
-   issue read puts the new issue in the open queue on return, even before
-   Sync catches up. If GitHub
+   issue read keeps the new issue in the open queue across visits in this
+   tab until Sync includes it. If GitHub
    refuses the issue, review the work item and labels before approving
    again. If the outcome is unknown, use **Recheck**, not a
    second manual creation. If Classic Git proves the write never happened,
@@ -209,10 +214,17 @@ pairing is required.
   context. With no changes, **Confirm retry** normally costs one writer
   turn, not eleven. A retry finishes just this round. A restart pauses
   interrupted work; neither a timeout nor a restart resends a request.
+  Only the writer's model and reasoning effort need to be available for
+  a writer-only retry.
+- **Connection to Copilot failed:** other agents can finish the current
+  step. Check the connection, then review the estimate for the remaining
+  work. There is no automatic resend.
 - **Changed or unknown context:** review the revised turn estimate. Even if
   a source was unavailable both times, it cannot be verified. Sync recent
   issues and check repository access. **Confirm review** keeps proposals
-  and collects fresh verdicts before writing.
+  and collects fresh verdicts before writing. If the context changes while
+  agents are starting, the factory pauses before spending a turn. Check the
+  new estimate and confirm again.
   On an older board, "agree on v2" in a proposal is not a vote. **Review
   saved proposals** with five complete proposals needs five verdicts and
   one writer turn. An incomplete older set needs a new round instead.

@@ -54,8 +54,12 @@ sequenceDiagram
     Owner->>Portal: Choose peers and start
     Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
     opt Start confirmation lost during navigation
-      Portal->>Factory: Open the saved board or explicitly retry the original request ID
-      Factory-->>Portal: Return the existing receipt if accepted
+      alt Check the library or retry the same request
+        Portal->>Factory: Open the saved board or explicitly retry the original request ID
+        Factory-->>Portal: Return the existing receipt if accepted
+      else Confirm Start over
+        Portal->>Portal: Forget the pending request without cancelling server work
+      end
     end
     Factory->>Repo: Read bounded context
     opt Recent issues, documentation or labels unverified
@@ -86,7 +90,13 @@ sequenceDiagram
       Factory-->>Portal: Retry estimate or fresh review estimate
       Owner->>Portal: Confirm the reviewed cost and scope
       Portal->>Factory: Submit attempt, sequence and plan ID
-      Factory->>Factory: Recheck inputs and finish only the authorized work
+      Factory->>Factory: Validate remaining models and open the required sessions
+      Factory->>Repo: Recheck context before the first recovery turn
+      alt Still matches the confirmed plan
+        Factory->>SDK: Finish only the authorized work
+      else Context changed during setup
+        Factory-->>Portal: Pause for a new estimate and confirmation
+      end
     end
     opt Owner reviews wording after unanimous idea verdicts or legacy draft vote
       Portal->>Factory: Approve version and sequence

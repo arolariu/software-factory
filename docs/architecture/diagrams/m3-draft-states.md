@@ -6,7 +6,7 @@ When can peers work, when can the owner publish and what survives a restart?
 stateDiagram-v2
   [*] --> discussing : Start with 2 to 20 peers
   discussing --> discussing : Objection or guidance with rounds left
-  discussing --> paused : Limit, pause, error or restart
+  discussing --> paused : Limit, pause, error, restart or changed recovery context
   discussing --> ready : Unanimous idea verdicts and matching saved draft
   paused --> discussing : Continue one round or confirm recovery
   ready --> discussing : Refine for one round
@@ -29,6 +29,10 @@ stateDiagram-v2
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
   A cleanup failure after consensus leaves the board ready for approval.
+- After a network failure, other peers can finish the same stage. The next
+  stage waits for recovery. A stop deadline does not free a worker slot.
+  A later confirmed stop frees the slot and counts toward releasing the
+  board for another attempt.
 - A writer timeout leaves the prior draft intact. Once the previous workers
   have stopped, a confirmed retry with verified, unchanged context finishes
   missing steps only. Changed or unverifiable context or a

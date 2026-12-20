@@ -33,7 +33,7 @@
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
-  import { takePublications } from './composer-drafts.svelte.js';
+  import { pendingPublications } from './composer-drafts.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
@@ -76,6 +76,8 @@
     targetConnectionId: '', recoveries: [], uploadsPending: 0, createBusy: false,
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
+  let publishedRows = $state.raw<CreatedIssue[]>([]);
+  const unsyncedRows = $derived([...publishedRows, ...createdRows]);
   let startingConnection = $state<string | null>(null);
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
 
@@ -95,9 +97,9 @@
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
-        const published = stateFilter === 'open' ? takePublications(shell, splitScopeConnections(data.connections, shell.scope).checked) : [];
+        publishedRows = pendingPublications(shell, splitScopeConnections(data.connections, shell.scope).checked, data.rows);
         editedRows = applied.editedRows;
-        createdRows = [...published, ...applied.createdRows];
+        createdRows = applied.createdRows;
         rowsOverride = null; remainingTruncated = null;
         return { data, freshness };
       };
@@ -114,14 +116,14 @@
     },
   );
 
-  const discussion = createDiscussion(loader.signal, () => createdRows, (signedOut) => {
+  const discussion = createDiscussion(loader.signal, () => unsyncedRows, (signedOut) => {
     if (signedOut) loader.markSignedOut();
     else void loader.load(true);
   });
   const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
-  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, createdRows));
+  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => scopeParts.checked.some((cur) => sameConnectionBinding(cur, c));
   const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
@@ -170,7 +172,7 @@
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
       discussion.clear();
-      pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = [];
+      pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });
 
@@ -329,6 +331,7 @@
       const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
       if (!currentPage()) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
+      publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
       remainingTruncated = more.truncated;
     } catch (error) { if (currentPage()) throw error; }
     finally { if (generation === snapshotGeneration) loadingMore = false; }
