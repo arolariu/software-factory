@@ -1,14 +1,13 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
-import { shellContext } from '../../shell/context.js';
-import { load } from '../../routes/issues/+page.js';
-import IssuesPage from './IssuesPage.svelte';
+import Portal from '../../routes/Portal.test-helper.svelte';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
 import '../../portal.css';
 
 const button = (name: string) => page.getByRole('button', { name, exact: true });
-const closeDialog = () => page.getByRole('dialog').getByRole('button', { name: 'Close' }).click();
+const backToIssues = () => button('Back to issues').click();
 const tab = (name: RegExp) => page.getByRole('tab', { name });
 const at = '2026-12-18T12:00:00Z';
 const enterprise = {
@@ -25,6 +24,9 @@ afterEach(async () => { await cleanup(); vi.useRealTimers(); vi.unstubAllGlobals
 
 type Transport = (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
 async function open(local = false, respond?: Transport) {
+  const original = location.href;
+  history.replaceState(null, '', '/issues');
+  sessionStorage.removeItem('factory.scope');
   const target = document.createElement('div');
   document.body.append(target);
   const writes: Array<{ url: string; input: Record<string, unknown> }> = [];
@@ -48,11 +50,35 @@ async function open(local = false, respond?: Transport) {
       key: '42', url: local ? '/issues?repo=r1&issue=42' : sampleIssue.url, missingLabels: ['bug'], unverified: [],
     } : null,
   });
+  let selected = 'c1';
+  let generation = 1;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/run-pulse') return Response.json(pulseFixture({ runs: [] }));
+    if (url === '/healthz') return Response.json({ status: 'ok' });
+    if (url === '/api/build') return Response.json({ revision: null, builtAt: null, runUrl: null });
+    if (url === '/api/access-checks') return new Response(null, { status: 503 });
+    if (url.startsWith('/api/brainstorms/')) {
+      const snapshot = await control.respond?.(`${url}?afterSeq=0`, init);
+      if (snapshot && !snapshot.ok) return snapshot;
+      return Response.json({ connectionId: selected, repoId: selected === 'c2' ? 'r2' : 'r1',
+        generation, board: snapshot ? await snapshot.json() : detail() });
+    }
+    if (url.startsWith('/api/brainstorms')) {
+      const repo = new URL(url, location.href).searchParams.get('repo');
+      if (repo) selected = repo === 'r2' ? 'c2' : 'c1';
+      const response = await control.respond?.(url, init);
+      if (response && !response.ok) return response;
+      const list = response ? await response.json() : { items: [detail()], nextCursor: null };
+      return Response.json({ counts: { [control.state]: list.items.length }, ...list, items: list.items.map((item: object) =>
+        ({ connectionId: selected, repoId: selected === 'c2' ? 'r2' : 'r1', round: 2, agents: 2, ...item })) });
+    }
+    if (url.endsWith('/brainstorms/options')) selected = url.includes('/c2/') ? 'c2' : 'c1';
     if (init?.method === 'POST' && !url.endsWith('/options')) writes.push({ url, input: JSON.parse(String(init.body)) });
     const response = control.respond?.(url, init);
     if (response) return response;
-    if (url === '/api/connections') return Response.json({ items: local ? [{ ...connections[0], provider: 'local_git', host: 'local' }] : connections });
+    if (url === '/api/connections') return (control.respond !== respond && respond?.(url, init)) ||
+      Response.json({ items: local ? [{ ...connections[0], provider: 'local_git', host: 'local' }] : connections });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'test' });
     if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
@@ -62,6 +88,7 @@ async function open(local = false, respond?: Transport) {
     });
     if (init?.method === 'POST') {
       const input = JSON.parse(String(init.body));
+      if (input.expectedGeneration !== undefined) generation = input.expectedGeneration;
       if (control.fail) return Response.json({ code: 'BRAINSTORM_BUSY' }, { status: 409 });
       if (url.endsWith('/commands')) {
         control.state = ({ archive: 'archived', resume: 'paused', approve: 'published', pause: 'paused' } as Record<string, string>)[input.action] ?? 'discussing';
@@ -73,10 +100,13 @@ async function open(local = false, respond?: Transport) {
     if (url.includes('/brainstorms/board')) return Response.json(detail());
     return new Response(null, { status: 404 });
   });
-  const instance = mount(IssuesPage, {
-    target, props: load({ depends: vi.fn() }), context: shellContext({ confirm: async () => true }),
-  });
-  cleanup = async () => { await unmount(instance); target.remove(); };
+  const instance = mount(Portal, { target });
+  cleanup = async () => {
+    await unmount(instance);
+    target.remove();
+    history.replaceState(null, '', original);
+    sessionStorage.removeItem('factory.scope');
+  };
   await button('New work item').click();
   return { control, writes, detail, disconnect: () => source?.dispatchEvent(new Event('error')), change(state: string) {
     control.state = state;
@@ -89,6 +119,8 @@ it('opens without a title, pins the connection and two families, and never submi
   const { writes, control } = await open(false, url => url === '/api/connections'
     ? Response.json({ items: [{ ...connections[0], generation: 3 }] }) : undefined);
   await button('Brainstorm with AI').click();
+  await expect.poll(() => location.pathname).toBe('/brainstorming');
+  await expect.element(page.getByRole('dialog')).not.toBeInTheDocument();
   await expect.element(button('Start brainstorming')).toBeDisabled();
   await page.getByLabelText('What are you exploring?').fill('Export orders');
   await page.getByLabelText('Agents', { exact: true }).selectOptions('3');
@@ -96,7 +128,7 @@ it('opens without a title, pins the connection and two families, and never submi
   await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
   await expect.element(page.getByLabelText('Second model', { exact: true })).toHaveValue('claude');
   await page.getByLabelText('Second reasoning effort').selectOptions('high');
-  await expect.element(page.getByText(/up to 21 model turns/i)).toBeVisible();
+  await expect.element(page.getByText(/21 model turns.*30 with corrections/i)).toBeVisible();
   await button('Start brainstorming').click();
   await expect.element(tab(/Message board/)).toBeVisible();
   expect(writes).toHaveLength(1);
@@ -106,7 +138,7 @@ it('opens without a title, pins the connection and two families, and never submi
   await page.getByLabelText('Message the agents').fill('Include all pages');
   await button('Post message').click();
   await vi.waitFor(() => expect(writes[1]?.input).toMatchObject({ action: 'post', text: 'Include all pages' }));
-  await closeDialog();
+  await backToIssues();
   expect(control.closed).toBe(true);
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'post']);
   await expect.element(button('Generate with AI')).toBeVisible();
@@ -156,7 +188,7 @@ it('prices the full requested group before start and never silently reduces it o
   await size.selectOptions('20');
   await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
   await expect.element(page.getByText(/10 × GPT-5 \+ 10 × Claude/)).toBeVisible();
-  await expect.element(page.getByText(/up to 123 model turns/i)).toBeVisible();
+  await expect.element(page.getByText(/123 model turns.*132 with corrections/i)).toBeVisible();
   control.available = 2;
   await button('Refresh availability').click();
   await expect.element(page.getByText(/2 of 20 agents available/)).toBeVisible();
@@ -380,8 +412,7 @@ it('keeps the latest row and the owner controls in view through a narrow reflow,
     await vi.waitFor(() => expect(gap()).toBeLessThan(2));
     await page.viewport(390, 720);
     await vi.waitFor(() => expect(gap()).toBeLessThan(2));
-    const dialog = page.getByRole('dialog').element().getBoundingClientRect();
-    expect(button('Pause').element().getBoundingClientRect().bottom).toBeLessThanOrEqual(dialog.bottom);
+    expect(button('Pause').element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
     const sky = page.getByRole('region', { name: 'Event horizon' });
     const box = (n: number) => sky.getByRole('button', { name: new RegExp(`^Agent ${n} ·`) }).element().getBoundingClientRect();
     expect(box(1).bottom).toBeLessThanOrEqual(box(3).top);
@@ -441,7 +472,7 @@ it('keeps a confirmed issue and the Sync remedy when a lost reply is followed by
   await expect.element(page.getByText(/Live updates disconnected/)).not.toBeInTheDocument();
   await expect.element(notice).toBeVisible();
   await expect.element(button('Recheck')).not.toBeInTheDocument();
-  await closeDialog();
+  await backToIssues();
   await vi.advanceTimersByTimeAsync(10_000);
   expect(reads).toBe(before);
   expect(writes.map(w => w.input['action'])).toEqual(['recheck']);
@@ -482,17 +513,17 @@ it('keeps the original draft, exposes capacity and model limits, and reopens arc
   await button('Brainstorm with AI').click();
   await expect.element(page.getByRole('checkbox', { name: 'Include a second model family' })).toBeDisabled();
   await expect.element(page.getByText(/1 of 20 agents available/)).toBeVisible();
-  await expect.element(page.getByText(/up to 15 model turns/i)).toBeVisible();
+  await expect.element(page.getByText(/15 model turns.*24 with corrections/i)).toBeVisible();
   await page.getByLabelText('Model', { exact: true }).selectOptions('gpt-4');
   await expect.element(page.getByLabelText('Reasoning effort', { exact: true })).toBeDisabled();
   await expect.element(button('Start brainstorming')).toBeDisabled();
-  await closeDialog();
+  await backToIssues();
   control.state = 'archived';
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
   await button('Resume').click();
   await expect.element(button('Continue one round')).toBeVisible();
-  await closeDialog();
+  await backToIssues();
   await expect.element(title).toHaveValue('Original draft');
   expect(writes).toHaveLength(1);
   expect(writes[0]?.input['action']).toBe('resume');
@@ -575,8 +606,46 @@ it('recovers from unavailable setup without losing a body-only draft or starting
   expect(writes[0]?.input).toMatchObject({
     seed: { body: 'Export matching rows', labels: [] }, primary: { model: 'gpt-4' }, secondary: { model: 'claude-new' },
   });
-  await closeDialog();
+  await backToIssues();
   await expect.element(body).toHaveValue('Export matching rows');
+});
+
+it('counts filtered sessions, opens inline setup and archives without starting another discussion', async () => {
+  const { control, detail, writes } = await open();
+  const reads: string[] = [];
+  control.state = 'paused';
+  control.respond = url => {
+    if (!url.startsWith('/api/brainstorms')) return;
+    reads.push(url);
+    return Response.json({ items: [{ ...detail(), displayName: 'Private export' }], counts: { paused: 51 }, nextCursor: null });
+  };
+  await button('Brainstorms').click();
+  await button('Paused 51').click();
+  await expect.element(button('Private export')).toBeVisible();
+  expect(reads.at(-1)).toBe('/api/brainstorms?state=paused');
+  await expect.element(button('Archive')).toHaveAccessibleDescription('Private export');
+  await button('Archive').click();
+  await expect.element(button('Resume')).toHaveAccessibleDescription('Private export');
+  await button('Resume').click();
+  await button('New brainstorm').click();
+  await expect.element(page.getByLabelText('What are you exploring?')).toBeVisible();
+  await button('Cancel').click();
+  await expect.element(button('Private export')).toBeVisible();
+  expect(writes.map(w => w.input['action'])).toEqual(['archive', 'resume']);
+});
+
+it('renames a session without modifying its draft or putting its new name into history', async () => {
+  const { writes, detail, control } = await open();
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await button('Rename').click();
+  await page.getByLabelText('Session name').fill('Saved export idea');
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), displayName: 'Saved export idea' }) : undefined;
+  await button('Save name').click();
+  await expect.element(page.getByRole('heading', { name: 'Saved export idea' })).toBeVisible();
+  expect(writes).toHaveLength(1);
+  expect(writes[0]?.input).toMatchObject({ action: 'rename', name: 'Saved export idea', expectedSequence: 2 });
+  expect(`${location.href} ${JSON.stringify(history.state)}`).not.toContain('Saved export idea');
 });
 
 it('explains both unavailable brainstorm actions on Enterprise without blocking ordinary composing', async () => {
@@ -596,16 +665,16 @@ it('only browses supported repositories when the composer targets Enterprise', a
   const repository = page.getByLabelText('Repository', { exact: true });
   await expect.element(repository).toHaveValue('enterprise');
   await button('Brainstorms').click();
-  const picker = page.getByRole('dialog').getByLabelText('Repository');
+  const picker = page.getByRole('main').getByLabelText('Repository', { exact: true });
   await expect.element(picker).toBeVisible();
-  expect(Array.from((picker.element() as HTMLSelectElement).options, option => option.value)).toEqual(['c1', 'local']);
-  await expect.element(picker).toHaveValue('c1');
-  control.respond = url => url.endsWith('/brainstorms') ? Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 }) : undefined;
+  expect(Array.from((picker.element() as HTMLSelectElement).options, option => option.value)).toEqual(['', 'r1', 'local']);
+  await expect.element(picker).toHaveValue('');
+  control.respond = url => url.includes('/brainstorms?repo=local') ? Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 }) : undefined;
   await picker.selectOptions('local');
-  const alert = page.getByRole('dialog').getByRole('alert');
+  const alert = page.getByRole('main').getByRole('alert');
   await expect.element(alert).toBeVisible();
   expect(alert.element().textContent).toMatch(/GitHub\.com.*Classic Git/);
-  await closeDialog();
+  await backToIssues();
   await expect.element(repository).toHaveValue('enterprise');
   await expect.element(button('Brainstorm with AI')).toBeDisabled();
   await repository.selectOptions('local');
@@ -622,21 +691,21 @@ it('isolates a paginated archive from a previous repository and drops late respo
     if (url === '/api/connections') return Response.json({ items: [
       ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/other' },
     ] });
-    if (url.endsWith('/c1/issues/brainstorms')) {
+    if (url === '/api/brainstorms') {
       oldView = init?.signal;
       return late.promise;
     }
-    if (url.endsWith('/c2/issues/brainstorms')) return Response.json({ items: [second], nextCursor: 'other' });
-    if (url.endsWith('/c2/issues/brainstorms?cursor=other')) {
+    if (url.endsWith('/brainstorms?repo=r2')) return Response.json({ items: [second], nextCursor: 'other' });
+    if (url.endsWith('/brainstorms?repo=r2&cursor=other')) {
       pageTwo = true;
       return Response.json({ items: [second, first], nextCursor: null });
     }
-    if (url.endsWith('/c2/issues/brainstorms/board?afterSeq=0')) return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    if (url.endsWith('/brainstorms/board?afterSeq=0')) return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
     return undefined;
   });
   await button('Brainstorms').click();
-  const dialog = page.getByRole('dialog');
-  await dialog.getByLabelText('Repository').selectOptions('c2');
+  const dialog = page.getByRole('main');
+  await dialog.getByLabelText('Repository', { exact: true }).selectOptions('r2');
   await expect.element(dialog.getByRole('button', { name: /Release notes/ })).toBeVisible();
   expect(oldView?.aborted).toBe(true);
   late.resolve(Response.json({ items: [{ ...first, title: 'Private old title' }], nextCursor: null }));
@@ -712,7 +781,7 @@ it('names only missing repository context alongside a real alert and through con
   await expect.element(button('Approve and create GitHub issue')).toBeEnabled();
   expect(warning.element().textContent).toMatch(/labels/);
   expect(warning.element().textContent).not.toMatch(/documentation/);
-  await expect.element(page.getByRole('dialog').getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('main').getByRole('alert')).not.toBeInTheDocument();
   missingContext = ['documentation', 'labels'];
   change('ready');
   await expect.element(page.getByText(/documentation and labels/)).toBeVisible();
@@ -747,7 +816,7 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await page.getByLabelText('Message the agents').fill('');
   control.fail = true;
   await button('Continue one round').click();
-  const busy = page.getByRole('dialog').getByRole('alert');
+  const busy = page.getByRole('main').getByRole('alert');
   await expect.element(busy).toBeVisible();
   expect(busy.element().textContent).toMatch(/running or restarting.*try again shortly/i);
   expect(busy.element().textContent).not.toMatch(/refresh availability/i);
@@ -873,7 +942,7 @@ it('distinguishes invalid model choices from a GitHub issue rejected after appro
   await button('Review work item').click();
   const approve = button('Approve and create GitHub issue');
   await approve.click();
-  const alert = page.getByRole('dialog').getByRole('alert');
+  const alert = page.getByRole('main').getByRole('alert');
   await expect.element(alert).toBeVisible();
   expect(alert.element().textContent).toMatch(/GitHub.*rejected.*issue.*refine/i);
   await expect.element(approve).toBeEnabled();
@@ -903,7 +972,7 @@ async function startFromDraftAndClose() {
   await button('Brainstorm with AI').click();
   await button('Start brainstorming').click();
   await expect.element(tab(/Message board/)).toBeVisible();
-  await closeDialog();
+  await backToIssues();
 }
 
 it.each(['unchanged', 'edited', 'replaced'])('checks the %s originating draft when approving a reopened brainstorm', async draft => {
@@ -914,6 +983,7 @@ it.each(['unchanged', 'edited', 'replaced'])('checks the %s originating draft wh
   if (draft === 'edited') await body.fill('New instructions');
   if (draft === 'replaced') {
     await button('Discard draft').click();
+    await page.getByRole('dialog', { name: 'Discard draft?' }).getByRole('button', { name: 'Discard draft' }).click();
     await button('New work item').click();
     await title.fill('Export orders');
   }
@@ -923,7 +993,7 @@ it.each(['unchanged', 'edited', 'replaced'])('checks the %s originating draft wh
   await button('Review work item').click();
   await button('Approve and create GitHub issue').click();
   await expect.element(page.getByText(/Created work item #42 in/)).toBeVisible();
-  await closeDialog();
+  await backToIssues();
   if (draft === 'unchanged') await button('New work item').click();
   await expect.element(title).toHaveValue(draft === 'unchanged' ? '' : 'Export orders');
   await expect.element(body).toHaveValue(draft === 'edited' ? 'New instructions' : '');
@@ -937,8 +1007,8 @@ it('keeps a newer Classic Git retry receipt when an older brainstorm is publishe
   control.state = 'published';
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
-  await expect.element(page.getByRole('dialog').getByRole('link', { name: /#42/ })).toBeVisible();
-  await closeDialog();
+  await expect.element(page.getByRole('main').getByRole('link', { name: /#42/ })).toBeVisible();
+  await backToIssues();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('Export orders');
   await button('Create work item').click();
   const attempts = writes.filter(write => write.url.endsWith('/issues'));
@@ -966,13 +1036,13 @@ it('matches a confirmed board by destination and ID without clearing another rep
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Other board/ }).click();
   await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).toBeVisible();
-  await closeDialog();
+  await backToIssues();
   await expect.element(title).toHaveValue('Export orders');
   await button('Brainstorms').click();
-  await page.getByRole('dialog').getByLabelText('Repository').selectOptions('c1');
+  await page.getByRole('main').getByLabelText('Repository', { exact: true }).selectOptions('r1');
   await page.getByRole('button', { name: /Export orders/ }).click();
   await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).toBeVisible();
-  await closeDialog();
+  await backToIssues();
   await expect.element(title).toHaveValue('Export orders');
   await repository.selectOptions('c1');
   await expect.element(title).toHaveValue('');
@@ -992,12 +1062,12 @@ it.each(['accepted', 'lost'])('honors live confirmation before the %s approval r
   await vi.waitFor(() => expect(writes.at(-1)?.input['action']).toBe('approve'));
   change('published');
   await expect.element(page.getByRole('link', { name: 'GitHub issue #42' })).toBeVisible();
-  await expect.element(button('New work item')).toHaveAttribute('aria-expanded', 'false');
+  await expect.element(page.getByText(/Created work item #42 in/)).toBeVisible();
   if (outcome === 'lost') pending.reject(new TypeError('Connection closed'));
   else pending.resolve(Response.json({ id: 'board', sequence: control.sequence }, { status: 202 }));
   await tab(/Message board/).click();
-  await expect.element(page.getByRole('dialog').getByRole('alert')).not.toBeInTheDocument();
-  await closeDialog();
+  await expect.element(page.getByRole('main').getByRole('alert')).not.toBeInTheDocument();
+  await backToIssues();
   await button('New work item').click();
   await expect.element(page.getByLabelText('Title', { exact: true })).toHaveValue('');
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'approve']);
@@ -1018,7 +1088,7 @@ it.each(['post', 'refine'])('replays the original %s receipt after a lost respon
   const field = page.getByLabelText('Message the agents');
   await field.fill('Include all results');
   await button(action === 'refine' ? 'Refine for one round' : 'Post message').click();
-  await expect.element(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  await expect.element(page.getByRole('main').getByRole('alert')).toBeVisible();
   await expect.element(field).toHaveValue('Include all results');
   await button('Post message').click();
   await expect.element(field).toHaveValue('');
@@ -1084,7 +1154,7 @@ it.each(['setup', 'start', 'publication'] as const)('ignores late %s results aft
     await button('Approve and create GitHub issue').click();
   }
   await vi.waitFor(() => expect(pending?.aborted).toBe(false));
-  await closeDialog();
+  await backToIssues();
   expect(pending?.aborted).toBe(true);
   await title.fill('Different idea');
   control.respond = undefined;
@@ -1092,7 +1162,7 @@ it.each(['setup', 'start', 'publication'] as const)('ignores late %s results aft
     : stage === 'start' ? { id: 'board', sequence: 1 } : { models }));
   await button('Brainstorms').click();
   await expect.element(page.getByRole('button', { name: /Export orders/ })).toBeVisible();
-  await closeDialog();
+  await backToIssues();
   await expect.element(title).toHaveValue('Different idea');
   expect(writes.some(w => w.url.endsWith('/runs'))).toBe(false);
 });
@@ -1107,7 +1177,6 @@ it('rejects a mismatched room response, then reads only the selected board after
   await expect.element(page.getByRole('log')).not.toBeInTheDocument();
   control.respond = undefined;
   await button('Retry').click();
-  await saved.click();
   await expect.element(page.getByText('Check pagination')).toBeVisible();
   expect(writes).toHaveLength(0);
 });
@@ -1137,7 +1206,7 @@ it('uses a single polling loop without EventSource and shows actionable pause re
     await vi.advanceTimersByTimeAsync(5_000);
     await expect.element(page.getByText(remedy)).toBeVisible();
   }
-  await closeDialog();
+  await backToIssues();
   await vi.advanceTimersByTimeAsync(15_000);
   expect(reads).toBe(situations.length + 1);
   expect(writes).toHaveLength(0);
@@ -1159,11 +1228,11 @@ it('recovers the final consensus after its notice arrives but the board read fai
   };
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   change('ready');
-  await expect.element(page.getByRole('dialog').getByRole('alert')).toBeVisible();
+  await expect.element(page.getByRole('main').getByRole('alert')).toBeVisible();
   await vi.advanceTimersByTimeAsync(5_000);
   await expect.element(button('Review work item')).toBeVisible();
   expect(cursors).toEqual(['?afterSeq=2', '?afterSeq=2']);
   await expect.element(page.getByText('All pages accounted for.')).toBeVisible();
-  await expect.element(page.getByRole('dialog').getByRole('alert')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('main').getByRole('alert')).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 });

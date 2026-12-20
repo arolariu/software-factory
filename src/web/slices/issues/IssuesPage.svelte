@@ -35,7 +35,6 @@
   import { createComposerSession } from './composer-session.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
-  import BrainstormDialog from './components/BrainstormDialog.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
   import IssueEditDialog from './IssueEditDialog.svelte';
@@ -142,15 +141,7 @@
     signal: loader.signal, resetTransientState: () => composerPanel?.resetTransientState(),
     clearAiRequest: () => composerPanel?.clearAiRequest(),
   });
-  const brainstorm = $derived(session.brainstorm);
   const brainstormTargets = $derived(session.brainstormTargets);
-  function brainstormPublished(connection: Connection, boardId: string, result?: IssueCreatedDto) {
-    if (!brainstorm || !sameConnectionBinding(brainstorm.connection, connection) || !inCheckedScope(connection)) return;
-    session.discardIfUnchanged(connection, boardId);
-    if (!result) return;
-    recordCreated({ connection, ...result });
-    shell.refreshSummary?.();
-  }
   const context = $derived(scopeContextLabel(shell.scope, shell.scopeName, scopeParts.checked.length, scopeParts.inScope.length));
   let runSnapshot = $state.raw<{ access: NonNullable<typeof loader.currentAccess>; data: RunsOverview }>();
   const overview = $derived(runSnapshot && runSnapshot.access === loader.currentAccess ? runSnapshot.data : null);
@@ -172,7 +163,6 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
-    if (brainstorm && (loader.signedOut || !inCheckedScope(brainstorm.connection))) session.closeBrainstorm();
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
@@ -426,14 +416,6 @@
       hasScopedStarts={scopedStarts.length > 0} signedOut={loader.signedOut} lifetime={loader.signal}
       queueReady={Boolean(loader.data && loader.data.episode === currentEpisode)}
       onDiscard={session.discard} onIssueCreated={handleIssueCreated} />
-  {/if}
-
-  {#if brainstorm && !loader.signedOut && inCheckedScope(brainstorm.connection)}
-    {#key brainstorm}
-      <BrainstormDialog connection={brainstorm.connection} seed={brainstorm.origin?.seed} targets={brainstormTargets}
-        lifetime={loader.signal} onClose={session.closeBrainstorm}
-        onRepository={session.browseBrainstorms} onStarted={brainstorm.origin?.started} onPublished={brainstormPublished} />
-    {/key}
   {/if}
 
   {#if loader.signedOut}

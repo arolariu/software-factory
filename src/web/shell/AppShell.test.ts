@@ -71,9 +71,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Brainstorming', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Brainstorming Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
 });
 
 it.each([
@@ -81,6 +81,7 @@ it.each([
   ['/overview', 'Overview', 'Overview'],
   ['/runs', 'Runs', 'Runs'],
   ['/issues', 'Issues', 'Issues'],
+  ['/brainstorming', 'Brainstorming', 'Brainstorming'],
   ['/pull-requests', 'Pull requests', 'Pull requests'],
   ['/insights', 'Insights', 'Insights'],
   ['/connections/r.1/pull-requests?state=active', 'Pull requests', 'Pull requests'],
@@ -1172,12 +1173,14 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
     if (url === '/api/access-checks') return check.promise;
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
-    if (url.endsWith('/brainstorms')) return Response.json({ items: generation === 1 ? [saved] : [], nextCursor: null });
-    if (url.includes('/brainstorms/item?')) return Response.json({
-      ...saved, round: 1, remaining: 0, guidanceSequence: 1, problem: null, posts: [], nextCursor: null,
+    if (url.startsWith('/api/brainstorms/item')) return Response.json({
+      connectionId: 'a', repoId: 'ra', generation: 1, board: { ...saved, round: 1, remaining: 0, guidanceSequence: 1, problem: null, posts: [], nextCursor: null,
       roster: [1, 2].map(peer => ({ peer, model: 'gpt-5', credits: null, reasoningEffort: null })),
       current: null, previous: null, votes: [],
-      publication: { key: '9', url: 'https://github.com/contoso/catalog-api/issues/9', missingLabels: [], unverified: [] },
+      publication: { key: '9', url: 'https://github.com/contoso/catalog-api/issues/9', missingLabels: [], unverified: [] } },
+    });
+    if (url.startsWith('/api/brainstorms')) return Response.json({
+      items: generation === 1 ? [{ ...saved, connectionId: 'a', repoId: 'ra' }] : [], counts: {}, nextCursor: null,
     });
     return connected([{ ...catalog, generation }])(url);
   });
@@ -1193,7 +1196,9 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
   }
   generation++;
   check.resolve(Response.json({ items: [{ ...catalog, generation }] }));
-  await expect.element(page.getByRole('dialog', { name: /Brainstorm/ })).not.toBeInTheDocument();
+  await expect.element(page.getByText('Old discussion')).not.toBeInTheDocument();
+  await railLink('Issues').click();
+  await page.getByRole('button', { name: 'New work item', exact: true }).click();
   await expect.element(title).toHaveValue('');
   await history.click();
   await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
@@ -1940,9 +1945,10 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await body.fill('Original description');
   await bug.click();
   await page.getByRole('button', { name: 'Brainstorm with AI' }).click();
-  const setup = page.getByRole('dialog', { name: 'Brainstorm with AI' });
+  const setup = page.getByRole('main');
+  await expect.poll(where).toContain('/brainstorming');
   await expect.element(setup.getByRole('alert')).toMatchTextContent(/Copilot account/);
-  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await setup.getByRole('button', { name: 'Back to issues' }).click();
   await expect.element(title).toHaveValue('Unpublished change');
   await page.getByRole('button', { name: /Enhance with AI/ }).click();
   await vi.waitFor(() => expect(signal?.aborted).toBe(false));

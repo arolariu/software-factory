@@ -23,6 +23,33 @@ function brainstormSnapshot({ prompt, title, body, labels, batch }: ComposerDraf
   return { seed: { prompt, title, body, labels: [...labels] }, batch };
 }
 
+export class BrainstormOrigin {
+  readonly connection: Connection;
+  readonly seed: ReturnType<typeof brainstormSnapshot>['seed'];
+  readonly started: (id: string) => void;
+
+  constructor(connection: Connection, state: ComposerDraftState, origins: Map<string, string>) {
+    const origin = brainstormSnapshot(state);
+    this.connection = connection;
+    this.seed = origin.seed;
+    this.started = id => origins.set(id, JSON.stringify(origin));
+  }
+}
+
+export function retirePublishedDraft(shell: ShellPorts, connection: Connection, boardId: string) {
+  const key = composerSlotKey(connection);
+  if (!key) return;
+  const store = shell.drafts.forConnection(connection.id);
+  const saved = store.read(key, isIssueDraft)?.data;
+  const origin = saved?.brainstormOrigins.get(boardId);
+  if (!saved || !origin) return;
+  saved.brainstormOrigins.delete(boardId);
+  // A board receipt cannot confirm a separate pending Classic Git submission.
+  if (!saved.pendingCreate && !saved.receipts.length && origin === JSON.stringify(brainstormSnapshot(saved))) {
+    store.drop(key);
+  }
+}
+
 export function createComposerDrafts(
   shell: ShellPorts, state: ComposerDraftState, reset: () => void, unsafe: () => boolean,
 ) {
@@ -38,29 +65,8 @@ export function createComposerDrafts(
   let pendingCreate: ComposerSnapshot['pendingCreate'] = null;
   let brainstormOrigins = new Map<string, string>();
 
-  function captureBrainstorm() {
-    const origin = brainstormSnapshot(state);
-    // A start receipt belongs to the captured draft even if the owner switches repositories.
-    const origins = brainstormOrigins;
-    return { seed: origin.seed, started(id: string) { origins.set(id, JSON.stringify(origin)); } };
-  }
-
-  function discardIfUnchanged(connection: Connection, boardId: string) {
-    const key = composerSlotKey(connection);
-    if (!key || shell.drafts !== owner) return;
-    function matches(draft: ComposerDraftState | ComposerSnapshot, origins: Map<string, string>) {
-      const origin = origins.get(boardId);
-      origins.delete(boardId);
-      return !!origin && !draft.receipts.length && origin === JSON.stringify(brainstormSnapshot(draft));
-    }
-    // A board receipt cannot confirm a separate pending Classic Git submission.
-    if (active?.key === key) {
-      if (matches(state, brainstormOrigins) && !pendingCreate && !unsafe()) clear();
-    } else {
-      const store = owner.forConnection(connection.id);
-      const saved = store.read(key, isIssueDraft)?.data;
-      if (saved && matches(saved, saved.brainstormOrigins) && !saved.pendingCreate) store.drop(key);
-    }
+  function captureBrainstorm(connection: Connection) {
+    owner.queues.put('brainstorm-origin', new BrainstormOrigin(connection, state, brainstormOrigins));
   }
 
   // Compare only the final submission, so edits undone before retry don't retire an uncertain write.
@@ -150,6 +156,6 @@ export function createComposerDrafts(
 
   return {
     save, switchTo, discard, get editingKey() { return active?.key ?? null; }, clear, localCreateRequestId,
-    captureBrainstorm, discardIfUnchanged,
+    captureBrainstorm,
   };
 }

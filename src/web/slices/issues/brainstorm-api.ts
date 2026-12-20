@@ -1,7 +1,8 @@
 import { context } from '@opentelemetry/api';
 import type {
-  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormListDto,
-  BrainstormOptionsDto, BrainstormSummaryDto, StartBrainstormDto,
+  BrainstormAcceptedDto, BrainstormCommandDto, BrainstormDetailDto, BrainstormLibraryDto,
+  BrainstormHistoryDto, BrainstormOptionsDto, BrainstormRecoveryDto, BrainstormSummaryDto,
+  BrainstormWorkspaceDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
 import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
 import { readPortal } from '../../shell/http/client.js';
@@ -59,12 +60,29 @@ export const startBrainstorm = (id: string, input: StartBrainstormDto, signal: A
   post<BrainstormAcceptedDto>(root(id), input, signal);
 export const sendBrainstormCommand = (id: string, key: string, input: BrainstormCommandDto, signal: AbortSignal) =>
   post<BrainstormAcceptedDto>(`${room(id, key)}/commands`, input, signal);
-export const listBrainstorms = (id: string, cursor: string | null, signal: AbortSignal) =>
-  readPortal<BrainstormListDto>(`${root(id)}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`, signal);
+export const readRecovery = (id: string, key: string, signal: AbortSignal) =>
+  post<BrainstormRecoveryDto>(`${room(id, key)}/recovery`, {}, signal);
+export const readRounds = (id: string, key: string, before: number | null, signal: AbortSignal) =>
+  readPortal<BrainstormHistoryDto>(`${room(id, key)}/rounds${before ? `?before=${before}` : ''}`, signal);
+
+export function readLibrary(repo: string | null, state: BrainstormSummaryDto['state'] | null, cursor: string | null, signal: AbortSignal) {
+  const query = new URLSearchParams();
+  if (repo) query.set('repo', repo);
+  if (state) query.set('state', state);
+  if (cursor) query.set('cursor', cursor);
+  return readPortal<BrainstormLibraryDto>(`/api/brainstorms${query.size ? `?${query}` : ''}`, signal);
+}
+
+export async function readWorkspace(key: string, signal: AbortSignal): Promise<BrainstormWorkspaceDto> {
+  const result = await readPortal<BrainstormWorkspaceDto>(`/api/brainstorms/${encodeURIComponent(key)}`, signal);
+  if (result.board.id !== key) throw new Error('Invalid brainstorm identity');
+  if (result.board.nextCursor === null) return result;
+  return { ...result, board: await readBoard(result.connectionId, key, signal, result.board) };
+}
 
 export async function readBoard(id: string, key: string, signal: AbortSignal, previous?: BrainstormDetailDto) {
   const posts = [...(previous?.posts ?? [])];
-  let cursor = previous?.sequence ?? 0;
+  let cursor = previous?.nextCursor ?? previous?.sequence ?? 0;
   let page: BrainstormDetailDto;
   do {
     page = await readPortal<BrainstormDetailDto>(`${room(id, key)}?afterSeq=${cursor}`, signal);

@@ -5,6 +5,7 @@ import type { Connection } from './scope.js';
 
 const hrefs: Record<RailId, string> = {
   overview: '/overview', runs: '/active-sessions', issues: '/connections/a/issues?state=open',
+  brainstorming: '/brainstorming',
   'pull-requests': '/connections/a/pull-requests?state=active', insights: '/statistics',
   information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins', skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers',
   runners: '/settings/runners', settings: '/settings',
@@ -24,6 +25,7 @@ it('builds pages, repositories, and actions in order, marking the current scope 
     ['page:overview', 'Pages', null],
     ['page:runs', 'Pages', null],
     ['page:issues', 'Pages', null],
+    ['page:brainstorming', 'Pages', null],
     ['page:pull-requests', 'Pages', null],
     ['page:insights', 'Pages', null],
     ['page:information', 'Pages', null],

@@ -1,8 +1,9 @@
 import { onMount, tick, untrack } from 'svelte';
 import { useShell } from '../../shell/context.js';
+import { narrowed } from '../../shell/routing/routes.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { supportsBrainstorm } from './brainstorm-api.js';
-import { createComposerDrafts } from './composer-drafts.svelte.js';
+import { createComposerDrafts, hasDraftWork } from './composer-drafts.svelte.js';
 import { composerSlotKey } from './model.js';
 import type { ComposerDraftState } from './types.js';
 
@@ -29,7 +30,13 @@ export function createComposerSession(view: {
   const unsafeToLeave = $derived(Boolean(composer.uploadsPending || composer.recoveries.length ||
     composer.createBusy || view.runStartBusy));
   const drafts = createComposerDrafts(shell, composer, view.resetTransientState, () => unsafeToLeave);
-  let brainstorm = $state.raw<{ connection: Connection; origin?: ReturnType<typeof drafts.captureBrainstorm> }>();
+  const previous = shell.drafts.queues.read('issue-target', (value): value is string => typeof value === 'string');
+  if (previous) {
+    composer.targetConnectionId = previous;
+    if (shell.drafts.queues.has('empty-issue-composer')) composer.creating = true;
+    shell.drafts.queues.drop('empty-issue-composer');
+    shell.drafts.queues.drop('issue-target');
+  }
 
   $effect.pre(() => {
     if (view.signedOut) {
@@ -72,21 +79,30 @@ export function createComposerSession(view: {
     }
   }
 
-  function browseBrainstorms(target = preferred(brainstormTargets)) {
-    if (target) brainstorm = { connection: target };
+  function rememberComposer() {
+    if (connection) shell.drafts.queues.put('issue-target', connection.id);
+    if (composer.creating && !hasDraftWork(composer)) shell.drafts.queues.put('empty-issue-composer', true);
+  }
+
+  function browseBrainstorms() {
+    rememberComposer();
+    shell.navigate(narrowed('/brainstorming', shell.scope));
   }
 
   function brainstormFromDraft() {
-    if (connection && supportsBrainstorm(connection)) brainstorm = { connection, origin: drafts.captureBrainstorm() };
+    if (!connection || !supportsBrainstorm(connection)) return;
+    drafts.captureBrainstorm(connection);
+    rememberComposer();
+    const target = new URL(narrowed('/brainstorming', shell.scope), location.origin);
+    target.searchParams.set('new', '1');
+    shell.navigate(target.pathname + target.search);
   }
 
   return {
     get connection() { return connection; },
     get createTargets() { return createTargets; },
     get brainstormTargets() { return brainstormTargets; },
-    get brainstorm() { return brainstorm; },
-    closeBrainstorm() { brainstorm = undefined; },
-    browseBrainstorms, brainstormFromDraft, discardIfUnchanged: drafts.discardIfUnchanged,
+    browseBrainstorms, brainstormFromDraft,
     get composerKey() { return composerKey; },
     get editingKey() { return drafts.editingKey; },
     get unsafeToLeave() { return unsafeToLeave; },

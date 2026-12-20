@@ -108,7 +108,7 @@
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
-        route.page === 'run-detail' || route.page === 'jobs' ||
+        route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs' ||
         (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
       workspaceVersion++;
     }
@@ -316,6 +316,7 @@
     get url() { return navigation.url; },
     get entry() { return entry; },
     get connectionsCount() { return connections?.length ?? null; },
+    get connections() { return connections; },
     get copilotCount() { return copilot?.items.length ?? null; },
     signOut: () => signOut('Management'),
     sessionExpired: clearSession,

@@ -31,6 +31,7 @@
   let follow = $state(true);
   let selected = $state<number>();
   let selectionTop = 0;
+  let latestTop = 0;
   let details = $state(false);
   let still = $state(false);
   const active = $derived(board.state === 'discussing');
@@ -57,6 +58,7 @@
   function jump() {
     if (!log || tab) return;
     log.scrollTop = log.scrollHeight;
+    latestTop = log.scrollTop;
     seen = board.sequence;
     follow = true;
     selected = undefined;
@@ -104,7 +106,7 @@
     await tick();
     editor?.focus();
   }
-  type Action = BrainstormCommandDto['action'];
+  type Action = Exclude<BrainstormCommandDto['action'], 'rename' | 'retry' | 'review_saved'>;
   const request = () => ({ requestId: crypto.randomUUID(), expectedSequence: board.sequence });
   async function act(action: Action) {
     if (busy) return;
@@ -198,6 +200,8 @@
         {@attach trackSize}
         onscroll={event => {
           const node = event.currentTarget;
+          // A queued programmatic scroll can arrive after reflow but before ResizeObserver.
+          if (follow && node.scrollTop === latestTop) return;
           if (selected !== undefined && node.scrollTop === selectionTop) return;
           selected = undefined;
           follow = node.scrollHeight - node.scrollTop - node.clientHeight < 16;

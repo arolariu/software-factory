@@ -945,6 +945,14 @@ src/web/routes/information/**
 src/web/routes/insights/**
 !src/web/routes/insights/[+]page.svelte
 !src/web/routes/insights/[+]page.ts
+!src/web/routes/brainstorming/
+src/web/routes/brainstorming/**
+!src/web/routes/brainstorming/[+]page.svelte
+!src/web/routes/brainstorming/[+]page.ts
+!src/web/routes/brainstorming/[[]brainstormId=opaque]/
+src/web/routes/brainstorming/[[]brainstormId=opaque]/**
+!src/web/routes/brainstorming/[[]brainstormId=opaque]/[+]page.svelte
+!src/web/routes/brainstorming/[[]brainstormId=opaque]/[+]page.ts
 !src/web/routes/issues/
 src/web/routes/issues/**
 !src/web/routes/issues/[+]page.svelte
@@ -1188,6 +1196,8 @@ src/web/slices/issues/**
 !src/web/slices/issues/brainstorm-horizon.ts
 !src/web/slices/issues/Brainstorm.e2e.test.ts
 !src/web/slices/issues/Brainstorm.test.ts
+!src/web/slices/issues/BrainstormPage.svelte
+!src/web/slices/issues/BrainstormingPage.svelte
 !src/web/slices/issues/ChoicePicker.svelte
 !src/web/slices/issues/composer-drafts.svelte.ts
 !src/web/slices/issues/composer-session.svelte.ts
@@ -1211,7 +1221,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
 !src/web/slices/issues/components/BrainstormBoard.svelte
-!src/web/slices/issues/components/BrainstormDialog.svelte
+!src/web/slices/issues/components/BrainstormSetup.svelte
 !src/web/slices/issues/components/BrainstormHorizon.svelte
 !src/web/slices/issues/components/CharacterCount.svelte
 !src/web/slices/issues/components/DraftReview.svelte

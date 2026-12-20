@@ -1,0 +1,223 @@
+<script lang="ts">
+  import { onDestroy, untrack } from 'svelte';
+  import type { BrainstormLibraryDto, BrainstormSummaryDto } from '../../../shared/slices/issues/brainstorm.js';
+  import { useShell } from '../../shell/context.js';
+  import { problemCode } from '../../shell/http/client.js';
+  import PageHeader from '../../shell/layout/PageHeader.svelte';
+  import { narrowed } from '../../shell/routing/routes.js';
+  import { sameConnectionBinding } from '../../shell/routing/scope.js';
+  import StatusChip from '../../shell/ui/StatusChip.svelte';
+  import {
+    boardProblem, boardStatuses, brainstormRepositoryHint, sendBrainstormCommand, supportsBrainstorm, type readLibrary,
+  } from './brainstorm-api.js';
+  import { BrainstormOrigin } from './composer-drafts.svelte.js';
+  import BrainstormSetup from './components/BrainstormSetup.svelte';
+
+  type State = BrainstormSummaryDto['state'];
+  const { read }: { read: typeof readLibrary } = $props();
+  const shell = useShell();
+  const uid = $props.id();
+  const filters: [State, string][] = [
+    ['discussing', 'Discussing'], ['paused', 'Paused'], ['ready', 'Ready'], ['archived', 'Archived'],
+    ['publishing', 'Creating'], ['uncertain', 'Check creation'], ['published', 'Published'],
+  ];
+  const fromDraft = untrack(() => shell.url.searchParams.get('new') === '1');
+  const origin = fromDraft ? shell.drafts.queues.read('brainstorm-origin', (value): value is BrainstormOrigin =>
+    value instanceof BrainstormOrigin) : undefined;
+  shell.drafts.queues.drop('brainstorm-origin');
+  let setup = $state(fromDraft);
+  let filter = $state<State | null>(null);
+  let selected = $state('');
+  const targets = $derived((shell.connections ?? []).filter(c => c.state === 'connected' && c.access === 'checked' &&
+    supportsBrainstorm(c) && (!shell.scope || c.repoId === shell.scope)));
+  const repo = $derived(shell.scope ?? (selected || null));
+  const target = $derived(origin ? targets.find(c => sameConnectionBinding(c, origin.connection)) :
+    targets.find(c => c.repoId === repo) ?? targets[0]);
+  let library = $state.raw<BrainstormLibraryDto>();
+  let busy = $state(false);
+  let error = $state('');
+  let pending: AbortController | undefined;
+  const lifetime = new AbortController();
+  let updating = $state(false);
+  const total = $derived(filters.reduce((sum, [key]) => sum + (library?.counts[key] ?? 0), 0));
+
+  async function load(more = false) {
+    pending?.abort();
+    pending = new AbortController();
+    const { signal } = pending;
+    busy = true;
+    error = '';
+    const prior = more ? library : undefined;
+    try {
+      const page = await read(repo, filter, prior?.nextCursor ?? null, signal);
+      if (signal.aborted) return;
+      const seen = new Set(prior?.items.map(item => item.id));
+      library = prior ? { ...page, items: [...prior.items, ...page.items.filter(item => !seen.has(item.id))] } : page;
+    } catch (problem) {
+      if (signal.aborted) return;
+      library = undefined;
+      error = boardProblem(problemCode(problem), 'repository');
+    } finally { if (!signal.aborted) busy = false; }
+  }
+  $effect(() => {
+    void shell.accessVersion;
+    void repo;
+    void filter;
+    void read;
+    if (setup) return;
+    library = undefined;
+    untrack(() => void load());
+    const refresh = () => {
+      if (!document.hidden && !busy && !updating && library?.counts.discussing && library.items.length <= 50) void load();
+    };
+    const timer = setInterval(refresh, 10_000);
+    document.addEventListener('visibilitychange', refresh);
+    return () => {
+      clearInterval(timer);
+      document.removeEventListener('visibilitychange', refresh);
+      pending?.abort();
+    };
+  });
+  onDestroy(() => { pending?.abort(); lifetime.abort(); });
+
+  async function archive(item: BrainstormLibraryDto['items'][number]) {
+    if (busy || updating) return;
+    updating = true;
+    const { signal } = lifetime;
+    try {
+      await sendBrainstormCommand(item.connectionId, item.id, {
+        action: item.state === 'archived' ? 'resume' : 'archive',
+        expectedSequence: item.sequence, requestId: crypto.randomUUID(),
+      }, signal);
+      if (!signal.aborted && !setup) await load();
+    } catch (problem) {
+      if (!signal.aborted) {
+        library = undefined;
+        error = boardProblem(problemCode(problem));
+      }
+    } finally { updating = false; }
+  }
+
+  function start(id: string) {
+    origin?.started(id);
+    shell.navigate(`/brainstorming/${encodeURIComponent(id)}`);
+  }
+  const back = () => shell.navigate(narrowed('/issues', shell.scope));
+</script>
+
+<PageHeader title="Brainstorming" context={setup ? 'New discussion' : 'Private sessions'}>
+  {#snippet actions()}
+    <button type="button" onclick={back}>Back to issues</button>
+    {#if !setup}
+      <button type="button" class="primary" disabled={!target} onclick={() => setup = true}>New brainstorm</button>
+    {/if}
+  {/snippet}
+</PageHeader>
+{#if setup}
+  <section class="sheet setup" aria-label="Brainstorm with AI">
+    <h2>Brainstorm with AI</h2>
+    {#if fromDraft && !origin}
+      <p role="alert">The draft is no longer available. Return to Issues and open it again.</p>
+    {:else if target}
+      {#if !origin && targets.length > 1}
+        <label>Repository
+          <select value={target.repoId} onchange={event => selected = event.currentTarget.value}>
+            {#each targets as c (c.id)}<option value={c.repoId}>{c.name}</option>{/each}
+          </select>
+        </label>
+      {:else}
+        <p class="muted">{target.name} · {target.provider === 'local_git' ? 'Classic Git' : 'GitHub'}</p>
+      {/if}
+      {#key target.id}
+        <BrainstormSetup connection={target} seed={origin?.seed ?? { prompt: '' }}
+          onClose={() => fromDraft ? back() : setup = false} onStarted={start} />
+      {/key}
+    {:else}
+      <p role="alert">{brainstormRepositoryHint}</p>
+    {/if}
+  </section>
+{:else}
+  <div class="tools">
+    <div class="filters" role="group" aria-label="Session status">
+      <button type="button" aria-pressed={!filter} onclick={() => filter = null}>All <span>{total}</span></button>
+      {#each filters as [key, label]}
+        {#if (library?.counts[key] ?? 0) > 0 || filter === key || !['publishing','uncertain'].includes(key)}
+          <button type="button" aria-pressed={filter === key} onclick={() => filter = key}>{label} <span>{library?.counts[key] ?? 0}</span></button>
+        {/if}
+      {/each}
+    </div>
+    {#if !shell.scope && targets.length > 1}
+      <div class="repository">
+        <label for={`${uid}-filter`}>Repository</label>
+        <select id={`${uid}-filter`} bind:value={selected}>
+          <option value="">All repositories</option>
+          {#each targets as c (c.id)}<option value={c.repoId}>{c.name}</option>{/each}
+        </select>
+      </div>
+    {/if}
+  </div>
+  {#if error}
+    <p role="alert" class="notice">{error}</p>
+    <button type="button" onclick={() => void load()}>Retry</button>
+  {:else if busy && !library}
+    <p role="status">Loading brainstorms…</p>
+  {:else if !library?.items.length}
+    <div class="sheet empty">
+      <h2>{filter ? 'No sessions with this status' : 'No brainstorms yet'}</h2>
+      <p>{!target ? brainstormRepositoryHint : filter ? 'Choose another status or show all sessions.' :
+        'Start with a rough idea. Your agents will propose changes, review the idea and draft a work item.'}</p>
+    </div>
+  {:else}
+    <section class="sheet sessions" aria-label="Brainstorming sessions">
+      <div class="line headings" aria-hidden="true">
+        <span>Discussion</span><span>Repository</span><span>Progress</span><span>Status</span><span>Updated</span><span></span>
+      </div>
+      {#each library.items as item (item.id)}
+        <div class="line">
+          <button type="button" id={`${uid}-${item.id}`} class="topic" onclick={() => shell.navigate(`/brainstorming/${encodeURIComponent(item.id)}`)}>
+            {item.displayName ?? item.title}
+          </button>
+          <span>{targets.find(c => c.id === item.connectionId)?.name ?? 'Repository unavailable'}</span>
+          <span data-numeric>Round {item.round} · {item.agents} agents</span>
+          <StatusChip status={boardStatuses[item.state]} />
+          <time datetime={item.updatedAt}>{new Date(item.updatedAt).toLocaleString()}</time>
+          {#if ['discussing', 'ready', 'paused', 'archived'].includes(item.state)}
+            <button type="button" class="quiet-action" aria-describedby={`${uid}-${item.id}`}
+              disabled={busy || updating} onclick={() => void archive(item)}>{item.state === 'archived' ? 'Resume' : 'Archive'}</button>
+          {/if}
+        </div>
+      {/each}
+    </section>
+    {#if library.nextCursor}
+      <button type="button" disabled={busy} onclick={() => void load(true)}>Load more</button>
+    {/if}
+  {/if}
+{/if}
+
+<style>
+  .tools, .filters, .repository, label { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-2); }
+  .tools { justify-content: space-between; margin-block-end: var(--space-4); }
+  .filters { gap: var(--space-1); }
+  .filters button { background: transparent; border-color: transparent; gap: var(--space-2); }
+  .filters [aria-pressed='true'], .filters button:hover { background: var(--surface); border-color: var(--line); color: var(--action); }
+  .filters span, time { font-variant-numeric: tabular-nums; color: var(--muted); font-size: var(--text-label); }
+  .setup { max-inline-size: 780px; margin-inline: auto; padding-block-start: var(--space-5); }
+  .setup > :is(h2, p, label) { margin: 0 var(--space-5) var(--space-2); }
+  h2 { font-size: var(--text-section); }
+  .empty { padding: var(--space-6); }
+  select { max-inline-size: min(100%, 34ch); }
+  .sessions { margin-block-end: var(--space-3); overflow: hidden; }
+  .line { display: grid; grid-template-columns: minmax(0, 2.6fr) minmax(0, 1.4fr) minmax(0, 1.2fr) 9rem minmax(0, 1fr) 5rem;
+    align-items: center; gap: var(--space-3); padding: var(--space-4); overflow-wrap: anywhere; }
+  .headings { color: var(--muted); font-weight: 600; background: var(--quiet); padding-block: var(--space-2); }
+  .line + .line { border-block-start: 1px solid var(--line); }
+  .line:hover, .line:focus-within { background: var(--quiet); }
+  .topic { background: none; border: none; padding: 0; color: var(--action); font-weight: 650; text-align: start; justify-content: start; }
+  .topic:hover { text-decoration: underline; }
+  .line > :not(.topic), label { font-size: var(--text-label); }
+  @media (max-width: 960px) {
+    .line { grid-template-columns: minmax(0, 1fr) auto; gap: var(--space-2); }
+    .topic { grid-column: 1 / -1; }
+    .headings { display: none; }
+  }
+</style>

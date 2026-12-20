@@ -1,6 +1,6 @@
 /** Identifier for 24×24 stroke icons rendered across shell navigation and controls. */
 export type IconName =
-  | 'overview' | 'runs' | 'issues' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
+  | 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings'
   | 'search' | 'menu' | 'chevron' | 'check' | 'plus' | 'external' | 'refresh' | 'stop' | 'keyboard'
   | 'copy' | 'collapse' | 'expand' | 'alert';
 
@@ -9,6 +9,7 @@ export const icons: Record<IconName, string> = {
   overview: 'M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z',
   runs: 'M3 12h4l3-7 4 14 3-7h4',
   issues: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11a1 1 0 1 0 0 2 1 1 0 0 0 0-2z',
+  brainstorming: 'M12 4a8 8 0 1 0 0 16 8 8 0 0 0 0-16ZM2 16c1 3 22-5 20-8-.4-.8-2-.9-4-.6M6 17c-2 .4-3.6 .1-4-1ZM12 10a2 2 0 1 0 0 4 2 2 0 1 0 0-4Z',
   'pull-requests': 'M6 8v8M8 6a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM8 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM20 18a2 2 0 1 1-4 0 2 2 0 0 1 4 0zM18 16V9a3 3 0 0 0-3-3h-4m2-2-2 2 2 2',
   insights: 'M4 20V4m0 16h16M8 16v-4m5 4V8m5 8v-6',
   information: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 11v5m0-9h.01',
