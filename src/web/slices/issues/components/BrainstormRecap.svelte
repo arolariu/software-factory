@@ -40,7 +40,8 @@
         } else page.items.push(target);
       }
       const loaded = new Set(items.map(r => r.current.version));
-      items = more ? [...items, ...page.items.filter(r => !loaded.has(r.current.version))] : page.items;
+      items = more ? [...items, ...page.items.filter(r => !loaded.has(r.current.version))]
+        .sort((a, b) => b.current.version - a.current.version) : page.items;
       next = page.nextCursor;
     } catch (problem) {
       if (request.signal.aborted) return;

@@ -4,6 +4,7 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { prepareIssueCandidate } from '../mutations.js';
 import { runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, InvalidPeerReply, type Peer, type PeerReply, type PeerRequest } from './peer.js';
+import { createBrainstormPool } from './pool.js';
 import { createBrainstormStore } from './store.js';
 
 function scenario(agents: number, object = false) {
@@ -123,12 +124,58 @@ it('reserves at most three corrections across concurrent failures without droppi
 
 it('does not correct unsafe content or turn it into an endorsement', async () => {
   const f = scenario(2);
-  const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, 'DRAFT_INVALID_INPUT'); });
+  const invalid = vi.fn(async (): Promise<PeerReply> => { throw new InvalidPeerReply(1, 'BRAINSTORM_REPLY_WITHHELD'); });
   f.peers[0]!.ask = invalid;
   await f.run();
   expect(invalid).toHaveBeenCalledOnce();
-  expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_INVALID_INPUT', votes: [] });
+  expect(f.read()).toMatchObject({ state: 'paused', problem: 'BRAINSTORM_REPLY_WITHHELD', votes: [] });
   expect(f.read().recovery).toBeUndefined();
+});
+
+it.each(['reset', 'open'])('continues a redirected round when guidance interrupts stage %s', async phase => {
+  const f = scenario(2);
+  const replacing = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  let overlaps = 0;
+  const pool = createBrainstormPool(async () => {
+    let opens = 0, resets = 0, occupied = false;
+    async function hold() {
+      occupied = true;
+      replacing.resolve();
+      await resume.promise;
+      occupied = false;
+    }
+    return {
+      async ping() {}, async close() {},
+      async reset() {
+        if (occupied) overlaps++;
+        if (++resets === 1 && phase === 'reset') await hold();
+      },
+      async open(member, _token, signal) {
+        if (++opens === 2 && phase === 'open') {
+          if (member.peer === 2) await hold();
+          else await new Promise<void>(resolve => signal.addEventListener('abort', () => resolve(), { once: true }));
+          signal.throwIfAborted();
+        }
+        return f.peers[member.peer - 1]!;
+      },
+    };
+  });
+  try {
+    await pool.warm();
+    const lease = pool.acquire(2), signal = new AbortController().signal;
+    await lease.open(f.read().roster, 'test', signal, () => {});
+    const done = runDiscussion({ ...f, lease, context: { repoName: 'sample', input: {}, recentIssues: [] },
+      checkAccess() {}, prepareCandidate: draft => draft }, signal);
+    await replacing.promise;
+    f.store.command(f.binding, f.id, { action: 'post', text: 'Use all pages', requestId: 'steer', expectedSequence: f.read().sequence });
+    await new Promise(resolve => setImmediate(resolve));
+    resume.resolve();
+    await done;
+    expect(overlaps).toBe(0);
+    expect(f.read()).toMatchObject({ state: 'ready', round: 2, remaining: 1, problem: null, current: { version: 1 } });
+    expect(f.calls.map(c => c.request.round)).toEqual([1, 1, 2, 2, 2, 2, 2]);
+    expect(f.calls.at(-1)?.request.posts.some(p => p.kind === 'guidance')).toBe(true);
+  } finally { resume.resolve(); await pool.close(); }
 });
 
 it.each(['malformed', 'oversized'])('meters %s SDK output without publishing it and corrects only safe format errors', async mode => {

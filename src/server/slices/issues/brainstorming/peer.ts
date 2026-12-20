@@ -100,7 +100,7 @@ function promptFor(peer: number, input: PeerRequest) {
 export class InvalidPeerReply extends ApiFailure {
   readonly credits: number | null;
 
-  constructor(credits: number | null, code: 'DRAFT_INVALID_RESPONSE' | 'DRAFT_INVALID_INPUT' | 'BRAINSTORM_REPLY_TOO_LONG' = 'DRAFT_INVALID_RESPONSE') {
+  constructor(credits: number | null, code: 'DRAFT_INVALID_RESPONSE' | 'BRAINSTORM_REPLY_WITHHELD' | 'BRAINSTORM_REPLY_TOO_LONG' = 'DRAFT_INVALID_RESPONSE') {
     super(code);
     this.credits = credits;
   }
@@ -117,10 +117,10 @@ function parseReply(raw: unknown, request: PeerRequest, credits: number | null, 
     value = JSON.parse(opening && text.endsWith(MARKDOWN_CODE_FENCE)
       ? text.slice(opening[0].length, -MARKDOWN_CODE_FENCE.length) : text);
   } catch (error) {
-    if (error instanceof SyntaxError) throw containsSecrets(raw, [token]) ? new InvalidPeerReply(credits, 'DRAFT_INVALID_INPUT') : invalid;
+    if (error instanceof SyntaxError) throw containsSecrets(raw, [token]) ? new InvalidPeerReply(credits, 'BRAINSTORM_REPLY_WITHHELD') : invalid;
     throw error;
   }
-  if (containsSecrets(value, [token])) throw new InvalidPeerReply(credits, 'DRAFT_INVALID_INPUT');
+  if (containsSecrets(value, [token])) throw new InvalidPeerReply(credits, 'BRAINSTORM_REPLY_WITHHELD');
   const clean = (text: string) => {
     const safe = neutralizeGitHubText(text.trim());
     if (!safe || safe.length > BRAINSTORM_EXPLANATION_LIMIT) throw invalid;
@@ -188,6 +188,7 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
       throw error;
     }
     let starting: Promise<void> | undefined;
+    let opening: Promise<Session> | undefined;
     const sessions = new Set<Session>();
     // A redirected round may start on a different session of this same client.
     let interrupted: Promise<boolean> | undefined;
@@ -208,6 +209,8 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
     }
     return {
       async reset() {
+        // Cancelling the caller's deadline does not cancel SDK session creation.
+        if (opening) await deadline(Promise.allSettled([opening]), DRAFT_SESSION_START_TIMEOUT_MS);
         await drain();
         for (const active of sessions) {
           await deadline(active.disconnect(), COPILOT_FORCE_STOP_TIMEOUT_MS);
@@ -235,19 +238,20 @@ export function createSdkWorkerFactory(create = createBlankClient): WorkerFactor
       },
       async open(member, token, signal, checkAccess) {
         signal.throwIfAborted();
-        const opening = client.createSession({
+        opening = client.createSession({
           gitHubToken: token, model: member.model,
           ...(member.reasoningEffort && { reasoningEffort: member.reasoningEffort }),
           availableTools: [], enableConfigDiscovery: false, enableSkills: false, mcpServers: {},
           onPermissionRequest: () => ({ kind: 'reject', feedback: 'Brainstorming sessions cannot use tools.' }),
         }).then(async opened => {
-          if (closed || signal.aborted) {
+          if (closed) {
             await disconnect(opened);
             throw new ApiFailure('DRAFT_CANCELLED');
           }
           sessions.add(opened);
+          signal.throwIfAborted();
           return opened;
-        });
+        }).finally(() => { opening = undefined; });
         const active = await deadline(opening, DRAFT_SESSION_START_TIMEOUT_MS, signal);
         let previous = 0;
         return {

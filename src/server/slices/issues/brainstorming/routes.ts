@@ -1,5 +1,5 @@
 import Type from 'typebox';
-import { ByIdParams, ByKeyParams, id, strictObject } from '../../../../shared/core/schemas.js';
+import { ByIdParams, ByKeyParams, cursorSchema, id, strictObject } from '../../../../shared/core/schemas.js';
 import {
   BrainstormAccepted, BrainstormCommand, BrainstormDetail, BrainstormHistory, BrainstormLibrary, BrainstormList,
   BrainstormNotice, BrainstormOptions, BrainstormRecovery, BrainstormWorkspace, StartBrainstorm,
@@ -24,7 +24,7 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     return options.issues.brainstorms;
   }
   registrar.route('GET', '/api/brainstorms', {
-    querystring: strictObject({ repo: Type.Optional(id), state: Type.Optional(BrainstormNotice.properties.state), cursor: Type.Optional(id) }),
+    querystring: strictObject({ repo: Type.Optional(id), state: Type.Optional(BrainstormNotice.properties.state), cursor: Type.Optional(cursorSchema) }),
   }, async (request, reply) => {
     const { requester } = await guards.requireRead(request);
     return registrar.sendJson(reply, 200, BrainstormLibrary, boards().library(requester, request.query));

@@ -1,9 +1,11 @@
 import { untrack } from 'svelte';
+import type { StartBrainstormDto } from '../../../shared/slices/issues/brainstorm.js';
+import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
 import { composerDraftFields, composerSlotKey } from './model.js';
-import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type LocalCreateRequestId } from './types.js';
+import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type CreatedIssue, type LocalCreateRequestId } from './types.js';
 
 export function hasDraftWork(c: ComposerDraftState): boolean {
   return Boolean(c.prompt || c.title || c.body || c.labels.length || c.receipts.length ||
@@ -34,6 +36,56 @@ export class BrainstormOrigin {
     this.seed = origin.seed;
     this.started = id => origins.set(id, JSON.stringify(origin));
   }
+}
+
+class PendingStart {
+  readonly input: StartBrainstormDto;
+  readonly origin: BrainstormOrigin | undefined;
+
+  constructor(input: StartBrainstormDto, origin: BrainstormOrigin | undefined) {
+    this.input = input;
+    this.origin = origin;
+  }
+}
+
+export function brainstormStarts(shell: ShellPorts, connection: Connection) {
+  const store = shell.drafts.forConnection(connection.id);
+  const key = `brainstorm-start:${composerSlotKey(connection)}`;
+  const read = () => store.read(key, (v): v is PendingStart => v instanceof PendingStart);
+  return {
+    pending: () => read()?.input,
+    save(input: StartBrainstormDto, origin: BrainstormOrigin | undefined) {
+      store.put(key, new PendingStart(input, origin));
+    },
+    settle(requestId: string, boardId?: string) {
+      const attempt = read();
+      if (attempt?.input.requestId !== requestId) return;
+      if (boardId) attempt.origin?.started(boardId);
+      store.drop(key);
+    },
+  };
+}
+
+class PublishedIssues extends Map<string, CreatedIssue> {}
+const isPublished = (v: unknown): v is PublishedIssues => v instanceof PublishedIssues;
+
+export function rememberPublication(shell: ShellPorts, connection: Connection, detail: IssueDetailDto) {
+  const store = shell.drafts.forConnection(connection.id);
+  const key = `brainstorm-created:${composerSlotKey(connection)}`;
+  const rows = store.read(key, isPublished) ?? new PublishedIssues();
+  rows.set(detail.issue.key, { connection, item: detail.issue, description: detail.description });
+  store.put(key, rows);
+}
+
+export function takePublications(shell: ShellPorts, checked: readonly Connection[]) {
+  return checked.flatMap(connection => {
+    const store = shell.drafts.forConnection(connection.id);
+    const key = `brainstorm-created:${composerSlotKey(connection)}`;
+    const rows = store.read(key, isPublished);
+    if (!rows) return [];
+    store.drop(key);
+    return [...rows.values()];
+  });
 }
 
 export function retirePublishedDraft(shell: ShellPorts, connection: Connection, boardId: string) {

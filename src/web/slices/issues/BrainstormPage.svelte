@@ -2,12 +2,12 @@
   import { onDestroy } from 'svelte';
   import type { BrainstormCommandDto, BrainstormDetailDto, BrainstormWorkspaceDto } from '../../../shared/slices/issues/brainstorm.js';
   import { useShell } from '../../shell/context.js';
-  import { accessProblem, PortalReadError, problemCode } from '../../shell/http/client.js';
+  import { accessProblem, problemCode } from '../../shell/http/client.js';
   import { bindRouteRead, type Source } from '../../shell/http/route-read.svelte.js';
   import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
   import { fetchIssueDetail } from './api.js';
-  import { boardProblem, readBoard, sendBrainstormCommand, watchBoard, type BoardCommandOutcome } from './brainstorm-api.js';
-  import { retirePublishedDraft } from './composer-drafts.svelte.js';
+  import { boardProblem, commandRejected, readBoard, sendBrainstormCommand, watchBoard, type BoardCommandOutcome } from './brainstorm-api.js';
+  import { brainstormStarts, rememberPublication, retirePublishedDraft } from './composer-drafts.svelte.js';
   import BrainstormBoard from './components/BrainstormBoard.svelte';
 
   const { read }: { read: Source<BrainstormWorkspaceDto> } = $props();
@@ -58,8 +58,10 @@
     if (publishRequested) {
       publishRequested = false;
       try {
-        await fetchIssueDetail(target.id, publication.key, signal);
+        const detail = await fetchIssueDetail(target.id, publication.key, signal);
         if (signal.aborted) return;
+        if (detail.issue.key !== publication.key) throw new Error('Unexpected issue');
+        rememberPublication(shell, target, detail);
         confirmation = `Created work item #${publication.key} in ${target.name}.`;
         shell.refreshSummary?.();
       } catch (problem) {
@@ -90,6 +92,7 @@
   $effect(() => {
     if (!canRename) editing = false;
     if (!board || signal.aborted || !connection) return;
+    if (binding?.startRequestId) brainstormStarts(shell, connection).settle(binding.startRequestId, board.id);
     if (board.publication) { void published(); return; }
     stopWatching ??= watchBoard(connection.id, board.id, board.sequence, refresh, signal,
       () => { polling = true; }, problem => { stale = true; fail(problem); });
@@ -112,8 +115,7 @@
       fail(problem);
       if (board && !signal.aborted) await refresh().catch(fail);
       if (accepted) return 'accepted';
-      return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429
-        ? 'rejected' : 'uncertain';
+      return commandRejected(problem) ? 'rejected' : 'uncertain';
     } finally { busy = false; }
   }
   async function rename() {

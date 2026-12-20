@@ -31,7 +31,8 @@ async function open(local = false, respond?: Transport, path = '/issues') {
   const target = document.createElement('div');
   document.body.append(target);
   const writes: Array<{ url: string; input: Record<string, unknown> }> = [];
-  const control = { state: 'discussing', sequence: 2, available: 20, models, fail: false, closed: false, respond };
+  const control = { state: 'discussing', sequence: 2, available: 20, models, fail: false, closed: false, respond,
+    startRequestId: null as string | null };
   let source: EventTarget | undefined;
   vi.stubGlobal('EventSource', class extends EventTarget {
     constructor() { super(); source = this; control.closed = false; }
@@ -63,7 +64,7 @@ async function open(local = false, respond?: Transport, path = '/issues') {
       const snapshot = await control.respond?.(`${url}?afterSeq=0`, init);
       if (snapshot && !snapshot.ok) return snapshot;
       return Response.json({ connectionId: selected, repoId: selected === 'c2' ? 'r2' : 'r1',
-        generation, board: snapshot ? await snapshot.json() : detail() });
+        generation, startRequestId: control.startRequestId, board: snapshot ? await snapshot.json() : detail() });
     }
     if (url.startsWith('/api/brainstorms')) {
       const repo = new URL(url, location.href).searchParams.get('repo');
@@ -331,6 +332,83 @@ it('moves committed posts into the disk without replaying a historical selection
       expect(writes).toHaveLength(0);
     } finally { vi.useRealTimers(); draw.mockRestore(); repaint.mockRestore(); }
   } finally { await emulate(previous); await page.viewport(...original); }
+});
+
+async function openLiveHorizon() {
+  const { control, detail, change } = await open();
+  const posts = detail().posts;
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), posts }) : undefined;
+  await page.viewport(1080, 720);
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(button('Pause animation')).toBeVisible();
+  const canvas = page.getByRole('region', { name: 'Event horizon' }).element().querySelectorAll('canvas')[1]!;
+  const ctx = canvas.getContext('2d')!;
+  await vi.waitFor(() => {
+    expect(canvas.width).toBeGreaterThan(500);
+    expect(ctx.getImageData(0, 0, canvas.width, canvas.height).data.some(value => value > 0)).toBe(true);
+  });
+  return { control, posts, change, canvas, ctx };
+}
+
+it.each(['ready', 'paused'])('drains queued verdicts and the final revision before stopping motion on %s', async state => {
+  const original = [innerWidth, innerHeight] as const;
+  try {
+    const { control, posts, change, ctx } = await openLiveHorizon();
+    const draw = vi.spyOn(ctx, 'fillText'), paint = vi.spyOn(ctx, 'clearRect');
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    try {
+      posts.push({ ...posts[1]!, sequence: 3, kind: 'agree', text: 'First verdict' });
+      change('discussing');
+      await expect.element(page.getByText('First verdict')).toBeVisible();
+      posts.push({ ...posts[1]!, sequence: 4, kind: 'agree', text: 'Second verdict' },
+        { ...posts[1]!, sequence: 5, kind: 'revision', text: 'Final revision' });
+      control.sequence = 4;
+      change(state);
+      await expect.element(button('Round 2 recap')).toBeVisible();
+      await expect.element(button('Pause agents')).not.toBeInTheDocument();
+      vi.advanceTimersByTime(1_200);
+      for (const text of ['First verdict', 'Second verdict', 'Final revision']) {
+        const positions = draw.mock.calls.filter(([label]) => label === text).map(([, x]) => x);
+        expect(new Set(positions).size, text).toBeGreaterThan(1);
+      }
+      vi.advanceTimersByTime(3_000);
+      await tick();
+      paint.mockClear();
+      vi.advanceTimersByTime(500);
+      expect(paint).not.toHaveBeenCalled();
+      await expect.element(button('Pause animation')).not.toBeInTheDocument();
+    } finally { vi.useRealTimers(); draw.mockRestore(); paint.mockRestore(); }
+  } finally { await page.viewport(...original); }
+});
+
+it('retains the closing revision when a full burst is grouped and lets the owner stop its animation', async () => {
+  const original = [innerWidth, innerHeight] as const;
+  try {
+    const { control, posts, change, canvas, ctx } = await openLiveHorizon();
+    const draw = vi.spyOn(ctx, 'fillText');
+    vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
+    try {
+      for (let sequence = 3; sequence <= 22; sequence++) posts.push({ ...posts[1]!, sequence, text: `Point ${sequence}` });
+      control.sequence = 21;
+      change('discussing');
+      await expect.element(page.getByText(/messages grouped/)).toBeVisible();
+      posts.push({ ...posts[1]!, sequence: 23, kind: 'agree', text: 'Closing verdict' },
+        { ...posts[1]!, sequence: 24, kind: 'revision', text: 'Final draft' });
+      control.sequence = 23;
+      change('ready');
+      await expect.element(button('Round 2 recap')).toBeVisible();
+      vi.advanceTimersByTime(2_100);
+      expect(draw.mock.calls.some(([label]) => label === 'Final draft')).toBe(true);
+      (button('Pause animation').element() as HTMLButtonElement).click();
+      await tick();
+      const still = canvas.toDataURL();
+      vi.advanceTimersByTime(700);
+      expect(canvas.toDataURL() === still).toBe(true);
+      await expect.element(page.getByText(/messages grouped/)).not.toBeInTheDocument();
+      expect(page.getByRole('log').element().querySelectorAll('tbody tr')).toHaveLength(24);
+    } finally { vi.useRealTimers(); draw.mockRestore(); }
+  } finally { await page.viewport(...original); }
 });
 
 it('lets a reduced-motion visitor play once, groups a burst without dropping rows, then resets on another visit', async () => {
@@ -676,6 +754,87 @@ it('counts filtered sessions, opens inline setup and archives without starting a
   expect(writes.map(w => w.input['action'])).toEqual(['archive', 'resume']);
 });
 
+it('returns directly to the parked composer on Back after a successful start', async () => {
+  const { writes } = await open();
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Keep this draft');
+  await button('Brainstorm with AI').click();
+  await button('Start brainstorming').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  history.back();
+  await expect.poll(() => location.pathname).toBe('/issues');
+  await expect.element(title).toHaveValue('Keep this draft');
+  history.forward();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['retry', 'library'])('reconciles an interrupted start through the %s and retires only its original draft', async path => {
+  const { control, writes } = await open();
+  const pending = Promise.withResolvers<Response>();
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST' ? pending.promise : undefined;
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Original idea');
+  await button('Brainstorm with AI').click();
+  await page.getByLabelText('What are you exploring?').fill('Only filtered orders');
+  await page.getByLabelText('Agents', { exact: true }).selectOptions('5');
+  await button('Start brainstorming').click();
+  await vi.waitFor(() => expect(writes).toHaveLength(1));
+  await backToIssues();
+  await expect.element(title).toHaveValue('Original idea');
+  pending.reject(new DOMException('Left setup', 'AbortError'));
+  control.respond = undefined;
+  control.state = 'ready';
+  const requestId = writes[0]!.input['requestId'];
+  if (typeof requestId !== 'string') throw new Error('Missing start request ID');
+  control.startRequestId = requestId;
+  if (path === 'retry') {
+    await button('Brainstorm with AI').click();
+    await expect.element(page.getByText(/5 agents.*42 model turns/i)).toBeVisible();
+    await expect.element(button('Start brainstorming')).not.toBeInTheDocument();
+    expect(writes).toHaveLength(1);
+    await button('Retry start').click();
+    await expect.element(tab(/Message board/)).toBeVisible();
+    expect(writes[1]).toEqual(writes[0]);
+  } else {
+    await button('Brainstorms').click();
+    await button('Export orders').click();
+    await expect.element(tab(/Message board/)).toBeVisible();
+    expect(writes).toHaveLength(1);
+  }
+  await button('Review work item').click();
+  await button('Approve and create GitHub issue').click();
+  await expect.element(page.getByText(/Created work item #42 in/)).toBeVisible();
+  await backToIssues();
+  await button('New work item').click();
+  await expect.element(title).toHaveValue('');
+  await button('Brainstorm with AI').click();
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  expect(JSON.stringify([location.href, history.state, localStorage, sessionStorage])).not.toContain('Only filtered orders');
+});
+
+it('keeps an ambiguous start across navigation and explains a definitive retry refusal', async () => {
+  const { control, writes } = await open();
+  let lost = true;
+  control.respond = (url, init) => url.endsWith('/brainstorms') && init?.method === 'POST'
+    ? lost ? Promise.reject(new TypeError('Response lost')) : Response.json({ code: 'MODELS_UNAVAILABLE' }, { status: 409 })
+    : undefined;
+  await page.getByLabelText('Title', { exact: true }).fill('Use previous brief');
+  await button('Brainstorm with AI').click();
+  await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
+  await button('Start brainstorming').click();
+  await expect.element(button('Retry start')).toBeEnabled();
+  await button('Cancel').click();
+  await button('Brainstorm with AI').click();
+  await expect.element(page.getByText(/gpt-5 \+ claude/)).toBeVisible();
+  lost = false;
+  await button('Retry start').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/selected Copilot models/);
+  await expect.element(button('Start brainstorming')).toBeEnabled();
+  expect(writes).toHaveLength(2);
+  expect(writes[1]).toEqual(writes[0]);
+});
+
 it('does not turn a reloaded composer handoff into a blank session or a model request', async () => {
   const requests: string[] = [];
   const { writes } = await open(false, url => {
@@ -906,6 +1065,33 @@ it('only browses supported repositories when the composer targets Enterprise', a
   await expect.element(button('Brainstorm with AI')).toBeEnabled();
 });
 
+it.each(['NOT_FOUND', 'SNAPSHOT_CHANGED'])('restarts the filtered library from its first page for a stale cursor (%s)', async code => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  let invalidated = false;
+  const reads: string[] = [];
+  control.respond = url => {
+    if (!url.startsWith('/api/brainstorms?state=paused')) return;
+    reads.push(url);
+    if (url.includes('cursor=')) {
+      invalidated = true;
+      return Response.json({ code }, { status: code === 'NOT_FOUND' ? 404 : 409 });
+    }
+    return Response.json({
+      items: [{ ...detail(), title: invalidated ? 'Still paused' : 'Moved to archive' }],
+      nextCursor: invalidated ? null : 'old-boundary',
+    });
+  };
+  await button('Brainstorms').click();
+  await button('Paused 1').click();
+  await button('Load more').click();
+  await expect.element(button('Still paused')).toBeVisible();
+  await expect.element(button('Moved to archive')).not.toBeInTheDocument();
+  await expect.element(page.getByRole('main').getByRole('alert')).not.toBeInTheDocument();
+  expect(reads).toEqual(['/api/brainstorms?state=paused', '/api/brainstorms?state=paused&cursor=old-boundary', '/api/brainstorms?state=paused']);
+  expect(writes).toHaveLength(0);
+});
+
 it('isolates a paginated archive from a previous repository and drops late responses on retarget', async () => {
   const late = Promise.withResolvers<Response>();
   const first = { id: 'board', title: 'Storefront search', state: 'paused', updatedAt: at, sequence: 2 };
@@ -1060,6 +1246,18 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await expect.element(button('Resume')).toBeVisible();
   await expect.element(page.getByLabelText('Message the agents')).not.toBeInTheDocument();
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'pause', 'continue', 'continue', 'archive']);
+});
+
+it('explains a withheld agent reply without blaming the owner or automatically retrying', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.respond = url => url.includes('/brainstorms/board?')
+    ? Response.json({ ...detail(), problem: 'BRAINSTORM_REPLY_WITHHELD' }) : undefined;
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/agent reply.*withheld.*Continue one round/i);
+  await expect.element(button('Continue one round')).toBeEnabled();
+  expect(writes).toHaveLength(0);
 });
 
 it('explains a writer timeout, charges only after recovery confirmation, and never offers the old draft for approval', async () => {
@@ -1375,7 +1573,11 @@ it('opens an older recap by version, deduplicates overlapping pages and jumps to
   await expect.element(page.getByText('Keep the result bounded')).toBeVisible();
   await button('Older rounds').click();
   await expect.element(button('Round 1 · v1')).toBeVisible();
-  expect(button('Round 2 · v2').elements()).toHaveLength(1);
+  const savedRounds = page.getByRole('group', { name: 'Saved rounds' }).getByRole('button');
+  expect(savedRounds.elements().map(el => el.textContent?.trim())).toEqual([
+    'Round 4 · v4', 'Round 3 · v3', 'Round 2 · v2', 'Round 1 · v1',
+  ]);
+  await expect.element(button('Round 2 · v2')).toHaveAttribute('aria-pressed', 'true');
   await button('Show in log').click();
   await expect.element(page.getByRole('row', { name: /Check pagination/ })).toHaveAttribute('aria-current', 'true');
   expect(reads).toEqual(['latest', '3', '4']);
@@ -1661,6 +1863,27 @@ it.each(['unchanged', 'edited', 'replaced'])('checks the %s originating draft wh
   if (draft === 'unchanged') await button('New work item').click();
   await expect.element(title).toHaveValue(draft === 'unchanged' ? '' : 'Export orders');
   await expect.element(body).toHaveValue(draft === 'edited' ? 'New instructions' : '');
+});
+
+it.each(['same', 'replaced'])('carries a published issue over a stale snapshot only for the %s connection', async binding => {
+  const { control, writes } = await open();
+  control.state = 'ready';
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await button('Review work item').click();
+  await button('Approve and create GitHub issue').click();
+  await expect.element(page.getByText(/Created work item #42 in/)).toBeVisible();
+  if (binding === 'replaced') control.respond = url => url === '/api/connections'
+    ? Response.json({ items: [{ ...connections[0], generation: 2 }] }) : undefined;
+  await backToIssues();
+  await expect.element(button('Brainstorms')).toBeVisible();
+  const created = page.getByRole('button', { name: new RegExp(sampleIssue.title) });
+  if (binding === 'same') {
+    await expect.element(created).toBeVisible();
+    await created.click();
+    await expect.element(page.getByText('All pages', { exact: true })).toBeVisible();
+  } else await expect.element(created).not.toBeInTheDocument();
+  expect(writes.map(w => w.input['action'])).toEqual(['approve']);
 });
 
 it('keeps a newer Classic Git retry receipt when an older brainstorm is published', async () => {

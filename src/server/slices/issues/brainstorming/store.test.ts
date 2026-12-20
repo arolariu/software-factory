@@ -89,6 +89,45 @@ it('retains an idea ballot across a writer failure but never approves it without
   expect(approval.id).toBe(id);
 });
 
+it('retains progress and ready approval when a rename races a peer, but rejects future and locked requests', () => {
+  const { store, id, read } = setup();
+  const rename = { action: 'rename', requestId: 'name', name: 'Orders', expectedSequence: read().sequence } as const;
+  const key = store.beginRound(binding, id, 'context')!;
+  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' });
+  expect(() => store.command(binding, id, { ...rename, expectedSequence: read().sequence + 1 })).toThrow('BRAINSTORM_CHANGED');
+  store.command(binding, id, rename);
+  expect(read()).toMatchObject({ displayName: rename.name, state: 'discussing', progress: { proposals: 2 } });
+  for (const peer of [1, 2]) store.record(key, { kind: 'verdict', peer, verdict: 'agree', explanation: 'Fits' });
+  store.record(key, { kind: 'candidate', peer: 1, draft, summary: 'Ready' });
+  store.command(binding, id, { ...rename, name: 'Saved', requestId: 'ready' });
+  expect(read()).toMatchObject({ state: 'ready', displayName: 'Saved', current: { version: 1 } });
+  store.command(binding, id, { action: 'approve', version: 1, expectedSequence: read().sequence, requestId: 'publish' });
+  expect(() => store.command(binding, id, { ...rename, requestId: 'locked' })).toThrow('BRAINSTORM_CHANGED');
+});
+
+it('prices one fresh correction per retried writer answer without resetting the shared allowance', () => {
+  const { store, id, read } = setup();
+  const context = { digest: 'source', verified: true };
+  let key = store.beginRound(binding, id, context.digest)!;
+  for (const peer of [1, 2]) store.record(key, { kind: 'proposal', peer, text: 'All pages.' });
+  for (const peer of [1, 2]) store.record(key, { kind: 'verdict', peer, verdict: 'agree', explanation: 'Fits' });
+  const progress = { kind: 'progress', stage: 'draft', peer: 1 } as const;
+  for (let attempt = 1; attempt <= 3; attempt++) {
+    expect(store.record(key, { ...progress, status: 'working' })).toBe(true);
+    expect(store.record(key, { ...progress, status: 'correcting' })).toBe(true);
+    expect(store.record(key, { ...progress, status: 'correcting' })).toBe(false);
+    store.record(key, { kind: 'pause', problem: 'DRAFT_INVALID_RESPONSE' });
+    const plan = store.preview(binding, id, context);
+    expect(plan).toMatchObject({ normal: 1, maximum: attempt < 3 ? 2 : 1, attempt });
+    store.command(binding, id, { action: 'retry', attempt, planId: plan.planId,
+      requestId: `retry-${attempt}`, expectedSequence: read().sequence }, context);
+    key = { ...key, attempt: attempt + 1 };
+    expect(read().progress).toMatchObject({ proposals: 2, verdicts: 2, corrections: attempt });
+  }
+  store.record(key, { ...progress, status: 'working' });
+  expect(store.record(key, { ...progress, status: 'correcting' })).toBe(false);
+});
+
 it('offers explicit review of a full legacy proposal set but never treats agreement in text as a verdict', () => {
   const { store, id, read } = setup();
   const key = store.beginRound(binding, id)!;
@@ -210,7 +249,7 @@ it('pages tied board timestamps and post sequences once, without accepting anoth
   expect(library.items).toHaveLength(50);
   const more = store.library(allowed, { cursor: library.nextCursor! });
   expect(more.items.map(row => row.id)).toEqual([ids[50]]);
-  expect(() => store.library([{ ...allowed[0]!, generation: 2 }], { cursor: library.nextCursor! })).toThrow('NOT_FOUND');
+  expect(() => store.library([{ ...allowed[0]!, generation: 2 }], { cursor: library.nextCursor! })).toThrow('SNAPSHOT_CHANGED');
   expect(() => store.list({ ...binding, connectionId: 'other' }, first.nextCursor!)).toThrow('NOT_FOUND');
   const id = ids[0]!;
   let sequence = 1;
@@ -222,6 +261,26 @@ it('pages tied board timestamps and post sequences once, without accepting anoth
   const page = store.read(binding, id);
   expect(page.posts).toHaveLength(50);
   expect(store.read(binding, id, page.nextCursor!)).toMatchObject({ posts: [{ text: 'Requirement 49' }], nextCursor: null });
+});
+
+it.each(['rename', 'archive'] as const)('keeps the original filtered cursor position after a boundary %s', action => {
+  const db = openMigratedTestDb();
+  onTestFinished(() => { db.close(); });
+  let now = 1_000;
+  const store = createBrainstormStore(db, () => ++now);
+  const allowed = [{ ...binding, repoId: 'project' }];
+  const ids = Array.from({ length: 52 }, (_, i) => store.start(binding, { ...input, requestId: `board-${i}` }).id);
+  const first = store.library(allowed, { state: 'discussing' });
+  const cursor = first.nextCursor!;
+  const boundary = first.items.at(-1)!;
+  const request = { requestId: 'update', expectedSequence: boundary.sequence };
+  store.command(binding, boundary.id, action === 'rename' ? { ...request, action, name: 'Renamed' } : { ...request, action });
+  const next = store.library(allowed, { state: 'discussing', cursor });
+  expect(next.items.map(item => item.id)).toEqual([ids[1], ids[0]]);
+  expect(next.nextCursor).toBeNull();
+  expect(next.counts.discussing).toBe(action === 'archive' ? 51 : 52);
+  expect(() => store.library(allowed, { state: 'archived', cursor })).toThrow('SNAPSHOT_CHANGED');
+  expect(() => store.library(allowed, { state: 'discussing', repo: 'other', cursor })).toThrow('SNAPSHOT_CHANGED');
 });
 
 it('reopens an unused reservation but locks a dispatched create across restarts', () => {

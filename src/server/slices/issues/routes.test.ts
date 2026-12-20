@@ -552,7 +552,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
         target: { host: 'github.com', scope: 'contoso', name: 'api', project: null },
       };
       const module = createIssuesModule({
-        db,
+        db, cursorKey: crypto.getRandomValues(new Uint8Array(32)),
         connections: () => ({ items: [] }),
         fetcher: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const href = String(input);

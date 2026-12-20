@@ -273,13 +273,20 @@ chevron alone does not navigate. Both [reads](../../src/server/slices/issues/bra
 check the owner, grant and connection generation before returning a name,
 count or discussion. Leaving detaches the stream, not the server job.
 Returning does not restart the discussion or replay approval.
+The session library signs each original time and ID boundary against the
+authorized connections and filters. It restarts at page one if that scope
+changes. An unconfirmed Start keeps its request ID, inputs and draft origin
+in connection-bound memory. Opening the matching workspace reconciles its
+Start receipt without another command. A successful issue detail read
+passes the created row to the checked Issues queue for that same binding.
 The board distinguishes unavailable or stale recent issues and failed
 documentation or label reads from empty results. It flags gaps in measured usage.
 The portal compares complete catalog prices for its initial model suggestion;
 the owner can override it. The server validates the requested choices again.
 The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
 leases up to three isolated SDK processes for 2 to 20 peers.
-Each process serves one board and dispatches one turn at a time.
+Each process serves one board and dispatches one turn at a time. Redirection
+preserves roster slots and drains cancelled opens and resets before reuse.
 The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
 runs independent proposals, then fresh tool-free verdict sessions. Each
 reviewer sees the ordered proposals except its own and no current verdicts.
@@ -297,7 +304,8 @@ sending the latest cursor. A single cursor can cover many posts. If the
 read fails, the portal polls from the last applied sequence, not the last event ID.
 [Event horizon](../../src/web/slices/issues/components/BrainstormHorizon.svelte)
 visualizes committed posts with a bounded animation queue independent of the
-log. Inspecting history stops following, not motion. Neither inspection nor
+log. The last live batch drains even if it arrives with the final state,
+unless motion is disabled. Inspecting history stops following, not motion. Neither inspection nor
 pausing the animation sends a command. Peers judge the idea, not the final
 wording; guidance invalidates their verdicts. Retries of unconfirmed
 guidance reuse the original command and sequence. Pause and Archive can stop an

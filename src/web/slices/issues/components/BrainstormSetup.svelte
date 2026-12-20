@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount } from 'svelte';
+  import { onMount, untrack } from 'svelte';
   import {
     brainstormTurns, type BrainstormOptionsDto, type StartBrainstormDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
@@ -7,17 +7,23 @@
     BRAINSTORM_MAX_AGENTS, BRAINSTORM_MIN_AGENTS, BRAINSTORM_ROUNDS, BRAINSTORM_SLOTS,
   } from '../../../../shared/slices/issues/constants.js';
   import type { DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
+  import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import type { Connection } from '../../workbench/scope-sync.js';
-  import { boardProblem, brainstormOptions, startBrainstorm, suggestBrainstormModel } from '../brainstorm-api.js';
+  import { boardProblem, brainstormOptions, commandRejected, startBrainstorm, suggestBrainstormModel } from '../brainstorm-api.js';
+  import { brainstormStarts, type BrainstormOrigin } from '../composer-drafts.svelte.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
-  const { connection, seed, onClose, onStarted }: {
+  const { connection, origin, onClose, onStarted }: {
     connection: Connection;
-    seed: DraftIssueDto;
+    origin: BrainstormOrigin | undefined;
     onClose: () => void;
     onStarted: (id: string) => void;
   } = $props();
   const uid = $props.id();
+  const shell = useShell();
+  const starts = untrack(() => brainstormStarts(shell, connection));
+  const seed = $derived<DraftIssueDto>(origin?.seed ?? { prompt: '' });
+  let pending = $state.raw(starts.pending());
   const controller = new AbortController();
   const { signal } = controller;
   let busy = $state(false);
@@ -59,9 +65,9 @@
     error = boardProblem(problemCode(problem), source);
   }
 
-  async function load() {
+  async function load(startError = '') {
     busy = true;
-    error = '';
+    error = startError;
     try {
       const result = await brainstormOptions(connection.id, signal);
       if (signal.aborted) return;
@@ -93,19 +99,33 @@
     };
     const fingerprint = JSON.stringify(config);
     if (attempt?.input !== fingerprint) attempt = { input: fingerprint, requestId: crypto.randomUUID() };
+    const request = { ...config, requestId: attempt.requestId };
+    starts.save(request, origin);
+    await submit(request);
+  }
+
+  async function submit(input: StartBrainstormDto) {
     busy = true;
     error = '';
     try {
-      const receipt = await startBrainstorm(connection.id, { ...config, requestId: attempt.requestId }, signal);
+      const receipt = await startBrainstorm(connection.id, input, signal);
       if (signal.aborted) return;
+      starts.settle(input.requestId, receipt.id);
       onStarted(receipt.id);
-    } catch (problem) { fail(problem); }
-    finally { busy = false; }
+    } catch (problem) {
+      if (signal.aborted) return;
+      if (commandRejected(problem)) {
+        starts.settle(input.requestId);
+        pending = undefined;
+      } else pending = input;
+      fail(problem);
+      if (!pending && !options && !revoked) await load(error);
+    } finally { busy = false; }
   }
 
   onMount(() => {
     idea = seed.prompt ?? '';
-    void load();
+    if (!pending) void load();
     return () => { controller.abort(); };
   });
 </script>
@@ -114,6 +134,17 @@
     {#if error}<p class="notice" role="alert">{error}</p>{/if}
     {#if revoked}
       <p class="muted">Reopen Brainstorms after restoring access.</p>
+    {:else if pending}
+      {@const request = pending}
+      <p role="status">The previous start was not confirmed. Check your saved sessions or retry the same request. It will start work only if the factory did not accept it.</p>
+      <div class="summary">
+        <strong class="copy">{request.seed.prompt || request.seed.title || request.seed.body}</strong>
+        <span>{`${request.agents} agents · ${request.primary.model}${request.secondary ? ` + ${request.secondary.model}` : ''} · up to ${brainstormTurns(request.agents).maximum * BRAINSTORM_ROUNDS} model turns`}</span>
+      </div>
+      <div class="actions">
+        <button type="button" onclick={onClose}>Cancel</button>
+        <button type="button" class="primary" disabled={busy} onclick={() => void submit(request)}>Retry start</button>
+      </div>
     {:else}
       <label for={`${uid}-idea`}>What are you exploring?</label>
       <textarea id={`${uid}-idea`} rows="3" bind:value={idea} maxlength={COMPOSER_PROMPT_MAX_LENGTH}
@@ -220,7 +251,7 @@
   textarea, select { min-inline-size: 0; font: inherit; }
   textarea { resize: vertical; }
   p { margin: 0; }
-  .copy { white-space: pre-wrap; }
+  .copy { white-space: pre-wrap; overflow-wrap: anywhere; }
   .summary { display: grid; gap: var(--space-1); padding: var(--space-3); background: var(--quiet); border-radius: var(--radius); }
   @media (max-width: 500px) { .models { grid-template-columns: minmax(0, 1fr); } }
 </style>

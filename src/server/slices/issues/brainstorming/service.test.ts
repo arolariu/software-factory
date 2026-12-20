@@ -23,6 +23,7 @@ function setup() {
   const wait = Promise.withResolvers<void>();
   const control = {
     generation: 1, host: 'github.com', connected: true, enabled: true, model: true,
+    beforeContext: vi.fn(async () => {}),
     access: 'valid' as 'valid' | 'denied' | 'unverified', calls: 0, signal: undefined as AbortSignal | undefined,
     writes: 0, workers: 0, stopped: 0, failStop: false, failStartup: false, pendingStop: undefined as Promise<void> | undefined,
     missingContext: new Array<DraftContextSource>(),
@@ -78,9 +79,10 @@ function setup() {
         } };
       },
     }),
-    loadDraftContext: async (_owner, _id, seed) => ({
-      repoName: 'sample', recentIssues: control.recentIssues, input: seed, missingContext: control.missingContext,
-    }),
+    loadDraftContext: async (_owner, _id, seed) => {
+      await control.beforeContext();
+      return { repoName: 'sample', recentIssues: control.recentIssues, input: seed, missingContext: control.missingContext };
+    },
     prepareCandidate: draft => draft,
   });
   onTestFinished(async () => { wait.resolve(); await service.close(); db.close(); });
@@ -140,6 +142,30 @@ it.each(['writer', 'group', 'changed', 'unverified', 'legacy'])('resumes only th
   if (mode === 'group') expect(control.stages.slice(0, 2).sort()).toEqual(['review:2','review:4']);
   const version = mode === 'legacy' ? 2 : 1;
   expect(read()).toMatchObject({ round: version, current: { version }, decisionBasis: 'idea' });
+});
+
+it.each(['same', 'revoked'])('rechecks the receipt when an overlapping recovery wins during context loading (%s binding)', async mode => {
+  const { service, control, wait } = setup();
+  control.timeoutWriter = true;
+  wait.resolve();
+  const { id } = await service.start(owner, 'c', input);
+  const read = () => service.read(owner, 'c', id);
+  await vi.waitFor(() => expect(read().state).toBe('paused'));
+  const plan = await service.preview(owner, 'c', id);
+  const command = { action: plan.action, planId: plan.planId, attempt: plan.attempt,
+    requestId: 'same-retry', expectedSequence: read().sequence };
+  const waiting = Promise.withResolvers<void>(), resume = Promise.withResolvers<void>();
+  control.timeoutWriter = false;
+  control.beforeContext.mockImplementationOnce(() => { waiting.resolve(); return resume.promise; });
+  const delayed = service.command(owner, 'c', id, command);
+  await waiting.promise;
+  const receipt = await service.command(owner, 'c', id, command);
+  await vi.waitFor(() => expect(read().state).toBe('ready'));
+  if (mode === 'revoked') control.generation++;
+  resume.resolve();
+  if (mode === 'revoked') await expect(delayed).rejects.toThrow('ACCESS_UNVERIFIED');
+  else await expect(delayed).resolves.toEqual(receipt);
+  expect(control.calls).toBe(6);
 });
 
 it('yields between full retention batches and cancels a scheduled follow-up on shutdown', async () => {
@@ -400,7 +426,7 @@ it('only refines a ready board and releases the entire team when a stale refinem
 });
 
 async function portal(highWaterMark?: number) {
-  const { service, wait, control } = setup();
+  const { service, wait, control, store } = setup();
   const app = Fastify(highWaterMark ? { http: { highWaterMark } } : {});
   const sseRegistry = createSseSessionRegistry();
   const origin = 'https://factory.example';
@@ -414,8 +440,26 @@ async function portal(highWaterMark?: number) {
   const headers = { cookie: 'factory_session=sample', origin, 'x-csrf-token': 'csrf' };
   const root = '/api/connections/c/issues/brainstorms';
   const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
-  return { service, wait, control, app, sseRegistry, host, headers, root, post };
+  return { service, wait, control, store, app, sseRegistry, host, headers, root, post };
 }
+
+it('round-trips a filtered library cursor across an archive and rejects it after reconnection', async () => {
+  const { app, store, control, headers } = await portal();
+  const binding = { ownerId: owner.id, connectionId: 'c', generation: 1, repositoryId: '9', provider: 'github' } as const;
+  for (let i = 0; i < 51; i++) store.start(binding, { ...input, requestId: `open-${i}` });
+  const first = await app.inject({ url: '/api/brainstorms?state=discussing', headers });
+  expect(first.statusCode).toBe(200);
+  const { nextCursor, items } = first.json();
+  const last = items.at(-1);
+  store.command(binding, last.id, { requestId: 'save', action: 'archive', expectedSequence: last.sequence });
+  const url = `/api/brainstorms?state=discussing&cursor=${encodeURIComponent(nextCursor)}`;
+  const more = await app.inject({ url, headers });
+  expect(more.statusCode).toBe(200);
+  expect(more.json().items).toHaveLength(1);
+  control.generation++;
+  expect((await app.inject({ url, headers })).json().code).toBe('SNAPSHOT_CHANGED');
+  expect(control.calls).toBe(0);
+});
 
 it('resolves private links, lists full scoped counts and serves history without starting a session', async () => {
   const { app, root, headers, post, control, wait } = await portal();
@@ -425,6 +469,7 @@ it('resolves private links, lists full scoped counts and serves history without 
   const get = (url: string) => app.inject({ url, headers });
   const detail = () => get(`/api/brainstorms/${id}`);
   await vi.waitFor(async () => expect((await detail()).json().board?.state).toBe('paused'));
+  expect((await detail()).json().startRequestId).toBe(input.requestId);
   const response = await get('/api/brainstorms?repo=r&state=paused');
   expect(response.headers['cache-control']).toContain('no-store');
   expect(response.json()).toMatchObject({ counts: { paused: 1 }, items: [{ id, connectionId: 'c', repoId: 'r', stage: 'draft' }] });
@@ -435,6 +480,7 @@ it('resolves private links, lists full scoped counts and serves history without 
   const rename = { action: 'rename', requestId: 'label', expectedSequence: current.sequence, name: 'Saved' };
   expect((await post(`${path}/commands`, rename)).statusCode).toBe(202);
   expect((await post(`${path}/commands`, rename)).statusCode).toBe(202);
+  expect((await detail()).json().startRequestId).toBe(input.requestId);
   expect((await detail()).json().board).toMatchObject({ displayName: 'Saved', current: null });
   expect((await get(`${path}/rounds`)).json().items).toEqual([]);
   expect((await post(`${path}/recovery`, {})).json()).toMatchObject({ action: 'retry', stage: 'draft', normal: 1 });

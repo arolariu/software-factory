@@ -66,7 +66,7 @@ it('warms an isolated client, confines the session and accepts only the requeste
     });
     for (const [stage, code] of [
       ['contribute', 'DRAFT_INVALID_RESPONSE'], ['contribute', 'DRAFT_INVALID_RESPONSE'],
-      ['contribute', 'DRAFT_INVALID_INPUT'], ['contribute', 'BRAINSTORM_REPLY_TOO_LONG'],
+      ['contribute', 'BRAINSTORM_REPLY_WITHHELD'], ['contribute', 'BRAINSTORM_REPLY_TOO_LONG'],
       ['revise', 'DRAFT_INVALID_RESPONSE'], ['review', 'DRAFT_INVALID_RESPONSE'],
     ] as const) {
       await expect(peer.ask({ ...common, stage }, signal)).rejects.toThrow(code);
@@ -100,7 +100,7 @@ it('gives synthesis its own deadline and never copies an invalid reply into a co
   try {
     const agent = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal, () => {});
     await expect(agent.ask(request, signal)).rejects.toMatchObject({ code: 'DRAFT_INVALID_RESPONSE' });
-    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ code: 'DRAFT_INVALID_INPUT' });
+    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ code: 'BRAINSTORM_REPLY_WITHHELD' });
     expect(waits).toEqual([90_000, 20_000]);
     expect(correction).toBe(true);
   } finally { await worker.close(); }
@@ -130,6 +130,36 @@ it('disconnects a session that finishes opening after a cancelled lease has alre
   starting.resolve();
   await starting.promise;
   await vi.waitFor(() => expect(connected).toBe(false));
+});
+
+it('drains a cancelled SDK open and its late disconnect before resetting the client for new guidance', async () => {
+  const created = Promise.withResolvers<void>(), disconnected = Promise.withResolvers<void>();
+  const events: string[] = [];
+  const worker = await createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      await created.promise;
+      events.push('opened');
+      return {
+        async sendAndWait() { throw new Error('No turn expected'); },
+        async disconnect() { await disconnected.promise; events.push('disconnected'); },
+        rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+      };
+    },
+  }))();
+  try {
+    const redirect = new AbortController();
+    const opening = worker.open(resolveRoster(options, input)[0]!, 'fixture', redirect.signal, () => {});
+    redirect.abort();
+    await expect(opening).rejects.toMatchObject({ name: 'AbortError' });
+    const resetting = worker.reset!().then(() => events.push('reset'));
+    await new Promise(resolve => setImmediate(resolve));
+    created.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    disconnected.resolve();
+    await resetting;
+    expect(events).toEqual(['opened', 'disconnected', 'reset']);
+  } finally { created.resolve(); disconnected.resolve(); await worker.close(); }
 });
 
 it.each(['confirmed', 'failed', 'revoked'])('rechecks authorization after the preceding turn aborts (%s)', async outcome => {

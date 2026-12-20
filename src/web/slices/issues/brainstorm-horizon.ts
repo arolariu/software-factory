@@ -247,36 +247,40 @@ function packet(post: BrainstormPost, start: number | null) {
   return { peer: post.peer ?? 0, label: text.length > 24 ? `${text.slice(0, 23)}…` : text, start };
 }
 
-export function createHorizon(base: HTMLCanvasElement, overlay: HTMLCanvasElement, onGroup: (count: number) => void) {
+export function createHorizon(base: HTMLCanvasElement, overlay: HTMLCanvasElement,
+  onGroup: (count: number) => void, onDraining: (draining: boolean) => void) {
   const background = base.getContext('2d', { alpha: false });
   const ctx = overlay.getContext('2d');
   if (!background || !ctx) return null;
   const paths = new Map<number, ReturnType<typeof route>>();
   const streams = gas();
   let lens: Lens | undefined;
-  let active = false, visible = false;
+  let active = false, motion = false, visible = false;
   let frame = 0, last = 0, clock = 0;
   let received: number | undefined, selected: number | undefined;
   let flights: ReturnType<typeof packet>[] = [];
   let inspection: ReturnType<typeof packet> | undefined;
   let grouped = 0;
   const duration = 1_950, spacing = 180, capacity = 8;
+  const moving = () => motion && (active || flights.length > 0);
 
   function clearFlights() {
     flights = [];
     if (grouped) onGroup(grouped = 0);
+    onDraining(false);
   }
 
   function paint() {
     if (!lens || !ctx) return;
     ctx.clearRect(0, 0, lens.width, lens.height);
-    if (active) rotate(ctx, lens, streams, clock / 1000);
-    if (inspection) {
-      const path = paths.get(inspection.peer);
-      if (path) transmit(ctx, lens, path, .36, active ? '' : inspection.label);
-    }
     while (flights.length && clock - flights[0]!.start! >= duration) flights.shift();
     if (!flights.length && grouped) onGroup(grouped = 0);
+    if (!active && !flights.length) onDraining(false);
+    if (moving()) rotate(ctx, lens, streams, clock / 1000);
+    if (inspection && (!moving() || selected !== received)) {
+      const path = paths.get(inspection.peer);
+      if (path) transmit(ctx, lens, path, .36, moving() ? '' : inspection.label);
+    }
     const latest = flights.findLast(flight => flight.start! <= clock);
     for (const flight of flights) {
       const phase = (clock - flight.start!) / duration;
@@ -292,7 +296,7 @@ export function createHorizon(base: HTMLCanvasElement, overlay: HTMLCanvasElemen
       last = now;
       paint();
     }
-    frame = requestAnimationFrame(animate);
+    if (moving()) frame = requestAnimationFrame(animate);
   }
   function refresh() {
     cancelAnimationFrame(frame);
@@ -302,7 +306,7 @@ export function createHorizon(base: HTMLCanvasElement, overlay: HTMLCanvasElemen
     }
     paint();
     last = performance.now();
-    if (active) frame = requestAnimationFrame(animate);
+    if (moving()) frame = requestAnimationFrame(animate);
   }
   const resize = new ResizeObserver(() => {
     const { width, height, left, top } = base.getBoundingClientRect();
@@ -339,27 +343,33 @@ export function createHorizon(base: HTMLCanvasElement, overlay: HTMLCanvasElemen
   visibility.observe(base);
   document.addEventListener('visibilitychange', refresh);
   return {
-    update(posts: readonly BrainstormPost[], post: BrainstormPost | undefined, moving: boolean) {
+    update(posts: readonly BrainstormPost[], post: BrainstormPost | undefined, discussing: boolean, enabled: boolean) {
       // A local selection, a reopened board and catch-up after browsing are not new sends.
       const previous = received;
       received = posts.at(-1)?.sequence;
-      if (post?.sequence === selected && active === moving && previous === received) return;
+      if (post?.sequence === selected && active === discussing && motion === enabled && previous === received) return;
+      const live = active || discussing;
+      active = discussing;
+      motion = enabled;
       selected = post?.sequence;
-      inspection = post && (!moving || selected !== received) ? packet(post, null) : undefined;
-      if (!moving) clearFlights();
-      if (moving && visible && !document.hidden && previous !== undefined && received !== previous) {
+      inspection = post && (!active || !motion || selected !== received) ? packet(post, null) : undefined;
+      if (!motion) clearFlights();
+      if (live && motion && visible && !document.hidden && previous !== undefined && received !== previous) {
         const arrivals = posts.filter(p => p.sequence > previous);
-        const spaces = capacity - flights.length;
+        // Reserve a final slot for the revision even if the previous burst filled the queue.
+        const spaces = Math.max(0, capacity + Number(!active) - flights.length);
+        const incoming = arrivals.slice(0, spaces);
         if (arrivals.length > spaces) {
           grouped += arrivals.length - spaces;
           onGroup(grouped);
+          if (!active && spaces) incoming[spaces - 1] = arrivals.at(-1)!;
         }
-        for (const message of arrivals.slice(0, spaces)) {
+        for (const message of incoming) {
           const start = Math.max(clock, (flights.at(-1)?.start ?? -spacing) + spacing);
           flights.push(packet(message, start));
         }
       }
-      active = moving;
+      onDraining(!active && flights.length > 0);
       refresh();
     },
     destroy() {

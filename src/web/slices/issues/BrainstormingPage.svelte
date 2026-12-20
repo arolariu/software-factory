@@ -67,8 +67,14 @@
       library = result;
     } catch (problem) {
       if (signal.aborted) return;
+      const code = problemCode(problem);
       library = undefined;
-      error = boardProblem(problemCode(problem), 'repository');
+      if (result?.nextCursor && (code === 'SNAPSHOT_CHANGED' || code === 'NOT_FOUND')) {
+        // Retry just the first page, never the rejected cursor or a failed initial read.
+        await load();
+        return;
+      }
+      error = boardProblem(code, 'repository');
     } finally { if (!signal.aborted) busy = false; }
   }
   $effect(() => {
@@ -117,11 +123,7 @@
       queues.put('brainstorm-status', filter);
       queues.put('brainstorm-repository', selected);
     }
-    shell.navigate(`${brainstormingPath}/${encodeURIComponent(id)}`);
-  }
-  function start(id: string) {
-    origin?.started(id);
-    openWorkspace(id);
+    shell.navigate(`${brainstormingPath}/${encodeURIComponent(id)}`, { replace: fromDraft });
   }
   const back = () => shell.navigate(narrowed('/issues', shell.scope));
 </script>
@@ -150,8 +152,8 @@
         <p class="muted">{`${target.name} · ${target.provider === 'local_git' ? 'Classic Git' : 'GitHub'}`}</p>
       {/if}
       {#key target.id}
-        <BrainstormSetup connection={target} seed={origin?.seed ?? { prompt: '' }}
-          onClose={() => fromDraft ? back() : setup = false} onStarted={start} />
+          <BrainstormSetup connection={target} {origin}
+            onClose={() => fromDraft ? back() : setup = false} onStarted={openWorkspace} />
       {/key}
     {:else}
       <p role="alert">{brainstormRepositoryHint}</p>

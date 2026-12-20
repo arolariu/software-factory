@@ -167,9 +167,20 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
 
   async function launchCommand(owner: Requester, binding: BoardBinding, id: string | null,
     command: StartBrainstormDto | BrainstormCommandDto, config: StartBrainstormDto): Promise<BrainstormAcceptedDto> {
-    const options = await optionsFor(owner, binding, config.accountId);
-    const recovery = id && 'action' in command && (command.action === 'retry' || command.action === 'review_saved')
-      ? await recoveryFor(binding, id) : undefined;
+    let options: BrainstormOptionsDto;
+    let recovery: Recovery | undefined;
+    try {
+      options = await optionsFor(owner, binding, config.accountId);
+      if (id && 'action' in command && (command.action === 'retry' || command.action === 'review_saved')) {
+        recovery = await recoveryFor(binding, id);
+      }
+    } catch (error) {
+      // An overlapping request can commit while catalog or context validation is pending.
+      checkBinding(binding);
+      const accepted = store.replay(binding, id, command);
+      if (accepted) return accepted;
+      throw error;
+    }
     const replay = store.replay(binding, id, command);
     if (replay) return replay;
     if (closed || (id && active.has(id))) throw new ApiFailure('BRAINSTORM_BUSY');
@@ -200,11 +211,12 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
   return {
     library: (owner: Requester, query: LibraryQuery) => store.library(accessible(owner), query),
     workspace(owner: Requester, id: string) {
-      const connection = store.ownerConnection(owner.id, id);
-      const binding = connection && accessible(owner, connection)[0];
+      const origin = store.workspaceOrigin(owner.id, id);
+      if (!origin) throw new ApiFailure('NOT_FOUND');
+      const binding = accessible(owner, origin.connectionId)[0];
       if (!binding) throw new ApiFailure('NOT_FOUND');
-      const { connectionId, repoId, generation } = binding;
-      return { connectionId, repoId, generation, board: store.read(binding, id) };
+      const { repoId, generation } = binding;
+      return { ...origin, repoId, generation, board: store.read(binding, id) };
     },
     history: (owner: Requester, connectionId: string, id: string, before?: number) =>
       store.history(bindingFor(owner, connectionId), id, before),

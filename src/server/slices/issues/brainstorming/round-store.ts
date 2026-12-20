@@ -63,7 +63,8 @@ export function createRoundStore(db: SQLite.Database) {
       !db.prepare('SELECT 1 FROM issue_brainstorm_versions WHERE board_id=? AND round=?').get(row.id, row.round);
   }
   function recovery(row: BoardRow, round = current(row)) {
-    if (row.state !== 'paused' || row.problem === 'BRAINSTORM_CONTEXT_FULL' || row.problem === 'DRAFT_INVALID_INPUT') return;
+    if (row.state !== 'paused' || row.problem === 'BRAINSTORM_CONTEXT_FULL' ||
+      row.problem === 'DRAFT_INVALID_INPUT' || row.problem === 'BRAINSTORM_REPLY_WITHHELD') return;
     if (round) return round.stage === 'complete' ? undefined : 'retry';
     return legacy(row) ? 'review_saved' : undefined;
   }
@@ -83,9 +84,7 @@ export function createRoundStore(db: SQLite.Database) {
     const peers = pending(stage);
     const action = context === 'unchanged' ? 'retry' : 'review_saved';
     const planId = issueUpdateFingerprint({ id: row.id, sequence: row.sequence, attempt, digest, action, stage, peers });
-    const corrected = all.filter(s => s.corrected && s.status !== 'submitted' &&
-      (context === 'unchanged' || s.stage === 'propose')).length;
-    const extra = Math.min(normal - corrected, BRAINSTORM_CORRECTIONS - (round?.corrections ?? 0));
+    const extra = Math.min(normal, BRAINSTORM_CORRECTIONS - (round?.corrections ?? 0));
     return { context, attempt, stage, peers, normal, maximum: normal + extra, action, planId };
   }
   function resume(row: BoardRow, context: RecoveryContext, action: BrainstormRecoveryDto['action'], attempt: number, planId: string) {
@@ -98,9 +97,9 @@ export function createRoundStore(db: SQLite.Database) {
         SELECT board_id,round,'propose',peer,'submitted',sequence FROM issue_brainstorm_posts
         WHERE board_id=? AND round=? AND sequence>? AND kind='proposal'`).run(row.id, row.round, row.guidanceSequence);
     } else {
-      if (action === 'review_saved') {
-        db.prepare(`DELETE FROM issue_brainstorm_steps WHERE board_id=? AND round=? AND stage!='propose'`).run(row.id, row.round);
-      }
+      // A confirmed retry starts new answers, but never replenishes the round's correction budget.
+      db.prepare(`DELETE FROM issue_brainstorm_steps WHERE board_id=? AND round=?
+        AND (status!='submitted' OR (?='review_saved' AND stage!='propose'))`).run(row.id, row.round, action);
       db.prepare(`UPDATE issue_brainstorm_rounds SET context_digest=?,stage=?,attempt=attempt+1
         WHERE board_id=? AND round=?`).run(digest, plan.stage, row.id, row.round);
     }

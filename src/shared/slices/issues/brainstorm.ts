@@ -1,5 +1,5 @@
 import Type, { type Static } from 'typebox';
-import { at, availability, id, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
+import { at, availability, cursorSchema, id, nullable, reasonCodeSchema, strictObject, urlSchema } from '../../core/schemas.js';
 import { CopilotTokenPricing } from '../identity/schemas.js';
 import { localIssueLink } from '../repo-connectors/local-git.js';
 import {
@@ -110,7 +110,7 @@ export const BrainstormLibrary = strictObject({
     ...BrainstormSummary.properties, connectionId: id, repoId: id,
     round: count, agents: peer, stage: nullable(progress.properties.stage),
   }), { maxItems: BRAINSTORM_PAGE_SIZE }),
-  nextCursor: nullable(id),
+  nextCursor: nullable(cursorSchema),
   counts: strictObject({
     discussing: count, paused: count, ready: count, archived: count, publishing: count, uncertain: count, published: count,
   }),
@@ -139,7 +139,9 @@ export const BrainstormDetail = strictObject({
   problem: nullable(reasonCodeSchema), publication: nullable(publication),
 });
 export type BrainstormDetailDto = Static<typeof BrainstormDetail>;
-export const BrainstormWorkspace = strictObject({ connectionId: id, repoId: id, generation: positive, board: BrainstormDetail });
+export const BrainstormWorkspace = strictObject({
+  connectionId: id, repoId: id, generation: positive, startRequestId: nullable(id), board: BrainstormDetail,
+});
 export type BrainstormWorkspaceDto = Static<typeof BrainstormWorkspace>;
 export type BrainstormMember = BrainstormDetailDto['roster'][number];
 export type BrainstormCandidate = Static<typeof candidate>;

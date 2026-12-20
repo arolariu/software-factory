@@ -33,6 +33,7 @@
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
+  import { takePublications } from './composer-drafts.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
@@ -94,7 +95,9 @@
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
-        editedRows = applied.editedRows; createdRows = applied.createdRows;
+        const published = stateFilter === 'open' ? takePublications(shell, splitScopeConnections(data.connections, shell.scope).checked) : [];
+        editedRows = applied.editedRows;
+        createdRows = [...published, ...applied.createdRows];
         rowsOverride = null; remainingTruncated = null;
         return { data, freshness };
       };

@@ -5,7 +5,7 @@ import type {
   BrainstormWorkspaceDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
 import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
-import { readPortal } from '../../shell/http/client.js';
+import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { fetchCsrfToken } from './api.js';
@@ -14,6 +14,10 @@ const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/
 const room = (id: string, key: string) => `${root(id)}/${encodeURIComponent(key)}`;
 
 export type BoardCommandOutcome = 'accepted' | 'rejected' | 'uncertain';
+
+export function commandRejected(problem: unknown) {
+  return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429;
+}
 
 export function supportsBrainstorm(connection: Connection) {
   return connection.provider === 'local_git' || (connection.provider === 'github' && connection.host === 'github.com');
@@ -158,6 +162,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
       return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
     case 'BRAINSTORM_ROUND_TIMEOUT': return 'The round reached its time limit. Completed steps are saved.';
     case 'BRAINSTORM_REPLY_TOO_LONG': return 'An agent exceeded the reply limit. No automatic retry was sent. Ask for a shorter answer or review the retry estimate.';
+    case 'BRAINSTORM_REPLY_WITHHELD': return 'An agent reply was withheld because it may contain sensitive information. No automatic retry was sent. Review the discussion, then choose Continue one round.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
     case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';

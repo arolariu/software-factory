@@ -132,6 +132,7 @@ export {
 
 /** Configuration dependencies required to construct {@link createIssuesModule}. */
 export interface IssuesModuleOptions {
+  readonly cursorKey: Uint8Array;
   readonly connections: BrainstormServiceDeps['connections'];
   readonly catalog?: BrainstormServiceDeps['catalog'];
   readonly brainstormWorkerFactory?: BrainstormServiceDeps['workerFactory'];
@@ -341,7 +342,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
       return { issue: { ...issue, state: 'closed' as const } };
     });
   };
-  const boardStore = createBrainstormStore(db, now);
+  const boardStore = createBrainstormStore(db, now, options.cursorKey);
   const prepareCandidate: BrainstormServiceDeps['prepareCandidate'] = (draft, provider) =>
     prepareIssueCandidate(draft, provider, options.isVisualEvidenceEnabled?.() === true, options.appendVisualEvidenceBonus);
   const brainstorms = createBrainstormService({

@@ -53,6 +53,10 @@ sequenceDiagram
     Portal->>Portal: Suggest a cost-aware starting choice
     Owner->>Portal: Choose peers and start
     Portal->>Factory: Copy draft and reserve capacity for 2 to 20 peers
+    opt Start confirmation lost during navigation
+      Portal->>Factory: Open the saved board or explicitly retry the original request ID
+      Factory-->>Portal: Return the existing receipt if accepted
+    end
     Factory->>Repo: Read bounded context
     opt Recent issues, documentation or labels unverified
       Factory-->>Portal: Name missing sources in the private board detail
@@ -73,6 +77,7 @@ sequenceDiagram
       Portal->>Portal: Show committed messages and recaps independently of animation
       opt Owner steers during discussion
         Portal->>Factory: Save guidance, cancel stale work and invalidate votes
+        Factory->>SDK: Drain old sessions before reopening the same roster
       end
     end
     Factory->>Factory: Release team without changing saved consensus
@@ -89,6 +94,9 @@ sequenceDiagram
       Factory->>Repo: Create with GitHub marker or Classic Git request ID
       Repo-->>Factory: Confirmation or unresolved outcome
       Factory-->>Portal: Created issue or recovery action
+      opt Confirmed issue detail available
+        Portal->>Portal: Carry row into the matching Issues queue until Sync catches up
+      end
     end
   else Minimize draft
     Portal->>Portal: Cancel suggestions and keep the draft with any pending Classic Git creation ID

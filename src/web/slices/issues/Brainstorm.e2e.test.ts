@@ -186,10 +186,39 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       await page.getByLabel('Agents', { exact: true }).selectOption(String(agents));
       await page.getByLabel('Include a second model family').check();
       await capture('setup');
+      const accepted = Promise.withResolvers<string>(), left = Promise.withResolvers<void>();
+      if (agents === 5) await page.route('**/issues/brainstorms', async route => {
+        const delivered = await route.fetch();
+        expect(delivered.status()).toBe(202);
+        accepted.resolve((await delivered.json()).id);
+        await left.promise;
+        await route.abort();
+      }, { times: 1 });
       await button('Start brainstorming').click();
+      if (agents === 5) {
+        const firstId = await accepted.promise;
+        try {
+          await button('Back to issues').click();
+          await expect(title).toHaveValue('Ordinary draft');
+        } finally { left.resolve(); }
+        await button('Brainstorm with AI').click();
+        await expect(button('Retry start')).toBeVisible();
+        await capture('pending-start');
+        await button('Retry start').click();
+        await expect(page).toHaveURL(`${origin}/issues/brainstorming/${firstId}`);
+      }
       await expect(page).toHaveURL(/\/issues\/brainstorming\/[\da-f-]+$/);
       const workspace = page.url();
       await expect(main.getByText('Check the page limit.', { exact: true })).toBeVisible({ timeout: 20_000 });
+      if (agents === 2) {
+        await page.goBack();
+        await expect(page).toHaveURL(`${origin}/issues`);
+        await expect(title).toHaveValue('Ordinary draft');
+        await page.goForward();
+        await expect(page).toHaveURL(workspace);
+        await expect(main.getByText('Check the page limit.', { exact: true })).toBeVisible();
+        expect(starts).toBe(1);
+      }
       const horizon = main.getByRole('region', { name: 'Event horizon' });
       await expect(horizon.getByRole('button', { name: /^Agent \d+ ·/ })).toHaveCount(agents);
       const frame = () => horizon.locator('canvas').last().evaluate((el: HTMLCanvasElement) => el.toDataURL());
@@ -254,7 +283,7 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       await expect(library).toHaveAttribute('aria-current', 'page');
       await expect(button('Collapse Issues')).toHaveAttribute('aria-expanded', 'true');
       await expect(button('Retry drafting')).toBeVisible();
-      expect(starts).toBe(1);
+      expect(starts).toBe(agents === 5 ? 2 : 1);
       await page.getByRole('tab', { name: /Work item/ }).click();
       await expect(approve).toHaveCount(0);
       await button('Retry drafting').click();

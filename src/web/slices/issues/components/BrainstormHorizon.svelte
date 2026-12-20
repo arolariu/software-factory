@@ -19,6 +19,7 @@
   const active = $derived(board.state === 'discussing');
   const paused = $derived(still ?? prefersReducedMotion.current);
   let grouped = $state(0);
+  let draining = $state(false);
   const history = $derived.by(() => {
     const latest = new Map<number, BrainstormPost>();
     const blockers = new Map<number, BrainstormPost>();
@@ -56,10 +57,10 @@
   }
 
   onMount(() => {
-    sky = createHorizon(base, overlay, count => grouped = count);
+    sky = createHorizon(base, overlay, count => grouped = count, value => draining = value);
     return () => sky?.destroy();
   });
-  $effect(() => sky?.update(board.posts, post, active && !paused));
+  $effect(() => sky?.update(board.posts, post, active, !paused));
 </script>
 
 <section class="sky" class:small={count <= 3} class:dense={count > 6} class:numbered={count > 10}
@@ -110,7 +111,7 @@
     {/if}
     {#if sky === null}
       <span class="unavailable">Animation unavailable</span>
-    {:else if active}
+    {:else if active || draining}
       {@const action = paused ? 'Play animation' : 'Pause animation'}
       {#if paused && prefersReducedMotion.current}<span class="reduced">Reduced motion</span>{/if}
       <button type="button" class="motion" aria-label={action} {@attach tooltip(action)}

@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type {
   BrainstormAcceptedDto, BrainstormCandidate, BrainstormCommandDto, BrainstormDetailDto,
@@ -11,6 +11,7 @@ import {
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
 import { ApiFailure, type ProblemCode } from '../../../core/http/problems.js';
 import { containsSecrets } from '../../../core/security/activity-redact.js';
+import { createCursorCodec } from '../../repositories/module.js';
 import { BRAINSTORM_PRUNE_BATCH_SIZE } from '../constants.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { createPublicationStore } from './publication-store.js';
@@ -59,7 +60,8 @@ export function rosterFor(input: StartBrainstormDto): BrainstormMember[] {
   });
 }
 
-export function createBrainstormStore(db: SQLite.Database, now: () => number = Date.now) {
+export function createBrainstormStore(db: SQLite.Database, now: () => number = Date.now, cursorKey: Uint8Array = randomBytes(32)) {
+  const libraryCursor = createCursorCodec(cursorKey);
   const byId = db.prepare<[string], BoardRow>(`SELECT ${columns},account_id AS accountId,seed,roster,round,remaining,
     version,guidance_sequence AS guidanceSequence,problem FROM issue_brainstorms WHERE id=?`);
   const scoped = db.prepare<[BoardBinding & { id: string }], { id: string }>(
@@ -94,20 +96,24 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     AND (@before IS NULL OR b.updated_at<@before OR (b.updated_at=@before AND b.id>@cursor))
     ORDER BY b.updated_at DESC,b.id LIMIT ${BRAINSTORM_PAGE_SIZE + 1}`);
   function library(allowed: readonly (BoardBinding & { repoId: string })[], query: LibraryQuery): BrainstormLibraryDto {
-    const bindings = JSON.stringify(allowed.filter(b => !query.repo || b.repoId === query.repo));
+    const selected = allowed.filter(b => !query.repo || b.repoId === query.repo)
+      .sort((a, b) => a.connectionId.localeCompare(b.connectionId));
+    const bindings = JSON.stringify(selected);
     const counts = { discussing: 0, paused: 0, ready: 0, archived: 0, publishing: 0, uncertain: 0, published: 0 };
     for (const { state, total } of libraryCounts.all({ bindings })) counts[state] = total;
-    const cursor = query.cursor ?? null;
     const state = query.state ?? null;
-    const before = cursor ? db.prepare<[{ bindings: string; cursor: string; state: string | null }], { time: number }>(
-      `SELECT b.updated_at AS time ${authorized} WHERE b.id=@cursor AND (@state IS NULL OR b.state=@state)`)
-      .get({ bindings, cursor, state })?.time : null;
-    if (before === undefined) throw new ApiFailure('NOT_FOUND');
-    const rows = libraryPage.all({ bindings, before, cursor, state });
+    // Authenticate the original sort position, not the boundary board's mutable name, time or status.
+    const scope = issueUpdateFingerprint({ bindings: selected, repo: query.repo, state });
+    const position = libraryCursor.decode<string>(query.cursor, 'brainstorm-library', scope, '');
+    const [time, id] = position.split(' ');
+    const rows = libraryPage.all({ bindings, before: time ? Number(time) : null, cursor: id ?? null, state });
     const items = rows.slice(0, BRAINSTORM_PAGE_SIZE).map(row => ({
       ...summary(row), round: row.round, agents: row.agents, stage: row.stage, connectionId: row.connectionId, repoId: row.repoId,
     }));
-    return { counts, items, nextCursor: rows.length > items.length ? items.at(-1)!.id : null };
+    const last = rows[items.length - 1];
+    const nextCursor = last && rows.length > items.length
+      ? libraryCursor.encode('brainstorm-library', scope, `${last.updatedAt} ${last.id}`) : null;
+    return { counts, items, nextCursor };
   }
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
     (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
@@ -168,7 +174,7 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     return execute(binding, id, input, () => {
       const row = requireBoard(binding, id);
       if (input.expectedSequence > row.sequence) changed();
-      if (input.expectedSequence < row.sequence) {
+      if (input.action !== 'rename' && input.expectedSequence < row.sequence) {
         const stopping = row.state === 'discussing' && (input.action === 'pause' || input.action === 'archive');
         if (!stopping && (input.action !== 'post' || input.expectedSequence < row.guidanceSequence)) changed();
         // A final vote beat an in-flight message. Save it, but don't spend another round.
@@ -347,9 +353,13 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   return {
     publication, start, command, replay, read, beginRound, library,
-    ownerConnection(ownerId: string, id: string) {
-      return db.prepare<[string, string], { connection: string }>(
-        'SELECT connection_id AS connection FROM issue_brainstorms WHERE owner_id=? AND id=?').get(ownerId, id)?.connection;
+    workspaceOrigin(ownerId: string, id: string) {
+      // Only Start commits sequence 1. Later commands must not replace its receipt.
+      return db.prepare<[string, string], { connectionId: string; startRequestId: string | null }>(`
+        SELECT b.connection_id AS connectionId, r.request_id AS startRequestId
+        FROM issue_brainstorms b LEFT JOIN issue_brainstorm_requests r
+        ON r.owner_id=b.owner_id AND r.board_id=b.id AND r.sequence=1
+        WHERE b.owner_id=? AND b.id=?`).get(ownerId, id);
     },
     validVerdicts: rounds.validVerdicts,
     preview: (binding: BoardBinding, id: string, context: RecoveryContext) => rounds.preview(requireBoard(binding, id), context),

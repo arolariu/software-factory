@@ -61,6 +61,34 @@ it('tears down the other sessions if the last worker cannot join', async () => {
   await pool.close();
 });
 
+it('does not tear down a sibling still resetting when another reset fails', async () => {
+  const finish = Promise.withResolvers<void>();
+  const events: string[] = [];
+  let spawned = 0;
+  const pool = createBrainstormPool(async () => {
+    const id = ++spawned;
+    return {
+      async ping() {}, async open() { return { ask: vi.fn() }; },
+      async reset() {
+        if (id === 1) throw new Error('Disconnect failed');
+        await finish.promise;
+        events.push('reset');
+      },
+      async close() { if (id === 2) events.push('closed'); },
+    };
+  });
+  try {
+    await pool.warm();
+    const lease = pool.acquire(2), signal = new AbortController().signal;
+    await lease.open(roster.slice(0, 2), 'test', signal, () => {});
+    const replacing = expect(lease.fresh([1, 2], signal).finally(() => lease.release())).rejects.toThrow('Disconnect failed');
+    await new Promise(resolve => setImmediate(resolve));
+    finish.resolve();
+    await replacing;
+    expect(events).toEqual(['reset', 'closed']);
+  } finally { finish.resolve(); await pool.close(); }
+});
+
 it.each([false, true])('bounds a 20-session lease to three clients and disconnects every opened session (refusal: %s)', async refuse => {
   let clients = 0, opened = 0, disconnected = 0;
   let concurrentOpen = false;

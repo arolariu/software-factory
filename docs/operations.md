@@ -117,6 +117,10 @@ Selecting the **Issues** label still opens the issue queue.
 To start with text from **Issues**, open **New work item** and select
 **Brainstorm with AI** beside **Create work item**. That handoff is in memory:
 if you reload before starting, return to Issues to bring the text over again.
+After a successful start, Back returns to the parked composer. If you
+navigate away before confirmation, check the library first. In the same
+tab, **Retry start** reuses the original request and settings. It can
+start paid turns only if the request was not already accepted.
 For a one-shot suggestion, keep using **Generate with AI** or **Enhance with AI**.
 Brainstorming supports GitHub.com and Classic Git. No coding run or runner
 pairing is required.
@@ -154,7 +158,8 @@ pairing is required.
    round replaces the objection. Use Up and Down on a sender to browse.
    Reading history stops automatic scrolling, not live motion. **Back to
    latest** resumes following. Bursts may share an animation; every post
-   stays in the log. With reduced motion, choose **Play animation** to
+   stays in the log. The last arrivals can finish animating after agents
+   stop. With reduced motion, choose **Play animation** to
    opt in for this visit. **Pause animation** does not stop calls or save
    credits. The log also works without canvas.
 4. Open a **Round recap** or the **Recaps** tab to inspect each agent's
@@ -179,7 +184,9 @@ pairing is required.
    unanimous draft review keep that decision. Approval creates
    one issue on GitHub or one Classic Git tracker record. It never starts
    a coding run. Publication clears only the unchanged draft that started
-   the discussion, even if you reopened it from **Brainstorms**. If GitHub
+   the discussion, even if you reopened it from **Brainstorms**. A confirmed
+   issue read puts the new issue in the open queue on return, even before
+   Sync catches up. If GitHub
    refuses the issue, review the work item and labels before approving
    again. If the outcome is unknown, use **Recheck**, not a
    second manual creation. If Classic Git proves the write never happened,
@@ -192,8 +199,11 @@ pairing is required.
 - **Invalid format:** the factory asks just that agent to correct the format
   once, up to three extra turns across the round. If this fails, review the
   incomplete agents and the estimate. Confirm one retry for the group.
+  A retried answer can receive one correction within the remaining round budget.
   Successful replies are kept. Resolve account or quota problems first.
-  Sensitive or oversized replies never trigger automatic corrections.
+  Sensitive or oversized replies never trigger automatic corrections. If
+  an agent reply was withheld, review the discussion and choose **Continue
+  one round** to proceed. You do not need to edit the withheld reply.
 - **Writing timed out:** agreement alone does not save a version. If v1 is
   still current and five idea verdicts are saved, **Retry drafting** checks
   context. With no changes, **Confirm retry** normally costs one writer
