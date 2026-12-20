@@ -83,8 +83,6 @@
   const selectedRun = $derived(selectedJob?.executions.find((run) => run.number === selectedRunNumber) ?? latestRun ?? null);
   const anyRunning = $derived(hasRunningExecution(jobs));
   const docked = $derived(split && !creating && railMode === 'jobs' && !!selectedRun);
-  const preview = $derived(draftContract
-    ? previewSchedule(draftContract.cron, draftContract.timezone, new Date()) : null);
   const contractDirty = $derived(Boolean(selectedJob && draftContract && !contractsEqual(draftContract, selectedJob.contract)));
   const instructionsDirty = $derived(inspectedVersion !== null && draftInstructions !== syncedInstructions);
   const reviewNeeded = $derived(contractDirty || instructionsDirty || !!changeNote || inspectedVersion !== selectedJob?.currentVersion);
@@ -433,11 +431,11 @@
           onMarkNewJobEdited={() => { newJobEdited = true; }}
           onCloneTemplate={(tpl, target) => void cloneTemplate(tpl, target)}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
-      {:else if selectedJob && draftContract && preview}
+      {:else if selectedJob && draftContract}
         {@const job = selectedJob}
         {@const contract = draftContract}
-        <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo}
-          {contract} {preview} bind:confirmingDelete
+        {@const preview = previewSchedule(contract.cron, contract.timezone, new Date())}
+        <JobContractPane mode="header" {uid} busy={busy || syncing} {job} {selectedJobRepo} {contract} {preview} bind:confirmingDelete
           onRunNow={() => handleRunNow(job)} onTogglePause={() => void togglePause(job)}
           onConfirmDelete={() => void deleteSelectedJob(job)} />
 
