@@ -293,10 +293,11 @@ it.each(['upload', 'recheck', 'cancel', 'receipt', 'result', 'failed recovery'] 
   const held = Promise.withResolvers<Response>();
   const started = Promise.withResolvers<void>();
   const seen: string[] = [];
-  let delay = phase === 'upload';
   vi.stubGlobal('fetch', async (url: string) => {
     if (url.endsWith('/csrf')) {
-      if (!delay) return Response.json({ csrfToken: 'fixture' });
+      // Selecting the file can finish before its asynchronous read starts the first request.
+      const rechecking = phase === 'recheck' && seen.includes('attachments');
+      if (phase !== 'upload' && !rechecking) return Response.json({ csrfToken: 'fixture' });
       started.resolve();
       return held.promise;
     }
@@ -307,10 +308,10 @@ it.each(['upload', 'recheck', 'cancel', 'receipt', 'result', 'failed recovery'] 
   });
   await uploadScreenshot(target);
   if (phase !== 'upload' && phase !== 'result') {
-    delay = phase === 'recheck';
     await button(phase === 'cancel' ? 'Cancel screenshot upload' : 'Recheck screenshot').click();
   }
   await started.promise;
+  if (phase === 'recheck') expect(seen).toEqual(['attachments']);
   const prior = [...seen];
   await unmount(instance!);
   instance = undefined;
