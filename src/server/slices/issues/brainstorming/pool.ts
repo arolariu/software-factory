@@ -6,13 +6,15 @@ import type { Peer } from './peer.js';
 
 interface Worker {
   ping(): Promise<void>;
+  reset?(): Promise<void>;
   open(member: BrainstormMember, token: string, signal: AbortSignal, checkAccess: () => void): Promise<Peer>;
   close(): Promise<void | { stopped: Promise<void> }>;
 }
 export type WorkerFactory = () => Promise<Worker>;
 export interface PeerLease {
   readonly peers: readonly Peer[];
-  open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal, checkAccess: () => void): Promise<void>;
+  open(roster: readonly BrainstormMember[], token: string, signal: AbortSignal, checkAccess: () => void, selected?: readonly number[]): Promise<void>;
+  fresh(selected: readonly number[], signal: AbortSignal): Promise<void>;
   release(): Promise<void>;
 }
 
@@ -95,29 +97,41 @@ export function createBrainstormPool(factory: WorkerFactory) {
     const peers: Peer[] = [];
     const lifetime = new AbortController();
     let releasing: Promise<void> | undefined;
-    let opened = false;
+    let openStage: PeerLease['fresh'] | undefined;
     const lease: PeerLease = {
       peers,
-      async open(roster, token, signal, checkAccess) {
-        if (opened || releasing || roster.length !== count) throw new ApiFailure('BRAINSTORM_CHANGED');
-        opened = true;
-        try {
-          const opening = AbortSignal.any([signal, lifetime.signal]);
+      async open(roster, token, signal, checkAccess, selected = roster.map(member => member.peer)) {
+        if (openStage || releasing || roster.length !== count) throw new ApiFailure('BRAINSTORM_CHANGED');
+        openStage = async (numbers, stageSignal) => {
+          const opening = AbortSignal.any([signal, stageSignal, lifetime.signal]);
           const results: Peer[] = [];
           await forEachPeer(count, async (i, slot) => {
+            if (!numbers.includes(i + 1)) return;
             opening.throwIfAborted();
             checkAccess();
             results[i] = await workers[slot]!.open(roster[i]!, token, opening, checkAccess);
           });
           opening.throwIfAborted();
-          peers.push(...results);
-        } catch (error) {
+          peers.length = count;
+          for (const number of numbers) peers[number - 1] = results[number - 1]!;
+        };
+        try { await openStage(selected, signal); }
+        catch (error) {
           await lease.release();
           throw error;
         }
       },
+      async fresh(selected, signal) {
+        if (!openStage || releasing) throw new ApiFailure('BRAINSTORM_CHANGED');
+        peers.length = 0;
+        await Promise.all(workers.map(worker => worker.reset?.()));
+        signal.throwIfAborted();
+        lifetime.signal.throwIfAborted();
+        await openStage(selected, signal);
+      },
       release() {
         lifetime.abort();
+        openStage = undefined;
         releasing ??= Promise.allSettled(workers.map(retire)).then(async results => {
           leases.delete(lease);
           peers.length = 0;

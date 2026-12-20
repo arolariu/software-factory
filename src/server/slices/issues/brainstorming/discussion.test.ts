@@ -29,7 +29,7 @@ function scenario(agents: number, object = false) {
   }));
   const release = vi.fn(async () => {});
   const run = (checkAccess = () => {}) => runDiscussion({
-    id, binding, store, lease: { peers, release, open: async () => {} },
+    id, binding, store, lease: { peers, release, open: async () => {}, fresh: async () => {} },
     context: { repoName: 'sample', input: seed, recentIssues: [], availableLabels: ['ui'] },
     prepareCandidate: draft => prepareIssueCandidate(draft, 'github', true), checkAccess,
   }, new AbortController().signal);

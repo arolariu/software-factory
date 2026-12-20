@@ -102,6 +102,16 @@ it.each([false, true])('bounds a 20-session lease to three clients and disconnec
       await opening;
       expect(new Set(lease.peers).size).toBe(20);
       expect(opened).toBe(20);
+      const contributors = new Set(lease.peers);
+      await lease.fresh(team.map(p => p.peer), new AbortController().signal);
+      expect(lease.peers.some(p => contributors.has(p))).toBe(false);
+      expect(disconnected).toBe(20);
+      expect(opened).toBe(40);
+      await lease.fresh([8], new AbortController().signal);
+      expect(lease.peers[7]).toBeDefined();
+      expect(lease.peers.filter(Boolean)).toHaveLength(1);
+      expect(disconnected).toBe(40);
+      expect(opened).toBe(41);
       expect(clients).toBe(3);
     }
     await lease.release();

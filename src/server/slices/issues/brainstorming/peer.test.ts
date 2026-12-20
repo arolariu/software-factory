@@ -73,6 +73,35 @@ it('warms an isolated client, confines the session and accepts only the requeste
   expect(existsSync(home)).toBe(false);
 });
 
+it('gives synthesis its own deadline and never copies an invalid reply into a correction', async () => {
+  const waits: number[] = [];
+  let correction = false;
+  const worker = await createSdkWorkerFactory(async () => ({
+    async start() {}, async ping() {}, async forceStop() {},
+    async createSession() {
+      return {
+        async sendAndWait({ prompt }, timeout) {
+          waits.push(timeout!);
+          if (waits.length === 2) correction = prompt.includes('Correct') && !prompt.includes('invalid fixture');
+          return { data: { content: waits.length === 1 ? 'invalid fixture' : '{"text":"fixture-sensitive-value"}' } };
+        },
+        async disconnect() {},
+        rpc: { abort: async () => ({ success: true }), usage: { getMetrics: async () => null } },
+      };
+    },
+  }))();
+  const signal = new AbortController().signal;
+  const request: PeerRequest = { context: { repoName: 'sample', input: input.seed, recentIssues: [] },
+    stage: 'revise', posts: [], current: null, round: 1, omitted: false };
+  try {
+    const agent = await worker.open(resolveRoster(options, input)[0]!, 'fixture-sensitive-value', signal, () => {});
+    await expect(agent.ask(request, signal)).rejects.toMatchObject({ correctable: true });
+    await expect(agent.ask({ ...request, correction: true }, signal)).rejects.toMatchObject({ correctable: false });
+    expect(waits).toEqual([90_000, 20_000]);
+    expect(correction).toBe(true);
+  } finally { await worker.close(); }
+});
+
 it('disconnects a session that finishes opening after a cancelled lease has already been released', async () => {
   const starting = Promise.withResolvers<void>();
   const controller = new AbortController();
