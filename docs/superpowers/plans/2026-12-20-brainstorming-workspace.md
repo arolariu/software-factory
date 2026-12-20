@@ -31,7 +31,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 
 ---
 
-### 1. Define the session, verdict and recovery contracts
+### Task 1: Define the session, verdict and recovery contracts
 
 **Files:** `S/brainstorm.ts`, `S/brainstorm.test.ts`, `S/constants.ts`, `I/constants.ts`.
 
@@ -42,7 +42,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Add one shared calculation of normal and maximum turns. Test `expect([normal, maximum]).toEqual([41, 44])` at 20 and `[5,8]` at 2, and evidence-free notices.
 - [ ] Green: repeat the selector. Commit `feat(issues): define brainstorming workspace contracts`.
 
-### 2. Persist round evidence and migrate existing boards
+### Task 2: Persist round evidence and migrate existing boards
 
 **Files:** create `P/migrations/20261220120000-issues-brainstorm-rounds.sql` and `B/round-store.ts`; modify `P/{constants,migrations,migrations.test}.ts`, `B/{store,store.test,publication-store,publisher.test}.ts`.
 
@@ -55,7 +55,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Test `expect(board.current?.version).toBe(1)` through a failed writer, then exactly one v2 after completing the same round. Preserve the previous blocker if an interrupted ballot never settles. Keep approval locked on dissent, stale guidance or missing draft.
 - [ ] Green: repeat the selector. Commit `feat(issues): checkpoint idea verdicts and draft recovery`.
 
-### 3. Give reviewers a fresh, bounded conversation
+### Task 3: Give reviewers a fresh, bounded conversation
 
 **Files:** `B/{peer,peer.test,pool,pool.test}.ts`, `I/constants.ts`.
 
@@ -67,7 +67,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Verify stage timeouts with fake clocks, cancellation while queued, safe correction prompts, valid permission denials and malformed replies with known cost.
 - [ ] Green: repeat the selector. Commit `feat(issues): isolate and validate fresh idea reviews`.
 
-### 4. Coordinate verdicts, synthesis and precise retries
+### Task 4: Coordinate verdicts, synthesis and precise retries
 
 **Files:** `B/{discussion,discussion.test,service,service.test,store,publisher,publisher.test}.ts`, `I/drafting/coordinator.ts`, `src/server/core/telemetry/{constants,sanitize}.ts` and their existing tests as needed.
 
@@ -80,7 +80,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Test a legacy complete proposal set and changed context. Require a new explicit review preview, then five fresh verdicts and one writer. Changed guidance requires a fresh round. Stop after the recovered round, even with objections. Restart never starts a model turn. Validate manual approval and uncertain-write reconciliation under both decision bases.
 - [ ] Add safe failure/latency signals for stage, attempt, reason category, deadline and status. Prove telemetry excludes content and private identifiers as metric labels. Green: repeat the selector and relevant sanitization tests. Commit `feat(issues): recover failed brainstorm stages without replaying the team`.
 
-### 5. Expose private library and detail reads
+### Task 5: Expose private library and detail reads
 
 **Files:** `B/{routes,service,service.test,store,store.test}.ts`, `I/{module,types,routes.test}.ts`, `src/server/core/composition/portal.ts`, `H/telemetry/{constants,telemetry.test}.ts`.
 
@@ -91,7 +91,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Exercise repeatable rename without model calls or draft mutation, archive and resume without implicit dispatch, cross-scope cursors, CSRF, filtered history, generation replacement and post-commit invalidation. Keep API route templates low-cardinality.
 - [ ] Green: repeat the selector. Commit `feat(issues): list and reopen authorized brainstorming sessions`.
 
-### 6. Route the library, setup and board through SvelteKit
+### Task 6: Route the library, setup and board through SvelteKit
 
 **Files:** create `R/brainstorming/{+page.ts,+page.svelte}`, `R/brainstorming/[brainstormId=opaque]/{+page.ts,+page.svelte}`, `W/BrainstormingPage.svelte` and `W/BrainstormPage.svelte`. Replace `W/components/BrainstormDialog.svelte` with inline setup (`BrainstormSetup.svelte`). Adapt `W/{IssuesPage.svelte,composer-session.svelte.ts,composer-drafts.svelte.ts,brainstorm-api.ts,Brainstorm.test.ts,IssuesComposer.test.ts}`, `H/routing/{routes,routes.test,commands.test}.ts`, `H/ui/icons.ts`, `H/AppShell.test.ts`, `R/{Portal.test-helper.svelte,route-loads.test.ts}`.
 
@@ -102,7 +102,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Move setup and board mounting out of the dialog. Preserve model/effort pricing, repository support explanations, three-round maximum including retries and text-only limits. Reuse the existing draft store and receipt identity across route changes. Verify a later edit, another draft, or an uncertain Classic Git submission survives publication.
 - [ ] Green: repeat the selector. Commit `feat(web): give brainstorming a library and permanent workspace`.
 
-### 7. Show honest stage progress, recaps and smooth motion
+### Task 7: Show honest stage progress, recaps and smooth motion
 
 **Files:** `W/{BrainstormPage.svelte,brainstorm-api.ts,brainstorm-horizon.ts,Brainstorm.test.ts}`, `W/components/{BrainstormBoard,BrainstormHorizon}.svelte`; create `W/components/BrainstormRecap.svelte`.
 
@@ -111,7 +111,7 @@ Paths in the tasks are relative to the project root. `B` = `src/server/slices/is
 - [ ] Keep data and animation queues independent. Insert all unseen log rows promptly in order, deduplicate cursor overlap and bound staggered flights, showing an overflow count instead of silently dropping bursts. Respect visibility and system motion, expose Play for this visit and keep following independent of manual scroll.
 - [ ] Sample actual canvas changes over distinct frames. Test visible motion, reduced default, Play, paused/hidden and teardown, history inspection without jump, final batch on completion and 20 arrivals with no replay. Green: repeat the selector. Commit `feat(web): show round decisions and animate live activity independently`.
 
-### 8. Verify the upgrade, release paths and documentation
+### Task 8: Verify the upgrade, release paths and documentation
 
 **Files:** `W/Brainstorm.e2e.test.ts`, `src/server/core/composition/portal.image.test.ts`, `scripts/container-smoke.sh`, `.containerignore`, `GLOSSARY.md`, `docs/{operations,live-proofs}.md`, `docs/adr/{README,0035-work-item-brainstorms-use-a-private-message-board}.md`, `docs/architecture/{README,data-model,threat-model}.md` and affected diagrams in `docs/architecture/diagrams/`.
 
