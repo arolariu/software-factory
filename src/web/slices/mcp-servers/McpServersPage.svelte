@@ -11,6 +11,7 @@
   } from '../../../shared/slices/mcp-servers/schemas.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
@@ -18,7 +19,7 @@
   import { fileDrop } from '../../shell/ui/file-drop.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { diagnoseJsonSyntax } from './json-diagnostics.js';
-  import { fieldMessage, readStore, sendStore } from './api.js';
+  import { fieldMessage, sendStore } from './api.js';
   import {
     DEFAULT_SERVER_REGISTER_WIDTH_PX,
     MAX_SERVER_REGISTER_WIDTH_PX,
@@ -43,14 +44,13 @@
     key: string;
   }
 
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<McpServerPage> } = $props();
   const shell = useShell();
   let width = $state(0);
   let registerWidth = $state(DEFAULT_SERVER_REGISTER_WIDTH_PX);
   let search = $state('');
   let archived = $state(false);
   let servers = $state<McpServerRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let selected = $state<string>();
   let inspector = $state<ReturnType<typeof McpServerDetail>>();
@@ -60,7 +60,11 @@
   let syntax = $state('');
   let preview = $state<ImportResult['servers']>();
   let kept = $state<KeptPlain[]>([]);
-  let busy = $state(false);
+  const lifetime = bindRegister('mcp-servers', () => read, () => archived, applyPage, failed);
+  const loaded = $derived(lifetime.loaded);
+  const { load } = lifetime;
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let status = $state('');
   let alert = $state('');
   let fields = $state<string[]>([]);
@@ -87,46 +91,31 @@
     panel = 'create';
   }
 
-  async function perform(
-    action: () => Promise<void>,
-    sentences: Readonly<Record<string, string>> = MCP_SERVER_PROBLEMS,
-  ) {
-    busy = true;
+  function failed(error: unknown, sentences: Readonly<Record<string, string>> = MCP_SERVER_PROBLEMS) {
+    alert = sentences[problemCode(error) ?? ''] ?? MCP_ACTION_FALLBACK_MESSAGE;
+    fields = problemFields(error).map((field) => fieldMessage(field));
+  }
+
+  async function perform(action: () => Promise<void>, sentences?: Readonly<Record<string, string>>) {
+    acting = true;
     status = '';
     alert = '';
     fields = [];
     try {
       await action();
     } catch (error) {
-      alert = sentences[problemCode(error) ?? ''] ?? MCP_ACTION_FALLBACK_MESSAGE;
-      fields = problemFields(error).map((field) => fieldMessage(field));
+      failed(error, sentences);
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
-  async function load(cursor?: string, traceContext?: Context) {
-    if (!cursor) loaded = false;
-    const query = new URLSearchParams({ archived: String(archived) });
-    if (cursor) query.set('cursor', cursor);
-    const result = await readStore<McpServerPage>(
-      `${MCP_SERVERS_API_PATH}?${query}`,
-      lifetime.signal,
-      traceContext,
-    );
-    servers = cursor ? [...servers, ...result.items] : result.items;
+  function applyPage(result: McpServerPage, append: boolean) {
+    servers = append ? [...servers, ...result.items] : result.items;
     nextCursor = result.nextCursor;
-    loaded = true;
   }
 
-  onMount(() => {
-    void perform(() => load());
-    const release = shell.guardLeave?.(() => !!panel);
-    return () => {
-      release?.();
-      lifetime.abort();
-    };
-  });
+  onMount(() => shell.guardLeave?.(() => !!panel));
 
   const toolCount = ({ count, source }: McpServerRow['tools']) =>
     source === 'none' ? 'No tools' : `${count} ${count === 1 ? 'tool' : 'tools'} · ${source}`;
@@ -368,12 +357,13 @@
       <section class="sheet server-rail" aria-label="Server index">
         <div class="pane-head">
           <span class="pane-title" data-numeric>{`Servers (${servers.length}${nextCursor ? '+' : ''})`}</span>
-          <label class="toggle"><input type="checkbox" checked={archived} disabled={busy} onchange={async (event) => {
+          <label class="toggle"><input type="checkbox" checked={archived} disabled={busy && !lifetime.paging} onchange={async (event) => {
             const next = event.currentTarget.checked;
             event.currentTarget.checked = archived;
             if (inspector && !await inspector.allowClose()) return;
             archived = next;
-            servers = []; nextCursor = null;
+            servers = [];
+            nextCursor = null;
             selected = undefined;
             void perform(() => load());
           }} /> Archived</label>

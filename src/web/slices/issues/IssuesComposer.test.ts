@@ -1,3 +1,4 @@
+import { readIssueQueue } from './model.js';
 import { mount, tick, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -52,7 +53,7 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: item.title }).click();
   await expect.element(page.getByText('Review here')).toBeVisible();
   expect(target.textContent).not.toContain('Open on Azure DevOps');
@@ -103,7 +104,7 @@ async function openLocalDraft() {
     if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
     return new Response(null, { status: 503 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('Local note');
@@ -125,7 +126,7 @@ it('reuses the Classic Git creation ID for trimmed or reverted edits, not change
   await label.click();
   await button('Minimize draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await body.fill('  Details\n');
   await label.click();
@@ -167,7 +168,7 @@ it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receip
 
   await button('Minimize draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('Local note');
   await create.click();
@@ -215,7 +216,7 @@ async function openDraft(context: Map<unknown, unknown>, writes: string[], uploa
     if (url.endsWith('/abandon')) return new Response(null, { status: 204 });
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   return items;
 }
@@ -302,7 +303,7 @@ it.each(['edit', 'retarget', 'unmount', 'access loss'])('ignores a delayed disca
   }
   if (change === 'unmount') {
     await unmount(instance!);
-    instance = mount(IssuesPage, { target, context });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
     await expect.element(title).toHaveValue('Kept');
   }
   if (change === 'access loss') {
@@ -345,7 +346,7 @@ it('keeps upload recovery live when minimized but never parks it on teardown', a
   expect(drafts.areas()).toEqual(['Issues']);
   await unmount(instance!);
   expect(drafts.areas()).toEqual([]);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('');
   await expect.element(button('Recheck screenshot')).not.toBeInTheDocument();
@@ -362,7 +363,7 @@ it('shows similar loaded issues locally, without switching the draft or querying
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetch);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   const disclosure = page.getByText('Similar open issues in loaded items');
@@ -394,7 +395,7 @@ it('keeps repository drafts separate on retarget and forgets a discarded draft',
   await expect.element(title).toHaveValue('First workspace');
   await button('Discard draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('');
   await repo.selectOptions('c2');
@@ -645,7 +646,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   for (const control of [page.getByLabelText('Description (Markdown)'), page.getByRole('button', { name: 'Attach screenshot' })]) {
     await expect.element(control).toHaveAccessibleDescription(expect.stringContaining('Repository readers can see it before you publish'));
@@ -746,7 +747,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Artifact branch screenshot');
   await page.getByLabelText('Description (Markdown)').fill('Keep before  and after');
@@ -835,7 +836,7 @@ it('recovers a lost upload response using the original command and can cancel a 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Screenshot');
   await page.getByLabelText('Description (Markdown)').fill('original');
@@ -887,14 +888,14 @@ it.each([204, 503])('abandons the original screenshot batch only on explicit dis
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const open = page.getByRole('button', { name: 'New work item' });
   await open.click();
   await uploadScreenshot();
   await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
   await button('Minimize draft').click();
   await unmount(instance);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await open.click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('![screenshot](https://example.test/screen.png)');
   expect(abandoned).toEqual([]);
@@ -923,7 +924,7 @@ it('keeps a successful upload when repository scope changes during the request',
     if (url.endsWith('/attachments')) { uploads += 1; return pending.promise; }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -960,7 +961,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
     if (url.endsWith('/recheck')) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -1004,7 +1005,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
       previewUrl: '/api/connections/c1/attachments/receipt-2/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -1054,7 +1055,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -1087,7 +1088,7 @@ async function enhanceDraft(context = shellContext({})) {
     if (url.endsWith('/issues/draft-field')) return Response.json({ field: 'title', value: 'Suggested title' });
     return Response.json({ freshness: 'current', items: [], nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   const title = page.getByLabelText('Title');
   const body = page.getByLabelText('Description (Markdown)');
@@ -1233,7 +1234,7 @@ it('preserves exact label choices across field generation, enhancement, undo and
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByRole('button', { name: 'Generate labels with AI' }).click();
@@ -1277,7 +1278,7 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
@@ -1305,7 +1306,7 @@ it('preserves selections and rejects unknown AI labels after retrying label look
     if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
@@ -1327,7 +1328,7 @@ it('allows label-free drafting while label choices are still loading', async () 
     if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Body', labels: ['unknown'] });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await expect.element(page.getByText('Loading labels…')).toBeVisible();
@@ -1356,7 +1357,7 @@ it('selects and generates labels from later pages while retaining earlier select
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Title');
   await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
@@ -1388,7 +1389,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Keep body');
@@ -1479,7 +1480,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
 
   // Empty preview state
@@ -1617,7 +1618,7 @@ it('shows indeterminate progress and elapsed time until a generated draft replac
     if (url.endsWith('/issues/draft') && init?.method === 'POST') return pending;
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
   const status = target.querySelector('[role="status"][aria-live="polite"]');
@@ -1698,7 +1699,7 @@ it('clears loading when the scoped connection changes and ignores its late respo
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this draft');
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
@@ -1738,7 +1739,7 @@ it('cancels a pending draft on minimize and ignores its stale response and timer
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
   await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeEnabled();
@@ -1798,7 +1799,7 @@ it('rejects malformed successful draft responses without partially replacing the
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original title');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
@@ -1833,7 +1834,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
@@ -1883,7 +1884,7 @@ it('preserves an enhanced draft and undo on failure, and resets elapsed progress
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
@@ -1952,7 +1953,7 @@ it('generates and undoes title and description fields with AI and rejects invali
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('My title');
   await page.getByLabelText('Description (Markdown)').fill('My body');
@@ -1995,7 +1996,7 @@ it('generates and undoes title and description fields with AI and rejects invali
     return new Response(null, { status: 404 });
   }));
   await unmount(instance);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: new RegExp(sampleIssue.title) }).click();
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).toBeVisible();
@@ -2229,7 +2230,7 @@ it('preserves composer AI undo buffers, page-2 labels, and safe minimization acr
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: /New work item/ }).click();
 
   // Load page 2 of labels and select 'page-two-only'

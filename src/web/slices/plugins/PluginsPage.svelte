@@ -17,13 +17,14 @@
   import { context, type Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
   import type {
-    PluginDetail, PluginFile, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
+    PluginDetail, PluginFile, PluginPage, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
   import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from '../mcp-servers/secret-removal.js';
   import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
@@ -33,7 +34,7 @@
   import {
     acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
     createPlugin, deletePlugin, deletePluginServerSecret, exportPluginUrl, formatByteCount, getPluginDetail,
-    getPluginVersion, importPluginZip, listPlugins, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
+    getPluginVersion, importPluginZip, listPluginServerTools, pluginFieldMessage, pluginProblemMessage,
     restorePlugin, setPluginServerSecret, starterPluginFiles,
   } from './api.js';
   import PluginIde, { type BlueprintFilter, type IdeTab, type PluginRevision } from './PluginIde.svelte';
@@ -43,7 +44,7 @@
 
   const validName = new RegExp(skillNamePattern);
   const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
-  const lifetime = new AbortController();
+  const { read }: { read: RegisterRead<PluginPage> } = $props();
   const uid = $props.id();
   const shell = useShell();
   const drafts = shell.drafts;
@@ -52,7 +53,6 @@
   let listWidth = $state(244);
 
   let plugins = $state<PluginRow[]>([]);
-  let loaded = $state(false);
   let nextCursor = $state<string | null>(null);
   let filterMode = $state<FilterMode>('all');
   let search = $state('');
@@ -88,15 +88,24 @@
   let uploadZipBase64 = $state('');
   let uploadPreview = $state<PluginZipPreview | null>(null);
 
-  let busy = $state(false);
+  const lifetime = bindRegister('plugins', () => read, () => filterMode === 'archived', applyList, failed);
+  const loaded = $derived(lifetime.loaded);
+  let acting = $state(false);
+  const busy = $derived(acting || lifetime.pending);
   let statusNotice = $state('');
   let alertNotice = $state('');
   let fieldErrors = $state<string[]>([]);
   let loadTicket = 0;
+  let preserveSelection = false;
   let reviewingSecret = false;
 
+  function failed(error: unknown) {
+    alertNotice = pluginProblemMessage(problemCode(error));
+    fieldErrors = problemFields(error).map(pluginFieldMessage);
+  }
+
   async function perform(action: () => Promise<void>): Promise<boolean> {
-    busy = true;
+    acting = true;
     statusNotice = '';
     alertNotice = '';
     fieldErrors = [];
@@ -104,11 +113,10 @@
       await action();
       return true;
     } catch (error) {
-      alertNotice = pluginProblemMessage(problemCode(error));
-      fieldErrors = problemFields(error).map(pluginFieldMessage);
+      failed(error);
       return false;
     } finally {
-      busy = false;
+      acting = false;
     }
   }
 
@@ -149,21 +157,18 @@
   }
 
   async function loadList(cursor?: string, preserveSelectionDraft = false, traceContext?: Context) {
-    if (!cursor) loaded = false;
-    const parentCtx = traceContext ?? context.active();
-    const page = await listPlugins(
-      { archived: filterMode === 'archived', ...(cursor ? { cursor } : {}) },
-      lifetime.signal,
-      parentCtx,
-    );
-    plugins = cursor ? [...plugins, ...page.items] : page.items;
+    preserveSelection = preserveSelectionDraft;
+    await lifetime.load(cursor, traceContext);
+  }
+
+  async function applyList(page: PluginPage, append: boolean, traceContext?: Context) {
+    plugins = append ? [...plugins, ...page.items] : page.items;
     nextCursor = page.nextCursor;
-    loaded = true;
-    if (!cursor && !preserveSelectionDraft) {
+    if (!append && !preserveSelection) {
       const currentVisible = plugins.find((p) => p.id === selectedId);
       const nextTarget = currentVisible ?? plugins[0];
       if (nextTarget) {
-        await loadPlugin(nextTarget.id, undefined, parentCtx);
+        await loadPlugin(nextTarget.id, undefined, traceContext);
       } else {
         selectedId = null;
         detail = null;
@@ -175,11 +180,7 @@
     }
   }
 
-  onMount(() => {
-    void perform(() => loadList());
-    const release = shell.guardLeave?.(() => !!intakeMode && !!(newName || newDescription || uploadZipBase64));
-    return () => { release?.(); lifetime.abort(); };
-  });
+  onMount(() => shell.guardLeave?.(() => !!intakeMode && !!(newName || newDescription || uploadZipBase64)));
 
   const visiblePlugins = $derived.by(() => {
     const q = search.trim().toLowerCase();
@@ -207,12 +208,17 @@
   });
 
   function switchFilter(next: FilterMode) {
-    if (busy) return;
     const refetch = (filterMode === 'archived') !== (next === 'archived');
+    if (busy && !(refetch && lifetime.paging)) return;
     filterMode = next;
     if (refetch) {
+      loadTicket++;
+      plugins = [];
+      nextCursor = null;
       selectedId = null;
-      plugins = []; nextCursor = null;
+      detail = null;
+      shownVersion = null;
+      previousVersion = null;
       void perform(() => loadList());
     } else {
       const match = visiblePlugins[0];
@@ -249,7 +255,7 @@
       if (lifetime.signal.aborted) return;
       drafts.drop(draftKey(current.plugin.id));
       activeTab = 'edit';
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = saved.created
         ? `Saved ${saved.detail.plugin.name} v${saved.version}.`
@@ -320,7 +326,7 @@
       intakeMode = null;
       filterMode = 'all';
       selectedId = saved.detail.plugin.id;
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(saved.detail.plugin.id, undefined, ctx);
       statusNotice = `Created ${saved.detail.plugin.name} v1.`;
     }));
@@ -371,7 +377,7 @@
       uploadTargetId = '';
       filterMode = 'all';
       selectedId = result.detail.plugin.id;
-      await loadList(undefined, false, ctx);
+      await loadList(undefined, true, ctx);
       await loadPlugin(result.detail.plugin.id, undefined, ctx);
       statusNotice = result.created
         ? `Installed ${result.detail.plugin.name} v${result.version} from archive.`

@@ -207,9 +207,10 @@ verify_engine() {
   expect_bad_storage
   portal "$data"
   html=$(curl_portal -fsS -H 'Accept: text/html' "$origin/connections/example/issues")
-  # Vite emits the entry script and separate module preload links.
-  if ! scripts=$(grep -oE '/assets/[^" ]+\.js' <<< "$html"); then
-    printf '%s served no portal scripts.\n' "$engine" >&2
+  # Check both Kit's entry modules and the chunks it preloads.
+  if ! scripts=$(grep -oE '/assets/immutable/[a-zA-Z0-9._/-]+\.js' <<< "$html" | sort -u) ||
+      ! grep -q '^/assets/immutable/entry/' <<< "$scripts"; then
+    printf '%s served no portal entry scripts.\n' "$engine" >&2
     return 1
   fi
   while IFS= read -r path; do

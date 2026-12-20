@@ -143,10 +143,22 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       await app.listen({ host: '127.0.0.1', port });
       factory.start();
       await context.addCookies([{ name: 'factory_session', value: session, url: origin, httpOnly: true, sameSite: 'Lax' }]);
-      await page.goto(`${origin}/issues`);
       const button = (name: string) => page.getByRole('button', { name, exact: true });
       const dialog = page.getByRole('dialog');
+      let boardRequests = 0, starts = 0;
+      page.on('request', request => {
+        const path = new URL(request.url()).pathname;
+        if (path.includes('/issues/brainstorms')) boardRequests++;
+        if (path.endsWith('/issues/brainstorms') && request.method() === 'POST') starts++;
+      });
+      await page.goto(`${origin}/information`);
+      const issues = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues', exact: true });
+      await issues.hover();
+      await issues.click();
       await button('New work item').click();
+      const title = page.getByLabel('Title', { exact: true });
+      await title.fill('Ordinary draft');
+      expect(boardRequests).toBe(0);
       await button('Brainstorm with AI').click();
       await page.getByLabel('What are you exploring?').fill('Download filtered orders');
       if (!local) await page.getByLabel('Agents', { exact: true }).selectOption('20');
@@ -161,6 +173,22 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       await button('Post message').click();
       const approve = button(`Approve and create ${local ? 'local' : 'GitHub'} issue`);
       await expect(button('Continue one round')).toBeVisible({ timeout: 20_000 });
+      const turns = calls;
+      await page.goBack();
+      await expect(page).toHaveURL(`${origin}/information`);
+      await expect(dialog).toHaveCount(0);
+      await page.goForward();
+      await expect(title).toHaveValue('Ordinary draft');
+      await expect(dialog).toHaveCount(0);
+      expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
+      expect(await page.evaluate(note => JSON.stringify([location.href, history.state, localStorage, sessionStorage])
+        .includes(note), privateNote)).toBe(false);
+      await title.fill('');
+      await button('Brainstorms').click();
+      await dialog.getByRole('button', { name: /Export filtered orders/ }).click();
+      await expect(button('Continue one round')).toBeVisible();
+      expect(calls).toBe(turns);
+      expect(starts).toBe(1);
       await page.getByRole('tab', { name: /Work item/ }).click();
       await expect(approve).toHaveCount(0);
       await button('Archive').click();

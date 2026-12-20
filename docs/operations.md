@@ -59,8 +59,10 @@ To test a build on a disposable engine, use `bash scripts/container-smoke.sh pod
 engine via `rdctl`. Append `--browser` for the Podman browser check. The
 [smoke script](../scripts/container-smoke.sh) checks the portal entry and
 preloaded modules, startup, replacement, storage and backup on test volumes,
-not your live data. It also checks that a synthetic interrupted brainstorm
-is paused after replacement and remains paused after restore.
+not your live data. Its [fixture](../src/server/core/composition/portal.image.test.ts)
+claims a synthetic owner and checks that the connection survives replacement
+and restore. An interrupted 20-peer brainstorm must remain paused without
+publishing. The check needs no GitHub sign-in or provider credentials.
 
 ## Desktop
 

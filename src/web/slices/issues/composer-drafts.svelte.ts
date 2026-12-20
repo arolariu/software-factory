@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import type { ShellPorts } from '../../shell/context.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
-import { composerSlotKey } from './model.js';
+import { composerDraftFields, composerSlotKey } from './model.js';
 import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type LocalCreateRequestId } from './types.js';
 
 export function hasDraftWork(c: ComposerDraftState): boolean {
@@ -87,17 +87,9 @@ export function createComposerDrafts(
 
   function restore(snapshot?: ComposerSnapshot) {
     reset();
-    state.createError = '';
-    state.prompt = snapshot?.prompt ?? '';
-    state.title = snapshot?.title ?? '';
-    state.body = snapshot?.body ?? '';
-    state.labels = snapshot?.labels ?? [];
-    state.receipts = snapshot?.receipts ?? [];
-    state.uploads = snapshot?.uploads ?? [];
-    state.batch = snapshot?.batch ?? crypto.randomUUID();
+    Object.assign(state, composerDraftFields(snapshot, active?.id));
     pendingCreate = snapshot?.pendingCreate ?? null;
     brainstormOrigins = snapshot?.brainstormOrigins ?? new Map();
-    state.connectionId = state.receipts.length && active ? active.id : '';
     state.recoveries = [];
     state.uploadsPending = 0;
     if (snapshot?.open) state.creating = true;

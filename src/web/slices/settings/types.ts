@@ -1,7 +1,23 @@
-import type { CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
+import type { CopilotAccountsDto, CopilotCatalogDto, MeDto } from '../../../shared/slices/identity/schemas.js';
+import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
-import type { InstanceSettings } from '../../../shared/slices/settings/schemas.js';
+import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
+import type { Outcome } from '../../shell/http/pending.js';
 import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
+
+export type SettingsSnapshot = {
+  setup: SetupStatus | undefined;
+  flow: DeviceApprovalFlow | undefined;
+  unavailable: readonly string[];
+} & ({ owner: undefined; refreshSession?: true } | { owner: null; expired?: true } | {
+  owner: MeDto;
+  settings: InstanceSettings;
+  connections: ConnectionsDto['items'] | undefined;
+  accounts?: CopilotAccountsDto | undefined;
+  defaults?: Outcome<RunDefaults | 'unsupported'>;
+  runners: Promise<Outcome<RunnersResponseDto>>;
+});
 
 /** Selectable role tab inside the Agentic Runs phase workspace. */
 export type PhaseTab = LoadoutRole | 'merger';

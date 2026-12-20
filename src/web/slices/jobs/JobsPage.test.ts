@@ -14,7 +14,7 @@ import { listJobs } from './api.js';
 import { loadFactoryCatalogs } from './model.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import JobsPage from './JobsPage.svelte';
-import AppShell from '../../shell/AppShell.svelte';
+import Portal from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import ShellBanners from '../../shell/layout/ShellBanners.svelte';
@@ -23,6 +23,7 @@ import '../../portal.css';
 
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
+const props = { read: listJobs };
 
 function makeRepo(overrides: Partial<JobRepositoryStatusDto> = {}): JobRepositoryStatusDto {
   return {
@@ -534,7 +535,7 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
   expect(calls.some((c) => c.method === 'GET' && c.url === '/api/jobs')).toBe(true);
@@ -572,7 +573,7 @@ it('protects instructions typed before a new job has a name, including when swit
   let unsafe: () => boolean | string = () => false;
   const confirm = vi.fn().mockResolvedValue(false);
   const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await page.getByRole('button', { name: 'New job', exact: true }).click();
   const instructions = page.getByLabelText(/Session instructions \(Markdown/);
   await instructions.fill('Pending instructions');
@@ -593,7 +594,7 @@ it('filters the run ledger independently from the pinned output and keeps zero d
   const job = makeSeededJobs()[0]!;
   job.executions.push(makeExecution({ number: 3, credits: null, model: '', runKey: 'manual-3' }));
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const tab = page.getByRole('tab', { name: /Instructions/ });
   await expect.element(tab).toBeVisible();
   (tab.element() as HTMLElement).focus();
@@ -624,7 +625,7 @@ it('keeps pinned evidence independent of the latest job and draft', async () => 
     makeExecution({ number: 42, runKey: 'manual-42', summary: 'Newest result', credits: null }),
   ];
   const { calls } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const instructions = page.getByLabelText('Session instructions in Markdown');
   await instructions.fill('Uncommitted instructions');
   const register = page.getByRole('separator', { name: 'Job register width' });
@@ -698,7 +699,7 @@ it.each([
   job.executions = [makeExecution({ number: 1, summary: 'Previous check' }),
     makeExecution({ number: 2, runKey: 'second', summary: '', output: { reportMarkdown: output, truncated: false } })];
   const { writes } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await page.getByRole('tab', { name: 'Last job runs' }).click();
   await page.getByRole('button', { name: /Execution #1,/ }).click();
   await page.getByRole('button', { name: 'Compare with latest' }).click();
@@ -716,7 +717,7 @@ it('does not overlap polls or retain compared output when the job repository bec
   job.executions[1]!.outcome = 'running';
   const state: MockServerState = { jobs: [job], repositories: [makeRepo()] };
   const { calls } = installMockApi(state);
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await page.getByRole('tab', { name: 'Last job runs' }).click();
   await page.getByRole('button', { name: /Execution #1,/ }).click();
   await page.getByRole('button', { name: 'Compare with latest' }).click();
@@ -743,7 +744,7 @@ it('keeps output controls on refresh but resets them for the same job and execut
     executions: [makeExecution({ summary: 'Separate result.' })],
   };
   installMockApi({ jobs: [job, other], repositories: [makeRepo(), repo] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const pinned = page.getByRole('region', { name: 'Pinned output' });
   const search = pinned.getByRole('searchbox', { name: 'Search output' });
   const follow = pinned.getByRole('button', { name: 'Auto-follow' });
@@ -769,7 +770,7 @@ it('rechecks a staged discard when the selected draft changes during CSRF', asyn
   jobs[1]!.executions.push(makeExecution({ outcome: 'running' }));
   const state: MockServerState = { jobs, repositories: [makeRepo()] };
   const { calls, writes } = installMockApi(state);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: async () => true }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: async () => true }) });
   const discard = page.getByRole('button', { name: 'Discard', exact: true }).first();
   await expect.element(discard).toBeEnabled();
   const csrf = Promise.withResolvers<void>();
@@ -795,7 +796,7 @@ it('rejects delayed discard across identical jobs but retains the reviewed pinne
   })] });
   const stale = Promise.withResolvers<boolean>(), current = Promise.withResolvers<boolean>();
   const ask = vi.fn().mockReturnValueOnce(stale.promise).mockResolvedValueOnce(false).mockReturnValueOnce(current.promise);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const discard = page.getByRole('button', { name: 'Discard', exact: true }).first();
   const pin = async () => {
     await page.getByRole('tab', { name: 'Last job runs' }).click();
@@ -851,7 +852,7 @@ it('renders Run Output (sanitized markdown, contextSummary, externalRef links) a
   const { calls } = installMockApi(state);
 
   const confirm = vi.fn().mockResolvedValue(true);
-  app = mount(JobsPage, { target, context: shellContext({ confirm }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm }) });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   // Inspect Execution #1 (failed)
@@ -907,7 +908,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   // targetRepo is read-only (displayed as text, not an editable select)
@@ -1077,12 +1078,100 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByRole('heading', { name: 'daily-pr-digest-2', level: 2 })).toBeVisible();
 });
 
+it('keeps a historical draft and pinned execution across one slow running-job refresh', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const job = makeSeededJobs()[0]!;
+  job.executions.push(makeExecution({ number: 3, outcome: 'running', finishedAt: null }));
+  const { calls, spy } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: 'Last job runs' }).click();
+  await page.getByRole('button', { name: /Execution #1/ }).click();
+  await page.getByRole('tab', { name: 'Instructions (v2)' }).click();
+  await page.getByRole('button', { name: 'v1', exact: true }).click();
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  const note = page.getByLabelText('Version change note');
+  await editor.fill('Changes from v1');
+  await note.fill('Keep my explanation');
+  const catalogPosts = () => calls.filter(({ method, url }) => method === 'POST' && url.endsWith('/catalog')).length;
+  expect(catalogPosts()).toBe(1);
+  const poll = Promise.withResolvers<void>();
+  const fetch = spy.getMockImplementation()!;
+  let reads = 0;
+  spy.mockImplementation(async (input, init) => {
+    if (input === '/api/jobs') { reads++; await poll.promise; }
+    return fetch(input, init);
+  });
+  await vi.advanceTimersByTimeAsync(10_000);
+  job.updatedAt = '2026-12-15T10:00:00Z';
+  job.currentVersion = 3;
+  job.versions.push({ ...job.versions[1]!, version: 3, instructions: 'Published by a different editor' });
+  poll.resolve();
+  await expect.element(page.getByRole('tab', { name: 'Instructions (v3)' })).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Pinned output' }).getByText('Execution #1')).toBeVisible();
+  await expect.element(page.getByText(/Viewing historical version v1/)).toBeVisible();
+  await expect.element(editor).toHaveValue('Changes from v1');
+  await expect.element(note).toHaveValue('Keep my explanation');
+  expect(catalogPosts()).toBe(1);
+  expect(reads).toBe(1);
+});
+
+it('supersedes an older running-job poll when Sync commits a newer snapshot', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const job = makeSeededJobs()[0]!;
+  job.executions.push(makeExecution({ number: 3, outcome: 'running', finishedAt: null }));
+  const state = { jobs: [job], repositories: [makeRepo()] };
+  const { spy } = installMockApi(state);
+  app = mount(JobsPage, { target, props });
+  await expect.element(page.getByRole('heading', { name: job.name, level: 2 })).toBeVisible();
+  const poll = Promise.withResolvers<Response>();
+  const fetch = spy.getMockImplementation()!;
+  let signal: AbortSignal | null | undefined;
+  spy.mockImplementation(async (input, init) => {
+    if (input !== '/api/jobs') return fetch(input, init);
+    signal = init?.signal;
+    return poll.promise;
+  });
+  await vi.advanceTimersByTimeAsync(5_000);
+  expect(signal?.aborted).toBe(false);
+  const next = makeSeededJobs()[1]!;
+  next.executions = [makeExecution({ outcome: 'running', finishedAt: null })];
+  state.jobs = [next];
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  const heading = page.getByRole('heading', { name: 'pr-digest', level: 2 });
+  await expect.element(heading).toBeVisible();
+  poll.resolve(Response.json({ items: [job], repositories: state.repositories }));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(signal?.aborted).toBe(true);
+  await expect.element(heading).toBeVisible();
+});
+
+it('retires the running job and its editor if a poll loses authorization', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const job = makeSeededJobs()[0]!;
+  job.executions.push(makeExecution({ number: 3, outcome: 'running', finishedAt: null }));
+  const state: MockServerState = { jobs: [job], repositories: [makeRepo()] };
+  const { calls } = installMockApi(state);
+  const context = shellContext({});
+  app = mount(JobsPage, { target, props, context });
+  const editor = page.getByLabelText('Session instructions in Markdown');
+  await editor.fill('Pending changes');
+  state.nextError = { pathMatch: '/api/jobs', method: 'GET', status: 401, code: 'AUTH_REQUIRED', title: 'Signed out' };
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/sign-in and repository access/);
+  expect(editor.elements()).toHaveLength(0);
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
+  expect(calls.filter(({ url }) => url === '/api/jobs')).toHaveLength(2);
+  await page.getByRole('button', { name: 'Retry jobs' }).click();
+  await expect.element(editor).toHaveValue(job.versions[1]!.instructions);
+  expect(calls.filter(({ url }) => url === '/api/jobs').map(({ method }) => method)).toEqual(['GET', 'GET', 'GET']);
+});
+
 it('run now never submits a draft or historical version', async () => {
   const job = makeSeededJobs()[0]!;
   job.contract = { ...job.contract, runtime: 'github_managed', outputPolicy: 'draft_pr', skills: [], mcpServers: [] };
   const { writes } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
   const ask = vi.fn<(_request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const branch = page.getByLabelText('Target branch');
   const note = page.getByLabelText('Version change note');
@@ -1152,7 +1241,7 @@ it('keeps the studio open on Escape, restores focus and never transfers consent 
   });
   history.replaceState(null, '', '/jobs');
   try {
-    app = mount(AppShell, { target });
+    app = mount(Portal, { target });
     const btn = (name: string) => page.getByRole('button', { name, exact: true });
     const run = btn('Run now');
     const note = page.getByLabelText('Version change note');
@@ -1216,7 +1305,7 @@ it('keeps polling during review and rechecks the saved contract after fetching C
   const { writes } = installMockApi(state);
   const prompt = Promise.withResolvers<boolean>();
   const ask = vi.fn<(_request: ConfirmRequest) => Promise<boolean>>().mockReturnValueOnce(prompt.promise).mockResolvedValue(true);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const note = page.getByLabelText('Version change note');
   const branch = page.getByLabelText('Target branch');
@@ -1249,7 +1338,7 @@ it('keeps polling during review and rechecks the saved contract after fetching C
 it('requires review if an edit appears during a clean launch and never treats missing confirmation as consent', async () => {
   const state: MockServerState = { jobs: [makeSeededJobs()[1]!], repositories: [makeRepo()] };
   const { writes } = installMockApi(state);
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const branch = page.getByLabelText('Target branch');
   await expect.element(run).toBeEnabled();
@@ -1274,7 +1363,7 @@ it('expires a review on switching repositories even if the same job is reselecte
   })] });
   const pending = Promise.withResolvers<boolean>();
   const ask = vi.fn().mockReturnValue(pending.promise);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('local-only');
   await page.getByRole('button', { name: 'Run now', exact: true }).click();
@@ -1295,7 +1384,7 @@ it('does not roll back a polled revision, completed execution or parked edits wh
   state.jobs[0]!.contract = { ...state.jobs[0]!.contract, runtime: 'factory_managed', skills: [], mcpServers: [] };
   state.jobs[1]!.executions.push(makeExecution({ outcome: 'running' }));
   const { writes } = installMockApi(state);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: vi.fn().mockResolvedValue(true) }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: vi.fn().mockResolvedValue(true) }) });
   const editor = page.getByLabelText('Session instructions in Markdown');
   await page.getByRole('button', { name: 'v1', exact: true }).click();
   await editor.fill('Parked edit');
@@ -1323,7 +1412,7 @@ it('requires Sync before reviewing a stale or unavailable saved job', async () =
   const job = makeSeededJobs()[1]!;
   const { writes } = installMockApi({ jobs: [job], repositories: [repo] });
   const ask = vi.fn().mockResolvedValue(false);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   await page.getByLabelText('Version change note').fill('Pending');
@@ -1347,7 +1436,7 @@ it('does not review a retained definition after a conflicting save or failed Syn
   const state: MockServerState = { jobs: makeSeededJobs(), repositories: [makeRepo()] };
   const { writes } = installMockApi(state);
   const ask = vi.fn().mockResolvedValue(false);
-  app = mount(JobsPage, { target, context: shellContext({ confirm: ask }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: ask }) });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   await page.getByLabelText('Target branch').fill('local');
@@ -1376,7 +1465,7 @@ it('rejects a late poll from before dispatch and follows the new execution', asy
   const state: MockServerState = { jobs: makeSeededJobs().reverse(), repositories: [makeRepo()] };
   state.jobs[1]!.executions.push(makeExecution({ outcome: 'running', number: 3 }));
   const { spy, writes } = installMockApi(state);
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   await expect.element(run).toBeEnabled();
   const before = Response.json({ items: state.jobs, repositories: state.repositories });
@@ -1403,7 +1492,7 @@ it('requires reconciliation instead of repeating an unconfirmed manual run', asy
     nextError: { pathMatch: '/run', method: 'POST', status: 503, code: 'PROVIDER_ERROR', title: 'Unavailable' },
   };
   const { writes } = installMockApi(state);
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   await run.click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync.*Last job runs/i);
@@ -1431,12 +1520,12 @@ it.each([503, 409])('reconciles a lost manual run on its connection with the ori
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   const firstRun = 'POST /api/connections/conn-1/jobs/pr-digest/run';
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
   await unmount(app);
   job.executions.push(makeExecution({ outcome: 'succeeded' }));
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   expect(writes).toEqual([firstRun]);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/Sync.*Last job runs/i);
@@ -1449,7 +1538,7 @@ it.each([503, 409])('reconciles a lost manual run on its connection with the ori
   await expect.element(sync).toBeEnabled();
   await unmount(app);
   repo.syncErrorCode = null;
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
   await sync.click();
@@ -1472,7 +1561,7 @@ it('does not treat unrelated execution evidence or a failed replay as a manual r
   const { calls } = installMockApi(state);
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
-  app = mount(JobsPage, { target, context: shellContext({ confirm: async () => true }) });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: async () => true }) });
   await run.click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
   await sync.click();
@@ -1501,12 +1590,12 @@ it('does not release a pending manual request on Sync before its execution is cl
   const context = shellContext({ confirm });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   await expect.poll(requests).toHaveLength(1);
   await unmount(app);
   state.jobs = [job];
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(run).toBeEnabled();
   await sync.click();
   await run.click();
@@ -1535,18 +1624,18 @@ it('holds a dispatched run through a remount before owner discovery and retires 
     onRun: () => makeExecution({ outcome: 'succeeded' }),
   });
   const run = page.getByRole('button', { name: 'Run now', exact: true });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   await expect.poll(() => writes.length).toBe(1);
   await unmount(app);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   response.resolve();
   expect(writes).toHaveLength(1);
   await expect.element(page.getByRole('alert')).toMatchTextContent(/unknown.*Sync/i);
   await unmount(app);
   drafts.retireConnection(job.connectionId);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await run.click();
   await expect.poll(() => writes.length).toBe(2);
 });
@@ -1562,7 +1651,7 @@ it('triggers Run now, displays live running tile, polls GET /api/jobs every 5s u
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'pr-digest', level: 2 })).toBeVisible();
 
   // First test CAPABILITY_UNAVAILABLE error handling on Run now
@@ -1687,7 +1776,7 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('region', { name: 'Artifact branch status' }).getByText('org/drifted-repo')).toBeVisible();
 
   // Review invalid drift -> Acknowledge drift must be disabled; Escape closes drift panel
@@ -1728,9 +1817,23 @@ it('loads drift diffs on Review drift and enables Acknowledge drift only when va
   expect(calls.some((c) => c.method === 'POST' && c.url === '/api/connections/conn-rec/artifacts/branch/recheck')).toBe(true);
 });
 
-it('handles initial 401/500 responses and empty catalogs gracefully', async () => {
-  vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(new Response(null, { status: 401 }))));
-  app = mount(JobsPage, { target });
+it.each([401, 403])('does not present denied jobs as an empty register (%s)', async (status) => {
+  const { calls } = installMockApi({
+    jobs: [], repositories: [],
+    nextError: { pathMatch: '/api/jobs', method: 'GET', status, code: 'ACCESS_DENIED', title: 'Access denied' },
+  });
+  app = mount(JobsPage, { target, props });
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/sign-in and repository access/);
+  expect(page.getByRole('tab', { name: 'My Jobs (0)' }).elements()).toHaveLength(0);
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
+  await page.getByRole('button', { name: 'Retry jobs' }).click();
+  await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
+  expect(calls.filter(({ url }) => url.startsWith('/api/jobs')).map(({ method }) => method)).toEqual(['GET', 'GET']);
+});
+
+it('handles empty repositories, initial server errors and empty catalogs gracefully', async () => {
+  installMockApi({ jobs: [], repositories: [] });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'Jobs', level: 1 })).toBeVisible();
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
 
@@ -1744,8 +1847,9 @@ it('handles initial 401/500 responses and empty catalogs gracefully', async () =
 
   // Non-401 initial load failure surfaces alert banner
   vi.stubGlobal('fetch', vi.fn(() => Promise.resolve(Response.json({ code: 'INTERNAL_ERROR', title: 'Server down' }, { status: 500 }))));
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('Server down')).toBeVisible();
+  expect(page.getByText('No scheduled jobs yet').elements()).toHaveLength(0);
   await unmount(app);
   app = undefined;
 
@@ -1773,7 +1877,7 @@ it('handles initial 401/500 responses and empty catalogs gracefully', async () =
     return Response.json({ items: [] });
   }));
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'sole-byoc', level: 2 })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
   await expect.element(page.getByText(/No skills in this factory yet/i)).toBeVisible();
@@ -1844,7 +1948,7 @@ it('handles duplicate job IDs across repositories independently without crashing
   };
   installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
   await expect.element(page.getByLabelText('Target branch')).toHaveValue('main');
   await expect.element(page.getByLabelText('Session instructions in Markdown')).toHaveValue('# Repo A Triage');
@@ -1879,7 +1983,7 @@ it('uses the New Job form repository and branch when cloning a quick-fill recipe
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
 
   await page.getByRole('button', { name: 'New job' }).click();
@@ -1915,7 +2019,7 @@ it('displays and preserves non-preset IANA timezones in the contract editor', as
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByLabelText('Timezone')).toHaveValue('Asia/Tokyo');
 
   // Make an unrelated contract edit (and clear branch to verify fallback to 'main'); Asia/Tokyo must be preserved
@@ -1932,7 +2036,7 @@ it('displays and preserves non-preset IANA timezones in the contract editor', as
 it('retains both draft panes when Sync discovers a new revision and a filtered execution', async () => {
   const job = makeSeededJobs()[1]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   const instructions = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
@@ -1963,12 +2067,12 @@ it('reviewing a build reload preserves active and parked work', async () => {
   const context = shellContext({ drafts });
   const job = makeSeededJobs()[0]!;
   const { spy } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const reload = vi.fn();
   const banners = mount(ShellBanners, { target, context, props: { pulse, reload, refresh: vi.fn() } });
   try {
     drafts.forConnection(job.connectionId).put('issue', { title: 'Parked item' }, 'Issues');
-    app = mount(JobsPage, { target, context });
+    app = mount(JobsPage, { target, props, context });
     const note = page.getByLabelText('Version change note');
     await note.fill('Local note');
     pulse.recordInitialBuild('old');
@@ -1998,7 +2102,7 @@ it('does not park repository edits after losing checked access during teardown',
   const context = shellContext({ drafts });
   const job = makeSeededJobs()[0]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const branch = page.getByLabelText('Target branch');
   const instructions = page.getByLabelText('Session instructions in Markdown');
   await branch.fill('local');
@@ -2011,7 +2115,7 @@ it('does not park repository edits after losing checked access during teardown',
   drafts.retireConnection(job.connectionId);
   await unmount(app);
   expect(drafts.areas()).toEqual([]);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(branch).toHaveValue('main');
   await expect.element(instructions).toHaveValue(job.versions[1]!.instructions);
 });
@@ -2022,7 +2126,7 @@ it('recovers a parked contract and requires review before replacing a newer save
   const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
   const drafts = createDrafts();
   const context = shellContext({ drafts });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const branch = page.getByLabelText('Target branch');
   const save = page.getByRole('button', { name: 'Save contract' });
   await branch.fill('local-release');
@@ -2036,7 +2140,7 @@ it('recovers a parked contract and requires review before replacing a newer save
   await expect.element(save).toBeDisabled();
   await expect.element(page.getByRole('alert')).toMatchTextContent('published-elsewhere');
   await unmount(app);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(branch).toHaveValue('local-release');
   await expect.element(save).toBeDisabled();
   await page.getByRole('button', { name: 'Keep my contract' }).click();
@@ -2053,7 +2157,7 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
   const jobs = makeSeededJobs();
   const job = jobs[0]!;
   installMockApi({ jobs, repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('release');
   await page.getByRole('button', { name: /pr-digest/ }).click();
@@ -2072,7 +2176,7 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
 it('marks and discards instruction edits against the selected historical version, not the latest', async () => {
   const job = makeSeededJobs()[0]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const tab = page.getByRole('tab', { name: /Instructions/ });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
@@ -2092,7 +2196,7 @@ it('marks and discards instruction edits against the selected historical version
 
 it.each(['Control', 'Meta'])('saves only valid edits to historical instructions with %s+S', async (modifier) => {
   const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const save = page.getByRole('button', { name: 'Save as v3' });
   const shortcut = `{${modifier}>}s{/${modifier}}`;
@@ -2119,7 +2223,7 @@ it('reopens parked instructions and their note on the original version after ano
   const job = jobs[0]!;
   const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
   const context = shellContext({});
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
   await editor.fill('Local triage instructions');
@@ -2136,7 +2240,7 @@ it('reopens parked instructions and their note on the original version after ano
   await expect.element(editor).toHaveValue('Published elsewhere');
   await expect.element(note).toHaveValue('');
   await unmount(app);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(editor).toHaveValue('Local triage instructions');
   await page.getByRole('button', { name: 'Save as v4' }).click();
   await expect.element(page.getByText('Saved ci-triage instructions as v4.')).toBeVisible();
@@ -2148,7 +2252,7 @@ it('reopens parked instructions and their note on the original version after ano
 it('keeps a delayed contract save on its originating job without losing later changes on either job', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('submitted');
   await page.getByRole('button', { name: 'Save contract' }).click();
@@ -2167,7 +2271,7 @@ it('keeps a delayed contract save on its originating job without losing later ch
 it('only clears the submitted job version when its instructions finish saving in the background', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
   await editor.fill('Submitted triage');
@@ -2193,7 +2297,7 @@ it('only clears the submitted job version when its instructions finish saving in
 it('keeps the selected instruction version and newer text when a save advances the latest version', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   await editor.fill('Sent for save');
   await page.getByRole('button', { name: 'Save as v3' }).click();
@@ -2208,7 +2312,7 @@ it('keeps the selected instruction version and newer text when a save advances t
 
 it('can restore the contract with its draft after narrowing an expanded studio', async () => {
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('pending');
   await page.getByRole('button', { name: 'Expand' }).click();
@@ -2228,7 +2332,7 @@ it('preserves unsaved edits in the untouched pane when saving contract or instru
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   // Direction 1: Unsaved instructions + changeNote survive saving the contract
@@ -2340,7 +2444,7 @@ it('projects synced jobs immediately after Initialize and Recheck when ready, an
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branchStatus = page.getByRole('region', { name: 'Artifact branch status' });
   await expect.element(branchStatus.getByText('org/init-repo')).toBeVisible();
   await expect.element(branchStatus.getByText('org/rec-repo')).toBeVisible();
@@ -2372,7 +2476,7 @@ it('projects synced jobs immediately after Initialize and Recheck when ready, an
   app = undefined;
 
   initReady = true;
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(branchStatus.getByText('org/init-repo')).toBeVisible();
   await page.getByRole('button', { name: 'Initialize artifact branch' }).first().click();
   await expect.element(page.getByRole('button', { name: /adopted-from-init/ })).toBeVisible();
@@ -2409,7 +2513,7 @@ it('renders a non-clickable Publishing… status chip for drafts currently being
   };
 
   installMockApi({ jobs: [publishingJob], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
   await expect.element(page.getByRole('region', { name: 'Pinned output' })).toBeVisible();
   await expect.element(page.getByText('In-flight draft issue')).toBeVisible();
@@ -2493,7 +2597,7 @@ it('paginates drift review files and keeps Acknowledge drift disabled until all 
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('org/paged-drift-repo')).toBeVisible();
 
   await page.getByRole('button', { name: 'Review drift' }).click();
@@ -2570,7 +2674,7 @@ it('surfaces older runs with pending drafts beyond the latest 10 tiles and opens
   };
 
   installMockApi({ jobs: [jobWithOlderPending], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   await page.getByRole('tab', { name: 'Last job runs' }).click();
@@ -2586,7 +2690,7 @@ it('surfaces older runs with pending drafts beyond the latest 10 tiles and opens
 
 it('explains unsupported outputs without replacing a saved or new job choice', async () => {
   const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const runtime = page.getByRole('group', { name: 'Execution runtime' });
   await expect.element(runtime.getByRole('button', { name: 'BYOC' })).toHaveAttribute('aria-pressed', 'true');
   await expect.element(page.getByText(/BYOC is definition only/)).toBeVisible();
@@ -2605,7 +2709,7 @@ it('keeps an unknown skipped-slot reason inspectable without inventing a time fo
   job.contract.timezone = 'Mars/Olympus';
   job.lastScheduleProblem = { code: 'OTHER_SCHEDULE_PROBLEM', at: '2026-12-10T07:30:00Z' };
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByText(/Choose a valid timezone/)).toBeVisible();
   await expect.element(page.getByRole('list', { name: 'Next scheduled times' })).not.toBeInTheDocument();
   await page.getByText('Schedule details').click();
@@ -2630,7 +2734,7 @@ it('displays lastScheduleProblem inline inside the health header and safely hand
   };
 
   installMockApi({ jobs: [problematicJob], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'sched-problem-job', level: 2 })).toBeVisible();
   await expect.element(page.getByText(/Last scheduled slot skipped.*UTC.*Check the artifact branch and runtime/)).toBeVisible();
   expect(target.textContent).not.toContain('CAPABILITY_UNAVAILABLE');
@@ -2735,7 +2839,7 @@ it('wraps JobsPage job pause toggle in ui.action.job.toggle linked to POST /api/
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    app = mount(JobsPage, { target });
+    app = mount(JobsPage, { target, props });
     const pauseBtn = page.getByRole('button', { name: 'Pause' });
     await expect.element(pauseBtn).toBeVisible();
     await pauseBtn.click();

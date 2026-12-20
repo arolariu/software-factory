@@ -22,7 +22,7 @@ import {
   type SyncConnectionsResult,
   type TruncatedSnapshot,
 } from '../workbench/scope-sync.js';
-import { fetchIssueDetail } from './api.js';
+import { fetchIssueDetail, fetchScopedIssuesSnapshot } from './api.js';
 import {
   COMPOSER_DRAFT_BODY_MAX_LENGTH,
   COMPOSER_TITLE_MAX_LENGTH,
@@ -32,6 +32,7 @@ import type {
   AttachmentRecovery,
   AutomaticSyncFailureEntry,
   ComposerDraftField,
+  ComposerSnapshot,
   CreatedIssue,
   DuplicateRunCollision,
   EditedIssue,
@@ -54,6 +55,21 @@ export function composerSlotKey(
   if (!connection) return null;
   const { repoId, id, generation } = connection;
   return JSON.stringify(generation === undefined ? ['issue', repoId, id] : ['issue', repoId, id, generation]);
+}
+
+/** Restore the editable fields and their attachment batch without replacing transient UI state. */
+export function composerDraftFields(snapshot?: ComposerSnapshot, connectionId = '') {
+  return {
+    prompt: snapshot?.prompt ?? '',
+    title: snapshot?.title ?? '',
+    body: snapshot?.body ?? '',
+    labels: snapshot?.labels ?? [],
+    receipts: snapshot?.receipts ?? [],
+    uploads: snapshot?.uploads ?? [],
+    batch: snapshot?.batch ?? crypto.randomUUID(),
+    connectionId: snapshot?.receipts.length ? connectionId : '',
+    createError: '',
+  };
 }
 
 export function imageMarkdown(alt: string, url: string): string {
@@ -390,6 +406,17 @@ export function computeDuplicateRunCollisions(
     items.push({ key, first: reverse ? b : a, second: reverse ? a : b });
   }
   return items;
+}
+
+export async function readIssueQueue(
+  scope: string | null, view: IssueStateFilter, edits: readonly EditedIssue[], signal: AbortSignal,
+) {
+  const { data, freshness, targets } = await fetchScopedIssuesSnapshot(scope, view, signal);
+  signal.throwIfAborted();
+  const reconciled = view === 'open' && targets.length
+    ? await reconcileOpenEditedIssues(edits, targets, { ...data, entries: data.rows }, signal)
+    : [];
+  return { data, freshness, reconciled };
 }
 
 /** Reconciles optimistic `editedRows` overlays against fresh snapshot rows and live issue reads. */

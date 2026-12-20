@@ -29,8 +29,7 @@
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
-    fetchMoreIssueSnapshotPages,
-    fetchScopedIssuesSnapshot, launchPendingIssueRun, logAutoSyncStartFailed,
+    fetchMoreIssueSnapshotPages, launchPendingIssueRun, logAutoSyncStartFailed,
     logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
@@ -42,15 +41,16 @@
   import IssueEditDialog from './IssueEditDialog.svelte';
   import {
     applyReconciledEdits, applySavedIssueOverlay, collectFailedRecoveryTargets,
-    computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
+    composerDraftFields, computeDuplicateRunCollisions, createAutomaticSyncState, evaluateAutomaticSyncEpisode,
     filterIssueRows, formatAutomaticSyncProgressLabel, issueRowId, mergeAutomaticSyncFailures,
-    mergeCreatedAndEditedRows, reconcileOpenEditedIssues, shouldPollIssuesPage,
+    mergeCreatedAndEditedRows, type readIssueQueue, shouldPollIssuesPage,
   } from './model.js';
   import type {
     AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssueRow, IssuesData,
     IssueStateFilter, PendingRunStart, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
+  const { read }: { read: typeof readIssueQueue } = $props();
   const shell = useShell(), uid = $props.id();
   let composerPanel = $state<IssueComposerPanel>();
   let composerToggle = $state<HTMLButtonElement>();
@@ -68,12 +68,12 @@
   let syncingConnections = $state<string[]>([]), automaticSyncConnections = $state<string[]>([]);
   let syncNote = $state.raw<SyncNote | null>(null), autoSync = $state(createAutomaticSyncState()), loadingMore = $state(false);
   let rowsOverride = $state<ScopedIssue[] | null>(null), remainingTruncated = $state<TruncatedSnapshot[] | null>(null);
-  let snapshotGeneration = 0, snapshotLoad = 0;
+  let snapshotGeneration = 0;
 
   let composer = $state<ComposerDraftState>({
+    ...composerDraftFields(),
     creating: new URLSearchParams(location.search).get('new') === '1',
-    targetConnectionId: '', prompt: '', title: '', body: '', labels: [],
-    receipts: [], uploads: [], recoveries: [], uploadsPending: 0, batch: crypto.randomUUID(), connectionId: '', createBusy: false, createError: '',
+    targetConnectionId: '', recoveries: [], uploadsPending: 0, createBusy: false,
   });
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
   let startingConnection = $state<string | null>(null);
@@ -89,25 +89,17 @@
   }
 
   const loader = createPageLoader<IssuesData>(
-    async (signal) => {
-      const load = ++snapshotLoad;
-      const generation = snapshotGeneration;
-      const view = stateFilter;
-      const { data, freshness, targets } = await fetchScopedIssuesSnapshot(shell.scope, view, signal);
-      if (targets.length === 0) return { data, freshness };
-      const reconciled = view === 'open'
-        ? await reconcileOpenEditedIssues(editedRows, targets, {
-            entries: data.rows, unsynced: data.unsynced, syncing: data.syncing, failed: data.failed, truncated: data.truncated,
-          }, signal)
-        : [];
-      signal.throwIfAborted();
-      if (load === snapshotLoad && generation === snapshotGeneration) {
+    { key: 'factory:issues', source: () => {
+      const request = read;
+      return async (signal) => {
+        const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
+        signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
         editedRows = applied.editedRows; createdRows = applied.createdRows;
-      }
-      if (generation === snapshotGeneration) { rowsOverride = null; remainingTruncated = null; }
-      return { data, freshness };
-    },
+        rowsOverride = null; remainingTruncated = null;
+        return { data, freshness };
+      };
+    } },
     'Issues could not be loaded. Try again.',
     {
       watchScope: true, pollMs: ISSUES_POLL_MS,
@@ -165,16 +157,16 @@
   $effect(() => {
     const access = loader.data?.episode === currentEpisode ? loader.currentAccess : undefined;
     if (!access || !loader.data?.rows.some(({ item }) => item.run)) { runSnapshot = undefined; return; }
-    const read = new AbortController();
-    void readRunsOverview(OVERVIEW_RUNS_WINDOW, read.signal).then(
-      (next) => { if (!read.signal.aborted) runSnapshot = Array.isArray(next?.runs) ? { access, data: next } : undefined; },
+    const controller = new AbortController();
+    void readRunsOverview(OVERVIEW_RUNS_WINDOW, controller.signal).then(
+      (next) => { if (!controller.signal.aborted) runSnapshot = Array.isArray(next?.runs) ? { access, data: next } : undefined; },
       (error) => {
-        if (read.signal.aborted || access !== loader.currentAccess) return;
+        if (controller.signal.aborted || access !== loader.currentAccess) return;
         runSnapshot = undefined;
         if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut();
       },
     );
-    return () => read.abort();
+    return () => controller.abort();
   });
   const duplicateCollisions = $derived(computeDuplicateRunCollisions(overview?.runs ?? [], scopeParts.checked.filter((c) =>
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
@@ -337,14 +329,15 @@
   });
 
   async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
-    const generation = snapshotGeneration;
+    const generation = snapshotGeneration, snapshot = loader.data;
+    const currentPage = () => !loader.signal.aborted && generation === snapshotGeneration && snapshot === loader.data;
     loadingMore = true;
     try {
       const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
-      if (generation !== snapshotGeneration) return;
+      if (!currentPage()) return;
       rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       remainingTruncated = more.truncated;
-    } catch (error) { if (generation === snapshotGeneration) throw error; }
+    } catch (error) { if (currentPage()) throw error; }
     finally { if (generation === snapshotGeneration) loadingMore = false; }
   }
 

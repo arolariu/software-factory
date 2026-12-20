@@ -58,15 +58,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
       if (isRunTerminal(next.run.state)) { fields = empty(); return; }
       if (!pending.some((item) => item.type === 'retry_planning')) fields.planning = '';
       if (!pending.some((item) => item.id === 'visual-evidence')) fields.visual = '';
-      for (const id of Object.keys(fields.answers)) {
-        if (!next.byocQuestions?.some((q) => q.id === id && q.state === 'open')) delete fields.answers[id];
-      }
-      for (const id of Object.keys(fields.pieces)) {
-        if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete fields.pieces[id];
-      }
-      for (const id of Object.keys(fields.reviews)) {
-        if (!pending.some((item) => item.type === 'retry_review' && item.pieceId === id)) delete fields.reviews[id];
-      }
+      draft.discardResolvedReplies(pending, next.byocQuestions);
       const attempt = conflictKey(next);
       if (fields.conflict?.key !== attempt) delete fields.conflict;
       if (next.run.state === 'needs_attention' && next.attention?.code.startsWith('CONFLICT_') &&

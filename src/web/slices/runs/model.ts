@@ -62,6 +62,19 @@ export class RunDraft {
     this.fields = fields;
   }
 
+  discardResolvedReplies(pending: readonly PendingItem[], questions: RunDetail['byocQuestions']) {
+    const { answers, pieces, reviews } = this.fields;
+    for (const id of Object.keys(answers)) {
+      if (!questions?.some((q) => q.id === id && q.state === 'open')) delete answers[id];
+    }
+    for (const id of Object.keys(pieces)) {
+      if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete pieces[id];
+    }
+    for (const id of Object.keys(reviews)) {
+      if (!pending.some((item) => item.type === 'retry_review' && item.pieceId === id)) delete reviews[id];
+    }
+  }
+
   get unsentText() {
     const { feedback, planning, visual, answers, pieces, reviews, conflict } = this.fields;
     return [feedback, planning, visual, conflict?.guidance, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]

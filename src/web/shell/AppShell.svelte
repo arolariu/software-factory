@@ -1,32 +1,27 @@
 <script lang="ts">
-  import { onMount, untrack } from 'svelte';
+  import { onMount, untrack, type Snippet } from 'svelte';
   import type { BuildDto } from '../../shared/core/schemas.js';
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
-  import type { ConnectionsDto } from '../../shared/slices/repositories/schemas.js';
-  import type { AgentPage } from '../../shared/slices/agents/schemas.js';
-  import type { McpServerPage } from '../../shared/slices/mcp-servers/schemas.js';
-  import type { PluginPage } from '../../shared/slices/plugins/schemas.js';
-  import type { SkillPage } from '../../shared/slices/skills/schemas.js';
-  import ActiveSessionsPage from '../slices/tasks/ActiveSessionsPage.svelte';
-  import OverviewPage from '../slices/overview/OverviewPage.svelte';
   import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
-  import WorkbenchPage from '../slices/workbench/WorkbenchPage.svelte';
   import {
     LAST_WORKBENCH_STORAGE_KEY,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
   } from './constants.js';
-  import { createDrafts, provideShell, type AccessProgress } from './context.js';
+  import { createDrafts, provideShell, type AccessProgress, type PortalEntry } from './context.js';
   import { createConfirmController } from './feedback/confirm.svelte.js';
   import ConfirmDialog from './feedback/ConfirmDialog.svelte';
   import ToastHost from './feedback/ToastHost.svelte';
   import { createToastQueue } from './feedback/toasts.svelte.js';
-  import { accessProblem, readCopilotCatalog, readOwner, readPortal, requestVersion } from './http/client.js';
+  import { accessProblem, readCopilotCatalog, readPortal, requestVersion } from './http/client.js';
+  import { resolveRead, type Outcome } from './http/pending.js';
+  import type { RegisterId, RegisterPage } from './http/register-read.svelte.js';
+  import { retireReads, supersedeGet } from './http/shared-get.js';
+  import type { SessionReads } from './session.js';
   import AccountMenu from './layout/AccountMenu.svelte';
   import type { Freshness as FreshnessState } from './layout/freshness.js';
   import Freshness from './layout/Freshness.svelte';
-  import PlaceholderPage from './layout/PlaceholderPage.svelte';
   import Rail, { type RailBadge } from './layout/Rail.svelte';
   import type { CopilotCredits } from './layout/rail-credits.js';
   import ScopePicker from './layout/ScopePicker.svelte';
@@ -35,8 +30,8 @@
     canCheckAccess, currentAccessTarget, reconcileConnections, requestAccessCheck, startAccessChecks, type ConnectionSnapshot,
   } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
-  import { createNavigation, restoreScroll } from './routing/navigation.svelte.js';
-  import { lastConnectionOf, railEntries, railHref, routeOf, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
+  import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
+  import { lastConnectionOf, railEntries, railHref, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -51,28 +46,28 @@
   import { preferences, shortcuts } from './ui/preferences.svelte.js';
   import '../portal.css';
 
+  const { router, children, session, invalidate }: {
+    router: PortalRouter; children: Snippet; session: SessionReads; invalidate: (key: `factory:${string}`) => Promise<void>;
+  } = $props();
   const confirmation = createConfirmController();
   let review = $state.raw<ReloadWork | null>(null);
   const ask: typeof confirmation.ask = (request) => review ? Promise.resolve(false) : confirmation.ask(request);
-  const navigation = createNavigation((reasons) => ask({
+  const navigation = createNavigation(untrack(() => router), (reasons) => ask({
     title: 'Discard unsaved changes?', message: 'Leaving will discard these changes.',
     detail: [...new Set(reasons)].join('\n'), tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Discard changes',
   }), () => drafts.queues, () => drafts.areas().length > 0);
   const toasts = createToastQueue();
   const pulse = createShellPulse(isRunTerminal);
-  const route = $derived(routeOf(navigation.url));
+  const route = $derived(router.route);
   const address = $derived(navigation.url.href);
   let workspaceVersion = $state(0);
-  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${navigation.visit}:${workspaceVersion}`);
   // Null until /api/connections answers with them; it stays null when signed out or when the read fails.
   let connectionSnapshot = $state.raw<ConnectionSnapshot | null>(null);
   const connections = $derived(connectionSnapshot?.items ?? null);
   let remembered = $state(sessionStorage.getItem(SCOPE_STORAGE_KEY));
   // The scope this history entry showed, so Back and Forward bring it back; undefined when the shell hasn't recorded one on it.
-  const recorded = $derived.by(() => {
-    const entry = (navigation.state ?? {}) as { scope?: unknown };
-    return typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined;
-  });
+  const entry = $derived<PortalEntry>(navigation.state ?? {});
+  const recorded = $derived(typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined);
   const resolved = $derived(resolveScope({
     route, requested: requestedScope(navigation.url, route), stored: recorded === undefined ? remembered : recorded, connections,
   }));
@@ -87,6 +82,8 @@
   let me = $state<MeDto | null>(null);
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
+  const bookmark = $derived(entry.queue && drafts.queues.has(`queue:${entry.queue}`) ? entry.queue : '');
+  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
   // A live editor can load before the owner is known. It cannot park work yet.
   navigation.guardLeave(() => !me && drafts.hasLiveEdits());
   function retireDrafts() {
@@ -107,7 +104,7 @@
       !next.some((item) => sameConnectionBinding(item, previous) && item.access === 'checked'));
     if (!lost?.length) return;
     review = null;
-    pulse.recordOverview({});
+    pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
@@ -127,19 +124,6 @@
   let shortcutsOpen = $state(false);
   let Palette = $state<typeof import('./feedback/CommandPalette.svelte').default | null>(null);
   let Shortcuts = $state<typeof import('./feedback/ShortcutsDialog.svelte').default | null>(null);
-  let RunsPage = $state<typeof import('../slices/runs/RunsPage.svelte').default | null>(null);
-  let RunDetailPage = $state<typeof import('../slices/runs/RunDetailPage.svelte').default | null>(null);
-  let IssuesPage = $state<typeof import('../slices/issues/IssuesPage.svelte').default | null>(null);
-  let PullRequestsPage = $state<typeof import('../slices/pull-requests/PullRequestsPage.svelte').default | null>(null);
-  let InsightsPage = $state<typeof import('../slices/insights/InsightsPage.svelte').default | null>(null);
-  let InformationPage = $state<typeof import('../slices/information/InformationPage.svelte').default | null>(null);
-  let JobsPage = $state<typeof import('../slices/jobs/JobsPage.svelte').default | null>(null);
-  let PluginsPage = $state<typeof import('../slices/plugins/PluginsPage.svelte').default | null>(null);
-  let SettingsPage = $state<typeof import('../slices/settings/SettingsPage.svelte').default | null>(null);
-  let AgentsPage = $state<typeof import('../slices/agents/AgentsPage.svelte').default | null>(null);
-  let SkillsPage = $state<typeof import('../slices/skills/SkillsPage.svelte').default | null>(null);
-  let McpServersPage = $state<typeof import('../slices/mcp-servers/McpServersPage.svelte').default | null>(null);
-  let RunnersPage = $state<typeof import('../slices/runners/RunnersPage.svelte').default | null>(null);
   let accessVersion = $state(0);
   let checking = $state<ReadonlySet<string>>(new Set());
   type AccessEntry = { target: Connection | undefined; state: AccessProgress['state'] };
@@ -161,7 +145,7 @@
     return `${repos} · ${accounts}`;
   });
   const badges = $derived.by<Partial<Record<RailId, RailBadge>>>(() => {
-    const next = { ...catalogs };
+    const next = connections?.length ? { ...catalogs } : {};
     if (runsSummary && runsSummary.needsYouRuns > 0) {
       next.runs = {
         text: `${pulse.unchecked > 0 ? '≥ ' : ''}${runsSummary.needsYouRuns}`,
@@ -202,7 +186,7 @@
 
   function loadShellSummary() {
     if (connections?.length) void pulse.loadSummary(sessionController.signal);
-    else pulse.recordOverview({});
+    else pulse.recordPulse(null);
     void pulse.loadRunners(sessionController.signal);
   }
 
@@ -213,7 +197,7 @@
     creditsLoading = !!account && account.state !== 'needs_auth';
     if (shellController.signal.aborted || !account || account.state === 'needs_auth') return;
     try {
-      const { signal } = shellController;
+      const { signal } = sessionController;
       const catalog = await readCopilotCatalog(account.id, signal);
       if (!signal.aborted && creditLoads.current(ticket)) credits = catalog.credits;
     } catch {
@@ -227,12 +211,16 @@
     return `${loaded}${nextCursor ? '+' : ''}`;
   }
 
-  async function loadCatalog(id: 'agents' | 'plugins' | 'skills' | 'mcp-servers', signal: AbortSignal) {
-    const url = `/api/settings/${id}${id === 'plugins' ? '?archived=false' : ''}`;
-    const [result] = await Promise.allSettled([readPortal<AgentPage | SkillPage | McpServerPage | PluginPage>(url, signal)]);
-    if (signal.aborted) return;
-    if (result.status === 'rejected' || !Array.isArray(result.value.items)) {
-      if (result.status === 'fulfilled' || !accessProblem(result.reason)) {
+  async function loadCatalog(id: RegisterId, signal: AbortSignal) {
+    const url = `/api/settings/${id}${id === 'agents' ? '' : '?archived=false'}`;
+    const result = await resolveRead((s) => readPortal<RegisterPage>(url, s), signal);
+    if (!signal.aborted) reportCatalog(id, result);
+  }
+
+  function reportCatalog(id: RegisterId, result: Outcome<RegisterPage>) {
+    delete catalogs[id];
+    if (!result.ok || !Array.isArray(result.value.items)) {
+      if (result.ok || !accessProblem(result.error)) {
         catalogs[id] = { text: '?', label: 'count unavailable' };
       }
       return;
@@ -247,6 +235,13 @@
   }
 
   function loadSession() {
+    if (shellController.signal.aborted) return;
+    retireReads();
+    sessionController.abort();
+    return invalidate('factory:session');
+  }
+
+  function bindSession(reads: SessionReads) {
     sessionController.abort();
     sessionController = new AbortController();
     const { signal } = sessionController;
@@ -257,66 +252,79 @@
     const accountTicket = creditLoads.next();
     credits = null;
     creditsLoading = true;
-    void readOwner(signal).then((owner) => {
+    void reads.build.result.then((result) => {
       if (signal.aborted) return;
-      if (me && me.user.id !== owner?.user.id) retireDrafts();
-      me = owner;
-    }, () => {
-      if (!signal.aborted) toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
+      if (!result.ok) { void pulse.checkHealth(); return; }
+      build = result.value;
+      pulse.recordInitialBuild(result.value.revision);
     });
-    tracedFetch('/api/copilot/accounts', { signal })
-      .then(async (response) => {
-        const body = response.ok ? await response.json() as Partial<CopilotAccountsDto> : null;
-        if (!signal.aborted && creditLoads.current(accountTicket)) {
-          copilot = Array.isArray(body?.items) ? body as CopilotAccountsDto : null;
-          if (copilot) void loadCredits(copilot);
-          else {
-            creditLoads.next();
-            creditsLoading = false;
-          }
-        }
-      })
-      .catch(() => {
-        if (!signal.aborted && creditLoads.current(accountTicket)) {
-          creditLoads.next();
-          credits = null;
-          creditsLoading = false;
-        }
-      });
+    void reads.owner.result.then((result) => {
+      if (signal.aborted) return;
+      if (!result.ok) {
+        toasts.push({ tone: 'error', message: 'Could not refresh your account. Try again.' });
+        return;
+      }
+      if (me && me.user.id !== result.value?.user.id) retireDrafts();
+      me = result.value;
+    });
+    void reads.accounts.result.then((result) => {
+      if (signal.aborted || !creditLoads.current(accountTicket)) return;
+      copilot = result.ok && Array.isArray(result.value?.items) ? result.value : null;
+      if (copilot) void loadCredits(copilot);
+      else creditsLoading = false;
+    });
     const atStart = connectionSnapshot;
-    tracedFetch('/api/connections', { signal })
-      .then(async (response) => {
-        if (!response.ok) {
-          if (!signal.aborted && response.status === 401) {
-            if (connections) retireDrafts();
-            connectionSnapshot = null;
-            pulse.clearSession();
-            stopAccessChecks?.();
-            stopAccessChecks = null;
-          }
-          return;
+    // A new queue can open and check access while a session refresh is still
+    // pending. Do not make it wait for that older connection snapshot.
+    if (atStart) supersedeGet('/api/connections');
+    void reads.connections.result.then((result) => {
+      if (signal.aborted) return;
+      if (!result.ok || !Array.isArray(result.value?.items)) {
+        if (!result.ok && accessProblem(result.error) === 'AUTH_REQUIRED') {
+          if (connections) retireDrafts();
+          connectionSnapshot = null;
+          pulse.clearSession();
+          stopAccessChecks?.();
+          stopAccessChecks = null;
+        } else {
+          toasts.push({ tone: 'error', message: 'Could not refresh repositories. Try again.' });
         }
-        const { items } = await response.json() as Partial<ConnectionsDto>;
-        if (!Array.isArray(items) || signal.aborted) return;
-        pulse.startRunners(signal);
-        applyConnections(atStart, items, true);
-        if (connections?.length) {
-          for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) void loadCatalog(id, signal);
+        return;
+      }
+      pulse.startRunners(signal);
+      applyConnections(atStart, result.value.items, true);
+      if (connections?.length) {
+        for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) {
+          if (route.page !== id) void loadCatalog(id, signal);
         }
-        stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
-      })
-      .catch(() => {});
+      }
+      stopAccessChecks ??= startAccessChecks(() => performCheckAccess(null));
+    });
   }
+
+  $effect(() => {
+    const reads = session;
+    untrack(() => bindSession(reads));
+    return reads.cancel;
+  });
 
   provideShell({
     pulse,
     reportDeviceLabel(label) { deviceLabel = label; },
     get drafts() { return drafts; },
     guardLeave: navigation.guardLeave,
-    locationChanged: navigation.sync,
+    get url() { return navigation.url; },
+    get entry() { return entry; },
+    get connectionsCount() { return connections?.length ?? null; },
+    get copilotCount() { return copilot?.items.length ?? null; },
+    signOut: () => signOut('Management'),
+    sessionExpired: clearSession,
+    invalidate: (key) => invalidate(key),
+    replaceView(href) { void navigation.go(href, { replace: true, remount: false, shallow: true, state: entry }); },
     get scope() { return scope; },
     get scopeName() { return scopeName; },
     setScope,
+    reportCatalog,
     get accessVersion() { return accessVersion; },
     checkAccess,
     checkRemaining,
@@ -341,7 +349,10 @@
       else if (!canCheckAccess(item.target) || item.state === 'checked') item.state = 'unconfirmed';
     }
     connectionSnapshot = next;
-    if (next.accessChanged) accessVersion += 1;
+    if (next.accessChanged) {
+      supersedeGet('/api/connections');
+      accessVersion += 1;
+    }
     if (next.accessChanged || refreshSummary) loadShellSummary();
   }
 
@@ -400,6 +411,22 @@
     );
   }
 
+  function clearSession() {
+    retireReads();
+    session.cancel();
+    retireDrafts();
+    me = null;
+    connectionSnapshot = null;
+    copilot = null;
+    creditLoads.next();
+    credits = null;
+    creditsLoading = false;
+    sessionController.abort();
+    catalogs = {};
+    stopAccessChecks?.();
+    stopAccessChecks = null;
+  }
+
   async function signOut(component: 'AppShell' | 'Management' = 'AppShell') {
     if (!await navigation.confirmLeave()) return;
     signOutError = false;
@@ -413,17 +440,7 @@
         }, ctx);
         if (!response.ok) throw new Error('Sign out failed');
       });
-      retireDrafts();
-      me = null;
-      connectionSnapshot = null;
-      copilot = null;
-      creditLoads.next();
-      credits = null;
-      creditsLoading = false;
-      sessionController.abort();
-      catalogs = {};
-      stopAccessChecks?.();
-      stopAccessChecks = null;
+      clearSession();
       navigation.go('/settings', { remount: false });
     } catch {
       if (!shellController.signal.aborted) signOutError = true;
@@ -464,19 +481,6 @@
     }, () => {
       applyScope(repoId);
     });
-  }
-
-  function intercept(event: MouseEvent) {
-    if (event.defaultPrevented || event.button !== 0 || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey) return;
-    if (!(event.target instanceof Element)) return;
-    const link = event.target.closest('a[href]');
-    if (!(link instanceof HTMLAnchorElement) || link.target || link.hasAttribute('download')) return;
-    // The anchor's own parts never throw: they're empty for an address that doesn't parse.
-    const { origin, pathname, search, hash } = link;
-    if (origin !== location.origin || /^\/(?:api|auth|assets)\//.test(pathname)) return;
-    if (hash && pathname === location.pathname && search === location.search) return;
-    event.preventDefault();
-    navigation.go(`${pathname}${search}${hash}`);
   }
 
   function runCommand(command: Command): void | Promise<void> {
@@ -538,35 +542,12 @@
     }
   });
 
-  let loadingView = $state(false), viewFailed = $state(false), retryView = $state(0);
-  function loadView() {
-    if (route.page === 'runs' && !RunsPage) return import('../slices/runs/RunsPage.svelte').then((mod) => { RunsPage = mod.default; });
-    if (route.page === 'run-detail' && !RunDetailPage) return import('../slices/runs/RunDetailPage.svelte').then((mod) => { RunDetailPage = mod.default; });
-    if (route.page === 'issues' && !IssuesPage) return import('../slices/issues/IssuesPage.svelte').then((mod) => { IssuesPage = mod.default; });
-    if (route.page === 'pull-requests' && !PullRequestsPage) return import('../slices/pull-requests/PullRequestsPage.svelte').then((mod) => { PullRequestsPage = mod.default; });
-    if (route.page === 'insights' && !InsightsPage) return import('../slices/insights/InsightsPage.svelte').then((mod) => { InsightsPage = mod.default; });
-    if (route.page === 'information' && !InformationPage) return import('../slices/information/InformationPage.svelte').then((mod) => { InformationPage = mod.default; });
-    if (route.page === 'jobs' && !JobsPage) return import('../slices/jobs/JobsPage.svelte').then((mod) => { JobsPage = mod.default; });
-    if (route.page === 'plugins' && !PluginsPage) return import('../slices/plugins/PluginsPage.svelte').then((mod) => { PluginsPage = mod.default; });
-    if (route.page === 'settings' && !SettingsPage) return import('../slices/settings/SettingsPage.svelte').then((mod) => { SettingsPage = mod.default; });
-    if (route.page === 'agents' && !AgentsPage) return import('../slices/agents/AgentsPage.svelte').then((mod) => { AgentsPage = mod.default; });
-    if (route.page === 'skills' && !SkillsPage) return import('../slices/skills/SkillsPage.svelte').then((mod) => { SkillsPage = mod.default; });
-    if (route.page === 'mcp-servers' && !McpServersPage) return import('../slices/mcp-servers/McpServersPage.svelte').then((mod) => { McpServersPage = mod.default; });
-    if (route.page === 'runners' && !RunnersPage) return import('../slices/runners/RunnersPage.svelte').then((mod) => { RunnersPage = mod.default; });
-    return undefined;
-  }
+  let loadingView = $state(false);
   $effect(() => {
-    void retryView;
-    loadingView = viewFailed = false;
-    const pending = loadView();
-    if (!pending) return;
-    let current = true;
+    loadingView = false;
+    if (!router.loading) return;
     const delay = setTimeout(() => { loadingView = true; }, 150);
-    void pending.catch(() => {
-      clearTimeout(delay);
-      if (current) { loadingView = false; viewFailed = true; }
-    });
-    return () => { clearTimeout(delay); current = false; };
+    return () => clearTimeout(delay);
   });
 
   $effect(() => {
@@ -608,14 +589,22 @@
 
   // After the effect above, so a remounting link to an unknown repository still says so.
   $effect(() => {
-    if (connections === null) return;
-    const { repoId, unknown } = resolved;
-    if (unknown) unknownRepository = true;
-    if (repoId !== remembered) remember(repoId);
-    // The entry records the scope it shows. Then the next run finds it recorded, and the address canonical, so it stops.
-    const canonical = canonicalUrl(navigation.url, route, repoId);
-    if (canonical || recorded !== repoId) {
-      navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, state: { scope: repoId } });
+    // A shallow goto during a Kit transition would supersede its commit and discard callbacks.
+    if (router.loading) return;
+    const state: PortalEntry = {};
+    if (recorded !== undefined) state.scope = recorded;
+    let canonical: URL | null = null;
+    if (connections !== null) {
+      const { repoId, unknown } = resolved;
+      if (unknown) unknownRepository = true;
+      if (repoId !== remembered) remember(repoId);
+      state.scope = repoId;
+      canonical = canonicalUrl(navigation.url, route, repoId);
+    }
+    // Report rows can be interactive before the repository picker has loaded.
+    if (route.scoped) state.queue = entry.queue ?? crypto.randomUUID();
+    if (canonical || recorded !== state.scope || entry.queue !== state.queue) {
+      void navigation.go(canonical?.href ?? navigation.url.href, { replace: true, remount: false, shallow: true, state });
     }
   });
 
@@ -629,18 +618,8 @@
     const wide = matchMedia(WIDE_SHELL_MEDIA_QUERY);
     const syncWide = () => { if (wide.matches) railOpen = false; };
     wide.addEventListener('change', syncWide);
-    tracedFetch('/api/build', { signal: shellController.signal })
-      .then(async (response) => {
-        if (!response.ok) return;
-        const loaded: BuildDto = await response.json();
-        if (shellController.signal.aborted) return;
-        build = loaded;
-        pulse.recordInitialBuild(loaded.revision);
-      })
-      .catch(() => { if (!shellController.signal.aborted) void pulse.checkHealth(); });
-    loadSession();
     const summaryTimer = setInterval(() => {
-      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal);
+      if (connections?.length && !pulse.offline) void pulse.loadSummary(sessionController.signal, true);
     }, SUMMARY_POLL_MS);
     return () => {
       clearInterval(summaryTimer);
@@ -651,6 +630,7 @@
       confirmation.dispose();
       sessionController.abort();
       shellController.abort();
+      retireReads();
       navigation.dispose();
       toasts.dispose();
     };
@@ -659,7 +639,7 @@
 
 <svelte:window onpopstate={() => { unknownRepository = false; }} onkeydown={onWindowKeydown}
   onhashchange={() => { if (route.page === 'settings' && settingsSection(location.hash) === 'shortcuts') shortcutsOpen = true; }} />
-<svelte:document onclick={intercept} onfocusin={followFocus} />
+<svelte:document onfocusin={followFocus} />
 
 <div class="shell" class:collapsed={preferences.railCollapsed} data-density={preferences.listDensity}>
   <a class="skip" href="#workspace">Skip to workspace</a>
@@ -701,8 +681,7 @@
   <main id="workspace" tabindex="-1" bind:this={main}>
     <ShellBanners {pulse} {stageLabel} refresh={loadSession} reload={navigation.reload} pendingReasons={navigation.pendingReasons}
       bind:review busy={!!confirmation.active} />
-    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>
-    {:else if viewFailed}<div class="sheet state-panel" role="alert">This view could not load. <button type="button" onclick={() => retryView++}>Retry</button></div>{/if}
+    {#if loadingView}<div class="sheet state-panel" aria-busy="true" role="status">Loading view…</div>{/if}
     {#if signOutError}
       <p class="notice" role="alert">Sign out didn't go through. Try again.</p>
     {/if}
@@ -729,41 +708,7 @@
     {/if}
     {#key pageKey}
       <ErrorBoundary label={route.title}>
-      {#if route.page === 'overview'}
-        <OverviewPage connectionsCount={connections?.length ?? null} copilotCount={copilot?.items.length ?? null} />
-      {:else if route.page === 'runs'}
-        {#if RunsPage}<RunsPage />{/if}
-      {:else if route.page === 'run-detail' && route.runId}
-        {#if RunDetailPage}<RunDetailPage runId={route.runId} />{/if}
-      {:else if route.page === 'issues'}
-        {#if IssuesPage}<IssuesPage />{/if}
-      {:else if route.page === 'pull-requests'}
-        {#if PullRequestsPage}<PullRequestsPage />{/if}
-      {:else if route.page === 'insights'}
-        {#if InsightsPage}<InsightsPage />{/if}
-      {:else if route.page === 'workbench'}
-        <WorkbenchPage />
-      {:else if route.page === 'active-sessions'}
-        <ActiveSessionsPage />
-      {:else if route.page === 'information'}
-        {#if InformationPage}<InformationPage />{/if}
-      {:else if route.page === 'jobs'}
-        {#if JobsPage}<JobsPage />{/if}
-      {:else if route.page === 'plugins'}
-        {#if PluginsPage}<PluginsPage />{/if}
-      {:else if route.page === 'settings'}
-        {#if SettingsPage}<SettingsPage initialHash={navigation.url.hash} onSignOut={() => signOut('Management')} />{/if}
-      {:else if route.page === 'agents'}
-        {#if AgentsPage}<AgentsPage />{/if}
-      {:else if route.page === 'skills'}
-        {#if SkillsPage}<SkillsPage />{/if}
-      {:else if route.page === 'mcp-servers'}
-        {#if McpServersPage}<McpServersPage />{/if}
-      {:else if route.page === 'runners'}
-        {#if RunnersPage}<RunnersPage />{/if}
-      {:else}
-        <PlaceholderPage {hrefs} />
-      {/if}
+        {@render children()}
       </ErrorBoundary>
     {/key}
   </main>

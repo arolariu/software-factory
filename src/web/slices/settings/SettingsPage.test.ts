@@ -3,10 +3,12 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { CopilotAccountsDto, CopilotCatalogDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import Portal from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
+import { beginRead } from '../../shell/http/pending.js';
+import { startSessionReads } from '../../shell/session.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { checkDeviceFlowAction } from './api.js';
+import { checkDeviceFlowAction, readSettings } from './api.js';
 import SettingsPage from './SettingsPage.svelte';
 import '../../portal.css';
 
@@ -54,7 +56,7 @@ function mountSetup() {
   const previous = location.href;
   history.replaceState(null, '', '/setup');
   try {
-    const app = mount(AppShell, { target: root });
+    const app = mount(Portal, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
   } finally {
     history.replaceState(null, '', previous);
@@ -258,11 +260,47 @@ it('inspects a host selection before confirming Classic Git, then reconnects wit
   await page.getByRole('button', { name: 'Reconnect catalog' }).click();
   await project.selectOptions('ticket');
   await page.getByRole('button', { name: 'Adopt tracker and reconnect' }).click();
-  await vi.waitFor(() => expect(posts).toHaveLength(5));
+  await expect.element(page.getByRole('button', { name: 'Classic Git', exact: true })).toHaveAttribute('aria-expanded', 'false');
+  expect(posts).toHaveLength(5);
   expect(posts[2]).toEqual({ requestId: expect.any(String), selectionId: 'ticket', targetBranch: 'stable',
     expectedTargetSha: 'b'.repeat(40), expectedArtifactHead: null, confirmed: true });
   expect(posts[4]).toMatchObject({ connectionId: 'local', expectedArtifactHead: 'c'.repeat(40), confirmed: true });
   expect(wire.mock.calls.some(([url, init]) => String(url).includes('authorization') && init?.method === 'POST')).toBe(false);
+});
+
+it('does not let a late Classic Git connection retire the next portal session', async () => {
+  const connected = Promise.withResolvers<Response>();
+  const wire = signedInOwner();
+  const base = wire.getMockImplementation()!;
+  wire.mockImplementation(async (input, init) => {
+    const path = String(input);
+    if (path.endsWith('/local/selections')) return json({ native: false,
+      items: [{ id: 'ticket', label: 'Local', expiresAt: Date.now() + 600_000 }] });
+    if (path.endsWith('/local/inspect')) return json({
+      label: 'Local', branches: ['main'], suggestedBranch: 'main', targetSha: 'a'.repeat(40), artifactHead: null,
+    });
+    if (path.endsWith('/local/connect')) return connected.promise;
+    return base(input, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Classic Git', exact: true }).click();
+  await page.getByRole('combobox', { name: 'Registered repository' }).selectOptions('ticket');
+  await page.getByRole('button', { name: 'Connect Classic Git' }).click();
+  await vi.waitFor(() => expect(wire.mock.calls.some(([url]) => String(url).endsWith('/local/connect'))).toBe(true));
+  await cleanup?.();
+
+  const owner = Promise.withResolvers<Response>();
+  const next = signedInOwner();
+  const reply = next.getMockImplementation()!;
+  next.mockImplementation((url, init) => url === '/api/me' ? owner.promise : reply(url, init));
+  mountSetup();
+  const reads = () => next.mock.calls.filter(([url]) => url === '/api/me');
+  await vi.waitFor(() => expect(reads()).toHaveLength(1));
+  connected.resolve(json({ connectionId: 'local' }));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  owner.resolve(ownerResponse('Current'));
+  expect(reads()).toHaveLength(1);
+  await expect.element(page.getByRole('button', { name: 'Account: Current' })).toBeVisible();
 });
 
 it('treats native picker cancellation as a no-op and explains an invalid selection', async () => {
@@ -557,8 +595,10 @@ function disconnectFixture(items: ConnectionsDto['items'], readOwner?: () => Res
 function mountConnections(context: ReturnType<typeof shellContext>) {
   const root = document.createElement('div');
   document.body.append(root);
-  const app = mount(SettingsPage, { target: root, context, props: { initialHash: '#connections', onSignOut: async () => {} } });
-  cleanup = async () => { await unmount(app); root.remove(); };
+  const session = startSessionReads();
+  const read = beginRead((signal) => readSettings(session, signal));
+  const app = mount(SettingsPage, { target: root, context, props: { read, initialHash: '#connections', onSignOut: async () => {} } });
+  cleanup = async () => { await unmount(app); session.cancel(); root.remove(); };
 }
 
 it('disconnect checks the reviewed binding', async () => {
@@ -850,6 +890,39 @@ it('retries a failed BYOC read and saves the account limit separately from unsav
   await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
 });
 
+it('keeps fresh owner and account requests alive when a disconnect resolves first', async () => {
+  const wire = signedInOwner(() => json({ workMode: null }));
+  const base = wire.getMockImplementation()!;
+  const release = Promise.withResolvers<void>();
+  const signals: (AbortSignal | null | undefined)[] = [];
+  let disconnected = false;
+  wire.mockImplementation(async (url, init) => {
+    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
+      disconnected = true;
+      return noContent();
+    }
+    if (url === '/api/connections') return json({ items: [{
+      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
+      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
+      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
+    }] });
+    if (disconnected && (url === '/api/me' || url === '/api/copilot/accounts')) {
+      signals.push(init?.signal);
+      await release.promise;
+    }
+    return base(url, init);
+  });
+  mountSetup();
+  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
+  await page.getByRole('dialog', { name: 'Disconnect repository?' }).getByRole('button', { name: 'Disconnect', exact: true }).click();
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
+  await new Promise<void>((resolve) => requestAnimationFrame(() => resolve()));
+  release.resolve();
+  expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Reconnect Sample' })).toBeEnabled();
+});
+
 it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
   const wire = signedInOwner();
   const base = wire.getMockImplementation()!;
@@ -914,6 +987,47 @@ it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the
   await page.getByRole('button', { name: 'Revert relay changes' }).click();
   await expect.element(limit).toHaveValue(6);
   expect(guarded()).toBe(false);
+});
+
+it.each(['/api/authorization/flows', '/api/me'])('keeps setup usable and retries a failed %s read without starting a flow', async (failed) => {
+  let unavailable = true;
+  const wire = vi.fn(async (path: string, _init?: RequestInit) => {
+    if (path === failed && unavailable) return new Response(null, { status: 503 });
+    if (path === '/api/setup/status') return json({ state: 'claimed', paired: true, signInAvailable: true });
+    if (path === '/api/authorization/flows') return json({ flow: {
+      flowId: 'existing', browserInstructions: { userCode: 'TEST-CODE' },
+    } });
+    return new Response(null, { status: 401 });
+  });
+  vi.stubGlobal('fetch', wire);
+  mountSetup();
+  const approval = page.getByRole('button', { name: 'Check approval' });
+  if (failed === '/api/me') await expect.element(approval).toBeEnabled();
+  else await expect.element(page.getByRole('button', { name: 'Sign in with GitHub' })).toBeEnabled();
+  unavailable = false;
+  await page.getByRole('button', { name: 'Retry settings' }).click();
+  await expect.element(approval).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Retry settings' })).not.toBeInTheDocument();
+  expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it.each(['/api/connections', '/api/copilot/accounts'])('keeps other settings and edits usable while %s recovers', async (failed) => {
+  const wire = signedInOwner(() => new Response(null, { status: 409 }));
+  const base = wire.getMockImplementation()!;
+  let unavailable = true;
+  wire.mockImplementation((url, init) => url === failed && unavailable
+    ? Promise.resolve(new Response(null, { status: 503 })) : base(url, init));
+  const root = mountSetup();
+  await openTab('Managed Runtimes');
+  await openTab('Factory');
+  const name = page.getByLabelText('Device name');
+  await name.fill('Pending edit');
+  expect(root.textContent).not.toContain(failed === '/api/connections' ? 'No repositories connected yet' : 'No Copilot account linked yet');
+  unavailable = false;
+  await page.getByRole('button', { name: 'Retry settings' }).click();
+  await expect.element(page.getByRole('button', { name: 'Retry settings' })).not.toBeInTheDocument();
+  await expect.element(name).toHaveValue('Pending edit');
+  expect(wire.mock.calls.filter(([url]) => url === failed)).toHaveLength(2);
 });
 
 it('makes an unavailable setup visible without exposing the response body', async () => {
@@ -1469,7 +1583,8 @@ it('reports non-401 identity errors and ignores aborts after unmount', async () 
   }));
   mountSetup();
   const settings = page.getByRole('region', { name: 'Settings workspace' });
-  await expect.element(settings.getByRole('alert')).toHaveTextContent('That action could not be completed. Check your session or try again.');
+  await expect.element(settings.getByRole('alert')).toMatchTextContent(/Could not load owner account/);
+  await expect.element(settings.getByRole('button', { name: 'Retry settings' })).toBeEnabled();
   await cleanup?.();
   cleanup = undefined;
 
@@ -2057,9 +2172,10 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
     return json({});
   }));
 
+  const read = (signal: AbortSignal) => readSettings(startSessionReads(), signal);
   let direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '', onSignOut: async () => {} },
     context: shellContext({}),
   });
   cleanup = async () => {
@@ -2073,7 +2189,7 @@ it('mounts SettingsPage directly across unclaimed setup and claimed Connections,
   signedInOwner();
   direct = mount(SettingsPage, {
     target: root,
-    props: { initialHash: '#connections', onSignOut: async () => {} },
+    props: { read: beginRead(read), initialHash: '#connections', onSignOut: async () => {} },
     context: shellContext({}),
   });
   await expect.element(page.getByRole('tab', { name: 'Connections' })).toHaveAttribute('aria-selected', 'true');

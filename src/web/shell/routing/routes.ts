@@ -78,27 +78,29 @@ export function settingsSection(hash: string) {
   return settingsLinks.get(hash.replace(/^#/, '').toLowerCase()) ?? null;
 }
 
-const overview = page('overview', 'overview', true);
-const insights = page('insights', 'insights', true);
+const aliases = new Map([
+  ['/', '/overview'], ['/statistics', '/insights'], ['/setup', '/settings'],
+  ['/settings/jobs', '/jobs'], ['/settings/plugins', '/plugins'],
+  ['/settings/factory', '/settings'], ['/settings/copilot', '/settings'], ['/settings/repository', '/settings'],
+]);
+
+/** Resolve old links without rewriting the owner's address or creating a history entry. */
+export function portalPath(pathname: string) {
+  const path = pathname.length > 1 ? pathname.replace(/\/$/, '') : pathname;
+  return aliases.get(path) ?? path;
+}
+
 const pages = new Map<string, Route>([
-  ['/', overview],
-  ['/overview', overview],
+  ['/overview', page('overview', 'overview', true)],
   ['/runs', page('runs', 'runs', true)],
   ['/issues', page('issues', 'issues', true)],
   ['/pull-requests', page('pull-requests', 'pull-requests', true)],
-  ['/insights', insights],
-  ['/statistics', insights],
+  ['/insights', page('insights', 'insights', true)],
   ['/active-sessions', page('active-sessions', 'runs', true)],
   ['/information', page('information', 'information')],
   ['/jobs', page('jobs', 'jobs')],
-  ['/settings/jobs', page('jobs', 'jobs')],
   ['/plugins', page('plugins', 'plugins')],
-  ['/settings/plugins', page('plugins', 'plugins')],
-  ['/setup', settings],
   ['/settings', settings],
-  ['/settings/factory', settings],
-  ['/settings/copilot', settings],
-  ['/settings/repository', settings],
   ['/settings/agents', page('agents', 'agents')],
   ['/settings/skills', page('skills', 'skills')],
   ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
@@ -111,8 +113,6 @@ const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
   ['pull-requests', { view: 'pull-requests', rail: 'pull-requests' }],
   ['runs', { view: 'runs', rail: 'runs' }],
 ]);
-const runDetailPath = /^\/runs\/([^/]+)$/;
-const workbenchPath = /^\/connections(?:\/([^/]+)(?:\/([^/]+))?)?$/;
 const opaquePattern = new RegExp(OPAQUE_ID_PATTERN);
 
 function decodeOpaque(segment: string): string | null {
@@ -124,22 +124,26 @@ function decodeOpaque(segment: string): string | null {
   }
 }
 
-/** Resolves a portal `URL` into its normalized {@link Route} descriptor. */
-export function routeOf(url: URL): Route {
-  const path = url.pathname.length > 1 ? url.pathname.replace(/\/$/, '') : url.pathname;
-  const fixed = pages.get(path);
-  if (fixed) return { ...fixed };
-  const runMatch = runDetailPath.exec(path);
-  if (runMatch) {
-    const runId = decodeOpaque(runMatch[1]!);
-    return runId ? page('run-detail', 'runs', false, runId) : { ...notFound };
-  }
-  const match = workbenchPath.exec(path);
-  const [, segment, name = 'issues'] = match ?? [];
-  const view = match && views.get(name);
-  const connectionId = segment === undefined ? null : decodeOpaque(segment);
-  if (!view || (segment !== undefined && connectionId === null)) return { ...notFound };
+/** Describe the route selected by Kit; this does not choose or import a page. */
+export function describeRoute(id: string | null, params: Readonly<Record<string, string | undefined>>): Route {
+  if (id === '/runs/[runId=opaque]' && params['runId']) return page('run-detail', 'runs', false, params['runId']);
+  if (!id?.startsWith('/connections')) return pages.get(id ?? '') ?? notFound;
+  const view = views.get(params['view'] ?? 'issues');
+  const connectionId = params['connectionId'] ?? null;
+  if (!view) return notFound;
   return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view, runId: null };
+}
+
+/** Classify saved addresses and early telemetry before a Kit page is available. */
+export function routeOf(url: URL): Route {
+  const path = portalPath(url.pathname);
+  const [, base, segment, view, extra] = path.split('/');
+  if (extra !== undefined) return notFound;
+  const id = segment === undefined ? undefined : decodeOpaque(segment);
+  if (id === null) return notFound;
+  if (base === 'runs' && id && view === undefined) return describeRoute('/runs/[runId=opaque]', { runId: id });
+  if (base === 'connections') return describeRoute('/connections', { connectionId: id, view });
+  return pages.get(path) ?? notFound;
 }
 
 /** Keep the active repository when linking to an unfiltered work page. */

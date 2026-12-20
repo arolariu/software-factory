@@ -1,3 +1,4 @@
+import { readDetailPage } from './page-reads.js';
 import { mount, tick, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -7,8 +8,9 @@ import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shar
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
-import { createNavigation } from '../../shell/routing/navigation.svelte.js';
+import { createNavigation } from '../../shell/routing/navigation.test-helper.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
@@ -139,30 +141,50 @@ const sampleDetail: RunDetail = {
   observedAt: '2026-12-03T11:55:00.000Z',
 };
 
+it('does not start a second detail poll while a read is still pending', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const delayed = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({});
+    return ++reads === 1 ? Response.json(sampleDetail) : delayed.promise;
+  });
+  try {
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('tab', { name: 'Files' })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(reads).toBe(2);
+  } finally {
+    delayed.resolve(Response.json(sampleDetail));
+    vi.useRealTimers();
+  }
+});
+
 it('steps through active runs separately from decisions and wraps to the oldest decision', async () => {
-  const pulse = createShellPulse((state) => state === 'completed');
-  const item = (id: string, kind: string) => ({
-    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
+  const pulse = createShellPulse();
+  const item = (id: string, kind: 'decision' | 'action' | '') => ({
+    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working' as const,
+    connectionId: 'c1', stage: 'build' as const,
     pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
   });
   const first = item('41', 'decision');
   first.pendingItems.push({ ...first.pendingItems[0]!, id: 'question' });
-  pulse.recordOverview({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  pulse.recordPulse(pulseFixture({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] }));
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   try {
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ pulse }) });
     await expect.element(page.getByText('Run 2 of 2 with decisions')).toBeVisible();
     expect(target.textContent).toContain('3 decisions');
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');
-    pulse.recordOverview({ runs: [item('43', 'decision')] });
+    pulse.recordPulse(pulseFixture({ runs: [item('43', 'decision')] }));
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
-    pulse.recordOverview({ runs: [item('43', 'action'), item('41', 'decision')] });
+    pulse.recordPulse(pulseFixture({ runs: [item('43', 'action'), item('41', 'decision')] }));
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toBeVisible();
     expect(target.textContent).not.toContain('Run 1 of 1 with decisions');
-    pulse.recordOverview({ runs: [{ ...first, runId: 'run-43' }] });
+    pulse.recordPulse(pulseFixture({ runs: [{ ...first, runId: 'run-43' }] }));
     await expect.element(page.getByText('Run 1 of 1 with decisions')).toBeVisible();
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
   } finally { pulse.dispose(); }
@@ -182,7 +204,7 @@ it('links the current pull request beside the unchanged issue action only when a
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   const issue = page.getByRole('link', { name: 'Open issue' });
   await expect.element(issue).toHaveAttribute('href', sampleDetail.run.issueUrl);
@@ -238,7 +260,7 @@ it.each(['scope', 'access'])('disables retained run actions during and after fai
     if (url.endsWith('/pull')) return Response.json({});
     return ++reads === 2 ? refresh.promise : Response.json(actionableDetail());
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await expect.element(button('Approve plan')).toBeEnabled();
   if (change === 'scope') scope.current = 'r1';
@@ -274,7 +296,7 @@ it.each([
     if (init?.method === 'POST') { writes.push(url); return Response.json({ operationId: 'accepted' }); }
     return Response.json(next);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const button = (label: string) => page.getByRole('button', { name: label, exact: true });
   if (name === 'Confirm reject') await button('Reject plan').click();
   if (name === 'Confirm skip') await button('Skip piece').click();
@@ -323,7 +345,7 @@ it.each(['new scope', 'failed refresh', 'retired connection'])('does not carry a
     if (++reads > 1 && change === 'failed refresh') return new Response(null, { status: 503 });
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   await page.getByRole('button', { name: 'Approve plan' }).click();
   await requested.promise;
   if (change === 'retired connection') drafts.retireConnection('c1');
@@ -339,7 +361,7 @@ it('expires open reject, skip and stop confirmations when a poll replaces their 
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const detail = actionableDetail();
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : detail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const button = (name: string) => page.getByRole('button', { name, exact: true });
   await button('Reject plan').click();
   await expect.element(button('Confirm reject')).toBeVisible();
@@ -375,7 +397,7 @@ it.each(['new attempt', 'unverified access'])('does not send pending conflict gu
         { attempt, trigger: 'owner', mergerModel: 'test', state: 'completed', outcome: 'failed', expectedBaseSha: 'base', expectedHeadSha: 'head' },
       ] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   const field = page.getByLabelText(/Additional context for Copilot/);
   await field.fill('For the first attempt');
@@ -408,7 +430,7 @@ it('does not announce a late accepted retry as belonging to a newer attempt', as
       attention: { code: 'CONFLICT_CHECKS_FAILED', note: 'Check failed' }, actions: { ...sampleDetail.actions, retryConflicts: ok },
       conflictAttempts: [{ attempt, trigger: 'automatic', state: 'completed', outcome: 'failed', mergerModel: 'test' }] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
   await started.promise;
@@ -446,7 +468,7 @@ it('submits guided conflict re-launches and disables the form while the request 
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Instructions: Earlier guidance')).toBeVisible();
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByLabelText(/Additional context for Copilot/).fill('  Keep the published commits.  ');
@@ -490,7 +512,7 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
     if (++reads === 2) return delayed;
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ reportFreshness }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ reportFreshness }) });
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
   expect(target.textContent).not.toContain('Recheck');
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
@@ -521,7 +543,7 @@ it('rewrites generic conflict recheck copy when conflict recovery replaces reche
     if (url === '/api/runs/run-43/pull') return Response.json({});
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Check the pull request on GitHub. ·')).toBeVisible();
   expect(target.textContent).not.toContain('then recheck');
 });
@@ -548,7 +570,7 @@ it('restores unsent conflict instructions for the same attempt only and protects
     }
     return Response.json(detail);
   });
-  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const show = () => mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   const launch = page.getByRole('button', { name: 'Re-launch with instructions' });
   const retry = page.getByRole('button', { name: 'Re-launch conflict resolution' });
   const field = page.getByLabelText('Additional context for Copilot (optional)');
@@ -608,7 +630,7 @@ it('replays an unconfirmed conflict request with the same guidance and request i
     if (++reads === 2) return new Response(null, { status: 500 });
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
   await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
@@ -647,7 +669,7 @@ it('offers recheck for an invalid pull head', async () => {
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
   expect(target.textContent).not.toContain('Re-launch with instructions');
@@ -675,7 +697,7 @@ it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', a
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Visual evidence needed')).toBeVisible();
   expect(target.textContent).not.toContain('reason not recognized');
   await expect.element(page.getByRole('button', { name: 'Recheck' })).toBeVisible();
@@ -698,7 +720,7 @@ it('allows editing again after a confirmed conflict retry rejection', async () =
     if (init?.method === 'POST') return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
   await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
@@ -716,7 +738,7 @@ it('displays the durable premium total without attributing unknown stage costs',
     costTotals: { aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 },
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
   await expect.element(page.getByText('Premium requests', { exact: true })).toBeVisible();
   expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
 });
@@ -731,7 +753,7 @@ it('counts a session with a measured checkpoint and a missing checkpoint only on
     ],
   };
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : detail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Cost', exact: true }).click();
   await expect.element(page.getByText('1 measured · 1 partly measured · 0 unmeasured sessions')).toBeVisible();
 });
@@ -741,7 +763,7 @@ it('opens the exact ordinal in a piece deep link, not the first piece or the ove
   history.replaceState(null, '', '/runs/run-43#piece-2');
   try {
     vi.stubGlobal('fetch', async () => Response.json(sampleDetail));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('tab', { name: /Pieces/, selected: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Timeout telemetry' })).toHaveAttribute('aria-expanded', 'true');
     await expect.element(page.getByRole('button', { name: 'Stable retry scheduling' })).toHaveAttribute('aria-expanded', 'false');
@@ -755,7 +777,7 @@ it('honors an explicit session destination without overwriting the selected tab 
   history.replaceState(null, '', '/runs/run-43#session-s2');
   try {
     vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/csrf') ? { csrfToken: 'ok' } : sampleDetail));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('tab', { name: /Sessions/, selected: true })).toBeVisible();
     await page.getByRole('tab', { name: /Plan/ }).click();
     const refresh = page.getByRole('button', { name: 'Check GitHub status' });
@@ -772,7 +794,7 @@ it('keeps sub-cent credit measurements distinct from zero in Sessions and Cost',
   data.sessions[0]!.usage!.aiCredits = 0.004;
   data.run.usage = { measured: 0.004, unmeasuredSessions: 1 };
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Sessions' }).click();
   await expect.element(page.getByRole('region', { name: 'Sessions table' })).toMatchTextContent('< 0.01');
   await page.getByRole('tab', { name: 'Cost' }).click();
@@ -786,7 +808,7 @@ it('wraps long paths in plan feedback at 320 px without changing copyable whites
   data.revisions![0]!.feedback = feedback;
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
   await page.viewport(320, 720);
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Plan' }).click();
   const panel = target.querySelector('.feedback-quote')!;
   expect(panel.textContent).toContain(feedback);
@@ -797,7 +819,7 @@ it('wraps long paths in plan feedback at 320 px without changing copyable whites
 it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('tab', { name: 'Plan', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Files' }).click();
   const follow = async (hash: string, tab: string) => {
@@ -819,7 +841,7 @@ it('ignores unrelated fragments but follows run tabs and anchors after a legacy 
 it('restores Overview when Back returns from Files to the run URL without a fragment', async () => {
   history.replaceState(null, '', '/runs/run-43');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const overview = page.getByRole('tab', { name: 'Overview' });
   await expect.element(overview).toHaveAttribute('aria-selected', 'true');
   history.pushState(history.state, '', '#workspace');
@@ -843,7 +865,7 @@ it('opens the recorded request beside the adjacent diff when a revision retires 
     if (polling) return Response.json({ ...sampleDetail, run: { ...sampleDetail.run, title: 'Polled revision' } });
     return Response.json(refreshed ? sampleDetail : initial);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Request changes…' }).click();
   await page.getByLabelText('What should the planner change?').fill('Unsent draft');
   refreshed = true;
@@ -880,7 +902,7 @@ it('keeps a manually expanded plan comparison open across fresh copies of the sa
   let polling = false;
   vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull') ? Response.json({}) :
     Response.json(polling ? { ...sampleDetail, run: { ...sampleDetail.run, title: 'Refreshed plan' } } : sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Plan' }).click();
   await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
   polling = true;
@@ -898,7 +920,7 @@ it('shows dependency-only edits in the detailed plan diff, including reordered r
   ] };
   const detail = { ...sampleDetail, pull: null, plan: current, revisions: [older, current] };
   vi.stubGlobal('fetch', async () => Response.json(detail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Plan' }).click();
   await page.getByRole('button', { name: 'Show detailed diff from v1' }).click();
   const diff = page.getByRole('region', { name: 'Plan revision changes' });
@@ -914,7 +936,7 @@ it('keeps feedback written before owner discovery and drops it only after a conf
   const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
   const nav = createNavigation(confirm);
   const context = shellContext({ drafts, guardLeave: nav.guardLeave });
-  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const show = () => mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   try {
     instance = show();
     await page.getByRole('button', { name: 'Request changes…' }).click();
@@ -942,7 +964,7 @@ it.each(['resolved', 'revised'])('releases a parked decision when a refreshed ru
   const drafts = createDrafts();
   let unsafe: () => boolean | string = () => false;
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : current));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({
     drafts, guardLeave(guard) { unsafe = guard; return () => {}; },
   }) });
   await page.getByRole('button', { name: 'Request changes…' }).click();
@@ -973,7 +995,7 @@ it.each(['refresh', 'remount'])('keeps open answers and retries across a plan re
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/csrf') ? { csrfToken: 'ok' } : detail));
   const drafts = createDrafts();
   const context = shellContext({ drafts });
-  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const show = () => mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   instance = show();
   const answer = page.getByLabelText('Your answer');
   const retry = page.getByLabelText(/Additional context for Copilot/);
@@ -1001,7 +1023,7 @@ it.each(['refresh', 'remount'])('keeps open answers and retries across a plan re
 });
 
 it.each(['expired', 'offline'])('offers only the unsent run text when a revision write is %s', async (condition) => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const drafts = createDrafts();
   let writes = 0;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
@@ -1014,7 +1036,7 @@ it.each(['expired', 'offline'])('offers only the unsent run text when a revision
     return Response.json(url.endsWith('/pull') ? {} : sampleDetail);
   });
   try {
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse, drafts }) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ pulse, drafts }) });
     await page.getByRole('button', { name: 'Request changes…' }).click();
     const field = page.getByLabelText('What should the planner change?');
     await field.fill('Retain the current API');
@@ -1034,7 +1056,7 @@ it('restores only unsent feedback for the same connection and plan revision', as
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   let unsafe: () => boolean | string = () => false;
   const context = shellContext({ guardLeave(check) { unsafe = check; return () => { unsafe = () => false; }; } });
-  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const show = () => mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   instance = show();
   await page.getByRole('button', { name: 'Request changes…' }).click();
   const feedback = page.getByLabelText('What should the planner change?');
@@ -1102,7 +1124,7 @@ it('opens on Overview without overwriting a deliberate tab and preserves review 
     return Response.json(sampleDetail);
   }));
   const refreshSummary = vi.fn();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ refreshSummary }) });
 
   await expect.element(page.getByRole('heading', { name: /#43 Retry stalled imports/ })).toBeVisible();
   await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
@@ -1217,7 +1239,7 @@ it('shows read-only notice and hides mutating controls on an active mirrored run
     if (url.endsWith('/pull')) return Response.json({ pull: null });
     return Response.json(mirroredDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeVisible();
@@ -1265,7 +1287,7 @@ it('renders running and failed conflict-stage outcomes without offering merge', 
         actions: { ...sampleDetail.actions, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' } },
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByText(outcome.fact, { exact: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
     await unmount(instance);
@@ -1319,7 +1341,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     }
     return Response.json(actionDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
   await page.getByRole('button', { name: 'Retry planning' }).click();
@@ -1369,7 +1391,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
       actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok },
     });
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Paused by owner')).toBeVisible();
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
@@ -1401,7 +1423,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     attention: { code: 'RUNS_DISABLED', note: null },
     actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
   })));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText('Note without line')).toBeVisible();
@@ -1423,7 +1445,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
         }],
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await page.getByRole('tab', { name: /Pieces/ }).click();
     await expect.element(page.getByRole('button', { name: 'Retry review' })).toBeVisible();
     await vi.advanceTimersByTimeAsync(8_500);
@@ -1494,7 +1516,7 @@ it('exercises Inspect activity across session variants, GitHub-managed retry/rec
     });
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Retry planning' })).toBeVisible();
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await page.getByRole('button', { name: 'Retry review' }).first().click();
@@ -1518,13 +1540,13 @@ it('exercises Inspect activity across session variants, GitHub-managed retry/rec
 
 it('shows signed-out and unavailable states cleanly', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
   await unmount(instance);
 
   const failFetch = vi.fn(async () => new Response(null, { status: 404 }));
   vi.stubGlobal('fetch', failFetch);
-  instance = mount(RunDetailPage, { target, props: { runId: 'missing' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('missing'), runId: 'missing' }, context: shellContext({}) });
   await expect.element(page.getByText('Run unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
@@ -1560,7 +1582,7 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
     return Response.json({ headSha, fileId, source: { state: ['text', 'binary', 'too_large', 'unavailable'][index] },
       diff: { state: 'text', text: '' } });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Browse files' }).click();
   const explorer = page.getByRole('region', { name: 'Changed files' });
   const retry = explorer.getByRole('button', { name: 'Retry' });
@@ -1644,7 +1666,7 @@ it.each([
       files: [{ path: 'source.ts', fileId, fileProof: 'a'.repeat(64) }], filesComplete: true, checks: { items: [], total: 0 }, documents: {},
     } });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Files' }).click();
   const mark = page.getByRole('checkbox', { name: 'Viewed this revision' });
   await mark.click();
@@ -1676,7 +1698,7 @@ it('follows line 801 between views and keeps explicit marks only within the same
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const filesTab = page.getByRole('tab', { name: 'Files' });
   await filesTab.click();
   const panel = page.getByRole('region', { name: 'Changed files' });
@@ -1728,7 +1750,7 @@ it('navigates patch sections and literal matches across 500-line pages without f
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Files' }).click();
   const panel = page.getByRole('region', { name: 'Changed files' });
   const action = (name: string) => panel.getByRole('button', { name, exact: true });
@@ -1787,7 +1809,7 @@ it('jumps only to proven finding coordinates and retires a mark when the file lo
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const pieces = page.getByRole('tab', { name: 'Pieces' });
   const action = (name: string) => page.getByRole('button', { name, exact: true });
   await pieces.click();
@@ -1823,7 +1845,7 @@ it('offers current-file inspection instead of linking an earlier finding to a di
     if (url.includes('/pull/file?')) return Response.json({ headSha, fileId, source: { state: 'text', text: 'Current source' }, diff: { state: 'unavailable' } });
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Pieces' }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText(/head does not match this comparison/)).toBeVisible();
@@ -1851,7 +1873,7 @@ it('locates a verified finding in source when the patch is partial without sendi
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Pieces' }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await page.getByRole('button', { name: 'Open src/retry.ts:801' }).click();
@@ -1868,7 +1890,7 @@ it('locates a verified finding in source when the patch is partial without sendi
 it('keeps the other evidence tabs usable when the pull cannot be read', async () => {
   vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull')
     ? new Response(null, { status: 503 }) : Response.json(sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: /Files/ }).click();
   await expect.element(page.getByText(/No file list available/)).toBeVisible();
   await page.getByRole('tab', { name: 'Overview' }).click();
@@ -1912,7 +1934,7 @@ it('opens the exact file and rejects late evidence on selection and head changes
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('b/item.ts')).toBeVisible();
   await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
   expect(signals).toHaveLength(0);
@@ -1984,7 +2006,7 @@ it.each(['head', 'base'])('revokes the shared merge decision when a file reports
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const merge = page.getByRole('button', { name: 'Merge pull request' });
   const confirm = page.getByRole('button', { name: 'Confirm merge' });
   await merge.click();
@@ -2036,7 +2058,7 @@ it.each(['base change', 'failed detail', 'unchanged'])('rechecks merge consent a
     if (refreshed && change === 'failed detail') return new Response(null, { status: 503 });
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const confirm = page.getByRole('button', { name: 'Confirm merge' });
   await page.getByRole('button', { name: 'Merge pull request' }).click();
   await confirm.click();
@@ -2059,7 +2081,7 @@ it.each([['completed', 'Merged'], ['needs_attention', 'Closed']] as const)(
       attention: state === 'needs_attention' ? { code: 'PULL_CLOSED', note: null } : null,
     };
     vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull') ? new Response(null, { status: 503 }) : Response.json(detail));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
     await expect.element(page.getByRole('banner').getByText(label, { exact: true })).toBeVisible();
     await expect.element(page.getByText(`PR #84 · ${label}`, { exact: true })).toBeVisible();
@@ -2086,7 +2108,7 @@ it('distinguishes a pending merge decision from blocked or missing live evidence
     if (url.endsWith('/pull')) return Response.json({ pull: missing ? null : blocked });
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
   expect(target.textContent).not.toContain('Ready to merge');
   await expect.element(page.getByText('Blocked by repo rules', { exact: true })).toBeVisible();
@@ -2103,7 +2125,7 @@ it('distinguishes a pending merge decision from blocked or missing live evidence
   await expect.element(page.getByText('Review required', { exact: true })).toBeVisible();
 });
 
-it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
+function localReview() {
   const headSha = 'a'.repeat(40), baseSha = 'b'.repeat(40);
   const detail = {
     ...sampleDetail, localGit: { targetRef: 'main', checkpointPending: false },
@@ -2115,16 +2137,46 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
       pieceId: null, pieceOrdinal: null, since: sampleDetail.run.updatedAt, actionLabel: 'Merge', externalUrl: null }],
     actions: { ...sampleDetail.actions, merge: ok },
   };
+  const pull = { ...detail.pull, title: 'Local result', headRef: 'factory/result',
+    baseRef: 'main', baseSha, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
+    filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
+    additions: null, deletions: null, documents: { plan: null, adr: null } };
+  return { detail, pull, headSha, baseSha };
+}
+
+it.each(['base', 'epoch', 'checkpoint'])('revokes a Classic Git merge confirmation when a route poll changes the %s', async (change) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const { detail, pull } = localReview();
+  const posts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') posts.push(url);
+    return Response.json(url.endsWith('/pull') ? { pull } : detail);
+  });
+  try {
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+    const confirm = page.getByRole('button', { name: 'Confirm merge' });
+    await page.getByRole('button', { name: 'Merge pull request' }).click();
+    await expect.element(confirm).toBeEnabled();
+    if (change === 'base') pull.baseSha = 'c'.repeat(40);
+    else if (change === 'epoch') detail.ownership.epoch++;
+    else detail.localGit.checkpointPending = true;
+    await vi.advanceTimersByTimeAsync(8_000);
+    await expect.element(confirm).not.toBeInTheDocument();
+    await expect.element(page.getByText(change === 'epoch' ? /Run ownership changed/ : /Review the changes before merging/)).toBeVisible();
+    expect(posts).toEqual([]);
+  } finally { vi.useRealTimers(); }
+});
+
+it('binds a Classic Git merge confirmation to the reviewed base, head and epoch and explains checkout refusal', async () => {
+  const { detail, pull, baseSha, headSha } = localReview();
   const posts: object[] = [];
   const renewed = Promise.withResolvers<void>();
-  let comparedBase = baseSha;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'csrf' });
-    if (url.endsWith('/pull') && detail.ownership.epoch === 4) await renewed.promise;
-    if (url.endsWith('/pull')) return Response.json({ pull: { ...detail.pull, title: 'Local result', headRef: 'factory/result',
-      baseRef: 'main', baseSha: comparedBase, headSha, mergeable: true, mergeableState: 'clean', state: 'open', merged: false,
-      filesComplete: true, files: [], checks: { passed: 0, failed: 0, pending: 0, total: 0, items: [] },
-      additions: null, deletions: null, documents: { plan: null, adr: null } } });
+    if (url.endsWith('/pull')) {
+      if (detail.ownership.epoch === 4) await renewed.promise;
+      return Response.json({ pull: { ...pull, ...detail.pull } });
+    }
     if (url.endsWith('/merge')) {
       posts.push(JSON.parse(String(init?.body)));
       return Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409 });
@@ -2133,7 +2185,7 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   });
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   try {
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await page.getByRole('button', { name: 'Merge pull request' }).click();
     detail.ownership.epoch = 4;
     await vi.advanceTimersByTimeAsync(8_500);
@@ -2153,7 +2205,7 @@ it('binds a Classic Git merge confirmation to the reviewed base, head and epoch 
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), method: 'merge',
     expectedHeadSha: headSha, expectedBaseSha: baseSha, expectedEpoch: 4 }]));
   await expect.element(page.getByText(/switch away from the target branch/)).toBeVisible();
-  comparedBase = 'd'.repeat(40);
+  pull.baseSha = 'd'.repeat(40);
   await page.getByRole('button', { name: 'Refresh run' }).click();
   await expect.element(page.getByText(/Base changed from bbbbbbbb to dddddddd/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Merge pull request' })).not.toBeInTheDocument();
@@ -2191,7 +2243,7 @@ it('keeps an imported local run read-only and allows explicit retirement before 
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recover or retire run' }).click();
   await expect.element(page.getByText(/No plan yet/)).toBeVisible();
   await page.getByRole('checkbox', { name: /previous factory/ }).click();
@@ -2261,7 +2313,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
     return Response.json(merged ? { ...readyDetail, run: { ...readyDetail.run, state: 'completed' }, pendingItems: [] } : readyDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Add plan and ADR for #43')).toBeVisible();
   await expect.element(page.getByText('copilot/issue-43-plan → main')).toBeVisible();
   await expect.element(page.getByText('ci / test')).toBeVisible();
@@ -2328,7 +2380,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
     }
     return Response.json(readyDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).toBeVisible();
   await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
   await page.getByRole('button', { name: 'Confirm merge', exact: true }).click();
@@ -2347,7 +2399,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
       if (url === '/api/runs/run-43/pull') return Response.json({ pull: { ...livePull.pull, headSha: currentSha, baseSnapshot } });
       return Response.json(readyDetail);
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).toBeVisible();
     await page.getByRole('button', { name: 'Merge pull request', exact: true }).click();
     await expect.element(page.getByRole('button', { name: 'Confirm merge', exact: true })).toBeVisible();
@@ -2373,7 +2425,7 @@ it('loads live draft PR details, inline plan/ADR markdown, live refresh, degrade
     if (url === '/api/runs/run-43/pull') return new Response(null, { status: 503 });
     return Response.json(readyDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Live pull request details are temporarily unavailable.')).toBeVisible();
   expect(getComputedStyle(target.querySelector('.pr-warn')!).color).toBe('rgb(75, 83, 112)');
   await expect.element(page.getByText(/Check the current revision on GitHub or refresh the run/)).toBeVisible();
@@ -2443,7 +2495,7 @@ it('supports retrying a failed piece with additional context, skipping a failed 
     return Response.json(failedDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Copilot made no changes').first()).toBeVisible();
   await expect.element(page.getByText('×2')).toBeVisible();
   await expect.element(page.getByText('ci / build')).toBeVisible();
@@ -2523,7 +2575,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     if (url === '/api/runs/run-43/pull') return Response.json(pullResponse);
     return Response.json(emptyPiecesDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('tab', { name: /Overview/ })).toHaveAttribute('aria-selected', 'true');
   await expect.element(page.getByText(/Minimal PR/)).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Inspect' })).toHaveClass('control-link');
@@ -2550,7 +2602,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     if (init?.method === 'POST') { posts.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
     return Response.json(edgeDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText(/changes 1 file outside the plan documents/)).toBeVisible();
   await page.getByRole('button', { name: 'Request changes…' }).click();
   await page.getByLabelText('What should the planner change?').fill('   ');
@@ -2594,7 +2646,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
         plan: { ...sampleDetail.plan!, documents: null },
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await vi.waitFor(() => expect(pullCall).toBe(1));
     // Trigger refresh -> starts pullCall 2 which returns {} (no 'pull' key)
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
@@ -2681,7 +2733,7 @@ it('shows Local SDK badges for factory_managed sessions without URLs and support
     }
     return Response.json(factoryDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Verify Local SDK badges in Sessions tab without broken links
   await page.getByRole('tab', { name: /Sessions/ }).click();
@@ -2763,7 +2815,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
     return Response.json(ownedAfterTakeover ? ownedDetail : mirroredCollisionDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: ask }) });
 
   // Collision banner offers both Stop local run and Stop remote run
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
@@ -2843,7 +2895,7 @@ function detailCollision() {
 
 it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
   const { writes } = detailCollision();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByRole('button', { name: 'Stop this remote run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop other remote run' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
@@ -2862,7 +2914,7 @@ it('stop only the reviewed duplicate', async () => {
   const pending = Promise.withResolvers<boolean>();
   const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: ask }) });
   const stop = page.getByRole('button', { name: 'Stop other remote run' });
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
   expect(ask.mock.lastCall?.[0].message).toContain('Work-Laptop');
@@ -2892,7 +2944,7 @@ it.each(['access change', 'scope change', 'failed read'])('requires a successful
   const context = shellContext({ confirm: async () => true });
   Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
   Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   const stop = page.getByRole('button', { name: 'Stop other remote run' });
   await expect.element(stop).toBeEnabled();
   if (change === 'failed read') {
@@ -2935,7 +2987,7 @@ it.each([
   const token = Promise.withResolvers<Response>();
   csrf.mockReturnValueOnce(token.promise);
   const drafts = createDrafts();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
   await page.getByRole('button', { name: action }).click();
   await expect.poll(() => csrf.mock.calls.length).toBe(1);
   if (change === 'other ID') detail.duplicateCollisionRunId = 'run-new-peer';
@@ -2958,7 +3010,7 @@ it.each(['sign-out', 'remount', 'access denied', 'lost ownership'] as const)(
     const { detail, writes, csrf, read } = detailCollision();
     const answer = Promise.withResolvers<boolean>();
     const context = shellContext({ confirm: () => answer.promise });
-    const props = { runId: 'run-43' };
+    const props = { read: readDetailPage('run-43'), runId: 'run-43' };
     instance = mount(RunDetailPage, { target, props, context });
     const stop = page.getByRole('button', { name: 'Stop other remote run' });
     await stop.click();
@@ -2989,7 +3041,7 @@ it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner a
   detail.duplicateCollisionSyncMode = 'owned';
   if (owner === 'conflicting') detail.run.ownership = { ...detail.ownership!, syncMode: 'owned' };
   else Reflect.deleteProperty(detail.ownership!, 'syncMode');
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByText(/Duplicate active run detected/)).toBeVisible();
   expect(page.getByRole('button', { name: /Stop .* run/ }).elements()).toHaveLength(0);
   await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
@@ -2998,7 +3050,7 @@ it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner a
 
 it('never substitutes acceptance for an absent duplicate confirmation host', async () => {
   const { writes, csrf } = detailCollision();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
   await new Promise(requestAnimationFrame);
   expect(csrf).not.toHaveBeenCalled();
@@ -3006,7 +3058,7 @@ it('never substitutes acceptance for an absent duplicate confirmation host', asy
 });
 
 it('keeps the run detail stop dialog cancel-first and focuses the surviving action after resolution', async () => {
-  const { default: AppShell } = await import('../../shell/AppShell.svelte');
+  const { default: AppShell } = await import('../../routes/Portal.test-helper.svelte');
   history.replaceState(null, '', '/runs/run-43');
   const { detail, writes } = detailCollision();
   detail.ownership!.syncMode = 'owned';
@@ -3043,7 +3095,7 @@ it('drops local duplicate consent if the current stop action becomes unavailable
   detail.actions.stop = ok;
   const answer = Promise.withResolvers<boolean>();
   const context = shellContext({ confirm: () => answer.promise });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   await page.getByRole('button', { name: 'Stop local run' }).click();
   detail.actions.stop = off;
   await vi.advanceTimersByTimeAsync(8_000);
@@ -3079,7 +3131,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
     return Response.json(activeDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
   await unmount(instance);
@@ -3096,7 +3148,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
       pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
     }],
   };
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
@@ -3192,7 +3244,7 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
     return Response.json(factoryDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Factory-managed copy in header (not GitHub-managed wording) and no Console tab
   await expect.element(page.getByText('Running local Copilot SDK planner')).toBeVisible();
@@ -3301,7 +3353,7 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
   };
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(attributedDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   await page.getByRole('tab', { name: /Sessions/ }).click();
 
@@ -3428,7 +3480,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     return Response.json(currentDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: currentDetail.run.runId }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage(currentDetail.run.runId), runId: currentDetail.run.runId }, context: shellContext({}) });
 
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
@@ -3485,7 +3537,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     return Response.json(ghDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: ghDetail.run.runId }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage(ghDetail.run.runId), runId: ghDetail.run.runId }, context: shellContext({}) });
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
   });
@@ -3506,7 +3558,7 @@ it('refuses to send a queued quick reply to a replaced runner lease', async () =
       byocQuestions: [{ id: 'q', leaseId: lease, sessionRowId: 's2', question: `Question from ${lease}`, choices: ['Proceed'],
         state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null }] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Send: Proceed' }).click();
   lease = 'second';
   await vi.advanceTimersByTimeAsync(8_500);
@@ -3527,7 +3579,7 @@ it('sends only an explicitly named quick reply and retires a pending choice when
     if (url.endsWith('/answer') && init?.method === 'POST') writes.push(url);
     return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' }, byocQuestions: open ? [question] : [] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const answer = page.getByLabelText('Your answer');
   await expect.element(answer).toBeVisible();
   await answer.fill('x'.repeat((answer.element() as HTMLTextAreaElement).maxLength));
@@ -3662,7 +3714,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     return Response.json(makeByocDetail());
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Bound runner badge & BYOC mode text
   await expect.element(page.getByText('BYOC', { exact: true })).toBeVisible();
@@ -3741,7 +3793,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     pull: null,
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(byocPlanningDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Running BYOC runner planner')).toBeVisible();
   await expect.element(page.getByText('Approve starts a BYOC runner session to implement piece 1 of 2.')).toBeVisible();
   await unmount(instance);
@@ -3753,7 +3805,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     pull: null,
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(factoryApprovalDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Approve starts a local Copilot SDK session to implement piece 1 of 2.')).toBeVisible();
 });
 

@@ -108,11 +108,12 @@
           expectedArtifactHead: reviewed.artifactHead, confirmed: true, ...(reconnect && { connectionId: reconnect.id }),
         }, lifetime.signal, () => selectionValid(selectionId, Date.now()));
       } finally { connecting = false; }
+      if (lifetime.signal.aborted) return;
       message = `${reviewed.label} connected on ${suggestedBranch}.`;
       preview = undefined;
       try { await onConnected(); }
       catch { problem = 'Connected, but the repository list could not refresh. Reload Settings.'; return; }
-      close();
+      if (!lifetime.signal.aborted) close();
     });
   }
 </script>

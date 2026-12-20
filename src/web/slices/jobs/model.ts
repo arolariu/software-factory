@@ -599,6 +599,23 @@ export function readSavedInstructionDraft(key: string, store: JobDraftStore): [s
   );
 }
 
+export function restoreJobDrafts(job: ScheduledJob, store: JobDraftStore) {
+  const key = jobKey(job);
+  const version = job.versions.findLast(({ version }) => readSavedInstructionDraft(jobInstructionDraftKey(key, version), store));
+  const saved = readSavedContractDraft(key, store);
+  if (saved) store.drop(`job-contract:${key}`);
+  return { version, saved: saved && !contractsEqual(saved.contract, job.contract) ? saved : undefined };
+}
+
+/** A save can finish after the owner has edited the contract again and switched jobs. */
+export function reconcileParkedContract(store: JobDraftStore, original: ScheduledJob, submitted: JobContract, updated: JobContract) {
+  const key = jobKey(original);
+  const parked = readSavedContractDraft(key, store);
+  if (!parked || !contractsEqual(parked.baseline, original.contract)) return;
+  if (contractsEqual(parked.contract, submitted)) store.drop(`job-contract:${key}`);
+  else store.put(`job-contract:${key}`, new ContractDraft(parked.contract, cloneContract(updated)), 'Jobs');
+}
+
 /** Parks or drops unsaved instruction edits and change note in the connection draft store. */
 export function parkInstructionDraft(
   store: JobDraftStore | undefined,

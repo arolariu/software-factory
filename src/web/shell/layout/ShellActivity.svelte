@@ -1,11 +1,11 @@
 <script lang="ts">
-  import type { RunsOverviewDto } from '../../../shared/slices/runs/schemas.js';
+  import type { RunPulseDto } from '../../../shared/slices/runs/schemas.js';
   import PopoverCard from '../ui/PopoverCard.svelte';
   import { tooltip } from '../ui/tooltip.svelte.js';
   import { formatAiCreditsUsdEstimate } from '../ui/units.js';
 
   const { summary, unchecked, insights, creditsLabel, onAttention }: {
-    summary: RunsOverviewDto['summary']; unchecked: number; insights: string;
+    summary: RunPulseDto['summary']; unchecked: number; insights: string;
     creditsLabel: string; onAttention: () => void;
   } = $props();
   const estimate = $derived(formatAiCreditsUsdEstimate(summary.credits.measured));

@@ -2,6 +2,7 @@ import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
+import { load } from '../../routes/issues/+page.js';
 import IssuesPage from './IssuesPage.svelte';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
 import '../../portal.css';
@@ -72,7 +73,9 @@ async function open(local = false, respond?: Transport) {
     if (url.includes('/brainstorms/board')) return Response.json(detail());
     return new Response(null, { status: 404 });
   });
-  const instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  const instance = mount(IssuesPage, {
+    target, props: load({ depends: vi.fn() }), context: shellContext({ confirm: async () => true }),
+  });
   cleanup = async () => { await unmount(instance); target.remove(); };
   await button('New work item').click();
   return { control, writes, detail, disconnect: () => source?.dispatchEvent(new Event('error')), change(state: string) {

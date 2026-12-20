@@ -52,6 +52,13 @@ import {
   type SessionRow,
 } from './row-mappers.js';
 
+export const usageCandidatesSql = `
+  SELECT DISTINCT r.id AS runId, r.connection_id AS connectionId
+  FROM run_sessions s INDEXED BY run_sessions_insights_window
+  JOIN runs r ON r.id=s.run_id
+  WHERE r.requester_id=? AND coalesce(s.observed_at,s.updated_at) BETWEEN ? AND ?
+  ORDER BY r.created_at DESC, r.id`;
+
 /** Generates the indexed SQL query joining `runs`, `run_sessions`, and `run_cost_checkpoints` for Insights. */
 export const insightsMaterialSql = (repoFilter: boolean, after = false): string => `
   SELECT s.*, r.repo_id AS insight_repo_id, r.connection_id AS insight_connection_id,
@@ -127,6 +134,13 @@ export function createTelemetryAndCostsQueries(
   const costCheckpointRows = db.prepare<[string], CostCheckpointRow>(
     'SELECT * FROM run_cost_checkpoints WHERE run_id=? ORDER BY observation_marker,created_at,run_session_id,stage,source,source_id',
   );
+  const candidates = db.prepare<[string, number, number], { runId: string; connectionId: string }>(usageCandidatesSql);
+  const periodSessions = db.prepare<[string], SessionRow>(`
+    SELECT * FROM run_sessions WHERE run_id IN (SELECT value FROM json_each(?))
+    ORDER BY run_id,created_at,rowid`);
+  const periodCosts = db.prepare<[string], CostCheckpointRow>(`
+    SELECT * FROM run_cost_checkpoints WHERE run_id IN (SELECT value FROM json_each(?))
+    ORDER BY run_id,observation_marker,created_at,run_session_id,stage,source,source_id`);
   const matchingRunSession = db.prepare<[string, string], { id: string }>(
     'SELECT id FROM run_sessions WHERE id=? AND run_id=?',
   );
@@ -331,6 +345,20 @@ export function createTelemetryAndCostsQueries(
     fillMissingCostCheckpoint: fillMissingCostCheckpointTxn.immediate,
     costCheckpoints(runId: string): RunCostCheckpoint[] {
       return costCheckpointRows.all(runId).map(toCostCheckpoint);
+    },
+    usageCandidates(requesterId: string, start: number, end: number) {
+      return candidates.all(requesterId, start, end);
+    },
+    usageMaterials(runIds: readonly string[]) {
+      const inputs = new Map<string, { sessions: SessionRecord[]; costs: RunCostCheckpoint[] }>();
+      for (const id of runIds) inputs.set(id, { sessions: [], costs: [] });
+      if (inputs.size) {
+        // Retain older siblings so reused source IDs are attributed exactly as in the report.
+        const ids = JSON.stringify(runIds);
+        for (const row of periodSessions.iterate(ids)) inputs.get(row.run_id)!.sessions.push(toSession(row));
+        for (const row of periodCosts.iterate(ids)) inputs.get(row.run_id)!.costs.push(toCostCheckpoint(row));
+      }
+      return inputs.values();
     },
     insightsRevision(): string {
       return `${insightsEpoch}:${db.pragma('data_version', { simple: true })}:${changes.get()!.changes}`;

@@ -3,6 +3,7 @@ import { pathToFileURL } from 'node:url';
 
 const server = pathToFileURL(`${process.cwd()}/dist/server/`);
 const { openDatabase } = await import(new URL('core/persistence/open.js', server).href) as typeof import('../persistence/open.js');
+const { createSetupStore } = await import(new URL('slices/settings/module.js', server).href) as typeof import('../../slices/settings/module.js');
 const { createBrainstormStore } = await import(new URL('slices/issues/brainstorming/store.js', server).href) as
   typeof import('../../slices/issues/brainstorming/store.js');
 const db = openDatabase('/data/factory.sqlite');
@@ -15,7 +16,6 @@ try {
     case 'seed': {
       const { DEFAULT_GITHUB_CLIENT_ID } = await import(new URL('core/constants.js', server).href) as typeof import('../constants.js');
       const { createRegistry } = await import(new URL('slices/identity/module.js', server).href) as typeof import('../../slices/identity/module.js');
-      const { createSetupStore } = await import(new URL('slices/settings/module.js', server).href) as typeof import('../../slices/settings/module.js');
       const registry = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: DEFAULT_GITHUB_CLIENT_ID }]);
       // A populated but unclaimed database is rejected on restart.
       const setup = createSetupStore(db);
@@ -43,6 +43,7 @@ try {
       break;
     }
     case 'check': {
+      assert.equal(createSetupStore(db).status().state, 'claimed');
       assert.ok(db.prepare("SELECT 1 FROM repo_connections WHERE id = 'smoke-connection'").get());
       const [saved] = boards.list(binding).items;
       assert.ok(saved);

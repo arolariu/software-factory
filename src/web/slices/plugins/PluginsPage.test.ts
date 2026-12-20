@@ -5,7 +5,8 @@ import type { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas
 import type {
   PluginDetail, PluginRow, PluginSaved, PluginVersionFiles, PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
+import { load } from '../../routes/plugins/+page.js';
 import { shellContext } from '../../shell/context.js';
 import {
   acceptPluginServerListing, addPluginVersion, archivePlugin, bytesToBase64, confirmPluginServerSecret,
@@ -33,7 +34,7 @@ function mountPlugins(context?: ReturnType<typeof shellContext>) {
   const previous = location.href;
   history.replaceState(null, '', '/settings/plugins');
   try {
-    const app = context ? mount(PluginsPage, { target: root, context }) : mount(AppShell, { target: root });
+    const app = context ? mount(PluginsPage, { target: root, props: load({ depends: vi.fn() }), context }) : mount(AppShell, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
   } finally {
     history.replaceState(null, '', previous);
@@ -391,6 +392,7 @@ it('returns to the package draft and its note without leaking input into the oth
 it('compares a parked plugin with the latest tree and requires another review if it advances again', async () => {
   const other = makeDetail('set', false, { id: 'p2', name: 'build-kit' });
   const posts: unknown[] = [];
+  let savedVersionReads = 0;
   let latestVersion = 2;
   const current = () => makeDetail('set', false, { latestVersion, treeHash: latestVersion === 2 ? hash2 : hash1 });
   const version = (number: number, text: string) => json({
@@ -404,7 +406,7 @@ it('compares a parked plugin with the latest tree and requires another review if
     'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
     'GET /api/settings/plugins/p1/versions/3': () => version(3, 'Changed elsewhere'),
     'GET /api/settings/plugins/p1/versions/4': () => version(4, 'Changed again'),
-    'GET /api/settings/plugins/p1/versions/5': () => version(5, 'Revised locally'),
+    'GET /api/settings/plugins/p1/versions/5': () => { savedVersionReads++; return version(5, 'Revised locally'); },
     'GET /api/settings/plugins/p2': () => json(other),
     'GET /api/settings/plugins/p2/versions/1': () => json(v1Files),
     'GET /api/settings/plugins/p2/versions/2': () => json(v2Files),
@@ -443,6 +445,7 @@ it('compares a parked plugin with the latest tree and requires another review if
   expect(posts).toHaveLength(1);
   await page.getByRole('button', { name: 'Save on top of v4' }).click();
   await expect.element(page.getByText('Saved acme-kit v5.')).toBeVisible();
+  expect(savedVersionReads).toBe(1);
   expect(posts).toEqual([3, 4].map((baseVersion) => ({
     baseVersion, note: 'Verify locally', files: v2Files.files.map(({ path, text, mode }) =>
       ({ path, mode, text: path === 'scripts/check.sh' ? 'Revised locally' : text })),

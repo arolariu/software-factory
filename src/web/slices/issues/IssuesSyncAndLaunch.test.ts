@@ -1,10 +1,11 @@
+import { readIssueQueue } from './model.js';
 import { trace } from '@opentelemetry/api';
 import { mount, unmount } from 'svelte';
 import { createSubscriber, SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { BROWSER_TRACER_NAME, getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
@@ -45,7 +46,7 @@ it('shows automatic Sync progress and re-reads until the repository becomes curr
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await vi.advanceTimersByTimeAsync(4_000);
   await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
@@ -84,7 +85,7 @@ it('automatically syncs an unavailable repository once and displays recovered is
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await vi.waitFor(() => expect(operationRead).toBe(true));
   await expect.element(page.getByText('Syncing contoso/catalog-api to reload issues…')).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -114,7 +115,7 @@ it('shows one safe start-failure reason and does not retry automatic Sync', asyn
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync could not be started\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -145,7 +146,7 @@ it('shows one terminal operation error and exhausts retry for the failure episod
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not load issues for contoso/catalog-api.');
   await expect.element(page.getByText(/Automatic Sync did not complete successfully\. Use Sync to try again\./)).toBeVisible();
   expect(syncRequests).toBe(1);
@@ -173,7 +174,7 @@ it('does not render rows from the previous issue-state episode after its replace
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
   await vi.waitFor(() => expect(issueState).toBe('closed'));
@@ -191,7 +192,7 @@ it('does not post Sync while a repository reports an existing background Sync', 
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetcher);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Syncing contoso/catalog-api in the background…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeDisabled();
   expect(fetcher.mock.calls.some(([url, init]) =>
@@ -210,7 +211,7 @@ it('revalidates the failed issue sync target if access changes before retry disp
     if (url.endsWith('/sync')) { writes++; return Response.json({ code: 'INVALID_REQUEST' }, { status: 400 }); }
     return Response.json({ items: [], freshness: 'current', nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   await sync.click();
   const retry = page.getByRole('button', { name: 'Retry failed syncs (1)' });
@@ -239,7 +240,7 @@ it.each(['failed', 'partial'])('retries only the %s repository from the last man
     if (path.includes('/operations/')) return Response.json({ state: !retry && path.endsWith('c3') ? state : 'completed', problemCode: null });
     return Response.json({ items: [], freshness: 'current', nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
   const again = page.getByRole('button', { name: 'Retry failed syncs (1)' });
   await expect.element(again).toBeVisible();
@@ -255,9 +256,28 @@ it.each(['failed', 'partial'])('retries only the %s repository from the last man
   expect(target.textContent).not.toContain('repo-5:');
 });
 
+it('does not start repository requests after leaving a queue during connection parsing', async () => {
+  const controller = new AbortController();
+  const parsing = Promise.withResolvers<void>();
+  const body = Promise.withResolvers<{ items: typeof connections }>();
+  const transport = vi.fn(async () => Response.json({ items: [] }));
+  vi.stubGlobal('fetch', transport);
+  const parser = vi.spyOn(Response.prototype, 'json').mockImplementationOnce(() => {
+    parsing.resolve();
+    return body.promise;
+  });
+  try {
+    const queue = readIssueQueue(null, 'closed', [], controller.signal);
+    await parsing.promise;
+    controller.abort();
+    body.resolve({ items: connections });
+    await expect(queue).rejects.toMatchObject({ name: 'AbortError' });
+    expect(transport).toHaveBeenCalledOnce();
+  } finally { parser.mockRestore(); }
+});
+
 it('manual Sync targets only repositories that are not already syncing', async () => {
   const second = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/web-portal' };
-  let c2Reads = 0;
   const synced: string[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') return Response.json({ items: [connections[0]!, second] });
@@ -273,8 +293,7 @@ it('manual Sync targets only repositories that are not already syncing', async (
       freshness: 'syncing', fetchedAt: null, items: null, nextCursor: null,
     });
     if (url.includes('/c2/issues?')) {
-      c2Reads += 1;
-      return c2Reads === 1
+      return !synced.includes('/api/connections/c2/sync')
         ? Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null })
         : Response.json({
           freshness: 'current', fetchedAt: '2026-12-03T10:00:00.000Z',
@@ -283,7 +302,7 @@ it('manual Sync targets only repositories that are not already syncing', async (
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/web-portal has not synced yet/)).toBeVisible();
   await page.getByRole('button', { name: 'Sync now', exact: true }).click();
   await expect.element(page.getByText('Web portal issue')).toBeVisible();
@@ -312,7 +331,7 @@ it('shares the manual Sync in-flight guard and keeps manual re-entry usable', as
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   const syncNow = page.getByRole('button', { name: 'Sync now', exact: true });
   await expect.element(syncNow).toBeVisible();
   await userEvent.keyboard('s');
@@ -342,7 +361,7 @@ async function startManualSync(context = shellContext({})) {
     }, { status: 201 });
     return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   await sync.click();
   await expect.element(page.getByText(/Syncing 1 of 1 repository/)).toBeVisible();
@@ -429,7 +448,7 @@ it('does not let a superseded scope recovery consume the next scope attempt', as
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await vi.waitFor(() => expect(c1Syncs).toBe(1));
   scope = null;
   updateScope();
@@ -465,7 +484,7 @@ it('keeps aggregate freshness at syncing while another repository has cached row
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({ reportFreshness }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ reportFreshness }) });
   await expect.element(page.getByText('Add cursor pagination')).toBeVisible();
   await vi.waitFor(() => expect(reportFreshness).toHaveBeenLastCalledWith({ kind: 'syncing' }));
 });
@@ -495,7 +514,7 @@ it('creates and starts a run with defaults while disabling every create action',
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item and start agentic run', exact: true })).toBeVisible();
@@ -529,7 +548,7 @@ it.each(['discard', 'retarget'])('keeps custom launch instructions only within o
     if (url.includes('/run-options')) return Response.json(runOptions);
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: async () => true }) });
   const create = page.getByRole('button', { name: 'New work item' });
   const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
   const title = page.getByLabelText('Title', { exact: true });
@@ -575,7 +594,7 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   const custom = page.getByRole('button', { name: 'Create work item and start custom agentic run', exact: true });
   (custom.element() as HTMLButtonElement).click();
@@ -632,7 +651,7 @@ it('does not start after creation failure and retries only the run start after i
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry start');
   const start = page.getByRole('button', { name: 'Create work item and start agentic run', exact: true });
@@ -683,7 +702,7 @@ it.each(['options', 'receipt'])('retires a published issue when sign-out interru
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ refreshSummary }) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill(sampleIssue.title);
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -725,7 +744,7 @@ it('only offers a failed launch in its checked repository and retires its notice
     if (url.endsWith('/runs') && init?.method === 'POST') return new Response(null, { status: 503 });
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry here');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -772,7 +791,7 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Retry receipt');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
@@ -834,7 +853,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({ refreshSummary, checkAccess }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ refreshSummary, checkAccess }) });
   await expect.element(page.getByText('Launchable issue')).toBeVisible();
 
   // Clicking already-active Open button is a no-op
@@ -917,7 +936,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Launchable issue' }).click();
   await page.getByRole('button', { name: 'Second issue' }).click();
   await expect.element(page.getByText('Issue two body')).toBeVisible();
@@ -964,7 +983,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     if (url.endsWith('/issues/draft') && init?.method === 'POST') return draftDeferred.promise;
     return Response.json({ freshness: 'not_synced', fetchedAt: null, items: null, nextCursor: null });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Draft idea');
@@ -1008,7 +1027,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
       nextCursor: n >= 25 ? null : `cur-${n + 1}`,
     });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({ scope: 'r1', scopeName: null }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ scope: 'r1', scopeName: null }) });
   await expect.element(page.getByText('r1 only', { exact: true })).toBeVisible();
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   // Load more stays truncated because 25 pages > 20; then a null-items unavailable batch clears truncation cleanly
@@ -1036,7 +1055,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
 
   // Non-SNAPSHOT_CHANGED error during Load more rethrows and resets loadingMore
   loadMoreFail = true;
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText(/Showing partial results for contoso\/catalog-api\./)).toBeVisible();
   const unhandled = vi.fn();
   const onRejection = (event: PromiseRejectionEvent) => { event.preventDefault(); unhandled(event.reason); };
@@ -1114,7 +1133,7 @@ it('displays a duplicate-run collision banner offering Stop local run and Stop r
   const { writes, issues, submit } = issueCollision();
   const unavailable = () => Response.json({ code: 'TEMPORARILY_UNAVAILABLE' }, { status: 503 });
 
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: ask }) });
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop remote run' })).toBeVisible();
 
@@ -1155,7 +1174,7 @@ it('distinguishes long duplicate attempts even when their shortened prefixes wou
   first.runId = `${shared}one`;
   second.runId = `${shared}two-longer-attempt`;
   const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>().mockResolvedValue(false);
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: ask }) });
   await page.getByRole('button', { name: 'Stop local run', exact: true }).click();
   expect(ask.mock.calls[0]?.[0].message).toMatch(/….*one.*Home-PC/);
   expect(ask.mock.calls[0]?.[0].detail).toMatch(/….*two.*….*Work-Laptop/);
@@ -1170,7 +1189,7 @@ it('stop only the reviewed duplicate', async () => {
   const pending = Promise.withResolvers<boolean>();
   const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: ask }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: ask }) });
   const stop = page.getByRole('button', { name: 'Stop remote run 2' });
   await expect.element(page.getByRole('link', { name: 'run-remote-1' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
@@ -1199,7 +1218,7 @@ it.each(['issues', 'overview'])('requires a successful %s read after access chan
   const access = new SvelteMap([['version', 0]]);
   const context = shellContext({ confirm: async () => true });
   Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.get('version') });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const stop = page.getByRole('button', { name: 'Stop local run' });
   await expect.element(stop).toBeEnabled();
 
@@ -1232,7 +1251,7 @@ it.each([
   const token = Promise.withResolvers<Response>();
   csrf.mockReturnValueOnce(token.promise);
   const drafts = createDrafts();
-  instance = mount(IssuesPage, { target, context: shellContext({ drafts, confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ drafts, confirm: async () => true }) });
   await page.getByRole('button', { name: action }).click();
   await expect.poll(() => csrf.mock.calls.length).toBe(1);
   if (change === 'remote epoch') second.ownership!.epoch++;
@@ -1253,7 +1272,7 @@ it.each(['id', 'epoch'] as const)('declines a remote preview with a different %s
   const { preview, writes, csrf } = issueCollision();
   if (field === 'epoch') preview.epoch++;
   else preview.runId = 'another-run';
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: async () => true }) });
   const stop = page.getByRole('button', { name: 'Stop remote run' });
   await stop.click();
   await expect.element(stop).toBeEnabled();
@@ -1268,12 +1287,12 @@ it.each(['sign-out', 'remount', 'lost repository', 'ambiguous pair'] as const)(
     const { issues, writes, csrf, repositories, runs, second } = issueCollision();
     const answer = Promise.withResolvers<boolean>();
     const context = shellContext({ confirm: () => answer.promise });
-    instance = mount(IssuesPage, { target, context });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
     const stop = page.getByRole('button', { name: 'Stop local run' });
     await stop.click();
     if (change === 'remount') {
       await unmount(instance);
-      instance = mount(IssuesPage, { target, context });
+      instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
       await expect.element(stop).toBeEnabled();
     } else {
       if (change === 'sign-out') issues.mockResolvedValueOnce(new Response(null, { status: 401 }));
@@ -1297,7 +1316,7 @@ it.each(['sign-out', 'remount', 'lost repository', 'ambiguous pair'] as const)(
 it('hides duplicate actions if the overview loses the session before the issue list does', async () => {
   const { writes, overview } = issueCollision();
   overview.mockResolvedValueOnce(new Response(null, { status: 401 }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   expect(target.textContent).not.toContain('Stop remote run');
   expect(writes).toEqual([]);
@@ -1306,7 +1325,7 @@ it('hides duplicate actions if the overview loses the session before the issue l
 it('keeps the duplicate stop result unconfirmed when transport fails and never resends on its own', async () => {
   const { writes, submit } = issueCollision();
   submit.mockRejectedValueOnce(new TypeError('Disconnected'));
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: async () => true }) });
   await page.getByRole('button', { name: 'Stop local run' }).click();
   await expect.element(page.getByText(/request wasn't confirmed/)).toBeVisible();
   expect(writes).toEqual(['POST /api/runs/run-local-2/stop']);
@@ -1315,7 +1334,7 @@ it('keeps the duplicate stop result unconfirmed when transport fails and never r
 it('retires issue collision controls on a signed-out CSRF read', async () => {
   const { writes, csrf } = issueCollision();
   csrf.mockResolvedValueOnce(new Response(null, { status: 401 }));
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: async () => true }) });
   await page.getByRole('button', { name: 'Stop remote run' }).click();
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   expect(writes).toEqual([]);
@@ -1327,7 +1346,7 @@ it('does not send a hosted remote stop for a Classic Git retirement', async () =
     artifactHead: 'a'.repeat(40), issueKey: '42', targetRef: 'refs/heads/main', targetSha: 'b'.repeat(40),
     runRef: 'refs/heads/run', runSha: null, planRevision: null, pendingEffects: 0,
   } });
-  instance = mount(IssuesPage, { target, context: shellContext({ confirm: async () => true }) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ confirm: async () => true }) });
   await page.getByRole('button', { name: 'Stop remote run' }).click();
   await expect.element(page.getByText(/Recover or retire run/)).toBeVisible();
   expect(writes).toEqual([]);
@@ -1436,7 +1455,7 @@ it('propagates ui.action.run.launch traceparent across await readRunOptions on p
   const telemetry = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   await telemetry.ready;
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Traced retry');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();

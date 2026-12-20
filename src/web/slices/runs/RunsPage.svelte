@@ -57,7 +57,6 @@
     pendingFamily,
     pipelineStages,
     pullStatusChip,
-    readRunsOverview,
     runPendingHref,
     runProgressRank,
     scopeOverview,
@@ -66,8 +65,9 @@
     type ControlRoomRun,
     type RunsOverview,
   } from './control-room-client.js';
-  import { createPageLoader } from './page-loader.svelte.js';
+  import { createPageLoader, type PageSource } from './page-loader.svelte.js';
 
+  const { read }: { read: PageSource<RunsOverview> } = $props();
   const shell = useShell();
   const uid = $props.id();
 
@@ -131,7 +131,7 @@
   }
 
   const loader = createPageLoader<RunsOverview>(
-    async (signal) => ({ data: await readRunsOverview('30d', signal) }),
+    { key: 'factory:runs', source: () => read },
     'Runs could not be loaded. Try again.',
     { watchScope: 'retain', pollMs: RUNS_PAGE_POLL_MS },
   );

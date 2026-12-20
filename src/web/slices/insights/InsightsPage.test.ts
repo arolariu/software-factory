@@ -1,3 +1,4 @@
+import { readInsights } from './api.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -7,6 +8,7 @@ import type { InsightsDto, InsightsRunsDto } from '../../../shared/slices/insigh
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import InsightsPage from './InsightsPage.svelte';
 
@@ -49,7 +51,7 @@ const run: InsightsRunsDto['items'][number] = {
 const emptyAggregate = { ...aggregate, runs: 0, measuredRuns: 0, sessions: 0, credits: null,
   averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 0, unmeasuredSessions: 0 };
 
-function render(ports = {}) { instance = mount(InsightsPage, { target, context: shellContext(ports) }); }
+function render(ports = {}) { instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext(ports) }); }
 function params(url: string) { return new URL(url, location.origin).searchParams; }
 
 it('compares two loaded runs across pages and clears both selections on a new query', async () => {
@@ -320,10 +322,10 @@ it('keeps long analytics labels and exact tables inside a 320px workspace', asyn
 });
 
 it('offers to widen scope for an action elsewhere without including it in the scoped totals', async () => {
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const action = { runId: 'other', repoId: 'r3', connectionId: 'c3', repoName: 'shop', title: 'Check taxes', workItemKey: '7',
     state: 'working', pendingItems: [{ kind: 'action', id: 'retry', label: 'Retry', since: '2026-12-01' }] };
-  pulse.recordOverview({ runs: [action, { ...action, repoId: 'r2', connectionId: 'c2', runId: 'hidden', title: 'Unchecked work' }] });
+  pulse.recordPulse(pulseFixture({ runs: [action, { ...action, repoId: 'r2', connectionId: 'c2', runId: 'hidden', title: 'Unchecked work' }] }));
   const setScope = vi.fn();
   vi.stubGlobal('fetch', async () => Response.json({ ...summary,
     repositories: [...summary.repositories, { id: 'r3', connectionId: 'c3', name: 'shop', provider: 'github' }],
@@ -724,7 +726,7 @@ it('clears the old scope and ignores its pending drill when repository scope cha
     return Response.json({ ...summary, models: params(url).get('repoId') === 'r2' ? [] : summary.models });
   });
   vi.stubGlobal('fetch', fetchMock);
-  instance = mount(InsightsPage, { target, context });
+  instance = mount(InsightsPage, { target, props: { read: readInsights }, context });
   await page.getByRole('button', { name: 'Drill into model model-a' }).click();
   await vi.waitFor(() => expect(fetchMock.mock.calls.some(([url]) => url.includes('/runs?') && params(url).get('repoId') === 'r1')).toBe(true));
   scope = 'r2';
@@ -1269,7 +1271,7 @@ it('tracks InsightsPage drawer open, InsightsRunsDrawer filter reload, and range
   const handle = initBrowserTelemetry({ flushIntervalMs: 60_000 });
   try {
     await handle.ready;
-    instance = mount(InsightsPage, { target, context: shellContext({ scope: null, scopeName: null }) });
+    instance = mount(InsightsPage, { target, props: { read: readInsights }, context: shellContext({ scope: null, scopeName: null }) });
 
     const inspectBtn = page.getByRole('button', { name: /Inspect runs/ });
     await expect.element(inspectBtn).toBeVisible();

@@ -205,7 +205,8 @@ it.each([1, 2])('scrolls a focused actual-size preview without stepping through 
   const dialog = page.getByRole('dialog');
   await dialog.getByRole('button', { name: '100%' }).click();
   const region = dialog.getByRole('region', { name: 'Image preview' }).element() as HTMLElement;
-  region.querySelector('img')!.style.width = '3000px';
+  // An unresolved preview has zero height and contributes no scrollable area.
+  Object.assign(region.querySelector('img')!.style, { width: '3000px', height: '120px' });
   region.focus();
   expect(region.scrollWidth).toBeGreaterThan(region.clientWidth);
   await userEvent.keyboard('{ArrowRight}');
