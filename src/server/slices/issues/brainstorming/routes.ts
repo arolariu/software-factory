@@ -1,7 +1,8 @@
 import Type from 'typebox';
 import { ByIdParams, ByKeyParams, id, strictObject } from '../../../../shared/core/schemas.js';
 import {
-  BrainstormAccepted, BrainstormCommand, BrainstormDetail, BrainstormList, BrainstormOptions, StartBrainstorm,
+  BrainstormAccepted, BrainstormCommand, BrainstormDetail, BrainstormHistory, BrainstormLibrary, BrainstormList,
+  BrainstormNotice, BrainstormOptions, BrainstormRecovery, BrainstormWorkspace, StartBrainstorm,
   type BrainstormNoticeDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
 import { ApiFailure } from '../../../core/http/problems.js';
@@ -22,6 +23,29 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     if (!options.issues?.brainstorms) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return options.issues.brainstorms;
   }
+  registrar.route('GET', '/api/brainstorms', {
+    querystring: strictObject({ repo: Type.Optional(id), state: Type.Optional(BrainstormNotice.properties.state), cursor: Type.Optional(id) }),
+  }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    return registrar.sendJson(reply, 200, BrainstormLibrary, boards().library(requester, request.query));
+  });
+  registrar.route('GET', '/api/brainstorms/:id', { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    return registrar.sendJson(reply, 200, BrainstormWorkspace, boards().workspace(requester, request.params.id));
+  });
+  registrar.route('GET', `${room}/rounds`, {
+    params: ByKeyParams, querystring: strictObject({ before: Type.Optional(Type.String({ pattern: '^[1-9][0-9]{0,14}$' })) }),
+  }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const { id, key } = request.params;
+    return registrar.sendJson(reply, 200, BrainstormHistory,
+      boards().history(requester, id, key, request.query.before ? Number(request.query.before) : undefined));
+  });
+  registrar.route('POST', `${room}/recovery`, { params: ByKeyParams }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const { id, key } = request.params;
+    return registrar.sendJson(reply, 200, BrainstormRecovery, await boards().preview(requester, id, key));
+  });
   registrar.route('POST', `${collection}/options`, { params: ByIdParams }, async (request, reply) => {
     const { requester } = await guards.requireWrite(request);
     return registrar.sendJson(reply, 200, BrainstormOptions, await boards().options(requester, request.params.id));

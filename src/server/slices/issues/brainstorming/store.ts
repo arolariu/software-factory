@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type SQLite from 'better-sqlite3';
 import type {
   BrainstormAcceptedDto, BrainstormCandidate, BrainstormCommandDto, BrainstormDetailDto,
-  BrainstormListDto, BrainstormMember, BrainstormNoticeDto, BrainstormPost, BrainstormSummaryDto,
+  BrainstormLibraryDto, BrainstormListDto, BrainstormMember, BrainstormNoticeDto, BrainstormPost, BrainstormSummaryDto,
   BrainstormStage, BrainstormVote, StartBrainstormDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
 import {
@@ -23,6 +23,7 @@ export interface BoardBinding {
   provider: 'github' | 'local_git';
   repositoryId: string;
 }
+export interface LibraryQuery { repo?: string; state?: BrainstormNoticeDto['state']; cursor?: string }
 export interface RoundKey { id: string; round: number; guidanceSequence: number; attempt: number }
 type StoredSeed = StartBrainstormDto['seed'] & Pick<BrainstormDetailDto, 'missingContext'>;
 export type BoardChange =
@@ -74,6 +75,39 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
   }
   const publication = createPublicationStore(db, now, notify);
   const rounds = createRoundStore(db);
+  const authorized = `FROM json_each(@bindings) a JOIN issue_brainstorms b ON
+    b.owner_id=json_extract(a.value,'$.ownerId') AND b.connection_id=json_extract(a.value,'$.connectionId')
+    AND b.generation=json_extract(a.value,'$.generation') AND b.provider=json_extract(a.value,'$.provider')
+    AND b.repository_id=json_extract(a.value,'$.repositoryId')`;
+  const libraryCounts = db.prepare<[{ bindings: string }], { state: BoardRow['state']; total: number }>(
+    `SELECT b.state,count(*) AS total ${authorized} GROUP BY b.state`);
+  type LibraryRow = Pick<BoardRow, keyof BrainstormSummaryDto | 'round'> &
+    Pick<BrainstormLibraryDto['items'][number], 'connectionId' | 'repoId' | 'agents' | 'stage'>;
+  const libraryPage = db.prepare<[{
+    bindings: string; state: BoardRow['state'] | null; before: number | null; cursor: string | null;
+  }], LibraryRow>(`SELECT b.id,b.title,b.display_name AS displayName,b.sequence,b.state,b.updated_at AS updatedAt,
+    b.round,b.connection_id AS connectionId,json_extract(a.value,'$.repoId') AS repoId,
+    json_array_length(b.roster) AS agents,r.stage ${authorized}
+    LEFT JOIN issue_brainstorm_rounds r ON r.board_id=b.id AND r.round=b.round AND r.guidance_sequence=b.guidance_sequence
+    WHERE (@state IS NULL OR b.state=@state)
+    AND (@before IS NULL OR b.updated_at<@before OR (b.updated_at=@before AND b.id>@cursor))
+    ORDER BY b.updated_at DESC,b.id LIMIT ${BRAINSTORM_PAGE_SIZE + 1}`);
+  function library(allowed: readonly (BoardBinding & { repoId: string })[], query: LibraryQuery): BrainstormLibraryDto {
+    const bindings = JSON.stringify(allowed.filter(b => !query.repo || b.repoId === query.repo));
+    const counts = { discussing: 0, paused: 0, ready: 0, archived: 0, publishing: 0, uncertain: 0, published: 0 };
+    for (const { state, total } of libraryCounts.all({ bindings })) counts[state] = total;
+    const cursor = query.cursor ?? null;
+    const state = query.state ?? null;
+    const before = cursor ? db.prepare<[{ bindings: string; cursor: string; state: string | null }], { time: number }>(
+      `SELECT b.updated_at AS time ${authorized} WHERE b.id=@cursor AND (@state IS NULL OR b.state=@state)`)
+      .get({ bindings, cursor, state })?.time : null;
+    if (before === undefined) throw new ApiFailure('NOT_FOUND');
+    const rows = libraryPage.all({ bindings, before, cursor, state });
+    const items = rows.slice(0, BRAINSTORM_PAGE_SIZE).map(row => ({
+      ...summary(row), round: row.round, agents: row.agents, stage: row.stage, connectionId: row.connectionId, repoId: row.repoId,
+    }));
+    return { counts, items, nextCursor: rows.length > items.length ? items.at(-1)!.id : null };
+  }
   const insertPost = db.prepare(`INSERT INTO issue_brainstorm_posts
     (board_id,sequence,round,peer,version,kind,text,posted_at) VALUES (?,?,?,?,?,?,?,?)`);
   const post = (row: BoardRow, kind: BrainstormPost['kind'], text: string, peer: number | null = null, version = row.version || null) =>
@@ -311,7 +345,11 @@ export function createBrainstormStore(db: SQLite.Database, now: () => number = D
     };
   }
   return {
-    publication, start, command, replay, read, beginRound,
+    publication, start, command, replay, read, beginRound, library,
+    ownerConnection(ownerId: string, id: string) {
+      return db.prepare<[string, string], { connection: string }>(
+        'SELECT connection_id AS connection FROM issue_brainstorms WHERE owner_id=? AND id=?').get(ownerId, id)?.connection;
+    },
     validVerdicts: rounds.validVerdicts,
     preview: (binding: BoardBinding, id: string, digest: string) => rounds.preview(requireBoard(binding, id), digest),
     history: (binding: BoardBinding, id: string, before?: number) => rounds.history(requireBoard(binding, id).id, before),

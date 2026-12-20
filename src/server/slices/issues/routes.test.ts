@@ -553,6 +553,7 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
       };
       const module = createIssuesModule({
         db,
+        connections: () => ({ items: [] }),
         fetcher: vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
           const href = String(input);
           if (href.endsWith('/repos/contoso/api')) return Response.json({ id: 999 });

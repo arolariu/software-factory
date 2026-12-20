@@ -199,6 +199,15 @@ it('pages tied board timestamps and post sequences once, without accepting anoth
   const second = store.list(binding, first.nextCursor!);
   expect([...first.items, ...second.items].map(row => row.id)).toEqual(ids.sort());
   expect(second.nextCursor).toBeNull();
+  const allowed = [{ ...binding, repoId: 'project' }];
+  store.start({ ...binding, generation: 2 }, { ...input, requestId: 'stale' });
+  store.start({ ...binding, ownerId: 'other' }, { ...input, requestId: 'inaccessible' });
+  const library = store.library(allowed, {});
+  expect(library.counts.discussing).toBe(51);
+  expect(library.items).toHaveLength(50);
+  const more = store.library(allowed, { cursor: library.nextCursor! });
+  expect(more.items.map(row => row.id)).toEqual([ids[50]]);
+  expect(() => store.library([{ ...allowed[0]!, generation: 2 }], { cursor: library.nextCursor! })).toThrow('NOT_FOUND');
   expect(() => store.list({ ...binding, connectionId: 'other' }, first.nextCursor!)).toThrow('NOT_FOUND');
   const id = ids[0]!;
   let sequence = 1;

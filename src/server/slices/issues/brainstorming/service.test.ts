@@ -37,6 +37,7 @@ function setup() {
   });
   const service = createBrainstormService({
     store, publisher,
+    connections: () => ({ items: control.connected ? [{ id: 'c', repoId: 'r', access: 'checked', state: 'connected' }] : [] }),
     identity: {
       repositoryContext: () => !control.connected ? undefined : ({
         id: 'c', repoId: 'r', generation: control.generation, repositoryId: '9', grantId: 'g',
@@ -372,6 +373,37 @@ async function portal() {
   const post = (url: string, payload: object) => app.inject({ method: 'POST', url, headers, payload });
   return { service, wait, control, app, sseRegistry, host, headers, root, post };
 }
+
+it('resolves private links, lists full scoped counts and serves history without starting a session', async () => {
+  const { app, root, headers, post, control, wait } = await portal();
+  control.timeoutWriter = true;
+  wait.resolve();
+  const { id } = (await post(root, input)).json();
+  const get = (url: string) => app.inject({ url, headers });
+  const detail = () => get(`/api/brainstorms/${id}`);
+  await vi.waitFor(async () => expect((await detail()).json().board?.state).toBe('paused'));
+  const response = await get('/api/brainstorms?repo=r&state=paused');
+  expect(response.headers['cache-control']).toContain('no-store');
+  expect(response.json()).toMatchObject({ counts: { paused: 1 }, items: [{ id, connectionId: 'c', repoId: 'r', stage: 'draft' }] });
+  expect((await get('/api/brainstorms?repo=other')).json().items).toEqual([]);
+  expect((await get('/api/brainstorms?state=ready')).json()).toMatchObject({ counts: { paused: 1 }, items: [] });
+  const path = `${root}/${id}`;
+  const current = (await detail()).json().board;
+  const rename = { action: 'rename', requestId: 'label', expectedSequence: current.sequence, name: 'Saved' };
+  expect((await post(`${path}/commands`, rename)).statusCode).toBe(202);
+  expect((await post(`${path}/commands`, rename)).statusCode).toBe(202);
+  expect((await detail()).json().board).toMatchObject({ displayName: 'Saved', current: null });
+  expect((await get(`${path}/rounds`)).json().items).toEqual([]);
+  expect((await post(`${path}/recovery`, {})).json()).toMatchObject({ action: 'retry', stage: 'draft', normal: 1 });
+  expect((await app.inject({ method: 'POST', url: `${path}/recovery`, headers: { cookie: headers.cookie }, payload: {} })).statusCode).not.toBe(200);
+  expect(control.calls).toBe(5);
+  control.generation++;
+  expect((await detail()).statusCode).toBe(404);
+  expect((await get('/api/brainstorms')).json()).toMatchObject({ counts: { paused: 0 }, items: [] });
+  control.access = 'denied';
+  expect((await detail()).statusCode).toBe(404);
+  expect((await get('/api/brainstorms')).json().items).toEqual([]);
+});
 
 it('closes an idle live view after repository access changes, even without a new board post', async () => {
   const { service, wait, control, app, host, headers, root, post } = await portal();

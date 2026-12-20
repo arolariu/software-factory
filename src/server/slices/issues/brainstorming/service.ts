@@ -6,6 +6,7 @@ import type {
 } from '../../../../shared/slices/issues/brainstorm.js';
 import { BRAINSTORM_MAX_AGENTS } from '../../../../shared/slices/issues/constants.js';
 import type { DraftedIssueDto } from '../../../../shared/slices/issues/schemas.js';
+import type { ConnectionsDto } from '../../../../shared/slices/repositories/schemas.js';
 import { deadline } from '../../../core/copilot/runtime.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { recordSafeFailure } from '../../../core/telemetry/errors.js';
@@ -17,7 +18,7 @@ import { discussionProblem, runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, resolveRoster } from './peer.js';
 import { createBrainstormPool, type PeerLease, type WorkerFactory } from './pool.js';
 import type { createBrainstormPublisher } from './publisher.js';
-import type { BoardBinding, BrainstormStore, RoundKey } from './store.js';
+import type { BoardBinding, BrainstormStore, LibraryQuery, RoundKey } from './store.js';
 
 interface Recovery {
   context: DraftContext;
@@ -26,6 +27,7 @@ interface Recovery {
 }
 
 export interface BrainstormServiceDeps {
+  connections(owner: Requester): { items: readonly Pick<ConnectionsDto['items'][number], 'id' | 'repoId' | 'state' | 'access'>[] };
   store: BrainstormStore;
   identity: Omit<IssueIdentityPort, 'readTokens'>;
   catalog?: ((owner: Requester, accountId: string) => Promise<Pick<CopilotCatalogDto, 'models'>>) | undefined;
@@ -61,6 +63,17 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     const current = bindingFor({ id: binding.ownerId }, binding.connectionId);
     if (current.generation !== binding.generation || current.repositoryId !== binding.repositoryId ||
       current.provider !== binding.provider) throw new ApiFailure('ACCESS_UNVERIFIED');
+  }
+
+  function accessible(owner: Requester, only?: string) {
+    return deps.connections(owner).items.flatMap(c => {
+      if ((only && c.id !== only) || c.state !== 'connected' || c.access !== 'checked') return [];
+      try { return [{ ...bindingFor(owner, c.id), repoId: c.repoId }]; }
+      catch (error) {
+        if (error instanceof ApiFailure && ['ACCESS_UNVERIFIED', 'ACCESS_DENIED', 'NOT_FOUND', 'CAPABILITY_UNAVAILABLE'].includes(error.code)) return [];
+        throw error;
+      }
+    });
   }
 
   function accountFor(owner: Requester, pinned?: string) {
@@ -182,6 +195,16 @@ export function createBrainstormService(deps: BrainstormServiceDeps) {
     pruneTimer = setTimeout(prune, delay).unref();
   }
   return {
+    library: (owner: Requester, query: LibraryQuery) => store.library(accessible(owner), query),
+    workspace(owner: Requester, id: string) {
+      const connection = store.ownerConnection(owner.id, id);
+      const binding = connection && accessible(owner, connection)[0];
+      if (!binding) throw new ApiFailure('NOT_FOUND');
+      const { connectionId, repoId, generation } = binding;
+      return { connectionId, repoId, generation, board: store.read(binding, id) };
+    },
+    history: (owner: Requester, connectionId: string, id: string, before?: number) =>
+      store.history(bindingFor(owner, connectionId), id, before),
     async preview(owner: Requester, connectionId: string, id: string) {
       if (closed || active.has(id)) throw new ApiFailure('BRAINSTORM_BUSY');
       return (await recoveryFor(bindingFor(owner, connectionId), id)).plan;
