@@ -1,3 +1,4 @@
+import { page } from 'vitest/browser';
 import { createSubscriber } from 'svelte/reactivity';
 
 export const connections = [
@@ -95,4 +96,13 @@ export function reactiveComposerState<T extends object>(initial: T): T {
       return ok;
     },
   });
+}
+
+export function screenshot() {
+  return new File([Uint8Array.from(atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII='), (c) => c.charCodeAt(0))],
+    'screen.png', { type: 'image/png' });
+}
+
+export function uploadScreenshot(target: HTMLDivElement) {
+  return page.elementLocator(target.querySelector('input[type="file"]')!).upload(screenshot());
 }

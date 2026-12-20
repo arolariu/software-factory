@@ -1081,6 +1081,8 @@ src/web/slices/issues/**
 !src/web/slices/issues/IssueEditDialog.svelte
 !src/web/slices/issues/IssueEditDialog.test.ts
 !src/web/slices/issues/IssuesComposer.test.ts
+!src/web/slices/issues/IssuesAttachments.test.ts
+!src/web/slices/issues/IssuesDrafting.test.ts
 !src/web/slices/issues/IssuesPage.svelte
 !src/web/slices/issues/IssuesQueue.test.ts
 !src/web/slices/issues/IssuesSyncAndLaunch.test.ts
@@ -1208,6 +1210,10 @@ src/web/slices/runs/**
 !src/web/slices/runs/run-inputs.svelte.ts
 !src/web/slices/runs/RunDetailPage.svelte
 !src/web/slices/runs/RunDetailPage.test.ts
+!src/web/slices/runs/RunDecisions.test.ts
+!src/web/slices/runs/RunEvidence.test.ts
+!src/web/slices/runs/RunRecovery.test.ts
+!src/web/slices/runs/run-detail.test-helper.ts
 !src/web/slices/runs/RunsPage.svelte
 !src/web/slices/runs/RunsPage.test.ts
 !src/web/slices/runs/stable-snapshot.svelte.ts
