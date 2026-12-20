@@ -897,6 +897,9 @@ src/web/shell/**
 !src/web/shell/AppShell.e2e.test.ts
 !src/web/shell/AppShell.svelte
 !src/web/shell/AppShell.test.ts
+!src/web/shell/ShellAccount.test.ts
+!src/web/shell/ShellFeedback.test.ts
+!src/web/shell/app-shell.test-helper.ts
 !src/web/shell/constants.ts
 !src/web/shell/context.ts
 !src/web/shell/shell-pulse.svelte.ts
@@ -1114,6 +1117,9 @@ src/web/slices/jobs/**
 !src/web/slices/jobs/JobsPage.e2e.test.ts
 !src/web/slices/jobs/JobsPage.svelte
 !src/web/slices/jobs/JobsPage.test.ts
+!src/web/slices/jobs/JobEditing.test.ts
+!src/web/slices/jobs/JobOutput.test.ts
+!src/web/slices/jobs/jobs-page.test-helper.ts
 !src/web/slices/jobs/model.test.ts
 !src/web/slices/jobs/model.ts
 !src/web/slices/jobs/components/
