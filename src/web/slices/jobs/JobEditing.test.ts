@@ -53,17 +53,19 @@ it('protects instructions typed before a new job has a name, including when swit
   expect(unsafe()).toBe(false);
 });
 
-it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pauses, filters, creates, and deletes jobs', async () => {
+async function showSeededJobs() {
   const state: MockServerState = {
     jobs: makeSeededJobs(),
     repositories: [makeRepo()],
   };
   const { calls } = installMockApi(state);
-
   app = mount(JobsPage, { target });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
+  return { calls, state };
+}
 
-  // targetRepo is read-only (displayed as text, not an editable select)
+it('keeps targetRepo read-only, saves the contract and reports conflicting edits', async () => {
+  const { calls, state } = await showSeededJobs();
   await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-a');
 
   // Edit contract fields and save via PATCH .../contract
@@ -114,7 +116,13 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByRole('alert')).toBeVisible();
   await expect.element(page.getByText(/Click Sync to load the latest version/i)).toBeVisible();
 
-  // Edit instructions, discard temp edit, save as v3 via POST .../versions, and inspect diff
+  await page.getByLabelText('Schedule & timezone').fill('bad');
+  await expect.element(page.getByText('Invalid cron')).toBeVisible();
+  await page.getByRole('button', { name: 'Revert' }).click();
+});
+
+it('discards edits, saves instruction versions and compares their changes', async () => {
+  const { calls } = await showSeededJobs();
   await page.getByRole('button', { name: 'v1', exact: true }).click();
   await expect.element(page.getByText(/Viewing historical version v1/i)).toBeVisible();
   await page.getByRole('button', { name: 'v2', exact: true }).click();
@@ -140,12 +148,10 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByRole('tab', { name: /Diff v1 → v4/ })).toBeVisible();
   await page.getByRole('tab', { name: /Instructions \(v4\)/ }).click();
 
-  // Invalid cron in contract editor shows inline error
-  await page.getByLabelText('Schedule & timezone').fill('bad');
-  await expect.element(page.getByText('Invalid cron')).toBeVisible();
-  await page.getByRole('button', { name: 'Revert' }).click();
+});
 
-  // Expand / collapse studio, Escape no-op & non-Escape key, Pause / Resume via POST .../status
+it('expands the studio, pauses and resumes jobs, and clears the register filters', async () => {
+  const { calls } = await showSeededJobs();
   await page.getByRole('button', { name: 'Expand' }).click();
   await expect.element(page.getByRole('button', { name: 'Show contract' })).toBeVisible();
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
@@ -172,8 +178,10 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await expect.element(page.getByRole('heading', { name: 'pr-digest', level: 2 })).toBeVisible();
   await page.getByRole('tab', { name: 'Last Run', exact: true }).click();
   await expect.element(page.getByText('No run output yet')).toBeVisible();
+});
 
-  // Create a new blank job with validation, duplicate check, API error, and empty branch/instructions fallback
+it('validates blank job creation and requires confirmation to delete the new job', async () => {
+  const { calls, state } = await showSeededJobs();
   await page.getByRole('button', { name: 'New job' }).click();
   await page.getByLabelText('Short description').fill('Sweep security findings nightly');
   await page.getByLabelText('New job timezone').selectOptions('Europe/Bucharest');
@@ -213,8 +221,10 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await page.getByRole('button', { name: 'Confirm delete' }).click();
   expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/connections/conn-1/jobs/security-sweep')).toBe(true);
   await expect.element(page.getByText('Deleted job security-sweep.')).toBeVisible();
+});
 
-  // Quick-fill recipe in New job form & Starter Templates CTA create repo-scoped jobs via POST
+it('creates repository jobs from quick-fill recipes and starter templates', async () => {
+  await showSeededJobs();
   await page.getByRole('button', { name: 'New job' }).click();
   await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
   await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
