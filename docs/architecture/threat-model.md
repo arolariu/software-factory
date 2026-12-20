@@ -241,7 +241,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B3.4 | I, E | A workspace shell command or runtime flaw executes as the factory's OS user on the single-owner host | Stripped child environment (`PATH`, `SystemRoot`, `TEMP`, `TMP`, ephemeral `HOME`; zero vault keys or git tokens), permission guard, and post-turn diff validation; BYOC session containers remain the isolation tier for untrusted repositories | [ADR 0030][a0030] rules 9–10; rule 14 | Accepted risk (AR7) |
 | B3.5 | I | A git credential persists in the workspace, `.git/config`, or a process argument | Per-command in-memory git auth via isolated env (`GIT_CONFIG_COUNT=1`, `http.extraHeader`), `GIT_TERMINAL_PROMPT=0`, `GIT_CONFIG_NOSYSTEM=1`, `GIT_CONFIG_GLOBAL=/dev/null` (`NUL` on Windows), never written to disk or argv, and redacted on errors | [ADR 0030][a0030] rule 9 | Built |
 | B4.1 | T | A hidden instruction in a picked work item or repository document steers the draft | No tools; bounded repository excerpts fenced as reference data, not instructions; schema check; neutralized output; the owner reads before Create | [ADR 0014][a0014] rules 3, 6, 9; [documentation grounding decision](../adr/issue-decisions.md#repositories-and-work-items) | Proposed |
-| B4.2 | T, E | A peer impersonates another voter, approves a stale version or requests publication | The factory assigns the peer, validates stage-specific JSON, scopes ballots to version and guidance, and reserves a create only on an authenticated owner command | [Brainstorming](diagrams/s4-draft-and-publish-a-work-item.md) | Built |
+| B4.2 | T, E | A peer impersonates another voter, approves a stale version or requests publication | The factory assigns the peer, validates stage-specific JSON and binds idea verdicts to the round, attempt and guidance. Legacy votes remain version-bound. Only the owner can approve the corresponding saved version | [Brainstorming](diagrams/s4-draft-and-publish-a-work-item.md) | Built |
 | B4.3 | I | A later discussion inherits another board's context | One lease per client, no reused sessions, isolated temporary homes, no shared transcripts; stop used clients before replacement | [Worker pool](../../src/server/slices/issues/brainstorming/pool.ts) and [live checks](../live-proofs.md#work-item-brainstorming) | Built |
 | B5.1 | I, E | A local server reads the vault key, the data directory or the DPAPI scope | Process sandbox; local servers merge only after spike G-1 | [ADR 0017][a0017] rule 11; rules 12, 13 | Proposed |
 | B5.2 | S, E | A local server calls the API, or poses as the gateway on loopback | The sandbox blocks loopback; listeners authenticate | Rules 12, 15 | Proposed |
@@ -345,15 +345,21 @@ The [brainstorming pool](../../src/server/slices/issues/brainstorming/pool.ts)
 also uses B4. Warm clients have no account token until assignment. Each
 client is dedicated to one board and one Copilot account. On larger boards
 several distinct tool-free sessions share that client's process and temporary
-home, not a conversation. The client is retired with the lease. Only
+home, not a conversation. A fresh review session gets the other peers'
+proposals, not its own or the current verdicts. The writer receives all
+validated proposals and verdicts. The client is retired with the lease. Only
 explicit, validated contributions cross between peers through the factory;
 neither private reasoning nor raw SDK history belongs on the board. Board
-reads are owner- and repository-bound. A changed connection generation retires
+reads, including library counts, names, history and recovery estimates,
+are owner- and repository-bound. A link carries an opaque ID, not the
+seed or authority. A changed connection generation retires
 old views even when the ID is reused. The server rechecks local grant state
 before dispatch and every five seconds during work, including with no view
 attached. This does not probe upstream access every five seconds. Live notices
-contain only a board ID, sequence and state. The protected database and backups contain the
-owner's shared text. B6 publication uses a version-bound approval and a
+contain only a board ID, sequence and state. Recovery checks a fingerprint of
+the bounded context before dispatch. No rejected model text goes into a
+correction prompt or diagnostic. The protected database and backups contain
+the owner's shared text. B6 publication uses a version-bound approval and a
 factory-generated marker or Classic Git operation receipt. Only the approved
 issue and normal connector metadata become visible to repository readers.
 

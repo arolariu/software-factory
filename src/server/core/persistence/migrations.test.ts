@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
@@ -272,8 +272,10 @@ const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_arti
 
 const readSql = (name: string) => readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8');
 
-it('opens v52 boards without turning proposals or historical draft votes into idea verdicts', () => {
-  const db = migrated();
+it('restores a v52 backup without turning saved proposals or draft votes into idea verdicts', async () => {
+  const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-brainstorm-upgrade-'));
+  const file = join(directory.path, 'factory.sqlite');
+  let db = migrated();
   try {
     rollbackBrainstorms(db);
     db.exec(readSql('20261218200000-issues-brainstorms'));
@@ -283,20 +285,29 @@ it('opens v52 boards without turning proposals or historical draft votes into id
       (?,'o','c',1,'github','r','a','Orders','{}','[{},{},{},{},{}]',?,30,18,9,0,1,NULL,1)`);
     for (const state of ['ready', 'paused', 'archived', 'publishing', 'published']) insert.run(state, state);
     db.exec(`INSERT INTO issue_brainstorm_versions VALUES ('ready',1,8,18,'{}','digest');
+      INSERT INTO issue_brainstorm_versions VALUES ('paused',1,8,1,'{}','digest');
+      INSERT INTO issue_brainstorm_requests VALUES ('o','create','fingerprint','publishing',30);
       INSERT INTO issue_brainstorm_publications VALUES ('publishing','effect',1,'in_flight',NULL,1);
       INSERT INTO issue_brainstorm_publications VALUES ('published','receipt',1,'confirmed','{}',1)`);
     for (let peer = 1; peer <= 5; peer++) {
       db.prepare("INSERT INTO issue_brainstorm_votes VALUES ('ready',1,18,?,'agree','Checked')").run(peer);
       db.prepare("INSERT INTO issue_brainstorm_posts VALUES ('paused',?,9,?,1,'proposal','Proposal',1)").run(20 + peer, peer);
     }
+    await db.backup(file);
+    db.close();
+    db = openDatabase(file);
+    expect(db.pragma('user_version', { simple: true })).toBe(52);
     migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_rounds').pluck().get()).toBe(0);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorms WHERE display_name IS NULL').pluck().get()).toBe(5);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_posts').pluck().get()).toBe(5);
     expect(db.prepare('SELECT count(*) FROM issue_brainstorm_votes').pluck().get()).toBe(5);
+    expect(db.prepare("SELECT version FROM issue_brainstorm_versions WHERE board_id='paused'").pluck().get()).toBe(1);
+    expect(db.prepare("SELECT board_id FROM issue_brainstorm_requests WHERE request_id='create'").pluck().get()).toBe('publishing');
     expect(db.prepare('SELECT state FROM issue_brainstorm_publications ORDER BY state').pluck().all()).toEqual(['confirmed','in_flight']);
     expect(db.pragma('foreign_key_check')).toEqual([]);
-  } finally { db.close(); }
+  } finally { db.close(); directory.remove(); }
 });
 
 it('upgrades v51 brainstorms without losing a ballot, request or unresolved publication', () => {

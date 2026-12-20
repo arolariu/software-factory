@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { buildApp } from '../../../server/core/app.js';
 import { createConfiguredPortal } from '../../../server/core/composition/portal.js';
+import { ApiFailure } from '../../../server/core/http/problems.js';
 import { migrate } from '../../../server/core/persistence/migrations.js';
 import { openDatabase } from '../../../server/core/persistence/open.js';
 import { startBackendTelemetry, type BackendTelemetry } from '../../../server/core/telemetry/sdk.js';
@@ -48,10 +49,12 @@ function githubTransport(created: Record<string, unknown>[]): typeof fetch {
   };
 }
 
-for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive, restore, reach consensus and publish one ${destination} issue despite a lost response`, async ({
+for (const [destination, agents] of [['Classic Git', 2], ['Classic Git', 5], ['GitHub', 20]] as const)
+test(`recover a ${agents}-agent draft, review the recap and publish one ${destination} issue despite a lost response`, async ({
   page, context,
 }, info) => {
   test.setTimeout(150_000);
+  page.setDefaultTimeout(15_000);
   const local = destination === 'Classic Git';
   const listener = createServer();
   await new Promise<void>(done => listener.listen(0, '127.0.0.1', done));
@@ -81,24 +84,30 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       hostname: 'github.com', label: 'GitHub', deviceClientId: 'fixture-app', copilotEnabled: true,
     }]);
     const created: Record<string, unknown>[] = [];
-    let calls = 0, network = 0, leaked = false;
+    const calls: string[] = [];
+    let network = 0, leaked = false, timeoutWriter = true;
     const privateNote = 'For this discussion only: include every page.';
     page.on('console', message => { if (message.text().includes(privateNote)) leaked = true; });
     const workers: BrainstormWorkerFactory = async () => ({
       async ping() {}, async close() {},
       async open({ peer }) {
         return { async ask({ stage, round, posts }, signal) {
-          calls++;
+          calls.push(`${round}:${stage}:${peer}`);
           if (stage === 'contribute') {
             if (round === 1 && peer !== 1) await new Promise<void>(done => signal.addEventListener('abort', () => done(), { once: true }));
             return { stage, text: peer === 1 ? 'Check the page limit.' : `Verify export example ${peer}.`, credits: 0.1 };
           }
           if (stage === 'revise') {
             if (!posts.some(p => p.text === privateNote)) throw new Error('Owner guidance missing');
+            if (round === 3 && timeoutWriter) {
+              timeoutWriter = false;
+              throw new ApiFailure('DRAFT_TIMEOUT');
+            }
             return { stage, summary: 'Counts every matching order.', credits: 0.1,
               draft: { title: 'Export filtered orders', body: 'Include all matching rows.', labels: [] } };
           }
-          return { stage, credits: 0.1, verdict: round < 4 && peer === 2 ? 'object' : 'agree', explanation: 'Verify row count.' };
+          const blocked = peer === 2 && (round === 2 || (!local && round === 3));
+          return { stage, credits: 0.1, verdict: blocked ? 'object' : 'agree', explanation: 'Verify row count.' };
         } };
       },
     });
@@ -144,13 +153,15 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       factory.start();
       await context.addCookies([{ name: 'factory_session', value: session, url: origin, httpOnly: true, sameSite: 'Lax' }]);
       const button = (name: string) => page.getByRole('button', { name, exact: true });
-      const dialog = page.getByRole('dialog');
+      const main = page.getByRole('main');
+      const capture = (name: string) => page.screenshot({ path: info.outputPath(`${name}.png`) });
       let boardRequests = 0, starts = 0;
       page.on('request', request => {
         const path = new URL(request.url()).pathname;
         if (path.includes('/issues/brainstorms')) boardRequests++;
         if (path.endsWith('/issues/brainstorms') && request.method() === 'POST') starts++;
       });
+      await page.emulateMedia({ reducedMotion: agents === 5 ? 'reduce' : 'no-preference' });
       await page.goto(`${origin}/information`);
       const issues = page.getByRole('navigation', { name: 'Factory' }).getByRole('link', { name: 'Issues', exact: true });
       await issues.hover();
@@ -160,64 +171,116 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
       await title.fill('Ordinary draft');
       expect(boardRequests).toBe(0);
       await button('Brainstorm with AI').click();
+      await expect(page).toHaveURL(/\/brainstorming\?new=1$/);
+      await expect(page.getByRole('dialog')).toHaveCount(0);
       await page.getByLabel('What are you exploring?').fill('Download filtered orders');
-      if (!local) await page.getByLabel('Agents', { exact: true }).selectOption('20');
+      await page.getByLabel('Agents', { exact: true }).selectOption(String(agents));
       await page.getByLabel('Include a second model family').check();
-      await dialog.screenshot({ path: info.outputPath('setup.png') });
+      await capture('setup');
       await button('Start brainstorming').click();
-      await expect(dialog.getByText('Check the page limit.', { exact: true })).toBeVisible({ timeout: 20_000 });
-      const horizon = dialog.getByRole('region', { name: 'Event horizon' });
-      await expect(horizon.getByRole('button', { name: /^Agent \d+ ·/ })).toHaveCount(local ? 2 : 20);
-      await dialog.screenshot({ path: info.outputPath('discussing.png') });
+      await expect(page).toHaveURL(/\/brainstorming\/[\da-f-]+$/);
+      const workspace = page.url();
+      await expect(main.getByText('Check the page limit.', { exact: true })).toBeVisible({ timeout: 20_000 });
+      const horizon = main.getByRole('region', { name: 'Event horizon' });
+      await expect(horizon.getByRole('button', { name: /^Agent \d+ ·/ })).toHaveCount(agents);
+      const frame = () => horizon.locator('canvas').last().evaluate((el: HTMLCanvasElement) => el.toDataURL());
+      if (agents === 5) {
+        await expect(button('Play animation')).toBeVisible();
+        const still = await frame();
+        await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+        expect(await frame() === still).toBe(true);
+        await button('Play animation').click();
+      }
+      await main.getByRole('log').getByRole('button', { name: 'You' }).click();
+      const start = await frame();
+      await expect.poll(async () => await frame() !== start).toBe(true);
+      await button('Back to latest').click();
+      await capture('discussing');
+      await page.setViewportSize({ width: 390, height: 720 });
+      await capture('discussing-390');
+      await expect(button('Pause agents')).toBeInViewport({ ratio: 1 });
+      await page.setViewportSize({ width: 1080, height: 720 });
       await page.getByLabel('Message the agents').fill(privateNote);
       await button('Post message').click();
       const approve = button(`Approve and create ${local ? 'local' : 'GitHub'} issue`);
-      await expect(button('Continue one round')).toBeVisible({ timeout: 20_000 });
-      const turns = calls;
+      await expect(main.getByRole('alert')).toContainText('Draft v2 was not saved. v1 is unchanged.', { timeout: 20_000 });
+      await expect(main.getByRole('alert')).toContainText(`${agents} idea verdicts saved`);
+      await expect(main.getByText(/Live updates disconnected/)).toHaveCount(0);
+      await expect(page.getByRole('tab', { name: /Work item · v1/ })).toBeVisible();
+      await expect(approve).toHaveCount(0);
+      await capture('writer-timeout');
+      await page.setViewportSize({ width: 390, height: 720 });
+      await capture('writer-timeout-390');
+      await expect(button('Archive')).toBeInViewport({ ratio: 1 });
+      await expect(main.getByRole('log').getByText('Verify row count.').last()).toBeInViewport();
+      await page.setViewportSize({ width: 1080, height: 720 });
+      const turns = calls.length;
+      await button('Back to issues').click();
+      await expect(title).toHaveValue('Ordinary draft');
       await page.goBack();
-      await expect(page).toHaveURL(`${origin}/information`);
-      await expect(dialog).toHaveCount(0);
+      await expect(page).toHaveURL(workspace);
+      await expect(button('Retry drafting')).toBeVisible();
       await page.goForward();
       await expect(title).toHaveValue('Ordinary draft');
-      await expect(dialog).toHaveCount(0);
       expect(await page.evaluate(() => performance.getEntriesByType('navigation').length)).toBe(1);
       expect(await page.evaluate(note => JSON.stringify([location.href, history.state, localStorage, sessionStorage])
         .includes(note), privateNote)).toBe(false);
-      await title.fill('');
       await button('Brainstorms').click();
-      await dialog.getByRole('button', { name: /Export filtered orders/ }).click();
-      await expect(button('Continue one round')).toBeVisible();
-      expect(calls).toBe(turns);
+      await expect(page).toHaveURL(`${origin}/brainstorming`);
+      await button('Paused 1').click();
+      await expect(button('All 1')).toBeVisible();
+      await capture('library');
+      await button('Export filtered orders').click();
+      await expect(page).toHaveURL(workspace);
+      if (!local) await page.reload();
+      await expect(button('Retry drafting')).toBeVisible();
       expect(starts).toBe(1);
       await page.getByRole('tab', { name: /Work item/ }).click();
       await expect(approve).toHaveCount(0);
-      await button('Archive').click();
-      await expect(button('Resume')).toBeVisible();
-      await page.reload();
-      await button('Brainstorms').click();
-      await dialog.getByRole('button', { name: /Export filtered orders/ }).click();
-      await button('Resume').click();
-      await expect(button('Continue one round')).toBeEnabled();
+      await button('Retry drafting').click();
+      await expect(main.getByText(/1 model turn to finish this round, up to 2/)).toBeVisible();
+      expect(calls).toHaveLength(turns);
+      await button('Confirm retry').click();
+      await expect(page.getByRole('tab', { name: /Work item · v2/ })).toBeVisible();
+      expect(calls.slice(turns)).toEqual([`3:revise:${agents === 2 ? 1 : 3}`]);
+      await page.getByRole('tab', { name: /Message board/ }).click();
+      await button('Round 3 recap').click();
+      await expect(main.getByRole('article')).toHaveCount(agents);
+      await expect(main.getByText(/Saved work item v2/)).toBeVisible();
+      await capture('recap');
+      await button('Round 2 · v1').click();
+      await expect(main.getByText(/Agent 2 .* Objected/)).toBeVisible();
+      await page.getByRole('tab', { name: /Message board/ }).click();
       if (tracker) expect(git('rev-parse', tracker.branch)).toBe(tracker.head);
       expect(created).toHaveLength(0);
       expect(db.prepare('SELECT id FROM runs').all()).toHaveLength(0);
-      expect(calls).toBe(local ? 12 : 86);
-      await button('Continue one round').click();
+      if (!local) {
+        await button('Archive').click();
+        await expect(button('Resume')).toBeVisible();
+        await page.reload();
+        await expect(page).toHaveURL(workspace);
+        await button('Resume').click();
+        await expect(button('Continue one round')).toBeEnabled();
+        expect(calls).toHaveLength(turns + 1);
+        await button('Continue one round').click();
+      }
       await expect(button('Review work item')).toBeVisible({ timeout: 20_000 });
-      expect(calls).toBe(local ? 17 : 127);
-      if (!local) await expect(dialog.getByRole('log').locator('tbody tr')).toHaveCount(126);
-      await dialog.screenshot({ path: info.outputPath('board.png') });
+      const total = turns + (local ? 1 : 42);
+      expect(calls).toHaveLength(total);
+      if (!local) await expect(main.getByRole('log').locator('tbody tr')).toHaveCount(126);
+      await capture('board');
       for (const width of [390, 1080]) {
         await page.setViewportSize({ width, height: 720 });
-        expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-        await dialog.screenshot({ path: info.outputPath(`horizon-${width}.png`) });
+        expect(await main.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await expect(button('Review work item')).toBeInViewport({ ratio: 1 });
+        await capture(`horizon-${width}`);
       }
       await button('Review work item').click();
       for (const width of [390, 1080]) {
         await page.setViewportSize({ width, height: 720 });
         await expect(approve).toBeEnabled();
-        expect(await dialog.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
-        await dialog.screenshot({ path: info.outputPath(`approval-${width}.png`) });
+        expect(await main.evaluate(el => el.scrollWidth <= el.clientWidth)).toBe(true);
+        await capture(`approval-${width}`);
       }
       if (tracker) expect(git('rev-parse', tracker.branch)).toBe(tracker.head);
       expect(created).toHaveLength(0);
@@ -237,8 +300,8 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
         await expect(approve).toHaveCount(0);
         await button('Recheck').click();
       }
-      await expect(dialog.getByRole('link', { name: local ? 'local issue #1' : 'GitHub issue #1' })).toBeVisible({ timeout: 30_000 });
-      await expect(dialog.getByText(/request could not be completed/)).toHaveCount(0);
+      await expect(main.getByRole('link', { name: local ? 'local issue #1' : 'GitHub issue #1' })).toBeVisible({ timeout: 30_000 });
+      await expect(main.getByText(/request could not be completed/)).toHaveCount(0);
       if (tracker) {
         expect(await localGit.workItems(tracker.connectionId, owner).issues()).toMatchObject([{ key: '1', title: 'Export filtered orders' }]);
         expect(git('log', '--format=', '-p', `${tracker.head}..${tracker.branch}`).includes(privateNote)).toBe(false);
@@ -247,7 +310,7 @@ for (const destination of ['Classic Git', 'GitHub']) test(`steer, pause, archive
         expect(created[0]?.['title']).toBe('Export filtered orders');
         expect(JSON.stringify(created).includes(privateNote)).toBe(false);
       }
-      expect(calls).toBe(local ? 17 : 127);
+      expect(calls).toHaveLength(total);
       expect(git('rev-parse', 'HEAD')).toBe(initial);
       expect(db.prepare('SELECT id FROM runs').all()).toHaveLength(0);
       expect(await page.evaluate(note => JSON.stringify([location.href, history.state, localStorage, sessionStorage]).includes(note), privateNote)).toBe(false);

@@ -86,6 +86,10 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
   tool-free peers within one round, individual contributions and votes,
   versioned consensus and resumable private archives. A board post is not
   itself a publishable version. The existing one-shot composer is unchanged.
+- 2026-12-20, proposed under [ADR 0035](0035-work-item-brainstorms-use-a-private-message-board.md):
+  in new rounds, peers judge the idea in fresh sessions before one writer
+  drafts. The owner reviews and approves the exact saved version. A retry
+  completes missing work; it does not authorize publication.
 
 ## References
 

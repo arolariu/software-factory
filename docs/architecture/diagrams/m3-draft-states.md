@@ -7,8 +7,8 @@ stateDiagram-v2
   [*] --> discussing : Start with 2 to 20 peers
   discussing --> discussing : Objection or guidance with rounds left
   discussing --> paused : Limit, pause, error or restart
-  discussing --> ready : All peers agree on current version and guidance
-  paused --> discussing : Continue one round
+  discussing --> ready : Unanimous idea verdicts and matching saved draft
+  paused --> discussing : Continue one round or confirm recovery
   ready --> discussing : Refine for one round
   discussing --> archived : Archive
   paused --> archived : Archive
@@ -29,8 +29,12 @@ stateDiagram-v2
   paused saves the message without starting work. The initial allowance is
   three rounds. No restart, archive or message restores that allowance.
   A cleanup failure after consensus leaves the board ready for approval.
-- The owner can return through **Issues > Brainstorms**. The original
-  connection generation must still have access. Closing a view or pausing
+- A writer timeout leaves the prior draft intact. With unchanged context
+  a confirmed retry finishes missing steps only. Changed context or a
+  complete legacy proposal set needs new verdicts. A legacy draft with
+  unanimous version votes stays ready. See [recovery costs](../../operations.md#recover-a-paused-brainstorm).
+- The owner can return through **Brainstorming** or **Issues > Brainstorms**.
+  The original connection generation must still have access. Leaving a view or pausing
   the Event horizon animation does not pause the discussion.
 - A restart makes an in-flight create uncertain. **Recheck** reads GitHub
   marker evidence or the Classic Git operation receipt; it never sends a

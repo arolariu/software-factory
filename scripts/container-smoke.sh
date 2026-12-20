@@ -217,6 +217,10 @@ verify_engine() {
     bytes=$(curl_portal -fsS -o "$null_device" -w '%{size_download}' "$origin$path")
     [[ $bytes -gt 0 ]] || { printf '%s served an empty script at %s.\n' "$engine" "$path" >&2; return 1; }
   done <<< "$scripts"
+  for path in /brainstorming /brainstorming/example; do
+    [[ $(curl_portal -fsS -H 'Accept: text/html' "$origin$path") == "$html" ]] ||
+      { printf '%s did not serve the portal for %s.\n' "$engine" "$path" >&2; return 1; }
+  done
   curl_portal -fsS "$origin/api/build" | grep -q '"revision":null,"builtAt":null,"runUrl":null'
   for path in /api/missing /auth/github/missing /assets/missing.js "/$token.txt"; do
     code=$(curl_portal -sS -o "$null_device" -w '%{http_code}' -H 'Accept: text/html' "$origin$path")
