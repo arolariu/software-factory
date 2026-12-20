@@ -1,4 +1,4 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
@@ -59,21 +59,23 @@ describe('tooling scripts', () => {
   });
 
   it.each(['server', 'ui'])('terminates the other coverage task and reports the error when %s fails', async (failing) => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
     const root = mkdtempSync(join(tmpdir(), 'sf-parallel-stage-'));
     tempDirs.push(root);
+    const bin = join(root, 'node_modules', '.bin');
+    mkdirSync(bin, { recursive: true });
+    const windows = process.platform === 'win32';
+    writeFileSync(join(bin, windows ? 'vitest.cmd' : 'vitest'),
+      windows ? '@node stage.cjs %*\r\n' : '#!/bin/sh\nexec node stage.cjs "$@"\n', { mode: 0o755 });
     const script = join(root, 'stage.cjs');
     const marker = join(root, 'sibling.pid');
     writeFileSync(script, `
       const fs = require('node:fs');
       const marker = require('node:path').join(__dirname, 'sibling.pid');
-      if (process.argv[2] === 'sleep') {
-        fs.writeFileSync(marker, String(process.pid));
+      const stage = process.argv.includes('--config') ? 'ui' : 'server';
+      if (stage !== '${failing}') {
+        const scratch = require('node:path').join(require('node:os').tmpdir(), 'incomplete');
+        fs.writeFileSync(scratch, 'pending');
+        fs.writeFileSync(marker, process.pid + '\\n' + scratch);
         setTimeout(() => {}, 30000);
       } else {
         const wait = setInterval(() => {
@@ -85,18 +87,17 @@ describe('tooling scripts', () => {
         setTimeout(() => process.exit(3), 9000).unref();
       }
     `);
-    const tasks = ['server', 'ui'].map(label => ({
-      label, command: `${JSON.stringify(process.execPath)} ${JSON.stringify(script)} ${label === failing ? 'fail' : 'sleep'}`,
-    }));
-    const chunks: string[] = [];
     const start = Date.now();
-    const res = await runParallelTasks(tasks, { write: (t) => chunks.push(t) });
-    expect(res.exitCode).toBe(2);
+    const result = spawnSync(process.execPath, [resolve(repoRoot, 'scripts/run-coverage.mjs')], {
+      cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root },
+    });
+    expect(result.status).toBe(2);
     expect(Date.now() - start).toBeLessThan(10_000);
-    expect(chunks.join('')).toContain('boom-msg');
-    expect(chunks.join('')).toContain(`[${failing}]`);
-    const pid = Number(readFileSync(marker, 'utf8'));
-    await vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
+    expect(result.stdout).toContain('boom-msg');
+    expect(result.stdout).toContain(`[${failing}]`);
+    const [pid, scratch] = readFileSync(marker, 'utf8').split('\n');
+    await vi.waitFor(() => expect(() => process.kill(Number(pid), 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
+    expect(existsSync(scratch!)).toBe(false);
   });
 
   it('drains large piped compiler diagnostics before the parallel CLI exits', () => {
