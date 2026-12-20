@@ -1,9 +1,8 @@
+import { listJobs } from './api.js';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type {
-JobDto
-} from '../../../shared/slices/jobs/schemas.js';
+import type { JobDto } from '../../../shared/slices/jobs/schemas.js';
 import JobsPage from './JobsPage.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import ShellBanners from '../../shell/layout/ShellBanners.svelte';
@@ -12,6 +11,7 @@ import '../../portal.css';
 
 import { makeRepo, makeExecution, makeSeededJobs, type MockServerState, installMockApi, resetJobViewport } from './jobs-page.test-helper.js';
 
+const props = { read: listJobs };
 let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 
@@ -36,7 +36,7 @@ it('protects instructions typed before a new job has a name, including when swit
   let unsafe: () => boolean | string = () => false;
   const confirm = vi.fn().mockResolvedValue(false);
   const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await page.getByRole('button', { name: 'New job', exact: true }).click();
   const instructions = page.getByLabelText(/Session instructions \(Markdown/);
   await instructions.fill('Pending instructions');
@@ -59,7 +59,7 @@ async function showSeededJobs() {
     repositories: [makeRepo()],
   };
   const { calls } = installMockApi(state);
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
   return { calls, state };
 }
@@ -249,7 +249,7 @@ it('uses the New Job form repository and branch when cloning a quick-fill recipe
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
 
   await page.getByRole('button', { name: 'New job' }).click();
@@ -285,7 +285,7 @@ it('displays and preserves non-preset IANA timezones in the contract editor', as
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByLabelText('Timezone')).toHaveValue('Asia/Tokyo');
 
   // Make an unrelated contract edit (and clear branch to verify fallback to 'main'); Asia/Tokyo must be preserved
@@ -302,7 +302,7 @@ it('displays and preserves non-preset IANA timezones in the contract editor', as
 it('retains both draft panes when Sync discovers a new revision and a filtered execution', async () => {
   const job = makeSeededJobs()[1]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   const instructions = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
@@ -333,12 +333,12 @@ it('reviewing a build reload preserves active and parked work', async () => {
   const context = shellContext({ drafts });
   const job = makeSeededJobs()[0]!;
   const { spy } = installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  const pulse = createShellPulse(() => false);
+  const pulse = createShellPulse();
   const reload = vi.fn();
   const banners = mount(ShellBanners, { target, context, props: { pulse, reload, refresh: vi.fn() } });
   try {
     drafts.forConnection(job.connectionId).put('issue', { title: 'Parked item' }, 'Issues');
-    app = mount(JobsPage, { target, context });
+    app = mount(JobsPage, { target, props, context });
     const note = page.getByLabelText('Version change note');
     await note.fill('Local note');
     pulse.recordInitialBuild('old');
@@ -368,7 +368,7 @@ it('does not park repository edits after losing checked access during teardown',
   const context = shellContext({ drafts });
   const job = makeSeededJobs()[0]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const branch = page.getByLabelText('Target branch');
   const instructions = page.getByLabelText('Session instructions in Markdown');
   await branch.fill('local');
@@ -381,7 +381,7 @@ it('does not park repository edits after losing checked access during teardown',
   drafts.retireConnection(job.connectionId);
   await unmount(app);
   expect(drafts.areas()).toEqual([]);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(branch).toHaveValue('main');
   await expect.element(instructions).toHaveValue(job.versions[1]!.instructions);
 });
@@ -392,7 +392,7 @@ it('recovers a parked contract and requires review before replacing a newer save
   const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
   const drafts = createDrafts();
   const context = shellContext({ drafts });
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const branch = page.getByLabelText('Target branch');
   const save = page.getByRole('button', { name: 'Save contract' });
   await branch.fill('local-release');
@@ -406,7 +406,7 @@ it('recovers a parked contract and requires review before replacing a newer save
   await expect.element(save).toBeDisabled();
   await expect.element(page.getByRole('alert')).toMatchTextContent('published-elsewhere');
   await unmount(app);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(branch).toHaveValue('local-release');
   await expect.element(save).toBeDisabled();
   await page.getByRole('button', { name: 'Keep my contract' }).click();
@@ -423,7 +423,7 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
   const jobs = makeSeededJobs();
   const job = jobs[0]!;
   installMockApi({ jobs, repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('release');
   await page.getByRole('button', { name: /pr-digest/ }).click();
@@ -442,7 +442,7 @@ it('keeps a parked draft editable when only the job instructions advanced', asyn
 it('marks and discards instruction edits against the selected historical version, not the latest', async () => {
   const job = makeSeededJobs()[0]!;
   installMockApi({ jobs: [job], repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const tab = page.getByRole('tab', { name: /Instructions/ });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
@@ -462,7 +462,7 @@ it('marks and discards instruction edits against the selected historical version
 
 it.each(['Control', 'Meta'])('saves only valid edits to historical instructions with %s+S', async (modifier) => {
   const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const save = page.getByRole('button', { name: 'Save as v3' });
   const shortcut = `{${modifier}>}s{/${modifier}}`;
@@ -489,7 +489,7 @@ it('reopens parked instructions and their note on the original version after ano
   const job = jobs[0]!;
   const { calls } = installMockApi({ jobs, repositories: [makeRepo()] });
   const context = shellContext({});
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
   await editor.fill('Local triage instructions');
@@ -506,7 +506,7 @@ it('reopens parked instructions and their note on the original version after ano
   await expect.element(editor).toHaveValue('Published elsewhere');
   await expect.element(note).toHaveValue('');
   await unmount(app);
-  app = mount(JobsPage, { target, context });
+  app = mount(JobsPage, { target, props, context });
   await expect.element(editor).toHaveValue('Local triage instructions');
   await page.getByRole('button', { name: 'Save as v4' }).click();
   await expect.element(page.getByText('Saved ci-triage instructions as v4.')).toBeVisible();
@@ -518,7 +518,7 @@ it('reopens parked instructions and their note on the original version after ano
 it('keeps a delayed contract save on its originating job without losing later changes on either job', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('submitted');
   await page.getByRole('button', { name: 'Save contract' }).click();
@@ -537,7 +537,7 @@ it('keeps a delayed contract save on its originating job without losing later ch
 it('only clears the submitted job version when its instructions finish saving in the background', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   const note = page.getByLabelText('Version change note');
   await editor.fill('Submitted triage');
@@ -563,7 +563,7 @@ it('only clears the submitted job version when its instructions finish saving in
 it('keeps the selected instruction version and newer text when a save advances the latest version', async () => {
   const pending = Promise.withResolvers<void>();
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: pending.promise });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const editor = page.getByLabelText('Session instructions in Markdown');
   await editor.fill('Sent for save');
   await page.getByRole('button', { name: 'Save as v3' }).click();
@@ -578,7 +578,7 @@ it('keeps the selected instruction version and newer text when a save advances t
 
 it('can restore the contract with its draft after narrowing an expanded studio', async () => {
   installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   const branch = page.getByLabelText('Target branch');
   await branch.fill('pending');
   await page.getByRole('button', { name: 'Expand' }).click();
@@ -598,7 +598,7 @@ it('preserves unsaved edits in the untouched pane when saving contract or instru
   };
   const { calls } = installMockApi(state);
 
-  app = mount(JobsPage, { target });
+  app = mount(JobsPage, { target, props });
   await expect.element(page.getByRole('heading', { name: 'ci-triage', level: 2 })).toBeVisible();
 
   // Direction 1: Unsaved instructions + changeNote survive saving the contract

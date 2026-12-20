@@ -1,3 +1,4 @@
+import { pulseFixture } from './shell-pulse.test-helper.js';
 import { tick } from 'svelte';
 import { expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -55,11 +56,9 @@ it.each(['issues', 'pull-requests'])('keeps focus with the owner on a slow %s re
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
     if (url === '/api/access-checks') return check.promise;
     if (url === '/api/connections' && delayed) { started.resolve(); return returning.promise; }
-    if (url === '/api/runs?range=7d') return Response.json({
-      repositories, unchecked: [], runs, summary: {
-        runsInFlight: runs.length, needsYouRuns: runs.length, needsYouHasDecision: true, credits: { measured: 0, unmeasuredSessions: 0 },
-      },
-    });
+    if (url === '/api/run-pulse') return Response.json(pulseFixture({
+      repositories, runs, summary: { credits: { measured: 0, unmeasuredSessions: 0 } },
+    }));
     if (url === '/api/runs/waiting-7') return new Response(null, { status: 404 });
     return connected(items)(url);
   });
@@ -233,7 +232,7 @@ it('keeps the narrow-window rail open while the scope settles', async () => {
   await menu.click();
   await expect.element(insights).toBeVisible();
   answer(Response.json({ items: [catalog, portal] }));
-  await expect.poll(() => history.state).toEqual({ scope: null });
+  await expect.poll(() => history.state).toEqual({ scope: null, queue: expect.any(String) });
   await expect.element(insights).toBeVisible();
 });
 
@@ -849,7 +848,7 @@ it('loads credits for the default account and refreshes them after Settings sele
     if (url === '/api/settings/instance') {
       return Response.json({ version: 1, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'off', copilotEnabled: true });
     }
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/connections') return Response.json({ items: [] });
     if (url === '/api/copilot/accounts') return Response.json(accounts());
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'credits-csrf' });
     if (url === '/api/copilot/accounts/default' && init?.method === 'PUT') {
@@ -992,7 +991,7 @@ it('signs out through the account menu, stops access checks, and goes to Setting
   let checkSignal: AbortSignal | null | undefined;
   let signal: AbortSignal | null | undefined;
   show('/settings/skills', undefined, (url, init?: RequestInit) => {
-    if (url === '/api/settings/mcp-servers') {
+    if (url === '/api/settings/mcp-servers?archived=false') {
       signal = init?.signal;
       return pending.promise;
     }
@@ -1063,7 +1062,7 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
     if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
     if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
-    if (url === '/api/settings/skills' || url === '/api/settings/plugins' || url === '/api/settings/mcp-servers') return Response.json({ items: [], nextCursor: null });
+    if (/^\/api\/settings\/(skills|plugins|mcp-servers)\?archived=false$/.test(url)) return Response.json({ items: [], nextCursor: null });
     if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
     if (url === '/api/access-checks') return Response.json({ items: [catalog] });
     return new Response(null, { status: 404 });
@@ -1074,4 +1073,104 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
   await expect.element(page.getByRole('button', { name: 'Account: Alex Olariu', exact: true })).toBeVisible();
   await page.elementLocator(shellView.target.querySelector('header [aria-haspopup="dialog"]')!).click();
   await expect.element(picker().getByRole('button', { name: 'contoso/catalog-api · GitHub', exact: true })).toBeVisible();
+});
+
+it('shares the pending owner read between layout and Settings, even if the account list fails', async () => {
+  const owner = Promise.withResolvers<Response>();
+  const wire = show('/settings', undefined, (url) => {
+    if (url === '/api/me') return owner.promise;
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    return new Response(null, { status: 503 });
+  });
+  await expect.element(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  owner.resolve(new Response(null, { status: 401 }));
+  await expect.element(page.getByRole('link', { name: 'Sign in', exact: true })).toBeVisible();
+  expect(reads(wire, '/api/me')).toBe(1);
+});
+
+it('keeps sign-in usable when the session expires before entering Settings', async () => {
+  let expired = false;
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: false, pairingAvailable: false, signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (expired) return new Response(null, { status: 401 });
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    return Response.json({ items: [] });
+  });
+  const account = page.getByRole('button', { name: 'Account: Owner' });
+  await expect.element(account).toBeVisible();
+  expired = true;
+  await railLink('Settings').click();
+  await expect.element(page.getByRole('button', { name: 'Sign in with GitHub' })).toBeEnabled();
+  await expect.element(account).not.toBeInTheDocument();
+  expect(reads(wire, '/api/settings/instance')).toBe(1);
+  expect(wire.mock.calls.some(([url, init]) => url === '/api/authorization/flows' && init?.method === 'POST')).toBe(false);
+});
+
+it.each(['unavailable', 'changed', 'signed out'])('reconciles the layout when returning to Settings after an account was %s', async (state) => {
+  let returned = false;
+  const wire = show('/settings', undefined, (url) => {
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true, signInAvailable: true });
+    if (url === '/api/authorization/flows') return Response.json({ flow: null });
+    if (url === '/api/me') {
+      if (state === 'signed out') return new Response(null, { status: 401 });
+      if (!returned && state === 'unavailable') return new Response(null, { status: 503 });
+      const name = returned ? 'Second' : 'First';
+      return Response.json({ user: { id: name, displayName: name, avatarUrl: null }, accounts: [] });
+    }
+    if (url === '/api/settings/instance') return Response.json({
+      version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Factory',
+    });
+    return Response.json({ items: [] });
+  });
+  const settings = page.getByRole('region', { name: 'Settings workspace' });
+  const signIn = settings.getByRole('button', { name: 'Sign in with GitHub' });
+  await expect.element(state === 'changed' ? settings.getByText('Signed in as First') : signIn).toBeVisible();
+  await railLink('Information').click();
+  await expect.element(page.getByRole('heading', { name: 'Information', level: 1 })).toBeVisible();
+  returned = true;
+  await railLink('Settings').click();
+  if (state === 'signed out') {
+    await expect.element(signIn).toBeEnabled();
+    expect(reads(wire, '/api/setup/status')).toBe(2);
+  } else {
+    await expect.element(settings.getByText('Signed in as Second')).toBeVisible();
+    await expect.element(page.getByRole('button', { name: 'Account: Second' })).toBeVisible();
+  }
+});
+
+it.each(['history', 'published'])('retires private brainstorm %s and the old draft on a checked-to-checked reconnect', async view => {
+  const check = Promise.withResolvers<Response>();
+  let generation = 1;
+  const saved = { id: 'item', title: 'Old discussion', state: 'published', sequence: 9, updatedAt: builtAt };
+  show('/issues?repo=ra&new=1', undefined, url => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return check.promise;
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/brainstorms')) return Response.json({ items: generation === 1 ? [saved] : [], nextCursor: null });
+    if (url.includes('/brainstorms/item?')) return Response.json({
+      ...saved, round: 1, remaining: 0, guidanceSequence: 1, problem: null, posts: [], nextCursor: null,
+      roster: [1, 2].map(peer => ({ peer, model: 'gpt-5', credits: null, reasoningEffort: null })),
+      current: null, previous: null, votes: [],
+      publication: { key: '9', url: 'https://github.com/contoso/catalog-api/issues/9', missingLabels: [], unverified: [] },
+    });
+    return connected([{ ...catalog, generation }])(url);
+  });
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Old private draft');
+  const history = page.getByRole('button', { name: 'Brainstorms', exact: true });
+  await history.click();
+  const discussion = page.getByRole('button', { name: /Old discussion/ });
+  await expect.element(discussion).toBeVisible();
+  if (view === 'published') {
+    await discussion.click();
+    await expect.element(page.getByRole('link', { name: 'GitHub issue #9' })).toBeVisible();
+  }
+  generation++;
+  check.resolve(Response.json({ items: [{ ...catalog, generation }] }));
+  await expect.element(page.getByRole('dialog', { name: /Brainstorm/ })).not.toBeInTheDocument();
+  await expect.element(title).toHaveValue('');
+  await history.click();
+  await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
 });

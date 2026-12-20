@@ -111,6 +111,7 @@ export const CONNECTION_RUNS_ROUTE_PATH = '/api/connections/:id/runs';
 
 /** HTTP route path for cross-repository runs overview (`GET /api/runs`). */
 export const RUNS_OVERVIEW_ROUTE_PATH = '/api/runs';
+export const RUN_PULSE_ROUTE_PATH = '/api/run-pulse';
 
 /** HTTP route path for run detail (`GET /api/runs/:id`). */
 export const RUN_DETAIL_ROUTE_PATH = '/api/runs/:id';

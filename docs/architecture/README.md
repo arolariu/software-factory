@@ -1,6 +1,6 @@
 # Software Factory architecture
 
-One owner uses a Svelte portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
+One owner uses a static SvelteKit portal to manage GitHub.com and Classic Git repositories and supervise Copilot work.
 One Fastify process serves the portal and API, owns the local databases, and advances work
 even when the browser is closed. It does not need a public webhook receiver, message broker
 or separate database server.
@@ -15,11 +15,28 @@ shared schema does not by itself make a capability available.
 
 ## From the browser to the server
 
-- [AppShell](../../src/web/shell/AppShell.svelte) selects a [route](../../src/web/shell/routing/routes.ts)
-  from the URL. Overview, Runs, Issues, Pull requests and Insights can narrow to a repository.
-  Run detail addresses a specific run. Jobs, the customization stores, Runners and Settings
-  have their own pages. The old `/statistics` URL opens Insights. The separate
+- SvelteKit resolves [file-based routes](../../src/web/routes/) in the browser.
+  A [reroute hook](../../src/web/hooks.ts) keeps old links such as `/statistics`
+  working without redirecting. [Parameter matchers](../../src/web/params.ts)
+  check run IDs and workbench paths before loading a page. The separate
   `/api/statistics` endpoint still serves task and run summaries.
+- The [root layout](../../src/web/routes/+layout.svelte) keeps one
+  [AppShell](../../src/web/shell/AppShell.svelte) around the current page.
+  Its [loader](../../src/web/routes/+layout.ts) starts build, owner, account and
+  connection reads in parallel. Page loaders start a slice read or provide a typed
+  operation that the mounted view calls with its restored scope and filters.
+  [Read bindings](../../src/web/shell/http/route-read.svelte.ts) invalidate only
+  the relevant `factory:` dependency and cancel superseded reads. Matching
+  [in-flight GETs](../../src/web/shell/http/shared-get.ts) share transport in the
+  same tab until the response body has arrived. Leaving one view does not cancel
+  another subscriber's read. Leaving the last subscriber or retiring the session
+  cancels the download. Hover can preload code, not data or commands.
+- [Settings](../../src/web/slices/settings/api.ts) can reuse the initial layout
+  reads once. Later visits read fresh account and connection data. A failed
+  lookup offers a retry without hiding a usable sign-in or unrelated controls.
+  The repository workbench keeps its Active runs check across list refreshes
+  but cancels it on access loss. Jobs distinguishes an unavailable list from
+  an authorized empty list; retrying the read does not run Sync.
 - The [scope picker](../../src/web/shell/layout/ScopePicker.svelte) shows runs
   needing the owner and runs in flight separately. An unchecked repository or an
   unavailable count is not a zero. **Only repositories needing me** intersects
@@ -48,15 +65,17 @@ shared schema does not by itself make a capability available.
   The same map supplies a temporary guide after **G**, without taking focus.
   Help, navigation and the mode selector remain available before sign-in.
 - The [shell](../../src/web/shell/context.ts) keeps recoverable edits and queue
-  selections in memory. History records scope and an opaque return key, not
+  selections in memory. Kit owns history; the [navigation adapter](../../src/web/shell/routing/navigation.svelte.ts)
+  records scope and an opaque return key, not
   filters, file contents or drafts. Cancelling Back or Forward returns to the
   original entry without changing the stack. Back re-reads the queue and restores
   the page and expanded **Elsewhere** list to their separate scroll positions.
   The original link regains focus if it still exists and the owner hasn't moved
   focus. A confirmed owner change or sign-out
   retires all buffers; a failed or malformed account read does not.
-  Losing repository access retires that connection's drafts and shared
-  queue snapshots without remounting unrelated settings editors.
+  Losing repository access or observing a new connection generation retires
+  that connection's drafts, private views and shared queue snapshots without
+  remounting unrelated settings editors.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
   for an unconfirmed write first, then connection health, then build updates.
@@ -84,11 +103,12 @@ shared schema does not by itself make a capability available.
   from the same allowed gallery and maps scroll progress between them. The
   document outline tracks the current heading separately from the jump origin.
   [Display preferences](../../src/web/shell/ui/preferences.svelte.ts) persist locally.
-  Search terms, draft text, scroll positions and selected file paths do not.
+  Kit can keep numeric viewport offsets and router bookkeeping in `sessionStorage`.
+  Search terms, draft text, queue filters and selected file paths stay in memory.
   Run links can name a tab by fragment. Information links use a published
   `record` identifier and optional `short=1`, not the text used to find it.
-  While online with a connected repository, the shell keeps its existing
-  30-second run summary poll active in a background tab for decision badges.
+- While online with a connected repository, the shell keeps its
+  30-second [run pulse](../../src/server/slices/runs/pulse.ts) active in a background tab for decision badges.
   **While you were away** compares stages and pending requests at departure
   and return for runs observed under the same connection. It does not infer
   completion from absence or fetch extra history.
@@ -131,10 +151,16 @@ shared schema does not by itself make a capability available.
   skill page or saved loadout preview on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline. Runner readiness
   describes observed capacity; copying an active runner code grants no access.
-- [Vite](../../vite.config.ts) builds `src/web` into `dist/web`. [Fastify](../../src/server/core/app.ts)
-  serves fingerprinted assets and returns the SPA entry point for HTML navigations. API
-  errors do not fall through to the SPA. `/healthz` checks schema readiness and drain state;
-  `/api/build` identifies the artifact.
+- [Vite and the static adapter](../../vite.config.ts) write `dist/web/index.html`
+  and `dist/web/assets/`. TypeScript builds the server separately. Ship both
+  outputs together; neither a Kit server nor a backend-for-frontend starts.
+  [Fastify](../../src/server/core/app.ts) revalidates HTML and `assets/version.json`;
+  only fingerprinted files under `assets/immutable/` receive immutable caching.
+  The [navigation fallback](../../src/server/core/http/navigation.ts) never
+  captures `/api`, `/auth`, `/assets` or `/healthz` errors.
+  `/healthz` checks schema readiness and drain state;
+  `/api/build` identifies the artifact. The portal compares revisions against
+  the first known build for the loaded document, even after a session refresh.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
@@ -238,6 +264,38 @@ waits for a verified binding. Uploading screenshots can write artifacts **before
 Pasted and dropped files stay in a [local review](../../src/web/slices/issues/components/ScreenshotReview.svelte)
 until confirmed. The file picker remains a direct upload. A confirmed receipt can be
 reinserted without uploading again. Only images referenced by the description are submitted.
+
+**Brainstorm with AI** is a separate, text-only path for new GitHub.com
+and Classic Git work items. The [Issues route](../../src/web/routes/issues/+page.ts)
+loads the queue, not the private board. The [composer session](../../src/web/slices/issues/composer-session.svelte.ts)
+opens the dialog only on an owner action. Leaving the route detaches the
+board stream and keeps the ordinary draft in memory for the same connection
+generation. Returning does not restart the discussion or replay approval.
+The board distinguishes failed GitHub context
+reads from empty results and flags gaps in measured usage.
+The portal compares complete catalog prices for its initial model suggestion;
+the owner can override it. The server validates the requested choices again.
+The [Issues service](../../src/server/slices/issues/brainstorming/service.ts)
+leases up to three isolated SDK processes for 2 to 20 distinct Copilot
+sessions. Each process serves one board and dispatches one turn at a time.
+The [discussion](../../src/server/slices/issues/brainstorming/discussion.ts)
+runs on the server, independently of the owner's dialog. Peers in one stage
+receive the same ordered posts without timestamps. Only required posts
+can use the [extra context for larger groups](../operations.md#brainstorm-a-work-item).
+The browser reads
+the private board after post-commit notices. If a notice arrives but the read
+fails, it polls from the last applied sequence, not the last event ID.
+[Event horizon](../../src/web/slices/issues/components/BrainstormHorizon.svelte)
+visualizes those posts locally. Neither inspecting a message nor pausing
+the animation sends a command. Each peer
+reviews the same version; guidance invalidates its votes. Retries of unconfirmed
+guidance reuse the original command and sequence. Pause and Archive can stop an
+active round even if a peer posted since the last read. A timed-out client
+keeps its pool slot until shutdown is confirmed. Cleanup does not invalidate
+consensus. Only owner approval invokes the
+[publisher](../../src/server/slices/issues/brainstorming/publisher.ts).
+See [states and recovery](diagrams/m3-draft-states.md) and
+[proposed ADR 0035](../adr/0035-work-item-brainstorms-use-a-private-message-board.md).
 
 ### Plan, implement, review and merge
 
@@ -359,7 +417,17 @@ loss of access clears them. Source and Diff align only on an exact new-side line
 No mark authorizes a merge. See the
 [evidence boundary](threat-model.md#boundaries).
 
-The browser refreshes views with HTTP reads. The Activity tab (`RunActivityTab`) also reads
+The [shell](../../src/web/shell/shell-pulse.svelte.ts) reads `GET /api/run-pulse`
+with connected repositories and every 30 seconds while online, even in a background tab.
+The [pulse](../../src/server/slices/runs/pulse.ts) projects checked bindings,
+unchecked repository IDs and visible active runs. Each run includes its stage,
+decision count and pending IDs for comparisons, but only the first pending item
+has a label, kind and timestamp. Its seven UTC days of credits include
+finished sessions and unmeasured usage. An indexed window selects candidates
+before attribution. This is not the historical `GET /api/runs` report used by
+Overview, Runs and the work queues. A badge tick does not reload the current page.
+
+The Activity tab (`RunActivityTab`) separately reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
 using server-sent events across all three runtimes, including full 158-event Copilot
 SDK forwarding from BYOC runners (`runtime_source = 'byoc'`). The
@@ -467,6 +535,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 
 | Code | Responsibility |
 |---|---|
+| [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
@@ -477,12 +546,14 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
 | [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
 | [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v50`), instance lock and SQLite database lifecycle |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v52`), instance lock and SQLite database lifecycle |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
 before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
 registration still finishes before Fastify loads ([T2](diagrams/t2-telemetry-flow.md)).
+The [client entry hook](../../src/web/hooks.client.ts) initializes browser telemetry
+before the first layout and route reads. Navigation events use route templates, not raw URLs.
 The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
 reuse compiled schemas for exact matches without sharing mutable schema bytes
 between callers ([S13](diagrams/s13-artifact-sync.md)).
@@ -521,6 +592,6 @@ executes remote HTTPS MCP calls with vault secrets.
   It is a proposed amendment, not a change to the acceptance status of ADR 0010.
 - The stored Team runs policy and automatic Sync settings exist even though
   [ADR 0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) directs new
-  work away from switches. The single owner grant, persistent drafting conversations,
+  work away from switches. The single owner grant, persistence for all ordinary drafts,
   unified factory-wide event hub and migration ledger are proposals, not operational
   dependencies.

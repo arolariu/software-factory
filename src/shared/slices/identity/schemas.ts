@@ -108,6 +108,13 @@ export const CopilotAccountsResponse = strictObject({
   defaultAccountId: nullable(id),
 });
 
+export const CopilotTokenPricing = strictObject({
+  unit: names(...COPILOT_TOKEN_PRICING_UNITS),
+  batchSize: Type.Integer({ minimum: MIN_TOKEN_PRICING_BATCH_SIZE }),
+  inputPrice: nullable(credits),
+  outputPrice: nullable(credits),
+});
+
 /** Response schema for `POST /api/copilot/accounts/:id/catalog`. */
 export const CopilotCatalogResponse = strictObject({
   models: nullable(
@@ -118,14 +125,7 @@ export const CopilotCatalogResponse = strictObject({
         policy: names(...COPILOT_MODEL_POLICIES),
         reasoning: Type.Array(nonempty),
         defaultReasoning: nullable(nonempty),
-        tokenPricing: Type.Optional(
-          strictObject({
-            unit: names(...COPILOT_TOKEN_PRICING_UNITS),
-            batchSize: Type.Integer({ minimum: MIN_TOKEN_PRICING_BATCH_SIZE }),
-            inputPrice: nullable(credits),
-            outputPrice: nullable(credits),
-          }),
-        ),
+        tokenPricing: Type.Optional(CopilotTokenPricing),
       }),
     ),
   ),

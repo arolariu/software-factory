@@ -24,6 +24,7 @@ export interface TrackerMutation {
   value: string;
   refs?: readonly RefChange[];
   batch?: { id: string; issueUrl: string };
+  onPrepared?: () => void;
 }
 type Receipt = Pick<TrackerMutation, 'value' | 'batch'> & { refs: RefChange[] };
 type LoadPaths = () => Promise<ReadonlyMap<string, string>>;
@@ -205,6 +206,14 @@ export function createTracker(
     return head;
   }
 
+  function settledReceipt(requestId: string) {
+    const op = store.operation(ownerId, requestId);
+    if (!op || op.repositoryId !== repositoryId || op.generation !== generation || op.state === 'prepared') return;
+    if (op.state === 'failed') return { state: op.state } as const;
+    const receipt: Receipt = JSON.parse(op.result);
+    return { state: op.state, value: receipt.value } as const;
+  }
+
   function release(op: LocalOperation, { batch }: Receipt) {
     db.transaction(() => {
       if (store.fail(op).changes && batch) effects.revertAttachmentBatchPublish(ownerId, connectionId, batch.id);
@@ -262,24 +271,32 @@ export function createTracker(
       // Preparation and the builder inspect the same immutable tree. Publication still checks live refs.
       let tree: Promise<ReadonlyMap<string, string>> | undefined;
       const paths: LoadPaths = () => tree ??= old ? trackerPaths(target, old) : Promise.resolve(new Map());
-      const { entries, value, refs = [], batch } = await build(old, paths);
+      const { entries, value, refs = [], batch, onPrepared } = await build(old, paths);
       const intendedHead = await prepareCommit(target, old, await paths(), entries, sha256Hex(requestId));
       const op: LocalOperation = { ownerId, requestId, repositoryId, generation, fingerprint, oldHead: old,
         intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
-      // A restart must settle the image batch with the same receipt as the issue.
+      // Commit the caller's dispatch state with the operation, before any ref can move.
       db.transaction(() => {
         if (old !== null && bound().head !== old) throw new ApiFailure('LOCAL_GIT_CHANGED');
         if (batch && !effects.beginAttachmentBatchPublish(ownerId, connectionId, batch.id)) {
           throw new ApiFailure('ATTACHMENT_CONFLICT');
         }
         store.prepare(op);
+        onPrepared?.();
       }).immediate();
-      return settle(op);
+      try {
+        return await settle(op);
+      } catch (error) {
+        if (onPrepared && error instanceof ApiFailure && store.operation(ownerId, requestId)?.state === 'failed') {
+          error.effectFailed = true;
+        }
+        throw error;
+      }
     });
   }
 
   return {
-    currentHead, readTracker,
+    currentHead, readTracker, settledReceipt,
     async recordCommits(head: string, path: string, filters: readonly string[]) {
       checkRepository(target);
       if (!objectId.test(head)) throw new ApiFailure('INVALID_REQUEST');
@@ -288,10 +305,8 @@ export function createTracker(
       return matches.split('\n').filter(Boolean);
     },
     confirmedValue(requestId: string) {
-      const op = store.operation(ownerId, requestId);
-      if (op?.state !== 'confirmed' || op.repositoryId !== repositoryId || op.generation !== generation) return undefined;
-      const receipt: Receipt = JSON.parse(op.result);
-      return receipt.value;
+      const receipt = settledReceipt(requestId);
+      return receipt?.state === 'confirmed' ? receipt.value : undefined;
     },
     reconcile() {
       return serialized(target.identity, async () => {

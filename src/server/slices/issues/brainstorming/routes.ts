@@ -1,0 +1,95 @@
+import Type from 'typebox';
+import { ByIdParams, ByKeyParams, id, strictObject } from '../../../../shared/core/schemas.js';
+import {
+  BrainstormAccepted, BrainstormCommand, BrainstormDetail, BrainstormList, BrainstormOptions, StartBrainstorm,
+  type BrainstormNoticeDto,
+} from '../../../../shared/slices/issues/brainstorm.js';
+import { ApiFailure } from '../../../core/http/problems.js';
+import type { RouteRegistrar } from '../../../core/http/route-builder.js';
+import { createSseSessionRegistry } from '../../../core/http/sse-registry.js';
+import { ISSUES_ROUTE_PATH } from '../constants.js';
+import type { IssueRoutesOptions } from '../routes.js';
+
+const collection = `${ISSUES_ROUTE_PATH}/brainstorms`;
+const room = `${collection}/:key`;
+const cursorQuery = strictObject({ afterSeq: Type.Optional(Type.String({ pattern: '^[0-9]{1,15}$' })) });
+const location = (connection: string, key: string) =>
+  `/api/connections/${encodeURIComponent(connection)}/issues/brainstorms/${encodeURIComponent(key)}`;
+
+export function registerBrainstormRoutes(registrar: RouteRegistrar, options: IssueRoutesOptions): void {
+  const { guards, sseRegistry = createSseSessionRegistry() } = options;
+  function boards() {
+    if (!options.issues?.brainstorms) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+    return options.issues.brainstorms;
+  }
+  registrar.route('POST', `${collection}/options`, { params: ByIdParams }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    return registrar.sendJson(reply, 200, BrainstormOptions, await boards().options(requester, request.params.id));
+  });
+  registrar.route('GET', collection, {
+    params: ByIdParams, querystring: strictObject({ cursor: Type.Optional(id) }),
+  }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    return registrar.sendJson(reply, 200, BrainstormList,
+      boards().list(requester, request.params.id, request.query.cursor));
+  });
+  registrar.route('POST', collection, { params: ByIdParams, body: StartBrainstorm }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const receipt = await boards().start(requester, request.params.id, request.body);
+    return registrar.sendAccepted(reply, location(request.params.id, receipt.id), BrainstormAccepted, receipt);
+  });
+  registrar.route('GET', room, { params: ByKeyParams, querystring: cursorQuery }, async (request, reply) => {
+    const { requester } = await guards.requireRead(request);
+    const { id, key } = request.params;
+    return registrar.sendJson(reply, 200, BrainstormDetail,
+      boards().read(requester, id, key, Number(request.query.afterSeq ?? 0)));
+  });
+  registrar.route('POST', `${room}/commands`, { params: ByKeyParams, body: BrainstormCommand }, async (request, reply) => {
+    const { requester } = await guards.requireWrite(request);
+    const { id, key } = request.params;
+    const receipt = await boards().command(requester, id, key, request.body);
+    return registrar.sendAccepted(reply, location(id, key), BrainstormAccepted, receipt);
+  });
+  registrar.route('GET', `${room}/stream`, { params: ByKeyParams, querystring: cursorQuery }, async (request, reply) => {
+    const { requester, sessionId } = await guards.requireRead(request);
+    const { id, key } = request.params;
+    const service = boards();
+    const initial = service.read(requester, id, key);
+    const header = request.headers['last-event-id'];
+    let cursor = Number(typeof header === 'string' && /^[0-9]{1,15}$/.test(header) ? header : request.query.afterSeq ?? 0);
+    const response = reply.raw;
+    let closed = false;
+    let timer: ReturnType<typeof setInterval>;
+    const close = () => {
+      if (closed) return;
+      closed = true;
+      clearInterval(timer);
+      unsubscribe();
+      untrack();
+      if (!response.writableEnded && !response.destroyed) response.end();
+    };
+    const send = ({ id, sequence, state }: BrainstormNoticeDto) => {
+      if (closed || sequence <= cursor) return;
+      cursor = sequence;
+      if (!response.write(`id: ${sequence}\ndata: ${JSON.stringify({ id, sequence, state })}\n\n`)) close();
+    };
+    const unsubscribe = service.subscribe(requester, id, key, send, close);
+    const untrack = sseRegistry.track(sessionId, close);
+    reply.hijack();
+    response.on('close', close);
+    response.on('error', close);
+    response.writeHead(200, {
+      'Content-Type': 'text/event-stream', 'Cache-Control': 'no-store',
+      'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff',
+    });
+    response.flushHeaders();
+    timer = setInterval(() => {
+      void guards.requireRead(request).then(({ requester: current }) => {
+        if (closed) return;
+        send(service.read(current, id, key, cursor));
+        if (!closed && !response.write(': keepalive\n\n')) close();
+      }).catch(close);
+    }, 15_000).unref();
+    send(initial);
+  });
+}

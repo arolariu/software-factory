@@ -109,7 +109,7 @@ export function readCopilotCatalog(
   const parentCtx = traceContext ?? context.active();
   const path = `/api/copilot/accounts/${encodeURIComponent(accountId)}/catalog`;
   const active = catalogReads.get(path);
-  if (active) {
+  if (active && !active.controller.signal.aborted) {
     trackCatalogRead(active, signal);
     return active.promise;
   }
@@ -123,7 +123,7 @@ export function readCopilotCatalog(
       method: 'POST', headers: { 'X-CSRF-Token': csrfToken },
     }, parentCtx))
     .finally(() => {
-      catalogReads.delete(path);
+      if (catalogReads.get(path) === entry) catalogReads.delete(path);
       for (const [tracked, listener] of entry.listeners) tracked.removeEventListener('abort', listener);
     });
   trackCatalogRead(entry, signal);

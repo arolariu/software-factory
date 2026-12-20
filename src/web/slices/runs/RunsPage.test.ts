@@ -1,12 +1,14 @@
+import { readRunsPage } from './page-reads.js';
 import { mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import { createShellPulse } from '../../shell/shell-pulse.svelte.js';
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { shortcuts, shortcutStorageKey } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import RunLaunch from './components/RunLaunch.svelte';
@@ -85,7 +87,7 @@ it('orders by oldest pending wait and discloses external and reconnect requests 
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [unknown, first, tied, older] }));
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   history.replaceState(null, '', '/runs?sort=waiting');
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByLabelText('Sort')).toHaveValue('waiting');
   expect([...target.querySelectorAll('a[data-row-primary] .mono')].map((el) => el.textContent)).toEqual(['#19', '#11', '#42', '#10']);
   expect(target.querySelector('tbody tr')?.textContent).toContain('Waiting');
@@ -108,7 +110,7 @@ it('orders by oldest pending wait and discloses external and reconnect requests 
 
 it('offers finished-only search matches but leaves the group closed until explicitly opened', async () => {
   vi.stubGlobal('fetch', async () => Response.json(overview));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   const query = page.getByLabelText('Search runs');
   await query.fill('category');
   await expect.element(query).toHaveFocus();
@@ -125,7 +127,7 @@ it('shares only safe facets, removes individual empty-result filters and highlig
   history.replaceState(null, '', '/runs?sort=credits&needs=1');
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   vi.stubGlobal('fetch', async () => Response.json(overview));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByLabelText('Sort')).toHaveValue('credits');
   const search = page.getByLabelText('Search runs');
   await search.fill('manifest');
@@ -147,7 +149,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
   let undo: (() => void) | undefined;
   const fetch = vi.fn(async () => Response.json(overview));
   vi.stubGlobal('fetch', fetch);
-  instance = mount(RunsPage, { target, context: shellContext({
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({
     scope: 'r1', scopeName: 'contoso/catalog-api', pushToast: ({ action }) => { undo = action?.onAction; return 1; },
   }) });
   const search = page.getByLabelText('Search runs');
@@ -170,7 +172,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
 it('selects a visible range, toggles the focused row with X and clears with Escape', async () => {
   const runs = ['42', '43', '44'].map((key) => ({ ...overview.runs[0]!, runId: key, workItemKey: key }));
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await page.getByLabelText('Select run #42').click();
   const end = target.querySelector<HTMLInputElement>('[aria-label="Select run #44"]')!;
   end.dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
@@ -225,7 +227,7 @@ it('reports per-run stop acceptance, refusal, lost replies and skipped work with
   const third = Promise.withResolvers<Response>();
   submit.mockResolvedValueOnce(Response.json({ operationId: 'first' }, { status: 202 }))
     .mockReturnValueOnce(second.promise).mockReturnValueOnce(third.promise);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43', '44', '45');
   await button('Confirm stop (4)').click();
   await expect.poll(() => writes.length).toBe(2);
@@ -257,7 +259,7 @@ it('does not submit a stop after CSRF fails or report an ambiguous receipt as ac
   const { submit, csrf, writes } = stopQueue('42', '43');
   csrf.mockRejectedValueOnce(new TypeError('No reply'));
   submit.mockResolvedValueOnce(Response.json({}, { status: 202 }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43');
   await button('Confirm stop (2)').click();
   const results = page.getByRole('region', { name: 'Stop requests' });
@@ -272,7 +274,7 @@ it.each(['access', 'scope'])('requires a successful overview read before bulk re
   const context = shellContext({});
   Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
   Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
-  instance = mount(RunsPage, { target, context });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
   await page.getByLabelText('Select run #42').click();
   const stop = button('Stop runs');
   const confirm = button('Confirm stop (1)');
@@ -299,7 +301,7 @@ it.each(['access', 'scope'])('requires a successful overview read before bulk re
 it('hidden selections are named and mirrored targets invalidate consent', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const { data, writes } = stopQueue('42', '43', '44');
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   for (const key of ['42', '43', '44']) await page.getByLabelText(`Select run #${key}`).click();
   await page.getByLabelText('Search runs').fill('#42');
   await button('Stop runs').click();
@@ -332,7 +334,7 @@ it('hidden selections are named and mirrored targets invalidate consent', async 
 it('resets the range anchor and disables newly ineligible rows even while rendering is held', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const { data, writes } = stopQueue('42', '43', '44', '45');
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await page.getByLabelText('Select run #42').click();
   await page.getByLabelText('Select run #44').click();
   const search = page.getByLabelText('Search runs');
@@ -366,7 +368,7 @@ it('rechecks every outstanding ownership epoch after deferred CSRF while the que
   data.runs[1]!.ownership = { syncMode: 'owned', deviceId: 'local', deviceName: null, epoch: 1 };
   const token = Promise.withResolvers<Response>();
   csrf.mockReturnValueOnce(token.promise);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43');
   await button('Confirm stop (2)').click();
   expect(csrf).toHaveBeenCalledOnce();
@@ -386,7 +388,7 @@ it('serializes the reviewed attempts and checks the next device before requestin
   submit.mockReturnValueOnce(first.promise).mockReturnValueOnce(second.promise);
   const last = data.runs[2]!;
   last.ownership = { syncMode: 'owned', deviceId: 'local', deviceName: null, epoch: 1 };
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43', '44');
   await button('Confirm stop (3)').click();
   expect(writes).toEqual(['POST /api/runs/run-42/stop']);
@@ -415,7 +417,7 @@ it('does not continue across repositories when a reviewed connection loses acces
   Object.assign(data.runs[1]!, { repoId: 'r2', connectionId: 'c2', repoName: 'contoso/site' });
   const first = Promise.withResolvers<Response>();
   submit.mockReturnValueOnce(first.promise);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43');
   await button('Confirm stop (2)').click();
   expect(writes).toEqual(['POST /api/runs/run-42/stop']);
@@ -438,7 +440,7 @@ it.each(['before confirmation', 'during CSRF', 'during the first stop'])(
     if (when === 'during CSRF') csrf.mockReturnValueOnce(pending.promise);
     if (when === 'during the first stop') submit.mockReturnValueOnce(pending.promise);
     const drafts = createDrafts();
-    instance = mount(RunsPage, { target, context: shellContext({ drafts }) });
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ drafts }) });
     await reviewSelection('42', '43');
     if (when === 'before confirmation') drafts.retireConnection('c1');
     await button('Confirm stop (2)').click();
@@ -459,12 +461,12 @@ it('does not refresh a replacement view or start a second stop after unmount', a
   const first = Promise.withResolvers<Response>();
   submit.mockReturnValueOnce(first.promise);
   const refreshSummary = vi.fn();
-  instance = mount(RunsPage, { target, context: shellContext({ refreshSummary }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ refreshSummary }) });
   await reviewSelection('42', '43');
   await button('Confirm stop (2)').click();
   expect(writes).toEqual(['POST /api/runs/run-42/stop']);
   await unmount(instance);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   first.resolve(Response.json({ operationId: 'first' }, { status: 202 }));
   await expect.element(page.getByLabelText('Select run #42')).not.toBeChecked();
   await new Promise(requestAnimationFrame);
@@ -476,7 +478,7 @@ it('does not refresh a replacement view or start a second stop after unmount', a
 it.each([401, 403])('halts dispatch on an observed %s rather than continuing under stale access', async (status) => {
   const { writes, csrf, submit } = stopQueue('42', '43');
   (status === 401 ? csrf : submit).mockResolvedValueOnce(new Response(null, { status }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await reviewSelection('42', '43');
   await button('Confirm stop (2)').click();
   await expect.element(page.getByText('Stopping…')).not.toBeInTheDocument();
@@ -496,7 +498,8 @@ it('keeps shell dialogs separate and cancels a same-target scope change without 
       provider: 'github', accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
     }] });
     if (path === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
-    if (path.startsWith('/api/runs?')) return Response.json(overview);
+    if (path === '/api/run-pulse') return Response.json(pulseFixture(overview));
+    if (path === '/api/runs?range=30d') return Response.json(overview);
     if (init?.method === 'POST') writes.push(`${init.method} ${path}`);
     return new Response(null, { status: 404 });
   });
@@ -528,7 +531,7 @@ it('describes the stop at Cancel and keeps long, otherwise identical attempts ke
     run.workItemKey = '42';
     run.runId = `${'same-prefix-'.repeat(6)}${run.runId}`;
   }
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   const checks = page.getByLabelText('Select run #42');
   await checks.first().click();
   checks.last().element().dispatchEvent(new MouseEvent('click', { shiftKey: true, bubbles: true }));
@@ -560,7 +563,7 @@ it('selects the focused run with Option+X in Require Alt mode even when the type
   try {
     shortcuts.set('modifier');
     vi.stubGlobal('fetch', async () => Response.json(overview));
-    instance = mount(RunsPage, { target, context: shellContext({}) });
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
     const selection = page.getByLabelText('Select run #42');
     await expect.element(selection).toBeVisible();
     const primary = target.querySelector<HTMLAnchorElement>('[data-row-primary]')!;
@@ -586,7 +589,7 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
     })) };
   let failed = false;
   vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json({ ...overview, runs: [...overview.runs, run] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await page.getByRole('button', { name: /^BYOC/ }).click();
   await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
   const checks = page.getByText(/^Checks /).first();
@@ -607,7 +610,7 @@ it('holds polling updates as keyboard focus crosses run groups until focus leave
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [overview.runs[0],
     { ...overview.runs[0]!, runId: 'second', workItemKey: '43', pendingItems: [], state: 'working', stage: 'build', title },
   ] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('In progress')).toBeVisible();
   await userEvent.keyboard('{Tab}');
   const [first, second] = target.querySelectorAll<HTMLAnchorElement>('[data-row-primary]');
@@ -627,7 +630,7 @@ it('keeps a hovered group stable when another group unmounts and releases update
   let title = 'Original';
   const other = { ...overview.runs[0]!, runId: 'other', workItemKey: '43', state: 'working', stage: 'build', pendingItems: [] };
   vi.stubGlobal('fetch', async () => Response.json({ ...overview, runs: [{ ...overview.runs[0]!, title }, other] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Original')).toBeVisible();
   expect(target.querySelectorAll('.group-sheet')).toHaveLength(2);
   const sheet = target.querySelector('.group-sheet')!;
@@ -650,7 +653,7 @@ it('keeps the action and aligned stages in a laptop workspace without assigning 
     { ...current, title: 'Inspect ' + 'long-title-'.repeat(12) },
     { ...current, runId: 'held', workItemKey: '99', stage: 'held', pendingItems: [] },
   ] }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   const action = page.getByRole('link', { name: 'Review plan' });
   await expect.element(action).toBeVisible();
   expect(action.element().getBoundingClientRect().right).toBeLessThanOrEqual(target.getBoundingClientRect().right);
@@ -660,19 +663,36 @@ it('keeps the action and aligned stages in a laptop workspace without assigning 
   expect(target.querySelectorAll('[aria-current="step"]')).toHaveLength(1);
 });
 
+it('restores the queue through its shell entry key without writing the search to history', async () => {
+  vi.stubGlobal('fetch', async () => Response.json(overview));
+  const entry = { queue: 'opaque' };
+  const context = shellContext({ entry });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
+  const search = page.getByLabelText('Search runs');
+  await search.fill('manifest');
+  target.addEventListener('click', (event) => event.preventDefault(), { once: true });
+  await page.getByRole('link', { name: /Validate manifest schema/ }).click();
+  await unmount(instance);
+  history.replaceState(null, '', '/runs');
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context });
+  await expect.element(search).toHaveValue('manifest');
+  expect(JSON.stringify([entry, history.state])).not.toContain('manifest');
+});
+
 it('keeps queue bookmarks independent across repository switches and clears unrelated bulk targets', async () => {
   await page.viewport(1080, 720);
   history.replaceState(null, '', '/runs?repo=r1');
   const first = overview.runs[0]!;
   const second = { ...first, runId: 'run-2', repoId: 'r2', connectionId: 'c2', workItemKey: '82', title: 'Check package' };
-  const repositories = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
+  const repositories: RunsOverview['repositories'] = [...overview.repositories, { id: 'r2', connectionId: 'c2', name: 'contoso/site', provider: 'github' }];
   vi.stubGlobal('fetch', async (url: string) => {
     if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url === '/api/connections') return Response.json({ items: repositories.map((repo) => ({
       ...repo, id: repo.connectionId, repoId: repo.id, repositoryUrl: `https://github.com/${repo.name}`,
       accountLabel: 'owner', state: 'connected', access: 'checked', host: 'github.com',
     })) });
-    if (url.startsWith('/api/runs?')) return Response.json({ ...overview, repositories, runs: [first, second] });
+    if (url === '/api/run-pulse') return Response.json(pulseFixture({ repositories, runs: [first, second] }));
+    if (url === '/api/runs?range=30d') return Response.json({ ...overview, repositories, runs: [first, second] });
     return new Response(null, { status: 404 });
   });
   instance = mount(AppShell, { target });
@@ -713,7 +733,7 @@ it('groups runs, filters by search/facets/stages, toggles recently finished, and
     return Response.json(overview);
   }));
   const refreshSummary = vi.fn();
-  instance = mount(RunsPage, { target, context: shellContext({ refreshSummary }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ refreshSummary }) });
 
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Review plan' })).toHaveAttribute('href', '/runs/run-1#pending-plan');
@@ -769,7 +789,7 @@ it('groups automatic conflict resolution with working runs', async () => {
     },
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [resolving] })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Resolve merge conflicts')).toBeVisible();
   const section = target.querySelector<HTMLAnchorElement>('a[href="/runs/run-resolving"]')?.closest('section');
@@ -777,7 +797,7 @@ it('groups automatic conflict resolution with working runs', async () => {
 });
 
 it('shows only pulse links still waiting in the latest Runs read, even when the outside count stays the same', async () => {
-  const pulse = createShellPulse((state) => state === 'completed');
+  const pulse = createShellPulse();
   const waiting = overview.runs[0]!;
   const local = { ...waiting, repoId: 'r2', connectionId: 'c2', repoName: 'shop', runId: 'local', title: 'Check taxes' };
   const data: RunsOverview = {
@@ -785,10 +805,10 @@ it('shows only pulse links still waiting in the latest Runs read, even when the 
     unchecked: [{ id: 'r3', connectionId: 'c3', name: 'other', provider: 'github' }], runs: [waiting, local],
     summary: { ...overview.summary, runsInFlight: 2, needsYouRuns: 2 },
   };
-  pulse.recordOverview(data);
+  pulse.recordPulse(pulseFixture(data));
   vi.stubGlobal('fetch', async () => Response.json(data));
   try {
-    instance = mount(RunsPage, { target, context: shellContext({ scope: 'r2', scopeName: 'shop', pulse }) });
+    instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ scope: 'r2', scopeName: 'shop', pulse }) });
     await page.getByRole('button', { name: 'Elsewhere' }).click();
     const list = page.getByRole('list', { name: 'Waiting runs in other repositories' });
     await expect.element(list.getByRole('link')).toHaveAttribute('href', '/runs/run-1#pending-plan');
@@ -857,7 +877,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   }));
   // First render unscoped to verify external pending link + "+1 more" + failedChecks filtering + null credits sort + coverage check
   const checkAccess = vi.fn(async () => {});
-  instance = mount(RunsPage, { target, context: shellContext({ checkAccess }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ checkAccess }) });
   await expect.element(page.getByText('+1 more')).toBeVisible();
   await expect.element(page.getByText('Ready to merge · Conflicts resolved', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open in GitHub' })).toBeVisible();
@@ -877,7 +897,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await expect.element(page.getByRole('region', { name: 'Stop requests' })).toMatchTextContent(/Unconfirmed/);
   await unmount(instance);
 
-  instance = mount(RunsPage, { target, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({ scope: 'r2', scopeName: 'contoso/web-portal', setScope }) });
   await expect.element(page.getByText(/1 more run needs you in other repositories/)).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Ready for review' })).toBeVisible();
   await expect.element(page.getByRole('heading', { name: 'Working' })).toBeVisible();
@@ -889,7 +909,7 @@ it('renders empty state, external pending actions, action buttons, +N more, read
   await unmount(instance);
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json({ ...overview, runs: [] })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('No runs yet')).toBeVisible();
   // Trigger refresh failure while data is already rendered to verify stale alert and its Retry button
   let failOnce = true;
@@ -922,7 +942,7 @@ it('keeps completed status primary and labels a waiting merge after a skipped co
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(completed)));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Merge needed · Conflicts skipped', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Recently finished/ }).click();
@@ -952,7 +972,7 @@ it('renders Active on <deviceName> badge and disables bulk selection for active 
     ],
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(mirroredOverview)));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on another device', { exact: true })).toBeVisible();
@@ -1001,7 +1021,7 @@ it('prunes selectedIds when a selected run becomes mirrored or terminal on reloa
     }
     return Response.json(refreshed ? afterRefresh : twoOwned);
   }));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
 
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
   await page.getByRole('checkbox', { name: 'Select run #42' }).click();
@@ -1020,13 +1040,13 @@ it('prunes selectedIds when a selected run becomes mirrored or terminal on reloa
 
 it('shows signed-out panel on 401 and retry panel on load error', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to supervise your runs')).toBeVisible();
   await unmount(instance);
 
   const failFetch = vi.fn(async () => new Response(null, { status: 503 }));
   vi.stubGlobal('fetch', failFetch);
-  instance = mount(RunsPage, { target, context: shellContext({}) });
+  instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
   await expect.element(page.getByText('Runs are unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));

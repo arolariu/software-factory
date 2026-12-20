@@ -28,6 +28,8 @@ status. The server sends the HTML shell only for page navigations.
 ## Linux container
 
 The [Containerfile](../Containerfile) builds the portal, server and Rust gateway.
+The image build runs the full server and shared suite with two test workers
+to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
 
 - A private `/data` mount on host-local ext4, XFS, Btrfs or ZFS. Prepare it for
@@ -55,8 +57,12 @@ complete the [owner sign-in](../README.md#quick-start).
 To test a build on a disposable engine, use `bash scripts/container-smoke.sh podman "$npm_config_path"`.
 `both` in place of `podman` also tests an already running Rancher Desktop Moby
 engine via `rdctl`. Append `--browser` for the Podman browser check. The
-[smoke script](../scripts/container-smoke.sh) exercises startup, replacement,
-storage and backup using test volumes, not your live data.
+[smoke script](../scripts/container-smoke.sh) checks the portal entry and
+preloaded modules, startup, replacement, storage and backup on test volumes,
+not your live data. Its [fixture](../src/server/core/composition/portal.image.test.ts)
+claims a synthetic owner and checks that the connection survives replacement
+and restore. An interrupted 20-peer brainstorm must remain paused without
+publishing. The check needs no GitHub sign-in or provider credentials.
 
 ## Desktop
 
@@ -101,6 +107,85 @@ reads share the pending Sync for that connection generation.
 Connecting a writable GitHub repository can **also** initialize its
 [artifact branch](architecture/data-model.md#artifact-branch). This is separate
 from read-only Sync. Inspect unexpected branch changes before acknowledging drift.
+
+## Brainstorm a work item
+
+In **Issues** open **New work item** and select **Brainstorm with AI** beside
+**Create work item**. Start with a rough idea or your current text. For a
+quick one-shot suggestion, use **Generate with AI** or **Enhance with AI**
+instead. Brainstorming supports GitHub.com and Classic Git repositories.
+Issue runs and runner pairing are not prerequisites.
+
+1. Check the repository and choose 2 to 20 agents (default 2), a Copilot
+   model and its reasoning effort. The initial suggestion compares enabled
+   models with both prices available, assuming four input tokens per output
+   token. At equal rates it prefers a lower supported effort (`none`, then
+   `minimal`, then `low`). Without a comparable price it shows the first
+   enabled model at its default effort and tells you why. You can change
+   either choice. Refreshing availability does not replace your selection.
+   This comparison is not a quote or a speed guarantee.
+   If you include a second model family,
+   agents alternate models, starting with the first. Five agents split
+   three to two. Every agent proposes and reviews, including the one
+   writing this round's draft.
+2. Select **Start brainstorming**. Copilot sees the idea, existing draft and
+   available repository context. If GitHub documentation or labels could
+   not be read, the board names what was missing. Check those details
+   before approval. Each round can use two turns per agent
+   plus one revision. At 20 agents that's up to 41 turns per round or
+   **123 turns** across three automatic rounds. Review the maximum before
+   starting. Totals include measured calls even when the reply was rejected.
+   An interrupted or unmeasured call leaves the measured total marked
+   **partial**. No readings means usage is unknown.
+   Each agent gets its own session. At most three agents work at a time
+   across the factory, separately from coding runs. Larger groups take
+   longer. If another discussion is running or workers are restarting,
+   retry shortly.
+3. Follow **Message board** for proposals, votes and objections. In Event
+   horizon, select an agent to find its latest post or **View objection**
+   to inspect a blocker. Only a newer vote by that agent replaces its
+   objection. Select a sender in the log and use Up and Down to browse.
+   Inspecting history holds the picture still. **Back to latest** resumes
+   following new messages without replaying older ones. Expand
+   the usage total for individual models, efforts, costs and votes. **Pause
+   animation** only stops motion; it does not cancel calls or save credits.
+   The full log works with reduced motion or without canvas.
+   Post a message to steer everyone and invalidate earlier votes.
+   If the response is lost, retry the unchanged
+   message in the same dialog to avoid posting it twice. **Work item**
+   shows the candidate and changes. Closing the dialog does not stop work.
+   At consensus or after three automatic rounds, the agents stop. Use
+   **Pause** to stop sooner. After a pause, continue one round at a time.
+4. Open **Issues > Brainstorms** to return. **Archive** preserves the
+   unpublished discussion here, not in the repository's Archived issues.
+   **Resume** reopens it paused. A factory restart pauses interrupted work.
+   A disconnected repository's boards do not transfer to a new connection.
+   If creation was unresolved, check the original destination before doing
+   anything else. Do not resubmit under a new connection.
+5. After unanimous agreement, **Refine** with another message, **Archive**,
+   or review **Work item** and choose **Approve and create**. This creates
+   one issue on GitHub or one Classic Git tracker record. It never starts
+   a coding run. Publication clears only the unchanged draft that started
+   the discussion, even if you reopened it from **Brainstorms**. If GitHub
+   refuses the issue, review the work item and labels before approving
+   again. If the outcome is unknown, use **Recheck**, not a
+   second manual creation. If Classic Git proves the write never happened,
+   approve again or archive. Otherwise check reported field differences on
+   the linked issue, including later body edits or unexpected GitHub labels.
+   Published discussions lose their text after 30 days; the receipt remains.
+
+Brainstorming accepts text only: an idea up to 4,000 characters, title up to
+256, description up to 20,000 and at most ten labels. A round has three minutes
+for up to three agents, plus 90 seconds for each additional group of up to
+three (12 minutes maximum). The discussion budget is 32,000 characters.
+Each agent beyond three adds 1,000 characters for owner guidance, current
+contributions and unresolved objections only (49,000 maximum). Optional
+history never uses this reserve. If required posts still don't fit, the
+discussion pauses instead of dropping instructions. Archive it and start
+with a shorter brief.
+Finish pending uploads and keep screenshot drafts in the regular composer.
+Do not submit secrets.
+Protect the [local board and backups](architecture/data-model.md#work-item-brainstorming).
 
 ## Classic Git
 

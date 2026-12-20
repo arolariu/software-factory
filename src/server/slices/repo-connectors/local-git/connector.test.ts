@@ -200,6 +200,9 @@ it('binds the approved tips once, without an OAuth grant, and reconnects only to
     expectedArtifactHead: tracker, requestId: 'second' };
   expect(await connector.connectLocal(owner, second)).toEqual(connected);
   expect(connector.resolve(connected.connectionId, owner)?.generation).toBeGreaterThan(1);
+  expect(connector.list(owner)).toMatchObject([{
+    id: connected.connectionId, generation: connector.resolve(connected.connectionId, owner)?.generation,
+  }]);
   expect(git('show-ref')).toBe(refs);
   connector.disconnect(connected.connectionId, owner);
   db.exec("UPDATE identities SET subject='100'; UPDATE management_owner SET subject='100'");

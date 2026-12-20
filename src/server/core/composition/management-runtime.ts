@@ -192,6 +192,7 @@ export function openManagementRuntime(
           trialTarget && { approvedTarget: trialTarget },
           teamRuns,
           options.repositoryAutoSync ?? defaultRepositoryAutoSyncPolicy,
+          undefined, undefined, options.brainstormWorkerFactory,
         )
       : undefined;
     const device = createGitHubDeviceFlow(fetchWhileOpen);

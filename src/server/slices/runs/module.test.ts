@@ -708,6 +708,7 @@ it('covers live pull caching, eviction, statuses, access failures, refresh on te
 
   // identity.connections is wired into overview.
   expect((await runs.port.overview!(alice, { days: '7' })).repositories).toMatchObject([{ connectionId: 'conn', name: 'org/repo' }]);
+  expect((await runs.port.pulse!(alice)).summary.runsInFlight).toBe(0);
 
   const store = createRunStore(db, () => clock.now);
   const makeRun = (issue: number) => store.createRun({

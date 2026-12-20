@@ -1,3 +1,4 @@
+import { readIssueQueue } from './model.js';
 import { mount, tick, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -36,7 +37,7 @@ async function enhanceDraft(context = shellContext({})) {
     if (url.endsWith('/issues/draft-field')) return Response.json({ field: 'title', value: 'Suggested title' });
     return Response.json({ freshness: 'current', items: [], nextCursor: null });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   const title = page.getByLabelText('Title');
   const body = page.getByLabelText('Description (Markdown)');
@@ -179,7 +180,7 @@ it('generates, retries, cancels and undoes individual create fields without chan
     });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Keep body');
@@ -270,7 +271,7 @@ it('generates and enhances work items with AI, supports Preview and Undo, and ha
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
 
   // Empty preview state
@@ -408,7 +409,7 @@ it('shows indeterminate progress and elapsed time until a generated draft replac
     if (url.endsWith('/issues/draft') && init?.method === 'POST') return pending;
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
   const status = target.querySelector('[role="status"][aria-live="polite"]');
@@ -488,7 +489,7 @@ it('clears loading when the scoped connection changes and ignores its late respo
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this draft');
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
@@ -536,7 +537,7 @@ it('cancels a pending draft on minimize and ignores its stale response and timer
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText(/Idea or enhancement prompt/).fill('Add retries');
   await expect.element(page.getByRole('button', { name: 'Generate with AI' })).toBeEnabled();
@@ -598,7 +599,7 @@ it('rejects malformed successful draft responses without partially replacing the
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original title');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
@@ -633,7 +634,7 @@ it('prevents activating obscured Preview links while drafting and restores them 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('[Reference](https://example.com/)');
@@ -683,7 +684,7 @@ it('preserves an enhanced draft and undo on failure, and resets elapsed progress
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByLabelText('Description (Markdown)').fill('Original description');
@@ -752,7 +753,7 @@ it('generates and undoes title and description fields with AI and rejects invali
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('My title');
   await page.getByLabelText('Description (Markdown)').fill('My body');
@@ -795,7 +796,7 @@ it('generates and undoes title and description fields with AI and rejects invali
     return new Response(null, { status: 404 });
   }));
   await unmount(instance);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: new RegExp(sampleIssue.title) }).click();
   await page.getByRole('button', { name: 'Edit work item #42' }).click();
   await expect.element(page.getByRole('dialog', { name: 'Edit work item #42' })).toBeVisible();

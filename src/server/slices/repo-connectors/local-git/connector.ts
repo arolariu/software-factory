@@ -66,7 +66,8 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
 
   function list(requester: Requester): ConnectionItemDto[] {
     return all.all(requester.id).map((row) => ({
-      id: row.id, repoId: row.repoId, repositoryId: row.repositoryId, name: row.name, host: 'local', provider: 'local_git',
+      id: row.id, repoId: row.repoId, repositoryId: row.repositoryId, generation: row.generation,
+      name: row.name, host: 'local', provider: 'local_git',
       repositoryUrl: `/issues?repo=${row.repoId}`, accountLabel: 'Classic Git', targetBranch: row.targetBranch,
       state: 'connected', access: branches.get(row.id)?.state === 'ready' ? 'checked' : 'unchecked',
     }));

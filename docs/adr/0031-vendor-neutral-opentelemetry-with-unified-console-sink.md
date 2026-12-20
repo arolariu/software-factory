@@ -4,7 +4,7 @@ date: 2026-12-14
 supersedes: ["issue-decisions.md#runs-evidence-and-cost"]
 superseded_by: []
 amends: ["0023"]
-amended_by: []
+amended_by: ["0036"]
 ---
 
 # Emit vendor-neutral OpenTelemetry traces, metrics, and logs through one sanitized NDJSON telemetry sink
@@ -81,6 +81,8 @@ See the shared end-to-end telemetry data-flow diagram in [T2 · Telemetry flow](
 ## Amendments
 
 - 2026-12-14: Initial proposed decision superseding the issue 122 proposal.
+- 2026-12-18: Accepted [ADR 0036](0036-serve-a-static-sveltekit-portal-from-fastify.md)
+  moves browser initialization in point 8 to the SvelteKit client hook.
 
 ## References
 

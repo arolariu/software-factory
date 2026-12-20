@@ -74,6 +74,16 @@ const checked = {
 const unchecked = { ...checked, access: 'unchecked' } as const;
 const denied = { ...checked, access: 'denied' } as const;
 
+it('retires an earlier connection generation even when both snapshots are checked', () => {
+  const old = { ...checked, generation: 1 };
+  const replacement = { ...checked, generation: 2 };
+  const first = reconcileConnections(null, null, [old]);
+  const current = reconcileConnections(first, first, [replacement]);
+  expect(current.accessChanged).toBe(true);
+  expect(currentAccessTarget(old, current.items)).toBeUndefined();
+  expect(reconcileConnections(first, current, [old]).items).toEqual([replacement]);
+});
+
 it('preserves a reconfirmed binding through an ABA overlap without freezing other or later checks', () => {
   const other = { ...unchecked, id: 'd', repoId: 's', name: 'docs', repositoryUrl: 'https://github.com/contoso/docs' };
   const confirmed = { ...other, access: 'checked' } as const;

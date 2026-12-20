@@ -1,4 +1,5 @@
 import { flushSync, mount, unmount } from 'svelte';
+import { SvelteURL } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
@@ -31,11 +32,20 @@ function clickImmediately(name: string): void {
   flushSync(() => button.click());
 }
 
+function mountWithHistory() {
+  const url = new SvelteURL(location.href);
+  const replaceView = vi.fn((href: string) => {
+    history.replaceState(history.state, '', href);
+    url.href = location.href;
+  });
+  app = mount(InformationPage, { target, context: shellContext({ url, replaceView }) });
+  return { url, replaceView };
+}
+
 it('opens an exact record, searches local evidence and copies only the chosen record and reading mode', async () => {
   history.replaceState({ factoryPosition: 7 }, '', '/information?record=byoc-plan&short=1#information-report');
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
-  const locationChanged = vi.fn();
-  app = mount(InformationPage, { target, context: shellContext({ locationChanged }) });
+  const { url, replaceView } = mountWithHistory();
   await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Full descriptions' })).toBeVisible();
   const search = page.getByRole('searchbox', { name: 'Search information' });
@@ -47,19 +57,19 @@ it('opens an exact record, searches local evidence and copies only the chosen re
   await expect.element(page.getByRole('heading', { name: /Runner review, conflict resolution/ })).toBeVisible();
   expect(location.search).toBe('?record=byoc-review&short=1');
   expect(history.state).toEqual({ factoryPosition: 7 });
-  expect(locationChanged).toHaveBeenCalled();
+  expect(replaceView).toHaveBeenCalled();
   await page.getByRole('button', { name: 'Copy link to BYOC review' }).click();
   expect(write).toHaveBeenLastCalledWith(`${location.origin}/information?record=byoc-review&short=1#information-report`);
   await page.getByRole('button', { name: 'Full descriptions' }).click();
   expect(location.search).toBe('?record=byoc-review');
   history.replaceState(null, '', '/information?record=constructor&short=no');
-  window.dispatchEvent(new PopStateEvent('popstate'));
+  url.href = location.href;
   await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
 });
 
 it('explains a body-only search match and opens just its published topic', async () => {
   history.replaceState(null, '', '/information?short=1');
-  app = mount(InformationPage, { target });
+  mountWithHistory();
   const search = page.getByRole('searchbox', { name: 'Search information' });
   await search.fill('Loadout Read-only');
   await expect.element(page.getByText(/No records match/)).toBeVisible();
@@ -74,7 +84,7 @@ it('explains a body-only search match and opens just its published topic', async
 
 it('explains Classic Git on a short work item link and in the matching runtime record', async () => {
   history.replaceState(null, '', '/information?record=scope&short=1#information-report');
-  app = mount(InformationPage, { target });
+  mountWithHistory();
   const thesis = page.getByRole('region', { name: 'You approve the plan and decide when to merge.' });
   expect(thesis.element().textContent).toMatch(/GitHub\.com.*Classic Git.*factory host/is);
   expect(page.getByRole('article').element().textContent).toMatch(/Classic Git.*Factory-managed only/i);

@@ -65,6 +65,15 @@ describe('PortalReadError and problem classifiers', () => {
 });
 
 describe('readPortal, readOwner, and readCopilotCatalog', () => {
+  it('shares simultaneous owner reads without handing both consumers the same response body', async () => {
+    const owner = { user: { id: 'one', displayName: 'Owner', avatarUrl: null }, accounts: [] };
+    const transport = vi.fn(async () => Response.json(owner));
+    vi.stubGlobal('fetch', transport);
+    const result = await Promise.all([readOwner(new AbortController().signal), readOwner(new AbortController().signal)]);
+    expect(result).toEqual([owner, owner]);
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
+
   it('reads JSON payloads and throws PortalReadError on non-OK HTTP statuses', async () => {
     vi.stubGlobal('fetch', vi.fn(async (url: string) =>
       url === '/api/ok'

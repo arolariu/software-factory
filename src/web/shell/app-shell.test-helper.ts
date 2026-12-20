@@ -1,7 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, vi } from 'vitest';
 import { page } from 'vitest/browser';
-import AppShell from './AppShell.svelte';
+import Portal from '../routes/Portal.test-helper.svelte';
 import { shortcuts, shortcutStorageKey } from './ui/preferences.svelte.js';
 
 export const revision = 'c'.repeat(40);
@@ -51,7 +51,7 @@ export function useShellFixture() {
   }
 
   function mountShell() {
-    app = mount(AppShell, { target });
+    app = mount(Portal, { target });
   }
 
   async function unmountShell() {

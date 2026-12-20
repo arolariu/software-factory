@@ -158,6 +158,10 @@ it.each(['owner', 'connection'])('closes the build review immediately on %s reti
   const path = '/issues?new=1';
   const wire = change === 'owner' ? editableSession(path, refreshOwner, build) : show(path, build, (url) => {
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/setup/status') return Response.json({ state: 'claimed', paired: true });
+    if (url === '/api/settings/instance') return Response.json({
+      version: 1, repositoryEnabled: true, teamRuns: 'all', visualEvidenceEnabled: false, deviceLabel: 'Host',
+    });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
     if (url === '/api/access-checks') return deferred.promise;
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
@@ -475,6 +479,10 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   show('/issues?new=1', undefined, (url, init) => {
     if (url === '/api/me') return Response.json({ user: { id: owner, displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: ['bug'], hasMore: false });
+    if (url.endsWith('/brainstorms/options')) return Response.json({
+      availability: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' },
+      accountId: null, models: [], available: 0, total: 3,
+    });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/issues/draft')) {
       signal = init?.signal;
@@ -492,6 +500,11 @@ it('restores only the original issue draft, never an enhancement or a signed-out
   await title.fill('Unpublished change');
   await body.fill('Original description');
   await bug.click();
+  await page.getByRole('button', { name: 'Brainstorm with AI' }).click();
+  const setup = page.getByRole('dialog', { name: 'Brainstorm with AI' });
+  await expect.element(setup.getByRole('alert')).toMatchTextContent(/Copilot account/);
+  await setup.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(title).toHaveValue('Unpublished change');
   await page.getByRole('button', { name: /Enhance with AI/ }).click();
   await vi.waitFor(() => expect(signal?.aborted).toBe(false));
   await railLink('Information').click();
@@ -558,39 +571,43 @@ it('switches density on the live workspace and expands the rail from the palette
 it('discovers and retires new decisions while hidden through the same summary timer', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   let decisions = 0;
-  const wire = show('/information', undefined, (url) => {
+  const wire = show('/settings', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runs?range=7d') return Response.json({ runs: [], unchecked: [{}], summary: {
+    if (url === '/api/run-pulse') return Response.json({ runs: [], repositories: [], uncheckedIds: ['other'], uncheckedCount: 1, summary: {
       runsInFlight: 2, needsYouRuns: decisions, needsYouHasDecision: decisions > 0,
       credits: { measured: null, unmeasuredSessions: 0 },
     } });
     return new Response(null, { status: 401 });
   });
-  await vi.waitFor(() => expect(reads(wire, '/api/runs?range=7d')).toBe(1));
+  await vi.waitFor(() => expect(reads(wire, '/api/run-pulse')).toBe(1));
   const hidden = vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
   const visibility = vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
   try {
     document.dispatchEvent(new Event('visibilitychange'));
     decisions = 2;
     await vi.advanceTimersByTimeAsync(30_000);
-    expect(reads(wire, '/api/runs?range=7d')).toBe(2);
-    await expect.poll(() => document.title).toBe('(≥2) Information · Software Factory');
+    expect(reads(wire, '/api/run-pulse')).toBe(2);
+    expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+    await expect.poll(() => document.title).toBe('(≥2) Settings · Software Factory');
     expect(document.head.querySelector('link[rel=icon][href^="data:image/svg+xml"]')).not.toBeNull();
     decisions = 0;
     await vi.advanceTimersByTimeAsync(30_000);
-    await expect.poll(() => document.title).toBe('Information · Software Factory');
-    expect(reads(wire, '/api/runs?range=7d')).toBe(3);
+    await expect.poll(() => document.title).toBe('Settings · Software Factory');
+    expect(reads(wire, '/api/run-pulse')).toBe(3);
   } finally { visibility.mockRestore(); hidden.mockRestore(); }
 });
 
 it('shows top-bar needs-you and weekly credits pills plus rail counts, and clears scope when opening needs-you', async () => {
   show('/overview?repo=rb', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog, portal] });
-    if (url === '/api/settings/skills') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
+    if (url === '/api/settings/skills?archived=false') return Response.json({ items: Array(20).fill({}), nextCursor: 'more' });
     if (url === '/api/settings/plugins?archived=false') return Response.json({
       items: [{ needsSecret: false }, { needsSecret: true }, { needsSecret: true }], nextCursor: 'more',
     });
-    if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
+    if (url === '/api/settings/mcp-servers?archived=false') return Response.json({ items: [{ name: 'm1' }], nextCursor: null });
+    if (url === '/api/run-pulse') return Response.json({ repositories: [], uncheckedIds: [], uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 3, needsYouRuns: 2, needsYouHasDecision: true, credits: { measured: 46.2, unmeasuredSessions: 1 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [], runs: [],
@@ -663,6 +680,9 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
   await page.viewport(1080, 720);
   show('/overview', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/run-pulse') return Response.json({ repositories: [], uncheckedIds: ['other'], uncheckedCount: 1, runs: [], summary: {
+      runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 1 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [{ id: 'ru', connectionId: 'cu', name: 'unchecked', provider: 'github' }], runs: [],
@@ -685,6 +705,9 @@ it('shows top-bar needs-you and weekly credits pills plus rail counts, and clear
 
   show('/overview', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
+    if (url === '/api/run-pulse') return Response.json({ repositories: [], uncheckedIds: [], uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 3, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: null, unmeasuredSessions: 0 },
+    } });
     if (url.startsWith('/api/runs')) {
       return Response.json({
         days: 7, repositories: [], unchecked: [], runs: [],
@@ -832,7 +855,7 @@ it('periodically refreshes the Runners rail badge even with zero connected repos
     });
 
     await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(1));
-    expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+    expect(reads(wire, '/api/run-pulse')).toBe(0);
     expect(shellView.target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull();
 
     // Runner transitions offline -> online on next 30s poll even with zero connected repositories

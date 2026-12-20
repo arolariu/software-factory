@@ -118,7 +118,7 @@ it('falls back to standalone shell ports when mounted without shell context', as
   await vi.waitFor(() => expect(onChecked).toHaveBeenCalledOnce());
 
   const standalone = [...shellContext({}).values()][0] as ShellPorts;
-  standalone.locationChanged();
+  standalone.replaceView(location.href);
   standalone.setScope(null);
   await standalone.checkAccess('conn-b');
   standalone.reportFreshness(null);

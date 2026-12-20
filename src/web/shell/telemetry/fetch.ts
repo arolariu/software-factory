@@ -6,6 +6,7 @@ import {
   setSpanSafeError,
 } from './bootstrap/bootstrap.js';
 import { API_PARAM_PARENTS } from './constants.js';
+import { canShareGet, shareGet } from '../http/shared-get.js';
 
 function parseUrl(input: string): URL | null {
   try {
@@ -58,6 +59,17 @@ function elapsedSeconds(startedAt: number): number {
  * Executes `fetch` inside a `ui.http.request` client span, injecting W3C `traceparent` on same-origin `/api/*` calls.
  */
 export async function tracedFetch(
+  input: string,
+  init?: RequestInit,
+  traceContext?: Context,
+): Promise<Response> {
+  if (init?.signal && canShareGet(input, init)) {
+    return shareGet(input, init.signal, (signal) => fetchOnce(input, { ...init, signal }, traceContext));
+  }
+  return fetchOnce(input, init, traceContext);
+}
+
+async function fetchOnce(
   input: string,
   init?: RequestInit,
   traceContext?: Context,

@@ -1,3 +1,5 @@
+import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
+import { readDetailPage } from './page-reads.js';
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -34,29 +36,30 @@ afterEach(async () => {
 });
 
 it('steps through active runs separately from decisions and wraps to the oldest decision', async () => {
-  const pulse = createShellPulse((state) => state === 'completed');
-  const item = (id: string, kind: string) => ({
-    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working',
+  const pulse = createShellPulse();
+  const item = (id: string, kind: 'decision' | 'action' | '') => ({
+    runId: `run-${id}`, repoId: 'r1', repoName: 'catalog', workItemKey: id, title: `Ticket ${id}`, state: 'working' as const,
+    connectionId: 'c1', stage: 'build' as const,
     pendingItems: kind ? [{ kind, id: 'plan', label: 'Review', since: `2026-12-${id === '41' ? '01' : '02'}` }] : [],
   });
   const first = item('41', 'decision');
   first.pendingItems.push({ ...first.pendingItems[0]!, id: 'question' });
-  pulse.recordOverview({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] });
+  pulse.recordPulse(pulseFixture({ runs: [first, item('42', 'action'), item('43', 'decision'), item('44', '')] }));
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
   try {
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ pulse }) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ pulse }) });
     await expect.element(page.getByText('Run 2 of 2 with decisions')).toBeVisible();
     expect(target.textContent).toContain('3 decisions');
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toHaveAttribute('href', '/runs/run-41#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Previous run' })).toHaveAttribute('href', '/runs/run-42#pending-plan');
     await expect.element(page.getByRole('link', { name: 'Next run' })).toHaveAttribute('href', '/runs/run-44');
-    pulse.recordOverview({ runs: [item('43', 'decision')] });
+    pulse.recordPulse(pulseFixture({ runs: [item('43', 'decision')] }));
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
     await expect.element(page.getByRole('link', { name: 'Previous run' })).not.toBeInTheDocument();
-    pulse.recordOverview({ runs: [item('43', 'action'), item('41', 'decision')] });
+    pulse.recordPulse(pulseFixture({ runs: [item('43', 'action'), item('41', 'decision')] }));
     await expect.element(page.getByRole('link', { name: 'Next decision: catalog #41' })).toBeVisible();
     expect(target.textContent).not.toContain('Run 1 of 1 with decisions');
-    pulse.recordOverview({ runs: [{ ...first, runId: 'run-43' }] });
+    pulse.recordPulse(pulseFixture({ runs: [{ ...first, runId: 'run-43' }] }));
     await expect.element(page.getByText('Run 1 of 1 with decisions')).toBeVisible();
     await expect.element(page.getByRole('link', { name: /^Next decision/ })).not.toBeInTheDocument();
   } finally { pulse.dispose(); }
@@ -76,7 +79,7 @@ it('links the current pull request beside the unchanged issue action only when a
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   const issue = page.getByRole('link', { name: 'Open issue' });
   await expect.element(issue).toHaveAttribute('href', sampleDetail.run.issueUrl);
@@ -110,7 +113,7 @@ it('displays the durable premium total without attributing unknown stage costs',
     costTotals: { aiCredits: 4, premiumRequests: 3, unmeasuredSessions: 1 },
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(detail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ refreshSummary: vi.fn() }) });
   await expect.element(page.getByText('Premium requests', { exact: true })).toBeVisible();
   expect(page.getByText('Premium requests', { exact: true }).element().parentElement?.textContent).toContain('3');
 });
@@ -125,7 +128,7 @@ it('counts a session with a measured checkpoint and a missing checkpoint only on
     ],
   };
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : detail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Cost', exact: true }).click();
   await expect.element(page.getByText('1 measured · 1 partly measured · 0 unmeasured sessions')).toBeVisible();
 });
@@ -135,7 +138,7 @@ it('opens the exact ordinal in a piece deep link, not the first piece or the ove
   history.replaceState(null, '', '/runs/run-43#piece-2');
   try {
     vi.stubGlobal('fetch', async () => Response.json(sampleDetail));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('tab', { name: /Pieces/, selected: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Timeout telemetry' })).toHaveAttribute('aria-expanded', 'true');
     await expect.element(page.getByRole('button', { name: 'Stable retry scheduling' })).toHaveAttribute('aria-expanded', 'false');
@@ -149,7 +152,7 @@ it('honors an explicit session destination without overwriting the selected tab 
   history.replaceState(null, '', '/runs/run-43#session-s2');
   try {
     vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/csrf') ? { csrfToken: 'ok' } : sampleDetail));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByRole('tab', { name: /Sessions/, selected: true })).toBeVisible();
     await page.getByRole('tab', { name: /Plan/ }).click();
     const refresh = page.getByRole('button', { name: 'Check GitHub status' });
@@ -166,7 +169,7 @@ it('keeps sub-cent credit measurements distinct from zero in Sessions and Cost',
   data.sessions[0]!.usage!.aiCredits = 0.004;
   data.run.usage = { measured: 0.004, unmeasuredSessions: 1 };
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : data));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Sessions' }).click();
   await expect.element(page.getByRole('region', { name: 'Sessions table' })).toMatchTextContent('< 0.01');
   await page.getByRole('tab', { name: 'Cost' }).click();
@@ -177,7 +180,7 @@ it('keeps sub-cent credit measurements distinct from zero in Sessions and Cost',
 it('ignores unrelated fragments but follows run tabs and anchors after a legacy startup link', async () => {
   history.replaceState(null, '', '/runs/run-43?tab=plan');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('tab', { name: 'Plan', selected: true })).toBeVisible();
   await page.getByRole('tab', { name: 'Files' }).click();
   const follow = async (hash: string, tab: string) => {
@@ -199,7 +202,7 @@ it('ignores unrelated fragments but follows run tabs and anchors after a legacy 
 it('restores Overview when Back returns from Files to the run URL without a fragment', async () => {
   history.replaceState(null, '', '/runs/run-43');
   vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/pull') ? {} : sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const overview = page.getByRole('tab', { name: 'Overview' });
   await expect.element(overview).toHaveAttribute('aria-selected', 'true');
   history.pushState(history.state, '', '#workspace');
@@ -266,7 +269,7 @@ it('opens on Overview without overwriting a deliberate tab and preserves review 
     return Response.json(sampleDetail);
   }));
   const refreshSummary = vi.fn();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ refreshSummary }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ refreshSummary }) });
 
   await expect.element(page.getByRole('heading', { name: /#43 Retry stalled imports/ })).toBeVisible();
   await expect.element(page.getByText('Resolve conflicts', { exact: true })).toBeVisible();
@@ -381,7 +384,7 @@ it('shows read-only notice and hides mutating controls on an active mirrored run
     if (url.endsWith('/pull')) return Response.json({ pull: null });
     return Response.json(mirroredDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   await expect.element(page.getByText('Active on Work-Laptop', { exact: true })).toBeVisible();
   await expect.element(page.getByText('Active on Work-Laptop — read-only on this device', { exact: true })).toBeVisible();
@@ -441,7 +444,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     }
     return Response.json(actionDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('No pull request opened yet')).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Open Settings' })).toHaveAttribute('href', '/settings#runtimes');
   await page.getByRole('button', { name: 'Retry planning' }).click();
@@ -491,7 +494,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
       actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok },
     });
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Paused by owner')).toBeVisible();
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
@@ -523,7 +526,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
     attention: { code: 'RUNS_DISABLED', note: null },
     actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: off },
   })));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: /Pieces/ }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText('Note without line')).toBeVisible();
@@ -545,7 +548,7 @@ it('handles action pending cards, fallback attention banners, empty tabs, and co
         }],
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await page.getByRole('tab', { name: /Pieces/ }).click();
     await expect.element(page.getByRole('button', { name: 'Retry review' })).toBeVisible();
     await vi.advanceTimersByTimeAsync(8_500);
@@ -616,7 +619,7 @@ it('exercises Inspect activity across session variants, GitHub-managed retry/rec
     });
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('button', { name: 'Retry planning' })).toBeVisible();
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await page.getByRole('button', { name: 'Retry review' }).first().click();
@@ -640,13 +643,13 @@ it('exercises Inspect activity across session variants, GitHub-managed retry/rec
 
 it('shows signed-out and unavailable states cleanly', async () => {
   vi.stubGlobal('fetch', vi.fn(async () => new Response(null, { status: 401 })));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Sign in to open this run')).toBeVisible();
   await unmount(instance);
 
   const failFetch = vi.fn(async () => new Response(null, { status: 404 }));
   vi.stubGlobal('fetch', failFetch);
-  instance = mount(RunDetailPage, { target, props: { runId: 'missing' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('missing'), runId: 'missing' }, context: shellContext({}) });
   await expect.element(page.getByText('Run unavailable')).toBeVisible();
   await page.getByRole('button', { name: 'Retry', exact: true }).click();
   await vi.waitFor(() => expect(failFetch.mock.calls.length).toBeGreaterThanOrEqual(2));
@@ -685,7 +688,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     if (url === '/api/runs/run-43/pull') return Response.json(pullResponse);
     return Response.json(emptyPiecesDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByRole('tab', { name: /Overview/ })).toHaveAttribute('aria-selected', 'true');
   await expect.element(page.getByText(/Minimal PR/)).toBeVisible();
   await expect.element(page.getByRole('link', { name: 'Inspect' })).toHaveClass('control-link');
@@ -712,7 +715,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
     if (init?.method === 'POST') { posts.push(url); return Response.json({ operationId: 'op' }, { status: 202 }); }
     return Response.json(edgeDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText(/changes 1 file outside the plan documents/)).toBeVisible();
   await page.getByRole('button', { name: 'Request changes…' }).click();
   await page.getByLabelText('What should the planner change?').fill('   ');
@@ -756,7 +759,7 @@ it('handles empty pieces, disabled/minimal pending cards, whitespace revision su
         plan: { ...sampleDetail.plan!, documents: null },
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await vi.waitFor(() => expect(pullCall).toBe(1));
     // Trigger refresh -> starts pullCall 2 which returns {} (no 'pull' key)
     await page.getByRole('button', { name: 'Check GitHub status' }).click();
@@ -843,7 +846,7 @@ it('shows Local SDK badges for factory_managed sessions without URLs and support
     }
     return Response.json(factoryDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Verify Local SDK badges in Sessions tab without broken links
   await page.getByRole('tab', { name: /Sessions/ }).click();
@@ -959,7 +962,7 @@ it('renders unified Activity tab without Console tab, expandable local Sessions 
     return Response.json(factoryDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Factory-managed copy in header (not GitHub-managed wording) and no Console tab
   await expect.element(page.getByText('Running local Copilot SDK planner')).toBeVisible();
@@ -1068,7 +1071,7 @@ it('renders loaded agent chip and Details attribution rows (Agent, Skills, Scrip
   };
 
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(attributedDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   await page.getByRole('tab', { name: /Sessions/ }).click();
 
@@ -1134,7 +1137,7 @@ it('refuses to send a queued quick reply to a replaced runner lease', async () =
       byocQuestions: [{ id: 'q', leaseId: lease, sessionRowId: 's2', question: `Question from ${lease}`, choices: ['Proceed'],
         state: 'open', answer: null, createdAt: sampleDetail.run.updatedAt, answeredAt: null }] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Send: Proceed' }).click();
   lease = 'second';
   await vi.advanceTimersByTimeAsync(8_500);
@@ -1155,7 +1158,7 @@ it('sends only an explicitly named quick reply and retires a pending choice when
     if (url.endsWith('/answer') && init?.method === 'POST') writes.push(url);
     return Response.json({ ...sampleDetail, pull: null, run: { ...sampleDetail.run, workMode: 'byoc' }, byocQuestions: open ? [question] : [] });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const answer = page.getByLabelText('Your answer');
   await expect.element(answer).toBeVisible();
   await answer.fill('x'.repeat((answer.element() as HTMLTextAreaElement).maxLength));
@@ -1290,7 +1293,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     return Response.json(makeByocDetail());
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
 
   // Bound runner badge & BYOC mode text
   await expect.element(page.getByText('BYOC', { exact: true })).toBeVisible();
@@ -1369,7 +1372,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     pull: null,
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(byocPlanningDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Running BYOC runner planner')).toBeVisible();
   await expect.element(page.getByText('Approve starts a BYOC runner session to implement piece 1 of 2.')).toBeVisible();
   await unmount(instance);
@@ -1381,7 +1384,7 @@ it('renders BYOC bound runner badge, live RunActivityTab, and interactive byocQu
     pull: null,
   };
   vi.stubGlobal('fetch', vi.fn(async () => Response.json(factoryApprovalDetail)));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Approve starts a local Copilot SDK session to implement piece 1 of 2.')).toBeVisible();
 });
 
@@ -1527,5 +1530,24 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     await handle.shutdown();
     const stray = getBrowserTelemetry();
     if (stray) await stray.shutdown();
+  }
+});
+
+it('does not start a second detail poll while a read is still pending', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const delayed = Promise.withResolvers<Response>();
+  let reads = 0;
+  vi.stubGlobal('fetch', async (url: string) => {
+    if (url.endsWith('/pull')) return Response.json({});
+    return ++reads === 1 ? Response.json(sampleDetail) : delayed.promise;
+  });
+  try {
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
+    await expect.element(page.getByRole('tab', { name: 'Files' })).toBeVisible();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(reads).toBe(2);
+  } finally {
+    delayed.resolve(Response.json(sampleDetail));
+    vi.useRealTimers();
   }
 });

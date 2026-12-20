@@ -1,3 +1,4 @@
+import { readDetailPage } from './page-reads.js';
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
@@ -50,7 +51,7 @@ it('offers recheck for an invalid pull head', async () => {
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
   expect(target.textContent).not.toContain('Re-launch with instructions');
@@ -78,7 +79,7 @@ it('shows Visual evidence needed with Recheck and Retry with Copilot buttons', a
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Visual evidence needed')).toBeVisible();
   expect(target.textContent).not.toContain('reason not recognized');
   await expect.element(page.getByRole('button', { name: 'Recheck' })).toBeVisible();
@@ -117,7 +118,7 @@ it('pages a long source locally, reports failed and mismatched reads, and forget
     return Response.json({ headSha, fileId, source: { state: ['text', 'binary', 'too_large', 'unavailable'][index] },
       diff: { state: 'text', text: '' } });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Browse files' }).click();
   const explorer = page.getByRole('region', { name: 'Changed files' });
   const retry = explorer.getByRole('button', { name: 'Retry' });
@@ -201,7 +202,7 @@ it.each([
       files: [{ path: 'source.ts', fileId, fileProof: 'a'.repeat(64) }], filesComplete: true, checks: { items: [], total: 0 }, documents: {},
     } });
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Files' }).click();
   const mark = page.getByRole('checkbox', { name: 'Viewed this revision' });
   await mark.click();
@@ -233,7 +234,7 @@ it('follows line 801 between views and keeps explicit marks only within the same
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const filesTab = page.getByRole('tab', { name: 'Files' });
   await filesTab.click();
   const panel = page.getByRole('region', { name: 'Changed files' });
@@ -285,7 +286,7 @@ it('navigates patch sections and literal matches across 500-line pages without f
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Files' }).click();
   const panel = page.getByRole('region', { name: 'Changed files' });
   const action = (name: string) => panel.getByRole('button', { name, exact: true });
@@ -344,7 +345,7 @@ it('jumps only to proven finding coordinates and retires a mark when the file lo
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   const pieces = page.getByRole('tab', { name: 'Pieces' });
   const action = (name: string) => page.getByRole('button', { name, exact: true });
   await pieces.click();
@@ -380,7 +381,7 @@ it('offers current-file inspection instead of linking an earlier finding to a di
     if (url.includes('/pull/file?')) return Response.json({ headSha, fileId, source: { state: 'text', text: 'Current source' }, diff: { state: 'unavailable' } });
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Pieces' }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await expect.element(page.getByText(/head does not match this comparison/)).toBeVisible();
@@ -408,7 +409,7 @@ it('locates a verified finding in source when the patch is partial without sendi
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: 'Pieces' }).click();
   await page.getByRole('button', { name: 'Stable retry scheduling' }).click();
   await page.getByRole('button', { name: 'Open src/retry.ts:801' }).click();
@@ -425,7 +426,7 @@ it('locates a verified finding in source when the patch is partial without sendi
 it('keeps the other evidence tabs usable when the pull cannot be read', async () => {
   vi.stubGlobal('fetch', async (url: string) => url.endsWith('/pull')
     ? new Response(null, { status: 503 }) : Response.json(sampleDetail));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('tab', { name: /Files/ }).click();
   await expect.element(page.getByText(/No file list available/)).toBeVisible();
   await page.getByRole('tab', { name: 'Overview' }).click();
@@ -469,7 +470,7 @@ it('opens the exact file and rejects late evidence on selection and head changes
     }
     return Response.json(sampleDetail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('b/item.ts')).toBeVisible();
   await expect.element(page.getByText('Head aaaaaaaa', { exact: true })).toBeVisible();
   expect(signals).toHaveLength(0);

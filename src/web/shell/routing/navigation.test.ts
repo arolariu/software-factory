@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { BrowserIngestRecord } from '../../../shared/core/telemetry-schemas.js';
 import { initBrowserTelemetry } from '../telemetry/bootstrap/bootstrap.js';
-import { createNavigation, type Navigation } from './navigation.svelte.js';
+import { createNavigation, type Navigation } from './navigation.test-helper.js';
 import { routeTemplateOf } from './routes.js';
 import { createDrafts } from '../context.js';
 
@@ -91,7 +91,7 @@ it('checks unload and lists pending reasons without prompting or discarding', as
   expect(discard).not.toHaveBeenCalled();
 });
 
-it('does not count scroll bookmarks as edits and retires both on lost repository access', async () => {
+it('keeps router scroll offsets separate from edits retired on lost repository access', async () => {
   navigation.dispose();
   let signedIn = true;
   const drafts = createDrafts(() => signedIn);
@@ -115,7 +115,7 @@ it('does not count scroll bookmarks as edits and retires both on lost repository
     expect(editor.hasAny()).toBe(false);
     expect(drafts.hasAny()).toBe(false);
     await traverse(1);
-    expect(navigation.scrollTarget).toBeNull();
+    expect(navigation.scrollTarget).toBe(0);
     drafts.put('job', 'edit');
     expect(drafts.hasAny()).toBe(true);
     drafts.retire();
@@ -130,6 +130,39 @@ it('does not discard an edit when no confirmation host is available', async () =
   await navigation.go('/leave');
   expect(where()).toBe('/start');
   expect(navigation.visit).toBe(0);
+});
+
+it('a superseded leave answer cannot discard the next editor', async () => {
+  const answer = Promise.withResolvers<boolean>();
+  confirm.mockReturnValueOnce(answer.promise);
+  const release = navigation.guardLeave(() => 'first edit');
+  const pending = navigation.go('/overview');
+  release();
+  const onDiscard = vi.fn();
+  navigation.guardLeave(() => 'different edit', onDiscard);
+  answer.resolve(true);
+  await pending;
+  expect(onDiscard).not.toHaveBeenCalled();
+  expect(where()).toBe('/start');
+});
+
+it('replays an ordinary link only after the guard accepts the still-current destination', async () => {
+  const link = document.createElement('a');
+  link.href = '/settings/skills';
+  document.body.append(link);
+  const discarded: string[] = [];
+  const release = navigation.guardLeave(() => 'pending input', () => discarded.push(location.pathname));
+  try {
+    const decision = Promise.withResolvers<boolean>();
+    confirm.mockReturnValueOnce(decision.promise);
+    link.click();
+    expect(where()).toBe('/start');
+    expect(discarded).toEqual([]);
+    decision.resolve(true);
+    await expect.poll(where).toBe('/settings/skills');
+    expect(discarded).toEqual(['/settings/skills']);
+    expect(confirm).toHaveBeenCalledOnce();
+  } finally { release(); link.remove(); }
 });
 
 it('pushes an entry, and remounts the page', async () => {

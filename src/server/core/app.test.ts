@@ -24,9 +24,10 @@ const build = {
 
 beforeEach(() => {
   directory = mkdtempSync(join(tmpdir(), 'factory-foundation-'));
-  mkdirSync(join(directory, 'assets'));
+  mkdirSync(join(directory, 'assets', 'immutable'), { recursive: true });
   writeFileSync(join(directory, 'index.html'), '<main>Factory test entry</main>');
-  writeFileSync(join(directory, 'assets', 'app-hash.js'), 'export {};');
+  writeFileSync(join(directory, 'assets', 'immutable', 'app-hash.js'), 'export {};');
+  writeFileSync(join(directory, 'assets', 'version.json'), '{"version":"first"}');
   db = openDatabase(join(directory, 'factory.sqlite'));
 });
 
@@ -278,9 +279,13 @@ describe('Fastify foundation', () => {
       expect(html.body).toContain('Factory test entry');
       expect(html.headers['cache-control']).toContain('no-cache');
     }
-    const asset = await server.inject('/assets/app-hash.js');
+    const asset = await server.inject('/assets/immutable/app-hash.js');
     expect(asset.statusCode).toBe(200);
     expect(asset.headers['cache-control']).toContain('immutable');
+    const version = await server.inject('/assets/version.json');
+    expect(version.json()).toEqual({ version: 'first' });
+    expect(version.headers['cache-control']).toContain('no-cache');
+    expect(version.headers['cache-control']).not.toContain('immutable');
     expect((await server.inject('/api/build')).json()).toEqual(build);
   });
 

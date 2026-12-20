@@ -1,3 +1,4 @@
+import { readIssueQueue } from './model.js';
 import { mount, tick, unmount } from 'svelte';
 import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -43,7 +44,7 @@ async function openDraft(context: Map<unknown, unknown>, writes: string[], uploa
     if (url.endsWith('/abandon')) return new Response(null, { status: 204 });
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   return items;
 }
@@ -130,7 +131,7 @@ it.each(['edit', 'retarget', 'unmount', 'access loss'])('ignores a delayed disca
   }
   if (change === 'unmount') {
     await unmount(instance!);
-    instance = mount(IssuesPage, { target, context });
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
     await expect.element(title).toHaveValue('Kept');
   }
   if (change === 'access loss') {
@@ -173,7 +174,7 @@ it('keeps upload recovery live when minimized but never parks it on teardown', a
   expect(drafts.areas()).toEqual(['Issues']);
   await unmount(instance!);
   expect(drafts.areas()).toEqual([]);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('');
   await expect.element(button('Recheck screenshot')).not.toBeInTheDocument();
@@ -193,7 +194,7 @@ it('keeps repository drafts separate on retarget and forgets a discarded draft',
   await expect.element(title).toHaveValue('First workspace');
   await button('Discard draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('');
   await repo.selectOptions('c2');
@@ -445,7 +446,7 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   for (const control of [page.getByLabelText('Description (Markdown)'), page.getByRole('button', { name: 'Attach screenshot' })]) {
     await expect.element(control).toHaveAccessibleDescription(expect.stringContaining('Repository readers can see it before you publish'));
@@ -463,11 +464,15 @@ it('uploads screenshots at the cursor and preserves concurrent edits on failure'
   await vi.waitFor(() => expect(uploads).toBe(1));
   await expect.element(page.getByText('Uploading screenshots…')).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Create work item', exact: true })).toBeDisabled();
+  const brainstorm = page.getByRole('button', { name: 'Brainstorm with AI' });
+  await expect.element(brainstorm).toBeDisabled();
   textarea.value += ' edited';
   textarea.dispatchEvent(new Event('input', { bubbles: true }));
   pending.resolve(Response.json({ id: 'receipt', url: pinned, previewUrl: proxy, mimeType: 'image/png',
     sizeBytes: bytes.length, displayName: 'screen.png' }));
   await vi.waitFor(() => expect(textarea.value).toBe(`before ![screenshot](${pinned})after edited`));
+  await expect.element(brainstorm).toBeDisabled();
+  await expect.element(brainstorm).toHaveAccessibleDescription(expect.stringContaining('text-only draft'));
   await page.getByRole('button', { name: 'Preview', exact: true }).click();
   await expect.element(page.getByRole('img', { name: 'screenshot' })).toHaveAttribute('src', proxy);
   await page.getByRole('button', { name: 'Write', exact: true }).click();
@@ -542,7 +547,7 @@ it('surfaces actionable Settings guidance when screenshot upload fails due to ar
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Artifact branch screenshot');
   await page.getByLabelText('Description (Markdown)').fill('Keep before  and after');
@@ -631,7 +636,7 @@ it('recovers a lost upload response using the original command and can cancel a 
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Screenshot');
   await page.getByLabelText('Description (Markdown)').fill('original');
@@ -683,14 +688,14 @@ it.each([204, 503])('abandons the original screenshot batch only on explicit dis
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const open = page.getByRole('button', { name: 'New work item' });
   await open.click();
   await uploadScreenshot(target);
   await expect.element(page.getByText('Screenshot uploaded.')).toBeVisible();
   await button('Minimize draft').click();
   await unmount(instance);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await open.click();
   await expect.element(page.getByLabelText('Description (Markdown)')).toHaveValue('![screenshot](https://example.test/screen.png)');
   expect(abandoned).toEqual([]);
@@ -719,7 +724,7 @@ it('keeps a successful upload when repository scope changes during the request',
     if (url.endsWith('/attachments')) { uploads += 1; return pending.promise; }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -756,7 +761,7 @@ it('counts unresolved effects and allows another upload after cancelling one', a
     if (url.endsWith('/recheck')) return Response.json({ code: 'ATTACHMENT_ABANDONED' }, { status: 409 });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('body');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -800,7 +805,7 @@ it('prevents AI and recovery from racing and counts a confirmed cancelled upload
       previewUrl: '/api/connections/c1/attachments/receipt-2/preview', mimeType: 'image/png', sizeBytes: 68, displayName: 'screen.png' });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;
@@ -850,7 +855,7 @@ it('does not reinsert removed pending placeholders and supports successful drop'
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Description (Markdown)').fill('original');
   const input = page.getByLabelText('Description (Markdown)').element() as HTMLTextAreaElement;

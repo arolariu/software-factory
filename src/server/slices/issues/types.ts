@@ -6,6 +6,7 @@ import type {
   AttachmentUploadResponse,
 } from '../../../shared/slices/artifacts/attachments.js';
 import type { CopilotAccountsResponse } from '../../../shared/slices/identity/schemas.js';
+import type { DraftContextSource } from '../../../shared/slices/issues/brainstorm.js';
 import type {
   DraftedIssueDto,
   DraftedIssueFieldDto,
@@ -44,6 +45,7 @@ export interface DraftContext {
   recentIssues: readonly string[];
   availableLabels?: readonly string[];
   repositoryDocuments?: readonly { path: string; excerpt: string }[];
+  missingContext?: DraftContextSource[];
   visualEvidenceEnabled?: boolean;
   input: DraftIssueDto;
 }

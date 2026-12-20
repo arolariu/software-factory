@@ -21,6 +21,7 @@ import { createIssueDraftCoordinator } from './drafting/coordinator.js';
 import { DraftExecutionError, DraftResponseError } from './drafting/drafter.js';
 import { createIssuesModule } from './module.js';
 import { logDraftFailure, registerIssueRoutes, type IssueRoutesPort } from './routes.js';
+import type { RepositoryDocumentationPort } from './types.js';
 import { createIssueUpdates, issueUpdateFingerprint } from './updates-store.js';
 
 const origin = 'https://factory.example';
@@ -95,6 +96,20 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     await app.ready();
     return app;
   }
+
+  it('requires owner and CSRF for brainstorms and rejects forged publication fields before dispatch', async () => {
+    const server = await buildRoutesApp(basePort());
+    const url = '/api/connections/c1/issues/brainstorms';
+    expect((await server.inject({ url })).statusCode).toBe(401);
+    const options = { method: 'POST' as const, url: `${url}/options`, payload: {} };
+    expect((await server.inject({ ...options, headers: authHeaders })).statusCode).toBe(403);
+    expect((await server.inject({ ...options, headers: writeHeaders })).json().code).toBe('CAPABILITY_UNAVAILABLE');
+    const forged = await server.inject({
+      method: 'POST', url: `${url}/board/commands`, headers: writeHeaders,
+      payload: { action: 'approve', requestId: 'publish', expectedSequence: 2, version: 1, body: 'replacement' },
+    });
+    expect(forged.statusCode).toBe(400);
+  });
 
   it('serves issue reads, create-options, create, update, and gated close with strict validation', async () => {
     const created: IssueCreatedDto = {
@@ -641,6 +656,35 @@ describe('issues slice HTTP routes, drafting cancellation/classification, attach
     } finally {
       db.close();
     }
+  });
+
+  it('distinguishes unavailable GitHub context from successful empty documentation and label reads', async () => {
+    const noDraft = async (): Promise<never> => { throw new Error('No draft expected'); };
+    let labelsAvailable = true;
+    const index = vi.fn<RepositoryDocumentationPort['index']>(async () => ({ entries: [], cache: 'hit', durationMs: 1 }));
+    const readTokens = vi.fn(async () => ({ accessToken: 'fixture' }));
+    const coordinator = createIssueDraftCoordinator({
+      identity: {
+        repositoryContext: () => ({ id: 'c1', repoId: 'repo', provider: 'github', grantId: 'g',
+          repositoryId: '9', generation: 1, scope: 'sample',
+          target: { host: 'github.com', scope: 'sample', name: 'app', project: null } }),
+        readGrant: () => 'valid', readTokens,
+      },
+      repositories: { issues: () => sampleSnapshot, issue: async () => sampleDetail },
+      documentation: { index },
+      fetcher: async () => labelsAvailable ? Response.json([]) : new Response(null, { status: 403 }),
+      issueCreateOptions: noDraft, workItemDrafter: noDraft, workItemFieldDrafter: noDraft,
+    });
+    const read = () => coordinator.loadDraftContext(requester, 'c1', { prompt: 'Export' });
+    expect((await read()).missingContext ?? []).toEqual([]);
+    index.mockResolvedValueOnce({ entries: [], cache: 'unavailable', durationMs: 1 });
+    expect((await read()).missingContext).toEqual(['documentation']);
+    index.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation']);
+    labelsAvailable = false;
+    expect((await read()).missingContext).toEqual(['labels']);
+    readTokens.mockRejectedValueOnce(new Error('Offline'));
+    expect((await read()).missingContext).toEqual(['documentation', 'labels']);
   });
 
   it('drafts Classic Git issues and individual labels from the same committed context without a hosted grant', async () => {

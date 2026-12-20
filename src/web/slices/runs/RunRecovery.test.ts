@@ -1,3 +1,4 @@
+import { readDetailPage } from './page-reads.js';
 import { mount, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -106,7 +107,7 @@ it('submits guided conflict re-launches and disables the form while the request 
     }
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Instructions: Earlier guidance')).toBeVisible();
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByLabelText(/Additional context for Copilot/).fill('  Keep the published commits.  ');
@@ -150,7 +151,7 @@ it('holds conflict re-launch through delayed and failed refreshes and hides conf
     if (++reads === 2) return delayed;
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ reportFreshness }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ reportFreshness }) });
   await expect.element(page.getByRole('button', { name: 'Re-launch with instructions' })).toBeVisible();
   expect(target.textContent).not.toContain('Recheck');
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
@@ -181,7 +182,7 @@ it('rewrites generic conflict recheck copy when conflict recovery replaces reche
     if (url === '/api/runs/run-43/pull') return Response.json({});
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Check the pull request on GitHub. ·')).toBeVisible();
   expect(target.textContent).not.toContain('then recheck');
 });
@@ -208,7 +209,7 @@ it('restores unsent conflict instructions for the same attempt only and protects
     }
     return Response.json(detail);
   });
-  const show = () => mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  const show = () => mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   const launch = page.getByRole('button', { name: 'Re-launch with instructions' });
   const retry = page.getByRole('button', { name: 'Re-launch conflict resolution' });
   const field = page.getByLabelText('Additional context for Copilot (optional)');
@@ -268,7 +269,7 @@ it('replays an unconfirmed conflict request with the same guidance and request i
     if (++reads === 2) return new Response(null, { status: 500 });
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByLabelText('Additional context for Copilot (optional)').fill('Keep both changes.');
   await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
@@ -299,7 +300,7 @@ it('allows editing again after a confirmed conflict retry rejection', async () =
     if (init?.method === 'POST') return Response.json({ code: 'ACTION_UNAVAILABLE' }, { status: 400 });
     return Response.json(detail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Re-launch with instructions' }).click();
   await page.getByRole('button', { name: 'Re-launch conflict resolution' }).click();
   await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
@@ -341,7 +342,7 @@ it('renders running and failed conflict-stage outcomes without offering merge', 
         actions: { ...sampleDetail.actions, merge: { available: false, reasonCode: 'NOT_READY_FOR_MERGE' } },
       });
     }));
-    instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
     await expect.element(page.getByText(outcome.fact, { exact: true })).toBeVisible();
     await expect.element(page.getByRole('button', { name: 'Merge pull request', exact: true })).not.toBeInTheDocument();
     await unmount(instance);
@@ -371,7 +372,7 @@ it('keeps an imported local run read-only and allows explicit retirement before 
     }
     return Response.json(detail);
   });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recover or retire run' }).click();
   await expect.element(page.getByText(/No plan yet/)).toBeVisible();
   await page.getByRole('checkbox', { name: /previous factory/ }).click();
@@ -443,7 +444,7 @@ it('supports retrying a failed piece with additional context, skipping a failed 
     return Response.json(failedDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await expect.element(page.getByText('Copilot made no changes').first()).toBeVisible();
   await expect.element(page.getByText('×2')).toBeVisible();
   await expect.element(page.getByText('ci / build')).toBeVisible();
@@ -547,7 +548,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
     return Response.json(ownedAfterTakeover ? ownedDetail : mirroredCollisionDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: ask }) });
 
   // Collision banner offers both Stop local run and Stop remote run
   await expect.element(page.getByRole('button', { name: 'Stop local run' })).toBeVisible();
@@ -576,7 +577,7 @@ it('offers Take over on this device on an active mirrored run and collision reso
 
 it('offers remote-stop controls for both runs when two mirrored runs collide instead of calling /stop', async () => {
   const { writes } = detailCollision();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByRole('button', { name: 'Stop this remote run' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Stop other remote run' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Stop local run' }).query()).toBeNull();
@@ -595,7 +596,7 @@ it('stop only the reviewed duplicate', async () => {
   const pending = Promise.withResolvers<boolean>();
   const ask = vi.fn<(request: ConfirmRequest) => Promise<boolean>>()
     .mockResolvedValueOnce(false).mockReturnValueOnce(pending.promise).mockResolvedValueOnce(true);
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: ask }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: ask }) });
   const stop = page.getByRole('button', { name: 'Stop other remote run' });
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
   expect(ask.mock.lastCall?.[0].message).toContain('Work-Laptop');
@@ -625,7 +626,7 @@ it.each(['access change', 'scope change', 'failed read'])('requires a successful
   const context = shellContext({ confirm: async () => true });
   Object.defineProperty([...context.values()][0], 'accessVersion', { get: () => access.current });
   Object.defineProperty([...context.values()][0], 'scope', { get: () => scope.current });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   const stop = page.getByRole('button', { name: 'Stop other remote run' });
   await expect.element(stop).toBeEnabled();
   if (change === 'failed read') {
@@ -668,7 +669,7 @@ it.each([
   const token = Promise.withResolvers<Response>();
   csrf.mockReturnValueOnce(token.promise);
   const drafts = createDrafts();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ drafts, confirm: async () => true }) });
   await page.getByRole('button', { name: action }).click();
   await expect.poll(() => csrf.mock.calls.length).toBe(1);
   if (change === 'other ID') detail.duplicateCollisionRunId = 'run-new-peer';
@@ -691,7 +692,7 @@ it.each(['sign-out', 'remount', 'access denied', 'lost ownership'] as const)(
     const { detail, writes, csrf, read } = detailCollision();
     const answer = Promise.withResolvers<boolean>();
     const context = shellContext({ confirm: () => answer.promise });
-    const props = { runId: 'run-43' };
+    const props = { read: readDetailPage('run-43'), runId: 'run-43' };
     instance = mount(RunDetailPage, { target, props, context });
     const stop = page.getByRole('button', { name: 'Stop other remote run' });
     await stop.click();
@@ -722,7 +723,7 @@ it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner a
   detail.duplicateCollisionSyncMode = 'owned';
   if (owner === 'conflicting') detail.run.ownership = { ...detail.ownership!, syncMode: 'owned' };
   else Reflect.deleteProperty(detail.ownership!, 'syncMode');
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({ confirm: async () => true }) });
   await expect.element(page.getByText(/Duplicate active run detected/)).toBeVisible();
   expect(page.getByRole('button', { name: /Stop .* run/ }).elements()).toHaveLength(0);
   await expect.element(page.getByText(/Refresh the run to verify/)).toBeVisible();
@@ -731,7 +732,7 @@ it.each(['conflicting', 'incomplete'])('does not reclassify an ambiguous owner a
 
 it('never substitutes acceptance for an absent duplicate confirmation host', async () => {
   const { writes, csrf } = detailCollision();
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Stop this remote run' }).click();
   await new Promise(requestAnimationFrame);
   expect(csrf).not.toHaveBeenCalled();
@@ -739,7 +740,7 @@ it('never substitutes acceptance for an absent duplicate confirmation host', asy
 });
 
 it('keeps the run detail stop dialog cancel-first and focuses the surviving action after resolution', async () => {
-  const { default: AppShell } = await import('../../shell/AppShell.svelte');
+  const { default: AppShell } = await import('../../routes/Portal.test-helper.svelte');
   history.replaceState(null, '', '/runs/run-43');
   const { detail, writes } = detailCollision();
   detail.ownership!.syncMode = 'owned';
@@ -776,7 +777,7 @@ it('drops local duplicate consent if the current stop action becomes unavailable
   detail.actions.stop = ok;
   const answer = Promise.withResolvers<boolean>();
   const context = shellContext({ confirm: () => answer.promise });
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context });
   await page.getByRole('button', { name: 'Stop local run' }).click();
   detail.actions.stop = off;
   await vi.advanceTimersByTimeAsync(8_000);
@@ -812,7 +813,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
     return Response.json(activeDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Retry planning' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'retry_planning' }]));
   await unmount(instance);
@@ -829,7 +830,7 @@ it('renders actionable Retry planning and Recheck buttons for LOCAL_SESSION_TRAN
       pieceId: null, pieceOrdinal: null, since: '2026-12-03T12:00:00.000Z', actionLabel: 'Recheck', externalUrl: null,
     }],
   };
-  instance = mount(RunDetailPage, { target, props: { runId: 'run-43' }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-43'), runId: 'run-43' }, context: shellContext({}) });
   await page.getByRole('button', { name: 'Recheck' }).click();
   await vi.waitFor(() => expect(posts).toEqual([{ requestId: expect.any(String), action: 'recheck' }]));
 });
@@ -907,7 +908,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     return Response.json(currentDetail);
   }));
 
-  instance = mount(RunDetailPage, { target, props: { runId: currentDetail.run.runId }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage(currentDetail.run.runId), runId: currentDetail.run.runId }, context: shellContext({}) });
 
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry textarea')).not.toBeNull();
@@ -964,7 +965,7 @@ it('submits optional owner guidance on retry_planning, retry_review, and retry_v
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     return Response.json(ghDetail);
   }));
-  instance = mount(RunDetailPage, { target, props: { runId: ghDetail.run.runId }, context: shellContext({}) });
+  instance = mount(RunDetailPage, { target, props: { read: readDetailPage(ghDetail.run.runId), runId: ghDetail.run.runId }, context: shellContext({}) });
   await vi.waitFor(() => {
     expect(target.querySelector('#pending-planning-retry button')).not.toBeNull();
   });

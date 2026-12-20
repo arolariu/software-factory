@@ -2,7 +2,7 @@ import { untrack } from 'svelte';
 import type { ShellPorts } from '../../shell/context.js';
 import type { Connection } from '../workbench/scope-sync.js';
 import { abandonAttachmentBatchInBackground } from './api.js';
-import { composerSlotKey } from './model.js';
+import { composerDraftFields, composerSlotKey } from './model.js';
 import { IssueDraft, type ComposerDraftState, type ComposerSnapshot, type LocalCreateRequestId } from './types.js';
 
 export function hasDraftWork(c: ComposerDraftState): boolean {
@@ -15,6 +15,12 @@ interface Editor {
   id: string;
   name: string;
   store: ReturnType<ShellPorts['drafts']['forConnection']>;
+}
+
+const isIssueDraft = (value: unknown): value is IssueDraft => value instanceof IssueDraft;
+
+function brainstormSnapshot({ prompt, title, body, labels, batch }: ComposerDraftState | ComposerSnapshot) {
+  return { seed: { prompt, title, body, labels: [...labels] }, batch };
 }
 
 export function createComposerDrafts(
@@ -30,6 +36,32 @@ export function createComposerDrafts(
   });
 
   let pendingCreate: ComposerSnapshot['pendingCreate'] = null;
+  let brainstormOrigins = new Map<string, string>();
+
+  function captureBrainstorm() {
+    const origin = brainstormSnapshot(state);
+    // A start receipt belongs to the captured draft even if the owner switches repositories.
+    const origins = brainstormOrigins;
+    return { seed: origin.seed, started(id: string) { origins.set(id, JSON.stringify(origin)); } };
+  }
+
+  function discardIfUnchanged(connection: Connection, boardId: string) {
+    const key = composerSlotKey(connection);
+    if (!key || shell.drafts !== owner) return;
+    function matches(draft: ComposerDraftState | ComposerSnapshot, origins: Map<string, string>) {
+      const origin = origins.get(boardId);
+      origins.delete(boardId);
+      return !!origin && !draft.receipts.length && origin === JSON.stringify(brainstormSnapshot(draft));
+    }
+    // A board receipt cannot confirm a separate pending Classic Git submission.
+    if (active?.key === key) {
+      if (matches(state, brainstormOrigins) && !pendingCreate && !unsafe()) clear();
+    } else {
+      const store = owner.forConnection(connection.id);
+      const saved = store.read(key, isIssueDraft)?.data;
+      if (saved && matches(saved, saved.brainstormOrigins) && !saved.pendingCreate) store.drop(key);
+    }
+  }
 
   // Compare only the final submission, so edits undone before retry don't retire an uncertain write.
   const localCreateRequestId: LocalCreateRequestId = (payload) => {
@@ -48,23 +80,16 @@ export function createComposerDrafts(
     }
     store.put(key, new IssueDraft({
       prompt: state.prompt, title: state.title, body: state.body, labels: [...state.labels],
-      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreate,
+      open: state.creating, batch: state.batch, receipts: $state.snapshot(state.receipts), pendingCreate, brainstormOrigins,
       uploads: $state.snapshot(state.uploads.filter((item) => item.state === 'uploaded')),
     }), 'Issues');
   }
 
   function restore(snapshot?: ComposerSnapshot) {
     reset();
-    state.createError = '';
-    state.prompt = snapshot?.prompt ?? '';
-    state.title = snapshot?.title ?? '';
-    state.body = snapshot?.body ?? '';
-    state.labels = snapshot?.labels ?? [];
-    state.receipts = snapshot?.receipts ?? [];
-    state.uploads = snapshot?.uploads ?? [];
-    state.batch = snapshot?.batch ?? crypto.randomUUID();
+    Object.assign(state, composerDraftFields(snapshot, active?.id));
     pendingCreate = snapshot?.pendingCreate ?? null;
-    state.connectionId = state.receipts.length && active ? active.id : '';
+    brainstormOrigins = snapshot?.brainstormOrigins ?? new Map();
     state.recoveries = [];
     state.uploadsPending = 0;
     if (snapshot?.open) state.creating = true;
@@ -78,7 +103,7 @@ export function createComposerDrafts(
       save();
       const store = owner.forConnection(connection.id);
       active = { key, store, id: connection.id, name: connection.name };
-      restore(store.read(key, (value): value is IssueDraft => value instanceof IssueDraft)?.data);
+      restore(store.read(key, isIssueDraft)?.data);
     });
   }
 
@@ -123,5 +148,8 @@ export function createComposerDrafts(
     clear();
   }
 
-  return { save, switchTo, discard, get editingKey() { return active?.key ?? null; }, clear, localCreateRequestId };
+  return {
+    save, switchTo, discard, get editingKey() { return active?.key ?? null; }, clear, localCreateRequestId,
+    captureBrainstorm, discardIfUnchanged,
+  };
 }

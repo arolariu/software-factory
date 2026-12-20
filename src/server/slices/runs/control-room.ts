@@ -527,6 +527,36 @@ function median(values: readonly number[]): number | null {
   return Math.round(raw * 100) / 100;
 }
 
+export function periodStart(range: TimeRange, now: number): number {
+  const spec = analyticsTimeWindowSpecs[range];
+  return buildBuckets(spec, now)[0]?.start ?? now - spec.windowMs;
+}
+
+/** Allocate cumulative usage only when its entire attribution window is in range. */
+export function periodCredits(start: number, now: number) {
+  const missing = new Set<string>();
+  let measured: number | null = null;
+  let premium: number | null = null;
+  return {
+    add({ session, usage, aggregateUsage, aggregateSince }: ReturnType<typeof durableUsage>[number]) {
+      const at = session.observedAt ?? session.updatedAt;
+      if (at < start || at > now) return false;
+      if (usage?.aiCredits == null) missing.add(session.id);
+      const period = aggregateSince < start ? usage : aggregateUsage;
+      if (period?.aiCredits != null) measured = (measured ?? 0) + period.aiCredits;
+      if (period?.premiumRequests != null) premium = (premium ?? 0) + period.premiumRequests;
+      return true;
+    },
+    result(): ControlRoomSummary['credits'] {
+      return {
+        measured: measured === null ? null : Math.round(measured * 100) / 100,
+        unmeasuredSessions: missing.size,
+        premiumRequests: premium === null ? null : Math.round(premium * 100) / 100,
+      };
+    },
+  };
+}
+
 /** Aggregates control-room KPIs, daily credit/in-flight sparklines, model breakdown, and friction counts. */
 export function summarizeControlRoom(
   materials: readonly RunMaterial[],
@@ -548,9 +578,7 @@ export function summarizeControlRoom(
   let prsOpened = 0;
   let prsMerged = 0;
   let prsClosedUnmerged = 0;
-  let measuredCredits: number | null = null;
-  let unmeasuredSessions = 0;
-  let premiumRequests: number | null = null;
+  const credits = periodCredits(cutoff, now);
   const mergedPrCredits: number[] = [];
   const modelMap = new Map<string, {
     model: string; role: SessionRecord['role']; source: 'chosen' | 'provider' | 'configured' | 'unknown';
@@ -558,7 +586,6 @@ export function summarizeControlRoom(
   }>();
   const countedModels = new Set<string>();
   const unmeasuredModels = new Set<string>();
-  const unmeasuredRunSessions = new Set<string>();
   const unmeasuredBuckets = new Set<string>();
 
   let usedAllReviewRounds = 0;
@@ -594,18 +621,10 @@ export function summarizeControlRoom(
     }
 
     // Aggregate session credits, chart buckets, and model usage strictly by each session's own timestamp.
-    for (const { session, usage, aggregateUsage, aggregateSince } of durableUsage(sessions, costs)) {
+    for (const allocation of durableUsage(sessions, costs)) {
+      if (!credits.add(allocation)) continue;
+      const { session, usage, aggregateUsage, aggregateSince } = allocation;
       const at = session.observedAt ?? session.updatedAt;
-      if (at < cutoff || at > now) continue;
-      const periodUsage = aggregateSince < cutoff ? usage : aggregateUsage;
-      const credits = periodUsage?.aiCredits ?? null;
-      const premium = periodUsage?.premiumRequests ?? null;
-      if (usage?.aiCredits == null && !unmeasuredRunSessions.has(session.id)) {
-        unmeasuredRunSessions.add(session.id);
-        unmeasuredSessions += 1;
-      }
-      if (credits !== null) measuredCredits = (measuredCredits ?? 0) + credits;
-      if (premium !== null) premiumRequests = (premiumRequests ?? 0) + premium;
 
       const bucket = buckets.find((b) => at >= b.start && at < b.end);
       if (bucket) {
@@ -666,11 +685,7 @@ export function summarizeControlRoom(
     prsOpened,
     prsMerged,
     prsClosedUnmerged,
-    credits: {
-      measured: measuredCredits === null ? null : Math.round(measuredCredits * 100) / 100,
-      unmeasuredSessions,
-      premiumRequests: premiumRequests === null ? null : Math.round(premiumRequests * 100) / 100,
-    },
+    credits: credits.result(),
     medianCreditsPerMergedPr: { value: median(mergedPrCredits), sampleSize: mergedPrCredits.length },
     dailyCredits,
     dailyRunsInFlight,

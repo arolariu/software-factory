@@ -4,6 +4,7 @@ import { defineConfig } from 'vitest/config';
 const scratch = process.env['SF_COVERAGE_TMP'];
 
 export default defineConfig({
+  tsconfig: './tsconfig.test.json',
   test: {
     ...(scratch && { env: { TMP: scratch, TEMP: scratch, TMPDIR: scratch } }),
     pool: 'threads',

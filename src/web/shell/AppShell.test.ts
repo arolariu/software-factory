@@ -120,7 +120,7 @@ it('opens Information as a read-only page with active navigation', async () => {
 it("follows the workbench's own view links", async () => {
   const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
   const wire = show('/connections/r.1/issues?state=open', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url === '/api/connections' || url === '/api/access-checks') return Response.json({ items: [repo] });
     if (/^\/api\/connections\/r\.1\/runs\?/.test(url)) return Response.json({ code: 'CAPABILITY_UNAVAILABLE' }, { status: 409 });
     return Response.json({ items: [], fetchedAt: builtAt, freshness: 'current', nextCursor: null });
   });
@@ -386,22 +386,12 @@ it('handles workbench scope switches without ?state=, non-Escape on credits tool
   await unmountShell();
   await page.viewport(1080, 720);
 
-  // Credits tooltip ignores non-Escape keydowns, and missing unchecked array defaults to 0
+  // Credits tooltip ignores non-Escape keydowns.
   show('/settings/skills', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url.startsWith('/api/runs')) {
-      return Response.json({
-        days: 7, repositories: [], runs: [],
-        summary: {
-          runsInFlight: 0, activeSessions: 0, needsYouRuns: 1, needsYouHasDecision: false, oldestWaitAt: null,
-          prsOpened: 0, prsMerged: 0, prsClosedUnmerged: 0,
-          credits: { measured: 10, unmeasuredSessions: 0, premiumRequests: 1 },
-          medianCreditsPerMergedPr: { value: null, sampleSize: 0 },
-          dailyCredits: [], dailyRunsInFlight: [], models: [],
-          friction: { usedAllReviewRounds: 0, failedChecks: 0, agentQuestions: 0, planRevisionsRequested: 0, strayChanges: 0, retries: 0 },
-        },
-      });
-    }
+    if (url === '/api/run-pulse') return Response.json({ repositories: [], uncheckedIds: [], uncheckedCount: 0, runs: [], summary: {
+      runsInFlight: 0, needsYouRuns: 0, needsYouHasDecision: false, credits: { measured: 10, unmeasuredSessions: 0 },
+    } });
     return new Response(null, { status: 401 });
   });
   const creditsLink = page.getByRole('link', { name: '10 AI credits this week', exact: true });
@@ -416,7 +406,7 @@ it('handles workbench scope switches without ?state=, non-Escape on credits tool
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const wire = show('/overview');
   await vi.advanceTimersByTimeAsync(30_000);
-  expect(reads(wire, '/api/runs?range=7d')).toBe(0);
+  expect(reads(wire, '/api/run-pulse')).toBe(0);
 });
 
 it('handles malformed or failing session, summary, skills, MCP, access-check, and post-unmount responses', async () => {
@@ -434,7 +424,7 @@ it('handles malformed or failing session, summary, skills, MCP, access-check, an
   let accessCall = 0;
   show('/statistics', undefined, (url) => {
     if (url === '/api/connections') return Response.json({ items: [uncheckedCatalog] });
-    if (url === '/api/runs?range=7d' || url === '/api/settings/skills' || url === '/api/settings/mcp-servers') {
+    if (url === '/api/run-pulse' || url === '/api/settings/skills?archived=false' || url === '/api/settings/mcp-servers?archived=false') {
       return Promise.reject(new Error('offline'));
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });

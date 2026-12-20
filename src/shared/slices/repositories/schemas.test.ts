@@ -45,6 +45,8 @@ describe('repositories & pull-requests shared TypeBox schemas', () => {
       access: 'checked',
     };
     expect(Value.Check(ConnectionsResponse, { items: [base] })).toBe(true);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...base, generation: 2 }] })).toBe(true);
+    expect(Value.Check(ConnectionsResponse, { items: [{ ...base, generation: 0 }] })).toBe(false);
     expect(Value.Check(ConnectionsResponse, { items: [{ ...base, artifactBranch: null }] })).toBe(true);
     expect(
       Value.Check(ConnectionsResponse, {

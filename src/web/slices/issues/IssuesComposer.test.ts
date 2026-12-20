@@ -1,3 +1,4 @@
+import { readIssueQueue } from './model.js';
 import { mount, unmount } from 'svelte';
 import { createSubscriber } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
@@ -49,7 +50,7 @@ async function openLocalDraft() {
     if (url.endsWith('/issues')) receipts.push(JSON.parse(String(init?.body)).requestId);
     return new Response(null, { status: 503 });
   });
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   await title.fill('Local note');
@@ -80,7 +81,7 @@ it('creates a Classic Git issue with a receipt, posts discussion and explicitly 
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: item.title }).click();
   await expect.element(page.getByText('Review here')).toBeVisible();
   expect(target.textContent).not.toContain('Open on Azure DevOps');
@@ -126,7 +127,7 @@ it('reuses the Classic Git creation ID for trimmed or reverted edits, not change
   await label.click();
   await button('Minimize draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await body.fill('  Details\n');
   await label.click();
@@ -168,7 +169,7 @@ it.each(['edit', 'discard', 'access loss'])('keeps a Classic Git creation receip
 
   await button('Minimize draft').click();
   await unmount(instance!);
-  instance = mount(IssuesPage, { target, context });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   await button('New work item').click();
   await expect.element(title).toHaveValue('Local note');
   await create.click();
@@ -200,7 +201,7 @@ it('shows similar loaded issues locally, without switching the draft or querying
     return new Response(null, { status: 404 });
   });
   vi.stubGlobal('fetch', fetch);
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await button('New work item').click();
   const title = page.getByLabelText('Title', { exact: true });
   const disclosure = page.getByText('Similar open issues in loaded items');
@@ -235,12 +236,15 @@ it('preserves exact label choices across field generation, enhancement, undo and
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await page.getByRole('button', { name: 'Generate labels with AI' }).click();
   await expect.element(page.getByRole('checkbox', { name: 'bug, urgent' })).toBeChecked();
   await expect.element(page.getByText('Whole-draft AI considers the first 10 labels. Your full selection will be preserved.')).toBeVisible();
+  const brainstorm = page.getByRole('button', { name: 'Brainstorm with AI' });
+  await expect.element(brainstorm).toBeDisabled();
+  await expect.element(brainstorm).toHaveAccessibleDescription(expect.stringContaining('10 labels'));
   await page.getByRole('button', { name: 'Enhance with AI' }).click();
   await expect.element(page.getByLabelText('Title')).toHaveValue('Enhanced');
   expect(calls[1]?.body['labels']).toEqual(choices.slice(0, 10));
@@ -276,7 +280,7 @@ it('preserves the draft when label choices fail and rejects unknown AI labels af
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
@@ -304,7 +308,7 @@ it('preserves selections and rejects unknown AI labels after retrying label look
     if (url.endsWith('/draft-field')) return Response.json({ field: 'labels', value: ['invented'] });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Keep this');
   await expect.element(page.getByText('Labels could not be loaded. Your draft is preserved.')).toBeVisible();
@@ -326,7 +330,7 @@ it('allows label-free drafting while label choices are still loading', async () 
     if (url.endsWith('/issues/draft')) return Response.json({ title: 'Drafted', body: 'Body', labels: ['unknown'] });
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Original');
   await expect.element(page.getByText('Loading labels…')).toBeVisible();
@@ -355,7 +359,7 @@ it('selects and generates labels from later pages while retaining earlier select
     }
     return new Response(null, { status: 404 });
   }));
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Title');
   await page.getByRole('checkbox', { name: 'label-0', exact: true }).click();
@@ -595,7 +599,7 @@ it('preserves composer AI undo buffers, page-2 labels, and safe minimization acr
     return new Response(null, { status: 404 });
   }));
 
-  instance = mount(IssuesPage, { target, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
   await page.getByRole('button', { name: /New work item/ }).click();
 
   // Load page 2 of labels and select 'page-two-only'

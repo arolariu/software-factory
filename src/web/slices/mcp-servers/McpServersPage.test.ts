@@ -10,11 +10,11 @@ import type {
   ToolDto,
   ToolListing,
 } from '../../../shared/slices/mcp-servers/schemas.js';
-import AppShell from '../../shell/AppShell.svelte';
+import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
 import { PortalReadError, problemFields } from '../../shell/http/client.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { fieldMessage, hiddenCharactersLabel, listingMessage, readStore, sendStore } from './api.js';
+import { fieldMessage, hiddenCharactersLabel, listingMessage, listMcpServers, readStore, sendStore } from './api.js';
 import McpServersPage from './McpServersPage.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -36,7 +36,7 @@ function mountServers(context?: ReturnType<typeof shellContext>) {
   const previous = location.href;
   history.replaceState(null, '', '/settings/mcp-servers');
   try {
-    const app = context ? mount(McpServersPage, { target: root, context }) : mount(AppShell, { target: root });
+    const app = context ? mount(McpServersPage, { target: root, props: { read: listMcpServers }, context }) : mount(AppShell, { target: root });
     cleanup = async () => { await unmount(app); root.remove(); };
   } finally {
     history.replaceState(null, '', previous);

@@ -61,7 +61,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     return records.sort((a, b) => Number(b.key) - Number(a.key));
   }
 
-  async function create(input: CreateIssueDto & { requestId: string }) {
+  async function create(input: CreateIssueDto & { requestId: string }, onPrepared?: () => void) {
     const result = await tracker.write(`issue:${input.requestId}`, ['create', input], async (head) => {
       validateIssueAttachments({
         store: effects, requester: { id: binding.ownerId }, connectionId: binding.connectionId,
@@ -77,7 +77,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
         createdAt: now, updatedAt: now, closedAt: null, revision: 1, nextComment: 1,
       };
       const entries = [issueEntry(item), jsonEntry('local/counters.json', { ...counters, nextIssue: counters.nextIssue + 1 })];
-      return { value: key, entries,
+      return { value: key, entries, ...(onPrepared && { onPrepared }),
         ...(input.attachmentBatchId && { batch: { id: input.attachmentBatchId, issueUrl: row(item).url } }) };
     });
     return row(await read(result.head, result.value));
@@ -118,6 +118,13 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
   return {
     create,
     find,
+    async confirmedCreation(requestId: string) {
+      await tracker.reconcile();
+      const receipt = tracker.settledReceipt(`issue:${requestId}`);
+      if (receipt?.state === 'failed') throw new ApiFailure('ISSUE_NOT_CREATED');
+      if (!receipt?.value) throw new ApiFailure('ISSUE_UPDATE_UNCERTAIN');
+      return row(await read(await tracker.currentHead(), receipt.value));
+    },
     read,
     row,
     update: (key: string, input: UpdateIssueDto) =>
