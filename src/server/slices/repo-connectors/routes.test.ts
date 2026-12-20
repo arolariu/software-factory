@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import Fastify from 'fastify';
 import { expect, it } from 'vitest';
+import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createSessionGuards } from '../../core/http/guards.js';
 import { migrate } from '../../core/persistence/migrations.js';
 import { localFixture } from './local-git/fixtures.js';
@@ -13,7 +14,7 @@ import { createLocalGitConnector } from './local-git/connector.js';
 import { registerLocalGitRoutes } from './routes.js';
 
 it('requires a live owner and current database for the host command, then exposes only the approved selection', async () => {
-  const { data, root, db } = await localFixture();
+  const { data, root, db } = await localFixture(openMigratedTestDb());
   const path = join(data, 'factory.sqlite');
   await expect(registerLocalRepository(data, root)).rejects.toMatchObject({ code: 'LOCAL_GIT_UNAVAILABLE' });
   const persisted = new SQLite(path);
@@ -38,7 +39,7 @@ it('requires a live owner and current database for the host command, then expose
 }, 40_000);
 
 it('accepts a directory only on the authenticated native handoff, never on the picker intent', async () => {
-  const { db, data, root } = await localFixture();
+  const { db, data, root } = await localFixture(openMigratedTestDb());
   const app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
   const selections = createLocalSelections(db, data);
   const origin = 'https://factory.example';

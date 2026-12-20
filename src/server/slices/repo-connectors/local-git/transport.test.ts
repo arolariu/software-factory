@@ -1,6 +1,7 @@
 import { appendFileSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRunAccess } from '../../runs/access.js';
 import { seedRun } from '../../runs/fake-ports.js';
 import { createGitWorkspacePort, runBranchName } from '../../runs/runtimes/factory-managed/workspace/workspace.js';
@@ -9,7 +10,7 @@ import { connectedFixture } from './fixtures.js';
 import { jsonEntry } from './tracker.js';
 
 async function fixture() {
-  const setup = await connectedFixture();
+  const setup = await connectedFixture(openMigratedTestDb());
   const { owner, db, connector, connectionId, binding, data, git } = setup;
   const issue = await connector.workItems(connectionId, owner).create({ requestId: 'start', title: 'Change output' });
   const store = createRunStore(db);

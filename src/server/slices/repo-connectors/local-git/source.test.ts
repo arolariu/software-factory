@@ -1,6 +1,7 @@
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { createArtifactAttachmentService, createArtifactEffectStore, createArtifactVisualUploader } from '../../artifacts/module.js';
 import { fileIdFor } from '../../runs/pull-file.js';
@@ -8,7 +9,7 @@ import { connectedFixture } from './fixtures.js';
 import { createLocalSource } from './source.js';
 
 it('reads committed documentation and previews a renamed file only at the reviewed tips', async () => {
-  const { root, initial, binding, git } = await connectedFixture();
+  const { root, initial, binding, git } = await connectedFixture(openMigratedTestDb());
   const source = createLocalSource(binding);
   git('checkout', '-qb', 'change');
   git('mv', 'README.md', 'renamed.md');
@@ -53,7 +54,7 @@ it('reads committed documentation and previews a renamed file only at the review
 }, 60_000);
 
 it('bounds documentation and omits non-Markdown, invalid, deep and oversized entries', async () => {
-  const { root, git, connector, connectionId, owner, binding } = await connectedFixture();
+  const { root, git, connector, connectionId, owner, binding } = await connectedFixture(openMigratedTestDb());
   const docs = join(root, 'docs');
   const deep = join(docs, ...Array<string>(10).fill('nested'));
   mkdirSync(deep, { recursive: true });
@@ -86,7 +87,7 @@ it('bounds documentation and omits non-Markdown, invalid, deep and oversized ent
 }, 60_000);
 
 it('never serves a non-image Git blob or publishes a run checkpoint via the media port', async () => {
-  const { connector, binding, connectionId, owner, git } = await connectedFixture();
+  const { connector, binding, connectionId, owner, git } = await connectedFixture(openMigratedTestDb());
   const path = 'attachments/invalid.png';
   const bytes = Buffer.from('Not a screenshot');
   await expect(connector.media.putArtifact(owner, connectionId, {
@@ -100,7 +101,7 @@ it('never serves a non-image Git blob or publishes a run checkpoint via the medi
 }, 45_000);
 
 it('pins validated images to the local tracker and refuses another owner or a changed digest', async () => {
-  const { db, connector, owner, connectionId, binding, initial } = await connectedFixture();
+  const { db, connector, owner, connectionId, binding, initial } = await connectedFixture(openMigratedTestDb());
   const effects = createArtifactEffectStore(db);
   const service = createArtifactAttachmentService({ effects, artifacts: connector.media });
   const contentBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=';
@@ -131,7 +132,7 @@ it('pins validated images to the local tracker and refuses another owner or a ch
 }, 60_000);
 
 it('reconciles a lost image confirmation and allows cancelling only a separate unconfirmed effect', async () => {
-  const { db, git, connectionId, binding, owner, connector } = await connectedFixture();
+  const { db, git, connectionId, binding, owner, connector } = await connectedFixture(openMigratedTestDb());
   const effects = createArtifactEffectStore(db);
   const service = createArtifactAttachmentService({ effects, artifacts: connector.media });
   const input = { batchId: 'uploads', requestId: 'diagram', mimeType: 'image/png' as const, displayName: 'example.png',
@@ -159,7 +160,7 @@ it('reconciles a lost image confirmation and allows cancelling only a separate u
 }, 90_000);
 
 it('releases an unpublished image batch and confirms it exactly once after a lost issue acknowledgement', async () => {
-  const { db, git, connectionId, binding, owner, connector } = await connectedFixture();
+  const { db, git, connectionId, binding, owner, connector } = await connectedFixture(openMigratedTestDb());
   const effects = createArtifactEffectStore(db);
   const service = createArtifactAttachmentService({ effects, artifacts: connector.media });
   const batchId = 'screens';

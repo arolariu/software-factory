@@ -1,12 +1,13 @@
 import Value from 'typebox/value';
 import { expect, it, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { IssueDetailResponse } from '../../../../shared/slices/issues/schemas.js';
 import { connectedFixture } from './fixtures.js';
 import * as commands from './git.js';
 import { jsonEntry } from './tracker.js';
 
 it('serializes creates, replays the original issue and reads full text from the artifact ref', async () => {
-  const { owner, connector, connectionId, binding, git } = await connectedFixture();
+  const { owner, connector, connectionId, binding, git } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   const body = 'work '.repeat(12_000) + '\u2605'.repeat(5_000);
   const input = { requestId: 'publish', title: 'Release notes', labels: ['docs'], body };
@@ -34,7 +35,7 @@ it('serializes creates, replays the original issue and reads full text from the 
 }, 60_000);
 
 it('persists comments and closing and rejects stale or unsupported edits', async () => {
-  const { owner, connector, connectionId } = await connectedFixture();
+  const { owner, connector, connectionId } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   const first = await items.create({ requestId: 'create', title: 'Example' });
   const updated = await items.update(first.key, { requestId: 'update', expectedRevision: '1', changes: { title: 'Revision' } });
@@ -56,7 +57,7 @@ it('persists comments and closing and rejects stale or unsupported edits', async
 }, 60_000);
 
 it('pages recent discussion newest first and refuses malformed, misplaced or recycled records', async () => {
-  const { connector, owner, connectionId, binding } = await connectedFixture();
+  const { connector, owner, connectionId, binding } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   const tracker = connector.tracker(binding);
   await expect(items.issue('1', 5, null)).rejects.toMatchObject({ code: 'NOT_FOUND' });
@@ -86,7 +87,7 @@ it('pages recent discussion newest first and refuses malformed, misplaced or rec
 }, 100_000);
 
 it('lets the owner seed a new tracker with labels but never records an empty label', async () => {
-  const { connector, connectionId, owner } = await connectedFixture();
+  const { connector, connectionId, owner } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   await expect(items.create({ requestId: 'empty', title: 'Test', labels: ['   '] }))
     .rejects.toMatchObject({ code: 'INVALID_REQUEST' });
@@ -98,7 +99,7 @@ it('lets the owner seed a new tracker with labels but never records an empty lab
 }, 45_000);
 
 it('requires every comment number to be present on import, not just the expected count', async () => {
-  const { connector, owner, connectionId, binding } = await connectedFixture();
+  const { connector, owner, connectionId, binding } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   const tracker = connector.tracker(binding);
   const { key } = await items.create({ requestId: 'create', title: 'Missing reply' });

@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { createRuns } from '../../runs/module.js';
 import { marker } from '../../runs/instructions/shared-instructions.js';
 import { createRunStore } from '../../runs/store/store.js';
 import type { LocalTurnLaunch } from '../../runs/runtimes/factory-managed/sessions/types.js';
-import { connectedFixture, localFixture } from './fixtures.js';
+import { connectedFixture, localInstance } from './fixtures.js';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalSelections } from './selection.js';
 import { createRunEffects } from '../../runs/store/run-effects.js';
@@ -50,7 +51,7 @@ function writePlan(turn: LocalTurnLaunch) {
 
 async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
   const { owner, git, binding } = fixture;
-  const { db, data, base } = await localFixture();
+  const { db, data, base } = localInstance(openMigratedTestDb());
   const copy = join(base, 'copied.git');
   git('clone', '--mirror', '--no-local', '-q', fixture.root, copy);
   const selections = createLocalSelections(db, data);
@@ -65,7 +66,7 @@ async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
 }
 
 it('resumes the original run only on the newly confirmed binding after a repository move', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, binding, git, initial, root, base } = fixture;
   const service = runService(fixture);
   const oldItems = connector.workItems(connectionId, owner);
@@ -91,7 +92,7 @@ it('resumes the original run only on the newly confirmed binding after a reposit
 }, 90_000);
 
 it('fences stale checkpoint writers and refuses to replace, drop or replay earlier history', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, binding, git, initial } = fixture;
   const { runs, store } = runService(fixture);
   await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Guide' });
@@ -124,7 +125,7 @@ it('fences stale checkpoint writers and refuses to replace, drop or replay earli
 }, 90_000);
 
 it('reconciles an acknowledged Git checkpoint when startup has already advanced the local version', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, binding, db, git } = fixture;
   const { runs, store, launches } = runService(fixture);
   await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Interrupted' });
@@ -159,7 +160,7 @@ it('reconciles an acknowledged Git checkpoint when startup has already advanced 
 }, 90_000);
 
 it('retries the initial planner from the base when the private checkout has never published a branch', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { owner, connectionId, connector, initial } = fixture;
   const { runs, store, launches } = runService(fixture);
   const items = connector.workItems(connectionId, owner);
@@ -179,7 +180,7 @@ it('retries the initial planner from the base when the private checkout has neve
 }, 90_000);
 
 it('plans from the issue revision in the first checkpoint rather than a later edit or closure', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, connectionId, owner, binding } = fixture;
   const { runs, launches } = runService(fixture);
   const items = connector.workItems(connectionId, owner);
@@ -199,7 +200,7 @@ it('plans from the issue revision in the first checkpoint rather than a later ed
 }, 75_000);
 
 it('verifies superseded evidence publications in Git before permitting retirement', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, db } = fixture;
   const { runs, store, launches } = runService(fixture);
   await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Refresh images' });
@@ -233,7 +234,7 @@ it('verifies superseded evidence publications in Git before permitting retiremen
 }, 150_000);
 
 it('rejects imported snapshots that point outside their issue, pull, branch or history', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, binding, git, root, initial } = fixture;
   const { runs } = runService(fixture);
   await connector.workItems(connectionId, owner).create({ requestId: 'issue', title: 'Guide' });
@@ -285,7 +286,7 @@ it('rejects imported snapshots that point outside their issue, pull, branch or h
 }, 120_000);
 
 it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { owner, connector, connectionId, db, git, root, data, initial } = fixture;
   const issues = connector.workItems(connectionId, owner);
   await issues.create({ title: 'Document output', requestId: 'create' });
@@ -410,7 +411,7 @@ it('runs a local plan in a private clone with no repository token, upstream or r
 }, 300_000);
 
 it('imports an inert interrupted run, fences stale claims, reconciles one lost claim and retires explicitly', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, owner, connectionId, binding, initial } = fixture;
   const origin = runService(fixture);
   const items = connector.workItems(connectionId, owner);

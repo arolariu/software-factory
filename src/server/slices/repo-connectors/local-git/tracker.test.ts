@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { LocalCounters } from '../../../../shared/slices/artifacts/local-records.js';
 import { connectedFixture, localFixture } from './fixtures.js';
 import * as commands from './git.js';
@@ -9,7 +10,7 @@ import { createLocalGitStore } from './store.js';
 import { createTracker, initialRecords, jsonEntry, listRecords, openTrackerView, readRecord, trackerPaths } from './tracker.js';
 
 it('reads nine records in 4/4/1 groups and keeps each view pinned to its commit', async () => {
-  const { binding, connector } = await connectedFixture();
+  const { binding, connector } = await connectedFixture(openMigratedTestDb());
   const tracker = connector.tracker(binding);
   const original = await openTrackerView(binding, binding.head);
   const keys = [1, 2, 3, 4, 5, 6, 7, 8, 9];
@@ -29,7 +30,7 @@ it('reads nine records in 4/4/1 groups and keeps each view pinned to its commit'
 }, 60_000);
 
 it('reads only exact direct refs and never reuses a prior observation', async () => {
-  const { repo, initial, git } = await localFixture();
+  const { repo, initial, git } = await localFixture(openMigratedTestDb());
   git('branch', 'topic/child');
   const spy = vi.spyOn(commands, 'gitText');
   try {
@@ -53,7 +54,7 @@ it('reads only exact direct refs and never reuses a prior observation', async ()
 });
 
 it('creates an orphan, reconciles a lost response and never changes the checkout', async () => {
-  const { db, git, root, repo, initial } = await localFixture();
+  const { db, git, root, repo, initial } = await localFixture(openMigratedTestDb());
   const artifactBranch = 'software-factory-artifacts-fixture';
   const target = { ...repo, ownerId: 'owner', repositoryId: '7cc6f49d-d28e-4500-9d41-a308a47ae88c',
     generation: 1, artifactBranch, connectionId: 'local', targetBranch: 'main' };
@@ -75,7 +76,7 @@ it('creates an orphan, reconciles a lost response and never changes the checkout
 }, 30_000);
 
 it('refuses occupied, symbolic and stale refs and does not partially apply a batch', async () => {
-  const { repo, git, initial } = await localFixture();
+  const { repo, git, initial } = await localFixture(openMigratedTestDb());
   git('branch', 'other');
   git('symbolic-ref', 'refs/heads/indirect', 'refs/heads/other');
   const next = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'new');
@@ -92,7 +93,7 @@ it('refuses occupied, symbolic and stale refs and does not partially apply a bat
 }, 30_000);
 
 it('reconciles a prepared branch publication only when every written ref agrees with the receipt', async () => {
-  const { db, git, binding, connector, owner, initial, connectionId } = await connectedFixture();
+  const { db, git, binding, connector, owner, initial, connectionId } = await connectedFixture(openMigratedTestDb());
   const tracker = connector.tracker(binding);
   const store = createLocalGitStore(db);
   const next = git('commit-tree', 'HEAD^{tree}', '-p', initial, '-m', 'Run change');
@@ -131,7 +132,7 @@ it('reconciles a prepared branch publication only when every written ref agrees 
 }, 90_000);
 
 it('cannot reserve a write after its owner disconnects during preparation', async () => {
-  const { db, connector, owner, connectionId, binding, root, git, initial } = await connectedFixture();
+  const { db, connector, owner, connectionId, binding, root, git, initial } = await connectedFixture(openMigratedTestDb());
   const tracker = connector.tracker(binding);
   await expect(tracker.write('late', 'issue', async () => {
     connector.disconnect(connectionId, owner);
@@ -147,7 +148,7 @@ it('cannot reserve a write after its owner disconnects during preparation', asyn
 }, 60_000);
 
 it('refuses destructive record rewrites and malformed trees, and deduplicates identical bytes', async () => {
-  const { git, binding, connector, db, initial } = await connectedFixture();
+  const { git, binding, connector, db, initial } = await connectedFixture(openMigratedTestDb());
   const tracker = connector.tracker(binding);
   const record = jsonEntry('history/one/plans/1.json', { plan: 'First' });
   const tip = await tracker.publish(binding.head, 'first', [record]);
@@ -174,7 +175,7 @@ it('refuses destructive record rewrites and malformed trees, and deduplicates id
 }, 75_000);
 
 it('keeps Git locks intact and refuses invalid, non-fast-forward and ambiguous worktree updates', async () => {
-  const { git, repo, initial } = await localFixture();
+  const { git, repo, initial } = await localFixture(openMigratedTestDb());
   for (const invalid of ['bad name', 'a..b', 'a@{0}', '-flag', 'trailing.', 'a/.b', 'a.lock', '']) {
     expect(() => branchRef(invalid)).toThrow('INVALID_REQUEST');
   }

@@ -2,6 +2,7 @@ import { spawnSync } from 'node:child_process';
 import { readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import type { LocalPull } from '../../../../shared/slices/artifacts/local-records.js';
 import { connectedFixture } from './fixtures.js';
 import * as commands from './git.js';
@@ -10,7 +11,7 @@ import { createLocalSource } from './source.js';
 import { jsonEntry } from './tracker.js';
 
 async function ready(conflict = false) {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { initial, git, binding, connector } = fixture;
   const runRef = 'factory/issue-1-local';
   git('checkout', '-qb', runRef);

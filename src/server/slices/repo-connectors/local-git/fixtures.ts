@@ -1,47 +1,66 @@
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import SQLite from 'better-sqlite3';
-import { onTestFinished } from 'vitest';
-import { migrate } from '../../../core/persistence/migrations.js';
+import type SQLite from 'better-sqlite3';
+import { afterAll, onTestFinished } from 'vitest';
 import { inspectLocalRepository } from './repository.js';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalSelections } from './selection.js';
 
-export async function localFixture() {
+let seed: { root: string; initial: string } | undefined;
+
+afterAll(() => {
+  if (seed) rmSync(seed.root, { recursive: true, force: true, maxRetries: 5 });
+  seed = undefined;
+});
+
+export function localInstance(db: SQLite.Database) {
   const base = mkdtempSync(join(tmpdir(), 'factory-repo-'));
-  const root = join(base, 'project');
   const data = join(base, 'data');
-  mkdirSync(root);
-  mkdirSync(data);
-  const db = new SQLite(':memory:');
   onTestFinished(() => {
     db.close();
     rmSync(base, { recursive: true, force: true, maxRetries: 5 });
   });
-  db.pragma('foreign_keys = ON');
-  migrate(db);
+  mkdirSync(data);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities(id,user_id,provider,issuer,subject,login)
     VALUES ('actor','owner','github','portal:github.com','42','fixture');
     INSERT INTO management_owner VALUES(1,'github','github.com','42','fixture');`);
+  return { db, base, data };
+}
+
+export async function localFixture(db: SQLite.Database) {
+  const { base, data } = localInstance(db);
+  const root = join(base, 'project');
   const git = (...args: string[]) => execFileSync('git', [
     '-c', `core.hooksPath=${data}`, '-c', 'commit.gpgSign=false',
     '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
   ], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
-  git('init', '-qb', 'main');
-  writeFileSync(join(root, 'README.md'), 'initial\n');
-  git('add', 'README.md');
-  git('commit', '-qm', 'seed');
-  const initial = git('rev-parse', 'HEAD');
+  if (!seed) {
+    mkdirSync(root);
+    git('init', '-qb', 'main');
+    writeFileSync(join(root, 'README.md'), 'initial\n');
+    git('add', 'README.md');
+    git('commit', '-qm', 'seed');
+    const initial = git('rev-parse', 'HEAD');
+    const template = mkdtempSync(join(tmpdir(), 'factory-repo-template-'));
+    try {
+      cpSync(root, template, { recursive: true });
+      seed = { root: template, initial };
+    } finally {
+      if (!seed) rmSync(template, { recursive: true, force: true, maxRetries: 5 });
+    }
+  } else {
+    cpSync(seed.root, root, { recursive: true });
+  }
   const repo = await inspectLocalRepository(root, data);
-  return { db, base, root, data, git, initial, repo };
+  return { db, base, root, data, git, initial: seed.initial, repo };
 }
 
-export async function connectedFixture() {
-  const fixture = await localFixture();
-  const { db, data, root, initial } = fixture;
+export async function connectedFixture(db: SQLite.Database) {
+  const fixture = await localFixture(db);
+  const { data, root, initial } = fixture;
   const owner = { id: 'owner' };
   const selections = createLocalSelections(db, data);
   const connector = createLocalGitConnector(db, selections);

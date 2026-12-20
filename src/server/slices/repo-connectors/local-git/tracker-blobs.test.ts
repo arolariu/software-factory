@@ -1,12 +1,13 @@
 import { writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { expect, it, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
 import { localFixture } from './fixtures.js';
 import * as commands from './git.js';
 import { readBlobGroup } from './tracker-blobs.js';
 
 it('returns exact bytes in request order including repeats', async () => {
-  const { git, repo, root } = await localFixture();
+  const { git, repo, root } = await localFixture(openMigratedTestDb());
   const binary = Buffer.from([0, 10, 255, 10]);
   writeFileSync(join(root, 'binary'), binary);
   writeFileSync(join(root, 'empty'), '');
@@ -27,7 +28,7 @@ it('returns exact bytes in request order including repeats', async () => {
 }, 30_000);
 
 it('never accepts a partial group or reads unvalidated object names', async () => {
-  const { repo } = await localFixture();
+  const { repo } = await localFixture(openMigratedTestDb());
   const a = 'a'.repeat(40), b = 'b'.repeat(40);
   const spy = vi.spyOn(commands, 'gitBytes');
   try {
