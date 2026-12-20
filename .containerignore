@@ -383,6 +383,10 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/merge.test.ts
 !src/server/slices/repo-connectors/local-git/refs.ts
 !src/server/slices/repo-connectors/local-git/pulls.test.ts
+!src/server/slices/repo-connectors/local-git/pulls.test-helper.ts
+!src/server/slices/repo-connectors/local-git/pulls-planning.test.ts
+!src/server/slices/repo-connectors/local-git/pulls-checkpoints.test.ts
+!src/server/slices/repo-connectors/local-git/pulls-takeover.test.ts
 !src/server/slices/repo-connectors/local-git/pulls.ts
 !src/server/slices/repo-connectors/local-git/transport.ts
 !src/server/slices/repo-connectors/local-git/transport.test.ts

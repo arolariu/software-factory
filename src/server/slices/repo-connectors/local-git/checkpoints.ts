@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { Static } from 'typebox';
 import {
   LocalBranch, LocalCheckpoint, LocalComment, LocalIssue, LocalPull, type LocalEntry, type LocalRunArchive,
 } from '../../../../shared/slices/artifacts/local-records.js';
@@ -12,6 +13,18 @@ import {
 
 const blobId = (bytes: Uint8Array) =>
   createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+
+export function validateCheckpointLinks(
+  snapshot: LocalCheckpoint, issue: LocalIssue, pull: LocalPull | null, branch: Static<typeof LocalBranch> | null,
+): void {
+  if (issue.key !== snapshot.issueKey || snapshot.issueRevision > issue.revision) throw new ApiFailure('LOCAL_GIT_DRIFT');
+  if (pull && (pull.runId !== snapshot.runId || pull.key !== String(snapshot.status.pull?.number) ||
+    pull.issueKey !== issue.key || pull.headRef !== snapshot.runRef || pull.baseRef !== snapshot.targetRef ||
+    branch?.head !== pull.headSha)) throw new ApiFailure('LOCAL_GIT_DRIFT');
+  if (branch && (branch.ref !== snapshot.runRef || branch.epoch > snapshot.ownership.epoch)) {
+    throw new ApiFailure('LOCAL_GIT_DRIFT');
+  }
+}
 
 export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
   async function write(run: RunRecord, build: (source: { issueRevision: number; baseSha: string }) => {
@@ -74,17 +87,9 @@ export function localCheckpoints(binding: LocalBinding, tracker: LocalTracker) {
     if (paths.has(branchPath)) links.push(branchPath);
     const bytes = await view.bytes(links);
     const issue = decodeRecord(bytes[0]!, LocalIssue);
-    if (issue.key !== snapshot.issueKey || snapshot.issueRevision > issue.revision) throw new ApiFailure('LOCAL_GIT_DRIFT');
     const pull = pullPath ? decodeRecord(bytes[1]!, LocalPull) : null;
-    if (pull && (pull.runId !== runId || pull.key !== String(snapshot.status.pull?.number) ||
-      pull.issueKey !== issue.key || pull.headRef !== snapshot.runRef || pull.baseRef !== snapshot.targetRef)) {
-      throw new ApiFailure('LOCAL_GIT_DRIFT');
-    }
-    if (paths.has(branchPath)) {
-      const branch = decodeRecord(bytes.at(-1)!, LocalBranch);
-      if (branch.ref !== snapshot.runRef || branch.epoch > snapshot.ownership.epoch ||
-        (pull && branch.head !== pull.headSha)) throw new ApiFailure('LOCAL_GIT_DRIFT');
-    } else if (pull) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    const branch = paths.has(branchPath) ? decodeRecord(bytes.at(-1)!, LocalBranch) : null;
+    validateCheckpointLinks(snapshot, issue, pull, branch);
     const history: LocalEntry[] = [];
     const historyPaths = snapshot.history.map(ref => ref.path);
     if (historyPaths.some(path => !path.startsWith(prefix) || !paths.has(path))) throw new ApiFailure('LOCAL_GIT_DRIFT');
