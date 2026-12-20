@@ -5,12 +5,11 @@
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import { createHorizon } from '../brainstorm-horizon.js';
 
-  let { board, post, label, follow, still = $bindable(), onShow }: {
+  let { board, post, label, still = $bindable(), onShow }: {
     board: BrainstormDetailDto;
     post: BrainstormPost | undefined;
     label: string;
-    follow: boolean;
-    still: boolean;
+    still: boolean | undefined;
     onShow: (post: BrainstormPost) => void;
   } = $props();
   let base: HTMLCanvasElement;
@@ -18,21 +17,26 @@
   let sky = $state.raw<ReturnType<typeof createHorizon>>();
   const count = $derived(board.roster.length);
   const active = $derived(board.state === 'discussing');
+  const paused = $derived(still ?? prefersReducedMotion.current);
+  let grouped = $state(0);
   const history = $derived.by(() => {
     const latest = new Map<number, BrainstormPost>();
     const blockers = new Map<number, BrainstormPost>();
+    const completed = new Set(board.posts.filter(p => p.kind === 'revision').map(p => p.round));
     for (const message of board.posts) {
       if (!message.peer) continue;
       latest.set(message.peer, message);
       // A revision clears consensus, but only a later vote from the same peer retires a blocker.
-      if (message.kind === 'object') blockers.set(message.peer, message);
-      if (message.kind === 'agree') blockers.delete(message.peer);
+      if (message.version !== null || completed.has(message.round)) {
+        if (message.kind === 'object') blockers.set(message.peer, message);
+        if (message.kind === 'agree') blockers.delete(message.peer);
+      }
     }
     return { latest, objections: [...blockers.values()] };
   });
   const objections = $derived(history.objections);
   const destination = $derived(post?.kind === 'agree' || post?.kind === 'object'
-    ? `Draft v${post.version}` : post?.kind === 'proposal' ? 'Shared board' : 'All agents');
+    ? post.version ? `Draft v${post.version}` : 'Idea' : post?.kind === 'proposal' ? 'Shared board' : 'All agents');
 
   function position(peer: number) {
     if (count === 3) return { x: peer === 3 ? '8%' : '4%', y: peer === 1 ? '24%' : peer === 2 ? '45%' : '70%' };
@@ -52,10 +56,10 @@
   }
 
   onMount(() => {
-    sky = createHorizon(base, overlay);
+    sky = createHorizon(base, overlay, count => grouped = count);
     return () => sky?.destroy();
   });
-  $effect(() => sky?.update(board.posts, post, active && follow && !still && !prefersReducedMotion.current));
+  $effect(() => sky?.update(board.posts, post, active && !paused));
 </script>
 
 <section class="sky" class:small={count <= 3} class:dense={count > 6} class:numbered={count > 10}
@@ -66,10 +70,12 @@
     {@const seat = position(agent.peer)}
     {@const message = history.latest.get(agent.peer)}
     {@const name = `Agent ${agent.peer} · ${agent.model}`}
+    {@const step = board.progress?.steps.find(s => s.peer === agent.peer)}
     <button type="button" class="agent" class:right={agent.peer % 2 === 0} data-peer={agent.peer}
+      data-status={step?.status}
       style:--offset={seat.x} style:--level={seat.y} aria-current={post?.peer === agent.peer}
-      aria-label={`${name} · ${message ? 'Show latest message' : 'No messages yet'}`}
-      {@attach tooltip({ text: name, detail: message ? 'Show latest message' : 'No messages yet' })}
+      aria-label={`${name} · ${step ? `${step.status} · ` : ''}${message ? 'Show latest message' : 'No messages yet'}`}
+      {@attach tooltip({ text: name, detail: step?.status ?? (message ? 'Show latest message' : 'No messages yet') })}
       disabled={!message} onclick={() => message && onShow(message)}>
       <span class="orb" aria-hidden="true">
         <span class="number">{agent.peer}</span>
@@ -86,6 +92,7 @@
       <span class="name"><strong>Agent {agent.peer}</strong><span>{agent.model}</span></span>
     </button>
   {/each}
+  {#if grouped}<span class="grouped">{grouped} messages grouped</span>{/if}
   <div class="legend">
     {#if post}
       <span class="path">
@@ -103,13 +110,18 @@
     {/if}
     {#if sky === null}
       <span class="unavailable">Animation unavailable</span>
-    {:else if active && follow && !prefersReducedMotion.current}
-      {@const action = still ? 'Play animation' : 'Pause animation'}
-      <button type="button" aria-label={action} {@attach tooltip(action)} onclick={() => still = !still}>
+    {:else if active}
+      {@const action = paused ? 'Play animation' : 'Pause animation'}
+      {#if paused && prefersReducedMotion.current}<span class="reduced">Reduced motion</span>{/if}
+      <button type="button" class="motion" aria-label={action} {@attach tooltip(action)}
+        onclick={() => still = !paused === prefersReducedMotion.current ? undefined : !paused}>
         <svg viewBox="0 0 24 24" aria-hidden="true">
-          <path d={still ? 'm6 4 13 8-13 8Z' : 'M8 5v14M16 5v14'} stroke-width="2.5"/>
+          <path d={paused ? 'm6 4 13 8-13 8Z' : 'M8 5v14M16 5v14'} stroke-width="2.5"/>
         </svg>
+        <span>{action}</span>
       </button>
+    {:else}
+      <span class="idle">{board.state === 'paused' ? 'Discussion paused' : 'Agents stopped'}</span>
     {/if}
   </div>
 </section>
@@ -150,6 +162,13 @@
   .orb svg { inline-size: 18px; block-size: 18px; }
   .agent[aria-current='true'] .orb { background: var(--beam); color: var(--night); border-color: var(--surface); }
   .agent[aria-current='true'] strong { color: var(--beam); }
+  .agent[data-status='working'] .orb, .agent[data-status='correcting'] .orb {
+    outline: 2px solid var(--beam); outline-offset: 3px;
+  }
+  .grouped { position: absolute; top: var(--space-2); left: 50%; transform: translateX(-50%);
+    background: var(--night); border: 1px solid var(--beam); border-radius: var(--radius);
+    padding: var(--space-1) var(--space-2); font-size: var(--text-label); white-space: nowrap; }
+  .reduced, .idle { color: #d1cacc; font-weight: 400; }
   .name { min-inline-size: 0; line-height: 1.3; }
   .name strong { display: block; font-size: var(--text-section); font-weight: 670; }
   .name span { display: block; margin-block-start: 2px; font-weight: 400; color: #d1cacc; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -186,6 +205,7 @@
     .legend { inset-inline: var(--space-2); }
     .path { gap: 2px; }
     .objection svg { display: none; }
+    .motion span, .reduced, .idle { display: none; }
   }
   @container (max-width: 360px) {
     .legend { gap: 0; }

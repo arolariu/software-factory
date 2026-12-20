@@ -1,20 +1,23 @@
 <script lang="ts">
-  import { tick } from 'svelte';
+  import { onDestroy, tick } from 'svelte';
   import type {
-    BrainstormCommandDto, BrainstormDetailDto, BrainstormPost,
+    BrainstormCommandDto, BrainstormDetailDto, BrainstormPost, BrainstormRecoveryDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
   import { icons } from '../../../shell/ui/icons.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { submitKey, tabKeys } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import LineChanges from '../../../shell/ui/LineChanges.svelte';
   import MarkdownPreview from '../../../shell/ui/MarkdownPreview.svelte';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
-  import { boardProblem, boardStatuses, type BoardCommandOutcome } from '../brainstorm-api.js';
+  import { boardProblem, boardStatuses, readRecovery, type BoardCommandOutcome } from '../brainstorm-api.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';
   import BrainstormHorizon from './BrainstormHorizon.svelte';
+  import BrainstormRecap from './BrainstormRecap.svelte';
 
-  const { board, local, busy, onCommand }: {
+  const { board, connectionId, local, busy, onCommand, onLost }: {
     board: BrainstormDetailDto; local: boolean; busy: boolean;
+    connectionId: string; onLost: (problem: unknown) => void;
     onCommand: (input: BrainstormCommandDto) => Promise<BoardCommandOutcome>;
   } = $props();
   const uid = $props.id();
@@ -33,7 +36,19 @@
   let selectionTop = 0;
   let latestTop = 0;
   let details = $state(false);
-  let still = $state(false);
+  let still = $state<boolean>();
+  let recapVersion = $state<number>();
+  const controller = new AbortController();
+  onDestroy(() => controller.abort());
+  let checking = $state(false), recoveryError = $state('');
+  let preview = $state.raw<{ plan: BrainstormRecoveryDto; command: BrainstormCommandDto }>();
+  const recovery = $derived(preview?.command.expectedSequence === board.sequence ? preview : undefined);
+  const progress = $derived(board.progress);
+  const failed = $derived(progress?.steps.filter(s => s.status === 'failed') ?? []);
+  const targetVersion = $derived((board.current?.version ?? 0) + 1);
+  const recoveryLabel = $derived(board.recovery === 'review_saved' ? 'Review saved proposals' :
+    progress?.stage === 'draft' ? 'Retry drafting' : failed.length > 1 ? `Retry ${failed.length} failed agents` :
+      failed.length === 1 ? 'Retry this agent' : 'Review remaining steps');
   const active = $derived(board.state === 'discussing');
   const paused = $derived(board.state === 'paused');
   const ready = $derived(board.state === 'ready');
@@ -49,10 +64,29 @@
   const format = new Intl.NumberFormat(undefined, { maximumFractionDigits: 3 });
   const clock = new Intl.DateTimeFormat(undefined, { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
   const agentNames = $derived(board.roster.map(agent => `Agent ${agent.peer} · ${agent.model}`));
+  const stepNames = $derived(new Map(progress?.steps.map(s => [s.peer, s.status])));
+
+  async function previewRecovery() {
+    if (checking || busy) return;
+    const expectedSequence = board.sequence;
+    checking = true;
+    recoveryError = '';
+    try {
+      const plan = await readRecovery(connectionId, board.id, controller.signal);
+      if (controller.signal.aborted || board.sequence !== expectedSequence) return;
+      preview = { plan, command: { requestId: crypto.randomUUID(), expectedSequence, action: plan.action,
+        attempt: plan.attempt, planId: plan.planId } };
+    } catch (problem) {
+      if (controller.signal.aborted) return;
+      if (accessProblem(problem) || problemCode(problem) === 'NOT_FOUND') onLost(problem);
+      else recoveryError = boardProblem(problemCode(problem));
+    } finally { checking = false; }
+  }
 
   function postLabel(post: BrainstormPost) {
     const round = post.round ? `Round ${post.round} · ` : '';
-    return `${round}${headings[post.kind]}${post.version ? ` · v${post.version}` : ''}`;
+    const version = post.kind === 'proposal' ? `based on v${post.version}` : `v${post.version}`;
+    return `${round}${headings[post.kind]}${post.version ? ` · ${version}` : ''}`;
   }
 
   function jump() {
@@ -96,9 +130,16 @@
     }
     if (!ready) refining = false;
   });
-  function select(index: number) {
+  function select(index: number, version?: number) {
     tab = index;
+    recapVersion = version;
     if (!index) { selected = undefined; follow = true; }
+  }
+  async function inspect(post: BrainstormPost) {
+    select(0);
+    await tick();
+    showPost(post);
+    log?.querySelector<HTMLButtonElement>(`[data-sequence="${post.sequence}"] button`)?.focus({ preventScroll: true });
   }
   async function refine() {
     refining = true;
@@ -156,7 +197,7 @@
         {@const verdict = verdicts.get(agent.peer)}
         <div>
           <span>{`${agentNames[agent.peer - 1]} · ${agent.reasoningEffort ?? 'Default'} · ${usage}`}</span>
-          <strong>{verdict ? headings[verdict] : 'Waiting'}</strong>
+          <strong>{stepNames.get(agent.peer) ?? (verdict ? headings[verdict] : 'Waiting')}</strong>
         </div>
       {/each}
     </div>
@@ -166,12 +207,57 @@
       The factory could not load repository {board.missingContext.join(' and ')}. Check the draft for missing context.
     </p>
   {/if}
-  {#if board.problem}
+  {#if active && progress}
+    <div class="progress" role="status">
+      <span class:current-step={progress.stage === 'propose'}>Proposals {progress.proposals}/{board.roster.length}</span>
+      <span class:current-step={progress.stage === 'verdict'}>Idea verdicts {progress.verdicts}/{board.roster.length}</span>
+      {#if progress.stage === 'draft'}
+        <strong>Agent {progress.writer} writing v{targetVersion}…</strong>
+      {:else if progress.stage === 'complete'}<span>Round saved</span>{/if}
+      {#if progress.corrections}<span>Corrections {progress.corrections}/3</span>{/if}
+    </div>
+  {/if}
+  {#if paused && board.recovery}
+    <div class="recovery">
+      <p role="alert">
+        {#if board.recovery === 'review_saved'}
+          {progress?.proposals ?? board.roster.length} proposals saved. The earlier repository context cannot be verified. No idea verdicts were recorded.
+        {:else if progress?.stage === 'draft'}
+          {board.problem === 'DRAFT_TIMEOUT' ? 'Writing timed out.' : 'Writing stopped.'}
+          Draft v{targetVersion} was not saved. {board.current ? `v${board.current.version} is unchanged.` : 'No draft yet.'}
+          {progress.verdicts} idea verdicts saved.
+        {:else}
+          {board.problem ? boardProblem(board.problem) : 'Discussion paused.'}
+          {#if failed.length}Incomplete: {failed.map(s => `Agent ${s.peer}`).join(', ')}.{/if}
+        {/if}
+      </p>
+      {#if recovery}
+        {@const plan = recovery.plan}
+        <div class="estimate">
+          {#if plan.context !== 'unchanged'}
+            <p>Repository context {plan.context === 'changed' ? 'changed' : 'could not be verified'}. Keep the proposals and collect fresh verdicts before drafting.</p>
+          {/if}
+          <p>{plan.stage === 'draft' ? 'Writer' : 'Agents'}: {plan.peers.join(', ')}.
+            {plan.normal} model turn{plan.normal === 1 ? '' : 's'} to finish this round, up to {plan.maximum} with corrections.</p>
+          <button type="button" class="primary" disabled={busy || !!text.trim()} onclick={async () => {
+            if (recovery && await onCommand(recovery.command) !== 'uncertain') preview = undefined;
+          }}>{plan.action === 'review_saved' ? 'Confirm review' : 'Confirm retry'}</button>
+          <button type="button" disabled={busy} onclick={() => preview = undefined}>Cancel</button>
+        </div>
+      {:else}
+        <button type="button" class="primary" disabled={busy || checking || !!text.trim()} onclick={() => void previewRecovery()}>
+          {checking ? 'Checking context…' : recoveryLabel}
+        </button>
+      {/if}
+      {#if recoveryError}<p role="alert">{recoveryError}</p>{/if}
+    </div>
+  {:else if board.problem}
     <p class="notice" role="alert">{boardProblem(board.problem, ready && !local ? 'github-publication' : undefined)}</p>
   {:else if paused}
     <p role="status">No agents are running. Review the remaining objections or add guidance before continuing.</p>
   {:else if ready}
-    <p role="status">All agents agree. Review the work item to approve it, or refine it together.</p>
+    <p role="status">{board.decisionBasis === 'idea' ? 'Idea agreed · Draft for your review. The agents did not vote on the final wording.' :
+      'All agents agree. Review the work item to approve it, or refine it together.'}</p>
   {:else if board.state === 'archived'}
     <p class="muted">Archived on this Factory. Resuming won’t start a round.</p>
   {/if}
@@ -183,15 +269,17 @@
     </div>
   {/if}
   <div class="proof-tabs" role="tablist" aria-label="Brainstorm views" use:tabKeys={select}>
-    {#each ['Message board', 'Work item'] as name, i}
+    {#each ['Message board', 'Work item', 'Recaps'] as name, i}
       <button type="button" role="tab" aria-selected={tab === i} id={`${uid}-tab-${i}`}
         aria-controls={`${uid}-panel`} tabindex={tab === i ? 0 : -1} onclick={() => select(i)}>
+        {#if i < 2}
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d={i ? 'M5 3h10l4 4v14H5Z M14 3v5h5M9 12h6m-6 4h5' : 'M4 4h16v13H9l-5 4Z M8 9h8m-8 4h5'}/></svg>
+        {/if}
         {name}{#if i === 0 && unread}{` · ${unread} new`}{:else if i === 1 && board.current}{` · v${board.current.version}`}{/if}
       </button>
     {/each}
   </div>
-  <div class="pane" class:draft={tab === 1} role="tabpanel" tabindex={tab ? 0 : undefined}
+  <div class="pane" class:draft={tab !== 0} role="tabpanel" tabindex={tab ? 0 : undefined}
     id={`${uid}-panel`} aria-labelledby={`${uid}-tab-${tab}`}>
     {#if tab === 0}
       <!-- The log is the first tab stop after the tabs, including on a 20-agent board. -->
@@ -218,7 +306,11 @@
                   <td><button class="sender" type="button" tabindex={chosen ? 0 : -1}
                     {@attach tooltip({ text: author, detail: 'Show this message in Event horizon. Use the up and down arrows to browse.' })}
                     onclick={() => showPost(post)} onkeydown={event => move(event, index)}>{author}</button></td>
-                  <td><span class="kind" data-kind={post.kind}>{postLabel(post)}</span></td>
+                  <td>
+                    {#if post.kind === 'revision' && post.version}
+                      <button type="button" class="recap-link" onclick={() => select(2, post.version ?? undefined)}>Round {post.round} recap</button>
+                    {:else}<span class="kind" data-kind={post.kind}>{postLabel(post)}</span>{/if}
+                  </td>
                   <td>{post.text}</td>
                 </tr>
               {/each}
@@ -229,15 +321,23 @@
         {/if}
       </div>
       {#if board.posts.length}
-        <BrainstormHorizon {board} post={current} {follow} bind:still label={current ? headings[current.kind] : ''} onShow={showPost} />
+        <BrainstormHorizon {board} post={current} bind:still label={current ? headings[current.kind] : ''} onShow={showPost} />
       {/if}
       {#if !follow}
         <button type="button" class="quiet-action jump" onclick={jump}>
           {unread ? `Jump to ${unread} new message${unread === 1 ? '' : 's'}` : 'Back to latest'}
         </button>
       {/if}
+    {:else if tab === 2}
+      {#key board.current?.version}
+        <BrainstormRecap {board} {connectionId} version={recapVersion} onShow={inspect} {onLost} />
+      {/key}
     {:else if board.current}
       {@const candidate = board.current}
+      {#if board.decisionBasis === 'idea'}
+        <strong>{ready ? 'Review the exact text before creating the issue.' :
+          progress?.stage === 'complete' ? 'Provisional draft' : `Last saved draft · v${candidate.version}`}</strong>
+      {/if}
       <h3>{candidate.title}</h3>
       <p class="muted">Labels: {candidate.labels.join(', ') || 'None'}</p>
       <MarkdownPreview markdown={candidate.body} />
@@ -277,8 +377,8 @@
       <button type="button" disabled={busy} onclick={() => void act('archive')}>Archive</button>
     {/if}
     {#if active}
-      <button type="button" disabled={busy} onclick={() => void act('pause')}>Pause</button>
-    {:else if paused}
+      <button type="button" disabled={busy} onclick={() => void act('pause')}>Pause agents</button>
+    {:else if paused && !board.recovery}
       <button type="button" disabled={busy || !!text.trim() || board.problem === 'BRAINSTORM_CONTEXT_FULL'}
         onclick={() => void act('continue')}>Continue one round</button>
     {:else if ready}
@@ -287,7 +387,7 @@
         <button type="button" class="primary" disabled={busy || !!text.trim()} onclick={() => void act('approve')}>
           {local ? 'Approve and create local issue' : 'Approve and create GitHub issue'}
         </button>
-      {:else if tab === 0}
+      {:else if tab !== 1}
         <button type="button" class="primary" onclick={() => select(1)}>Review work item</button>
       {/if}
     {:else if board.state === 'archived'}
@@ -296,7 +396,8 @@
       <button type="button" disabled={busy} onclick={() => void act('recheck')}>Recheck</button>
     {/if}
     {#if writing}
-      <span class="muted hint">{paused ? 'Post guidance, then continue one round.' : 'New guidance clears the earlier votes.'}</span>
+      <span class="muted hint">{paused && board.recovery ? 'New guidance starts a different review.' :
+        paused ? 'Post guidance, then continue one round.' : 'New guidance clears the earlier votes.'}</span>
     {/if}
   </div>
   {/if}
@@ -306,6 +407,14 @@
   .pane, .votes { display: grid; grid-template-columns: minmax(0, 1fr); }
   .board { --inset: var(--space-5); display: flex; flex-direction: column; flex: auto; min-block-size: 0; }
   .board > :not(.pane) { flex-shrink: 0; }
+  .progress, .recovery, .estimate { display: flex; gap: var(--space-2) var(--space-4); flex-wrap: wrap; align-items: center; }
+  .progress { padding: 0 var(--inset) var(--space-2); font-size: var(--text-label); color: var(--muted); }
+  .current-step, .progress strong { color: var(--action); font-weight: 650; }
+  .recovery { background: var(--amber-fill); color: var(--amber-ink); padding: var(--space-3) var(--inset); }
+  .recovery > p, .estimate p { flex: 1 1 42ch; }
+  .estimate { flex-basis: 100%; }
+  .recap-link { padding: 0; border: 0; background: transparent; color: var(--action); font-weight: 650; }
+  tr:has(.recap-link) { background: var(--quiet); }
   .summary, .agreement, .actions, .compose { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
   .summary { padding: var(--space-3) var(--inset); column-gap: var(--space-4); }
   .round { font-weight: 600; }

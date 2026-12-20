@@ -150,7 +150,8 @@
     {#if polling}<p class="muted" role="status">Live updates disconnected. Checking every five seconds.</p>{/if}
     {#if confirmation}<p role="status" class="notice">{confirmation}</p>{/if}
     <div class="sheet discussion">
-      <BrainstormBoard {board} busy={busy || stale} local={connection.provider === 'local_git'} onCommand={command} />
+      <BrainstormBoard {board} connectionId={connection.id} onLost={fail}
+        busy={busy || stale} local={connection.provider === 'local_git'} onCommand={command} />
     </div>
   {:else if error}
     <button type="button" onclick={() => void route.refresh()}>Retry</button>

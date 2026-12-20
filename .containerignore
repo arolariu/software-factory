@@ -1221,6 +1221,7 @@ src/web/slices/issues/components/**
 !src/web/slices/issues/components/AttachmentStrip.svelte
 !src/web/slices/issues/components/AiDraftDiffPanel.svelte
 !src/web/slices/issues/components/BrainstormBoard.svelte
+!src/web/slices/issues/components/BrainstormRecap.svelte
 !src/web/slices/issues/components/BrainstormSetup.svelte
 !src/web/slices/issues/components/BrainstormHorizon.svelte
 !src/web/slices/issues/components/CharacterCount.svelte

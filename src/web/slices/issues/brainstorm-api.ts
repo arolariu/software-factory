@@ -158,7 +158,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
       return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
-    case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Review the draft and continue when ready.';
+    case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';
     case 'DRAFT_CANCELLED': return 'The discussion was interrupted. Continue when ready.';
     case 'LOCAL_GIT_CHECKED_OUT': return 'Switch every worktree away from the artifact branch before approving again.';
     case 'PROVIDER_ERROR': return 'Check that the repository and provider are reachable, then try again.';

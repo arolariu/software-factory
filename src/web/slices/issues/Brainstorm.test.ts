@@ -226,7 +226,7 @@ it('selects real posts and current objections locally without mistaking motion c
     await expect.element(agent(20)).toHaveAttribute('aria-current', 'true');
     expect(sky.getByRole('button', { name: /^Agent \d+ ·/ }).elements()).toHaveLength(20);
     await button('Pause animation').click();
-    await expect.element(button('Pause')).toBeEnabled();
+    await expect.element(button('Pause agents')).toBeEnabled();
     await tab(/Work item/).click();
     await tab(/Message board/).click();
     await button('Play animation').click();
@@ -236,7 +236,7 @@ it('selects real posts and current objections locally without mistaking motion c
     await expect.element(agent(14)).toHaveAttribute('aria-current', 'true');
     await expect.element(log.getByRole('row', { name: /Check 14$/ })).toHaveAttribute('aria-current', 'true');
     await emulate('reduce');
-    await expect.element(button('Pause animation')).not.toBeInTheDocument();
+    await expect.element(button('Play animation')).toBeVisible();
     await expect.element(log.getByRole('table')).toBeVisible();
     posts.push({ ...posts[0]!, sequence: 21, peer: 4, text: 'Updated proposal' });
     change('discussing');
@@ -302,7 +302,7 @@ it('moves committed posts into the disk without replaying a historical selection
     await expect.element(button('Back to latest')).toBeVisible();
     const snapshot = foreground!.toDataURL();
     await new Promise(resolve => setTimeout(resolve, 140));
-    expect(foreground!.toDataURL() === snapshot).toBe(true);
+    expect(foreground!.toDataURL() === snapshot).toBe(false);
     const draw = vi.spyOn(overlay, 'fillText');
     const repaint = vi.spyOn(disk!.getContext('2d')!, 'fillRect');
     vi.useFakeTimers({ toFake: ['requestAnimationFrame', 'cancelAnimationFrame', 'performance'] });
@@ -330,6 +330,47 @@ it('moves committed posts into the disk without replaying a historical selection
       expect(writes).toHaveLength(0);
     } finally { vi.useRealTimers(); draw.mockRestore(); repaint.mockRestore(); }
   } finally { await emulate(previous); await page.viewport(...original); }
+});
+
+it('lets a reduced-motion visitor play once, groups a burst without dropping rows, then resets on another visit', async () => {
+  const { control, detail, change } = await open();
+  const posts = detail().posts;
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), posts }) : undefined;
+  const previous = matchMedia('(prefers-reduced-motion: reduce)').matches ? 'reduce' : 'no-preference';
+  const emulate = (value: string) => cdp().send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
+  const visit = async () => {
+    await button('Brainstorms').click();
+    await page.getByRole('button', { name: /Export orders/ }).click();
+    await expect.element(button('Play animation')).toBeVisible();
+  };
+  try {
+    await emulate('reduce');
+    await visit();
+    const overlay = page.getByRole('region', { name: 'Event horizon' }).element().querySelectorAll('canvas')[1]!;
+    await vi.waitFor(() => {
+      const pixels = overlay.getContext('2d')!.getImageData(0, 0, overlay.width, overlay.height);
+      expect(pixels.data.some(value => value > 0)).toBe(true);
+    });
+    const still = overlay.toDataURL();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(overlay.toDataURL() === still).toBe(true);
+    await button('Play animation').click();
+    await vi.waitFor(() => expect(overlay.toDataURL() === still).toBe(false));
+    for (let i = 3; i <= 22; i++) posts.push({ ...posts[1]!, sequence: i, text: `Point ${i}` });
+    control.sequence = 21;
+    change('discussing');
+    await expect.element(page.getByText(/messages grouped/)).toBeVisible();
+    expect(page.getByRole('log').element().querySelectorAll('tbody tr')).toHaveLength(22);
+    const moving = overlay.toDataURL();
+    await vi.waitFor(() => expect(overlay.toDataURL() === moving).toBe(false));
+    await button('Pause animation').click();
+    const paused = overlay.toDataURL();
+    await new Promise(resolve => setTimeout(resolve, 150));
+    expect(overlay.toDataURL() === paused).toBe(true);
+    await backToIssues();
+    await visit();
+    expect(overlay.isConnected).toBe(false);
+  } finally { await emulate(previous); }
 });
 
 it('keeps a ten-agent log navigable without canvas, including multiple objections and a keyboard-accessible roster', async () => {
@@ -412,7 +453,7 @@ it('keeps the latest row and the owner controls in view through a narrow reflow,
     await vi.waitFor(() => expect(gap()).toBeLessThan(2));
     await page.viewport(390, 720);
     await vi.waitFor(() => expect(gap()).toBeLessThan(2));
-    expect(button('Pause').element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
+    expect(button('Pause agents').element().getBoundingClientRect().bottom).toBeLessThanOrEqual(innerHeight);
     const sky = page.getByRole('region', { name: 'Event horizon' });
     const box = (n: number) => sky.getByRole('button', { name: new RegExp(`^Agent ${n} ·`) }).element().getBoundingClientRect();
     expect(box(1).bottom).toBeLessThanOrEqual(box(3).top);
@@ -809,7 +850,7 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await expect.element(messages.getByText(/Round 2.*Proposal/)).toBeVisible();
   await tab(/Work item/).click();
   await expect.element(page.getByText('No draft yet.')).toBeVisible();
-  await button('Pause').click();
+  await button('Pause agents').click();
   await tab(/Message board/).click();
   await page.getByLabelText('Message the agents').fill('Check the sort order');
   await expect.element(button('Continue one round')).toBeDisabled();
@@ -822,7 +863,7 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   expect(busy.element().textContent).not.toMatch(/refresh availability/i);
   control.fail = false;
   await button('Continue one round').click();
-  await expect.element(button('Pause')).toBeVisible();
+  await expect.element(button('Pause agents')).toBeVisible();
   problem = 'BRAINSTORM_CONTEXT_FULL';
   change('paused');
   await expect.element(page.getByText(/start with a shorter brief/)).toBeVisible();
@@ -832,6 +873,59 @@ it('distinguishes pausing before a candidate from an exhausted discussion and st
   await expect.element(button('Resume')).toBeVisible();
   await expect.element(page.getByLabelText('Message the agents')).not.toBeInTheDocument();
   expect(writes.map(w => w.input['action'])).toEqual([undefined, 'pause', 'continue', 'continue', 'archive']);
+});
+
+it('explains a writer timeout, charges only after recovery confirmation, and never offers the old draft for approval', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.respond = url => {
+    if (url.endsWith('/recovery')) return Response.json({
+      action: 'retry', attempt: 1, stage: 'draft', planId: 'reviewed', peers: [2], context: 'unchanged', normal: 1, maximum: 2,
+    });
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), decisionBasis: 'idea', problem: 'DRAFT_TIMEOUT', current: detail().previous, previous: null,
+      votes: [1, 2].map(peer => ({ peer, verdict: 'agree', explanation: 'Fits' })),
+      progress: { stage: 'draft', proposals: 2, verdicts: 2, writer: 2, corrections: 0,
+        steps: [{ peer: 2, status: 'failed', problem: 'DRAFT_TIMEOUT' }] }, recovery: 'retry',
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/v2.*not saved.*v1.*unchanged/i);
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+  await button('Retry drafting').click();
+  await expect.element(page.getByText(/1 model turn.*up to 2/i)).toBeVisible();
+  expect(writes.map(w => w.input['action'])).toEqual([undefined]);
+  await button('Confirm retry').click();
+  await vi.waitFor(() => expect(writes[1]?.input).toMatchObject({ action: 'retry', attempt: 1, planId: 'reviewed', expectedSequence: 2 }));
+});
+
+it('labels idea agreement honestly and opens the attributed recap and a previous version', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'ready';
+  control.respond = url => {
+    if (url.endsWith('/rounds')) return Response.json({ nextCursor: null, items: [
+      { round: 2, basis: 'idea', current: detail().current, votes: detail().votes, guidanceSequence: 1 },
+      { round: 1, basis: 'draft', current: detail().previous, votes: [], guidanceSequence: 1 },
+    ] });
+    if (url.includes('/brainstorms/board?')) return Response.json({ ...detail(), decisionBasis: 'idea',
+      progress: { stage: 'complete', proposals: 2, verdicts: 2, writer: 2, steps: [], corrections: 1 },
+      posts: [...detail().posts, { sequence: 3, kind: 'revision', text: 'Includes all pages', round: 2, version: 2, peer: 2, at }],
+      sequence: 3 });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await page.getByRole('button', { name: /Export orders/ }).click();
+  await expect.element(page.getByText(/Idea agreed.*Draft for your review/)).toBeVisible();
+  await button('Round 2 recap').click();
+  await expect.element(page.getByText(/Agent 2.*gpt-5.*Agreed/)).toBeVisible();
+  await expect.element(page.getByText('Check pagination', { exact: true })).toBeVisible();
+  await button('Round 1 · v1').click();
+  await expect.element(page.getByText('One page', { exact: true })).toBeVisible();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
 });
 
 it('catches up across pages without scrolling away from older posts or counting repeated notices', async () => {
@@ -1216,7 +1310,7 @@ it('recovers the final consensus after its notice arrives but the board read fai
   const { control, detail, change, writes } = await open();
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
-  await expect.element(button('Pause')).toBeVisible();
+  await expect.element(button('Pause agents')).toBeVisible();
   const cursors: string[] = [];
   control.respond = url => {
     if (!url.includes('/brainstorms/board?')) return;
