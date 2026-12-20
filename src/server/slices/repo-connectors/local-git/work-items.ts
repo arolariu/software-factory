@@ -7,7 +7,7 @@ import { validateIssueChanges } from '../../repositories/module.js';
 import { validateIssueAttachments, type ArtifactEffectStore } from '../../artifacts/module.js';
 import type { IssueEdit, IssueRow, PullRequestRow } from '../../repositories/types.js';
 import type { LocalBinding } from './store.js';
-import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
+import { decodeRecord, jsonEntry, listRecords, openTrackerView, readRecord, type LocalTracker, type TrackerView } from './tracker.js';
 
 const issuePath = (key: string) => `work-items/${key}.json`;
 const commentPath = (issue: string, key: string) => `comments/${issue}/${key}.json`;
@@ -31,12 +31,18 @@ function issueEntry(item: LocalIssue) {
 }
 
 export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, repoId: string, effects: ArtifactEffectStore) {
-  async function read(head: string, key: string) {
+  async function find(head: string, key: string) {
     if (!/^[1-9]\d{0,15}$/.test(key)) throw new ApiFailure('INVALID_REQUEST');
     const { counters } = await tracker.readTracker(head);
-    if (Number(key) >= counters.nextIssue) throw new ApiFailure('NOT_FOUND');
+    if (Number(key) >= counters.nextIssue) return null;
     const item = await readRecord(binding, head, issuePath(key), LocalIssue);
     if (item.key !== key) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    return item;
+  }
+
+  async function read(head: string, key: string) {
+    const item = await find(head, key);
+    if (!item) throw new ApiFailure('NOT_FOUND');
     return item;
   }
 
@@ -50,8 +56,8 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     };
   }
 
-  async function pulls(head: string) {
-    const records = await listRecords(binding, head, 'pull-requests/', LocalPull);
+  async function pulls(view: TrackerView) {
+    const records = await listRecords(view, 'pull-requests/', LocalPull);
     return records.sort((a, b) => Number(b.key) - Number(a.key));
   }
 
@@ -111,6 +117,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
 
   return {
     create,
+    find,
     async confirmedCreation(requestId: string) {
       await tracker.reconcile();
       const receipt = tracker.settledReceipt(`issue:${requestId}`);
@@ -127,17 +134,19 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       await change(key, input.requestId, input.expectedRevision, { kind: 'comment', body: input.body });
     },
     async labels() {
-      const items = await listRecords(binding, await tracker.currentHead(), 'work-items/', LocalIssue);
+      const view = await openTrackerView(binding, await tracker.currentHead());
+      const items = await listRecords(view, 'work-items/', LocalIssue);
       return [...new Set(items.flatMap((item) => item.labels))].sort();
     },
     async issues() {
-      const head = await tracker.currentHead();
-      const [items, requests] = await Promise.all([listRecords(binding, head, 'work-items/', LocalIssue), pulls(head)]);
+      const view = await openTrackerView(binding, await tracker.currentHead());
+      const [items, requests] = await Promise.all([listRecords(view, 'work-items/', LocalIssue), pulls(view)]);
       return items.sort((a, b) => Number(b.key) - Number(a.key))
         .map((item) => row(item, requests.find((pull) => pull.issueKey === item.key)));
     },
     async pullRequests(): Promise<PullRequestRow[]> {
-      return (await pulls(await tracker.currentHead())).map((pr) => ({
+      const view = await openTrackerView(binding, await tracker.currentHead());
+      return (await pulls(view)).map((pr) => ({
         key: pr.key, title: pr.title, url: `/runs/${pr.runId}`, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
         state: pr.state === 'open' ? 'active' : pr.state, draft: pr.draft, author: null, origin: 'factory', session: null,
       }));
@@ -145,17 +154,22 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
     async issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto> {
       const head = await tracker.currentHead();
       const item = await read(head, key);
-      const pull = (await pulls(head)).find((pr) => pr.issueKey === key);
+      const view = await openTrackerView(binding, head);
+      const pull = (await pulls(view)).find((pr) => pr.issueKey === key);
       let next = cursor === null ? item.nextComment - 1 : Number(cursor);
       if (cursor !== null && (!Number.isSafeInteger(next) || next < 1 || next >= item.nextComment)) {
         throw new ApiFailure('INVALID_REQUEST');
       }
       const comments: IssueDetailDto['comments']['items'] = [];
       while (next > 0 && comments.length < limit) {
-        const number = String(next--);
-        const comment = await readRecord(binding, head, commentPath(key, number), LocalComment);
-        if (comment.issueKey !== key || comment.key !== number) throw new ApiFailure('LOCAL_GIT_DRIFT');
-        comments.push({ id: number, author: null, createdAt: comment.createdAt, body: markdown(comment.body) });
+        const count = Math.min(4, next, limit - comments.length);
+        const paths = Array.from({ length: count }, (_, i) => commentPath(key, String(next - i)));
+        for (const bytes of await view.bytes(paths)) {
+          const number = String(next--);
+          const comment = decodeRecord(bytes, LocalComment);
+          if (comment.issueKey !== key || comment.key !== number) throw new ApiFailure('LOCAL_GIT_DRIFT');
+          comments.push({ id: number, author: null, createdAt: comment.createdAt, body: markdown(comment.body) });
+        }
       }
       return {
         issue: row(item, pull), description: markdown(item.body), edit: editFields(item),

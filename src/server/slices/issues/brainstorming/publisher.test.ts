@@ -180,7 +180,7 @@ it('rejects stale votes and never dispatches a changed payload or a new connecti
 });
 
 it('allows fresh approval only after Classic Git proves a prepared create never moved the ref', async () => {
-  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
+  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture(openMigratedTestDb());
   const store = createBrainstormStore(db);
   const binding = { ownerId: owner.id, connectionId, generation: local.generation, provider: 'local_git', repositoryId: local.repositoryId } as const;
   const f = consensus(store, binding);
@@ -216,7 +216,7 @@ it('allows fresh approval only after Classic Git proves a prepared create never 
 }, 60_000);
 
 it('recovers one Classic Git issue from its tracker receipt without touching the checkout or publishing the board', async () => {
-  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture();
+  const { db, connector, connectionId, binding: local, owner, git, initial } = await connectedFixture(openMigratedTestDb());
   const store = createBrainstormStore(db);
   const items = connector.workItems(connectionId, owner);
   const binding = { ownerId: owner.id, connectionId, generation: local.generation, provider: 'local_git', repositoryId: local.repositoryId } as const;

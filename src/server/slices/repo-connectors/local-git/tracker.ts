@@ -16,6 +16,7 @@ import { gitBytes, gitText } from './git.js';
 import { branchHead, commitRefs, isAncestor, objectId, type GitRoot, type RefChange } from './refs.js';
 import { checkLocalConfig, checkRepository } from './repository.js';
 import { createLocalGitStore, type LocalBinding, type LocalOperation } from './store.js';
+import { readBlobGroup } from './tracker-blobs.js';
 
 export type LocalTarget = Omit<LocalBinding, 'head'>;
 export interface TrackerMutation {
@@ -26,6 +27,7 @@ export interface TrackerMutation {
   onPrepared?: () => void;
 }
 type Receipt = Pick<TrackerMutation, 'value' | 'batch'> & { refs: RefChange[] };
+type LoadPaths = () => Promise<ReadonlyMap<string, string>>;
 
 const writers = new Map<string, Promise<void>>();
 
@@ -61,6 +63,10 @@ export async function readRecord<S extends TSchema>(repo: GitRoot, head: string,
   const bytes = await gitBytes(repo.root, ['cat-file', 'blob', `${head}:${assertLocalPath(path)}`], {
     limit: RUN_SNAPSHOT_MAX_BYTES,
   });
+  return decodeRecord(bytes, schema);
+}
+
+export function decodeRecord<S extends TSchema>(bytes: Buffer, schema: S): Static<S> {
   let value: unknown;
   try {
     value = JSON.parse(bytes.toString('utf8'));
@@ -80,30 +86,56 @@ export async function trackerPaths(repo: GitRoot, head: string): Promise<Map<str
   for (const row of tree.split('\0')) {
     if (!row) continue;
     const match = /^100644 blob ([a-f0-9]{40})\t(.+)$/.exec(row);
-    if (!match || !match[1] || !match[2]) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    if (!match || !match[1] || !match[2] || paths.has(match[2])) throw new ApiFailure('LOCAL_GIT_DRIFT');
     try {
       paths.set(assertLocalPath(match[2]), match[1]);
     } catch (error) {
       if (error instanceof TypeError) throw new ApiFailure('LOCAL_GIT_DRIFT');
       throw error;
     }
-
   }
   return paths;
 }
 
-/** Keep the number of concurrent Git processes bounded independently of the size of the tracker. */
-export async function listRecords<S extends TSchema>(repo: GitRoot, head: string, prefix: string, schema: S) {
-  const paths = [...(await trackerPaths(repo, head)).keys()].filter((path) => path.startsWith(prefix));
-  const records: Static<S>[] = [];
+export interface TrackerView {
+  readonly paths: ReadonlyMap<string, string>;
+  bytes(names: readonly string[]): Promise<Buffer[]>;
+}
+
+/** Reuse only the validated tree at this commit, never live branch or authorization state. */
+export async function openTrackerView(repo: GitRoot, head: string): Promise<TrackerView> {
+  const paths = await trackerPaths(repo, head);
+  return {
+    paths,
+    async bytes(names) {
+      const ids = names.map(name => {
+        const id = paths.get(name);
+        if (!id) throw new ApiFailure('LOCAL_GIT_DRIFT');
+        return id;
+      });
+      return readBlobGroup(repo, ids);
+    },
+  };
+}
+
+export async function* trackerEntries(view: TrackerView, paths: readonly string[]) {
   for (let i = 0; i < paths.length; i += 4) {
-    records.push(...await Promise.all(paths.slice(i, i + 4).map((path) => readRecord(repo, head, path, schema))));
+    const group = paths.slice(i, i + 4);
+    const bytes = await view.bytes(group);
+    for (const [index, path] of group.entries()) yield { path, bytes: bytes[index]! };
   }
+}
+
+export async function listRecords<S extends TSchema>(view: TrackerView, prefix: string, schema: S) {
+  const paths = [...view.paths.keys()].filter((path) => path.startsWith(prefix));
+  const records: Static<S>[] = [];
+  for await (const { bytes } of trackerEntries(view, paths)) records.push(decodeRecord(bytes, schema));
   return records;
 }
 
-async function prepareCommit(repo: GitRoot, old: string | null, entries: readonly LocalEntry[], marker: string) {
-  const paths = old ? await trackerPaths(repo, old) : new Map<string, string>();
+async function prepareCommit(repo: GitRoot, old: string | null, paths: ReadonlyMap<string, string>,
+  entries: readonly LocalEntry[], marker: string) {
+  checkRepository(repo);
   const directory = await mkdtemp(join(tmpdir(), 'factory-tracker-'));
   const index = join(directory, 'index');
   try {
@@ -141,11 +173,18 @@ export function createTracker(
   const store = createLocalGitStore(db);
   const { ownerId, repositoryId, generation, artifactBranch, connectionId } = target;
   const readHead = () => branchHead(target, artifactBranch);
-  async function readTracker(head: string) {
-    const [manifest, counters] = await Promise.all([
-      readRecord(target, head, 'manifest.json', LocalManifest),
-      readRecord(target, head, 'local/counters.json', LocalCounters),
-    ]);
+  async function readTracker(head: string | TrackerView) {
+    let manifest: LocalManifest, counters: LocalCounters;
+    if (typeof head === 'string') {
+      [manifest, counters] = await Promise.all([
+        readRecord(target, head, 'manifest.json', LocalManifest),
+        readRecord(target, head, 'local/counters.json', LocalCounters),
+      ]);
+    } else {
+      const bytes = await head.bytes(['manifest.json', 'local/counters.json']);
+      manifest = decodeRecord(bytes[0]!, LocalManifest);
+      counters = decodeRecord(bytes[1]!, LocalCounters);
+    }
     if (manifest.repositoryId !== repositoryId || `software-factory-artifacts-${manifest.ownerAlias}` !== artifactBranch) {
       throw new ApiFailure('LOCAL_GIT_DRIFT');
     }
@@ -214,7 +253,7 @@ export function createTracker(
     return { head: op.intendedHead, value: result.value };
   }
 
-  function mutate(requestId: string, command: unknown, build: (old: string | null) => Promise<TrackerMutation>,
+  function mutate(requestId: string, command: unknown, build: (old: string | null, paths: LoadPaths) => Promise<TrackerMutation>,
     expected?: string | null) {
     return serialized(target.identity, async () => {
       checkRepository(target);
@@ -229,8 +268,11 @@ export function createTracker(
       const old = await readHead();
       if (expected !== undefined && old !== expected) throw new ApiFailure('LOCAL_GIT_DRIFT');
       if (expected !== null && (!old || old !== bound().head)) throw new ApiFailure('LOCAL_GIT_DRIFT');
-      const { entries, value, refs = [], batch, onPrepared } = await build(old);
-      const intendedHead = await prepareCommit(target, old, entries, sha256Hex(requestId));
+      // Preparation and the builder inspect the same immutable tree. Publication still checks live refs.
+      let tree: Promise<ReadonlyMap<string, string>> | undefined;
+      const paths: LoadPaths = () => tree ??= old ? trackerPaths(target, old) : Promise.resolve(new Map());
+      const { entries, value, refs = [], batch, onPrepared } = await build(old, paths);
+      const intendedHead = await prepareCommit(target, old, await paths(), entries, sha256Hex(requestId));
       const op: LocalOperation = { ownerId, requestId, repositoryId, generation, fingerprint, oldHead: old,
         intendedHead, result: JSON.stringify({ value, refs, batch }), state: 'prepared' };
       // Commit the caller's dispatch state with the operation, before any ref can move.
@@ -283,10 +325,10 @@ export function createTracker(
         } else throw new ApiFailure('LOCAL_GIT_DRIFT');
       });
     },
-    write(requestId: string, command: unknown, build: (head: string) => Promise<TrackerMutation>) {
-      return mutate(requestId, command, async (old) => {
+    write(requestId: string, command: unknown, build: (head: string, paths: LoadPaths) => Promise<TrackerMutation>) {
+      return mutate(requestId, command, async (old, paths) => {
         if (!old) throw new ApiFailure('LOCAL_GIT_DRIFT');
-        return build(old);
+        return build(old, paths);
       });
     },
     async publish(expected: string | null, requestId: string, entries: readonly LocalEntry[], refs: readonly RefChange[] = []) {

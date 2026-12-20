@@ -32,11 +32,26 @@ For browser tests, run `npm exec -- playwright install chromium` once.
 | End-to-end flow | `npm run build` then `npm run test:browser` |
 | Desktop, container or runner | [Platform builds and checks](docs/operations.md) · [Development proofs](docs/live-proofs.md) |
 
-For a local edit, use `npm test -- --changed HEAD` or
-`npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD` to run
-affected tests. Run both full suites before submitting: dependency selection
-can miss files read at runtime. Server tests isolate each file and prebundle
-TypeBox. The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
+For one edit, use `npm test -- --changed HEAD` or
+`npm exec -- vitest run --config vitest.ui.config.ts --changed HEAD`.
+For repeated edits, leave `npm exec -- vitest --watch` or
+`npm exec -- vitest --watch --config vitest.ui.config.ts` running. Watch both
+for shared contracts and wait for both results. A missing rerun is not a pass.
+Run the full affected suites for SQL, scripts, configuration and other files
+read at runtime. Neither watch nor changed tests replace `npm run coverage`.
+
+The [coverage runner](scripts/run-coverage.mjs) runs server/shared and
+Chromium concurrently with separate caches and reports. It budgets 30%
+of available parallelism for server workers and 40% for browser workers.
+If either fails, the runner stops the other process tree. Check the exit
+status before using either report. To diagnose just one stage, use
+`npm test -- --coverage --testTimeout=15000 --maxWorkers=30%` or
+`npm exec -- vitest run --config vitest.ui.config.ts --coverage --testTimeout=15000 --maxWorkers=40%`.
+Compare [repeat-edit timings](docs/superpowers/plans/2026-12-19-fast-tooling-wave-3.md#measured-results)
+separately from full runs.
+
+Server tests isolate each file and prebundle TypeBox.
+The [timer setup](src/server/core/test-timers.test-helper.ts) replaces
 promise-based delays with one event-loop turn. Use `vi.unmock('node:timers/promises')`
 in suites that need real process deadlines.
 

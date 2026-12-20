@@ -1,6 +1,6 @@
-import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
+import { execFileSync, spawn, spawnSync, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -58,25 +58,50 @@ describe('tooling scripts', () => {
     expect(full).toContain('beta-1\nbeta-2');
   });
 
-  it('terminates sibling tasks, prints failing output, and returns non-zero when a task fails', async () => {
-    const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
-      runParallelTasks: (
-        tasks: readonly { label: string; command: string }[],
-        options?: { write?: (text: string) => void },
-      ) => Promise<{ exitCode: number }>;
-    };
-    const chunks: string[] = [];
+  it.each(['server', 'ui'])('terminates the other coverage task and reports the error when %s fails', async (failing) => {
+    const root = mkdtempSync(join(tmpdir(), 'sf-parallel-stage-'));
+    tempDirs.push(root);
+    const bin = join(root, 'node_modules', '.bin');
+    mkdirSync(bin, { recursive: true });
+    const windows = process.platform === 'win32';
+    writeFileSync(join(bin, windows ? 'vitest.cmd' : 'vitest'),
+      windows ? '@node stage.cjs %*\r\n' : '#!/bin/sh\nexec node stage.cjs "$@"\n', { mode: 0o755 });
+    const script = join(root, 'stage.cjs');
+    const marker = join(root, 'sibling.pid');
+    writeFileSync(script, `
+      const fs = require('node:fs');
+      const marker = require('node:path').join(__dirname, 'sibling.pid');
+      const stage = process.argv.includes('--config') ? 'ui' : 'server';
+      if (stage !== '${failing}') {
+        const lockDir = require('node:os').tmpdir();
+        const scratch = require('node:path').join(process.env.SF_COVERAGE_TMP || lockDir, 'incomplete');
+        fs.writeFileSync(scratch, 'pending');
+        fs.writeFileSync(marker + '.tmp', [process.pid, scratch, lockDir].join('\\n'));
+        fs.renameSync(marker + '.tmp', marker);
+        setTimeout(() => {}, 30000);
+      } else {
+        const wait = setInterval(() => {
+          if (!fs.existsSync(marker)) return;
+          clearInterval(wait);
+          console.error('boom-msg');
+          process.exitCode = 2;
+        }, 10);
+        setTimeout(() => process.exit(3), 9000).unref();
+      }
+    `);
     const start = Date.now();
-    const res = await runParallelTasks(
-      [
-        { label: 'fail-fast', command: `${JSON.stringify(process.execPath)} -e "console.error('boom-msg'); process.exit(2)"` },
-        { label: 'slow-sibling', command: `${JSON.stringify(process.execPath)} -e "setTimeout(() => {}, 30000)"` },
-      ],
-      { write: (t) => chunks.push(t) },
-    );
-    expect(res.exitCode).toBe(2);
+    const result = spawnSync(process.execPath, [resolve(repoRoot, 'scripts/run-coverage.mjs')], {
+      cwd: root, encoding: 'utf8', windowsHide: true, env: { ...process.env, TMP: root, TEMP: root, TMPDIR: root },
+    });
+    expect(result.status).toBe(2);
     expect(Date.now() - start).toBeLessThan(10_000);
-    expect(chunks.join('')).toContain('boom-msg');
+    expect(result.stdout).toContain('boom-msg');
+    expect(result.stdout).toContain(`[${failing}]`);
+    const [pid, scratch, lockDir] = readFileSync(marker, 'utf8').split('\n');
+    expect(lockDir).toBe(root);
+    expect(Number(pid)).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(Number(pid), 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
+    expect(existsSync(scratch!)).toBe(false);
   });
 
   it('drains large piped compiler diagnostics before the parallel CLI exits', () => {
@@ -257,7 +282,6 @@ describe('tooling scripts', () => {
   });
 
   it('cleans up children and exits non-zero when run-parallel.mjs abort signal or SIGTERM fires', async () => {
-    const { existsSync, readFileSync } = await import('node:fs');
     const { runParallelTasks } = (await import(pathToFileURL(runParallelPath).href)) as {
       runParallelTasks: (
         tasks: readonly { label: string; command: string }[],
@@ -270,7 +294,11 @@ describe('tooling scripts', () => {
     const sleeperScript = join(markerDir, 'sleeper.mjs');
     writeFileSync(
       sleeperScript,
-      `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pidFile)}, String(process.pid));\nsetInterval(() => {}, 10000);\n`,
+      `import { renameSync, writeFileSync } from 'node:fs';
+       const marker = ${JSON.stringify(pidFile)};
+       writeFileSync(marker + '.tmp', String(process.pid));
+       renameSync(marker + '.tmp', marker);
+       setTimeout(() => {}, 30000);`,
     );
     const childCmd = `${JSON.stringify(process.execPath)} ${JSON.stringify(sleeperScript)}`;
     const controller = new AbortController();
@@ -278,25 +306,16 @@ describe('tooling scripts', () => {
       write: () => {},
       signal: controller.signal,
     });
-    const waitStart = Date.now();
-    while (!existsSync(pidFile) && Date.now() - waitStart < 5_000) {
-      await new Promise((r) => setTimeout(r, 40));
-    }
-    expect(existsSync(pidFile)).toBe(true);
-    const grandchildPid = Number(readFileSync(pidFile, 'utf8').trim());
-
-    controller.abort();
-    const res = await pending;
-    expect(res.exitCode).not.toBe(0);
-
-    await new Promise((r) => setTimeout(r, 150));
-    let stillAlive = true;
     try {
-      process.kill(grandchildPid, 0);
-    } catch {
-      stillAlive = false;
+      await vi.waitFor(() => expect(existsSync(pidFile)).toBe(true), { timeout: 5_000, interval: 40 });
+    } finally {
+      controller.abort();
+      const res = await pending;
+      expect(res.exitCode).not.toBe(0);
     }
-    expect(stillAlive).toBe(false);
+    const grandchildPid = Number(readFileSync(pidFile, 'utf8'));
+    expect(grandchildPid).toBeGreaterThan(0);
+    await vi.waitFor(() => expect(() => process.kill(grandchildPid, 0)).toThrow(expect.objectContaining({ code: 'ESRCH' })));
   });
 
   it.skipIf(process.platform === 'win32').each(['before', 'during'])('reaps a worker whose shell exits %s cancellation', async (when) => {

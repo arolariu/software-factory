@@ -10,7 +10,7 @@ import { sha256Hex } from '../../../core/security/digest.js';
 import { createArtifactBranchStore } from '../../artifacts/module.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
 import { gitText } from './git.js';
-import { branchHead } from './refs.js';
+import { branchHead, observeHeads } from './refs.js';
 import { checkLocalConfig, checkRepository } from './repository.js';
 import type { createLocalSelections } from './selection.js';
 import { createLocalGitStore, type LocalBinding } from './store.js';
@@ -85,14 +85,15 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     await checkLocalConfig(current.root, 'source');
     await tracker(current).reconcile();
     const binding = requireBinding(id, requester);
-    const observed = await branchHead(binding, binding.artifactBranch);
+    const heads = await observeHeads(binding, [binding.artifactBranch, binding.targetBranch]);
+    const observed = heads(binding.artifactBranch);
     if (observed !== binding.head) {
       branches.markDrifted(id, {
         observedHeadSha: observed, reasonCode: observed ? 'EXTERNAL_COMMITS_DETECTED' : 'BRANCH_DELETED',
       });
       throw new ApiFailure('LOCAL_GIT_DRIFT');
     }
-    if (!await branchHead(binding, binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
+    if (!heads(binding.targetBranch)) throw new ApiFailure('LOCAL_GIT_CHANGED');
     branches.recordVerification(id, { observedHeadSha: observed });
     return binding;
   }
@@ -147,7 +148,8 @@ export function createLocalGitConnector(db: SQLite.Database, selections: ReturnT
     if (root.length !== 40 || parents) throw new ApiFailure('LOCAL_GIT_DRIFT');
     const archives = await localCheckpoints({ ...target, head }, tracker).readAll(head, root);
     if (archives.length && !importer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-    if (await branchHead(repo, artifactBranch) !== head || await branchHead(repo, input.targetBranch) !== input.expectedTargetSha) {
+    const heads = await observeHeads(repo, [artifactBranch, input.targetBranch]);
+    if (heads(artifactBranch) !== head || heads(input.targetBranch) !== input.expectedTargetSha) {
       throw new ApiFailure('LOCAL_GIT_CHANGED');
     }
     const attach = () => {

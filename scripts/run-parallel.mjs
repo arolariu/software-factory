@@ -188,6 +188,10 @@ async function main() {
     process.stderr.write(`${err instanceof Error ? err.message : String(err)}\n`);
     return 2;
   }
+  return runParallelCli(tasks);
+}
+
+export async function runParallelCli(tasks, env = process.env) {
   const controller = new AbortController();
   let signalExitCode = 0;
   const onSigInt = () => {
@@ -200,10 +204,13 @@ async function main() {
   };
   process.once('SIGINT', onSigInt);
   process.once('SIGTERM', onSigTerm);
-  const { exitCode } = await runParallelTasks(tasks, { signal: controller.signal });
-  process.off('SIGINT', onSigInt);
-  process.off('SIGTERM', onSigTerm);
-  return signalExitCode || exitCode;
+  try {
+    const { exitCode } = await runParallelTasks(tasks, { env, signal: controller.signal });
+    return signalExitCode || exitCode;
+  } finally {
+    process.off('SIGINT', onSigInt);
+    process.off('SIGTERM', onSigTerm);
+  }
 }
 
 if (isMain) process.exitCode = await main();

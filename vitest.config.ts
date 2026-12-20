@@ -1,8 +1,12 @@
 import { defineConfig } from 'vitest/config';
 
+// Isolate fixtures in workers only. Vitest locates its shared report lock in the parent's tmpdir.
+const scratch = process.env['SF_COVERAGE_TMP'];
+
 export default defineConfig({
   tsconfig: './tsconfig.test.json',
   test: {
+    ...(scratch && { env: { TMP: scratch, TEMP: scratch, TMPDIR: scratch } }),
     pool: 'threads',
     isolate: true,
     maxWorkers: 8,

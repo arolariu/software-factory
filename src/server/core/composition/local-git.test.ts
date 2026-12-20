@@ -2,6 +2,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { openMigratedTestDb } from '../persistence/test-db.test-helper.js';
 import { buildApp } from '../app.js';
 import { sha256Hex } from '../security/digest.js';
 import { createRegistry } from '../../slices/identity/module.js';
@@ -9,7 +10,7 @@ import { localFixture } from '../../slices/repo-connectors/local-git/fixtures.js
 import { openManagementRuntime } from './management-runtime.js';
 
 it('publishes, edits, discusses and closes issues through the authenticated local connection', async () => {
-  const { db, data, root, initial, git } = await localFixture();
+  const { db, data, root, initial, git } = await localFixture(openMigratedTestDb());
   const origin = 'https://factory.example';
   const client = 'factory-client';
   const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: client }])

@@ -18,16 +18,26 @@ export function branchRef(branch: string): string {
   return `refs/heads/${branch}`;
 }
 
-/** Resolve an exact direct ref. A repository error must not be mistaken for an absent ref. */
-export async function branchHead(repo: GitRoot, branch: string): Promise<string | null> {
+/** One observation only. Validate in caller order so a bad second ref cannot mask drift in the first. */
+export async function observeHeads(repo: GitRoot, names: readonly [string] | readonly [string, string]) {
   checkRepository(repo);
-  const ref = branchRef(branch);
-  const result = await gitText(repo.root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', ref]);
-  const row = result.split('\n').find((line) => line.startsWith(`${ref}\0`));
-  if (!row) return null;
-  const [, sha, symbolic] = row.split('\0');
-  if (symbolic || !sha || !objectId.test(sha)) throw new ApiFailure('LOCAL_GIT_UNSAFE');
-  return sha;
+  const refs = new Set(names.map(branchRef));
+  const result = await gitText(repo.root, ['for-each-ref', '--format=%(refname)%00%(objectname)%00%(symref)', ...refs]);
+  const rows = result.split('\n');
+  return (branch: string): string | null => {
+    const ref = branchRef(branch);
+    if (!refs.has(ref)) throw new ApiFailure('INVALID_REQUEST');
+    const row = rows.find((line) => line.startsWith(`${ref}\0`));
+    if (!row) return null;
+    const [, sha, symbolic] = row.split('\0');
+    if (symbolic || !sha || !objectId.test(sha)) throw new ApiFailure('LOCAL_GIT_UNSAFE');
+    return sha;
+  };
+}
+
+export async function branchHead(repo: GitRoot, branch: string): Promise<string | null> {
+  const read = await observeHeads(repo, [branch]);
+  return read(branch);
 }
 
 export async function isAncestor(repo: GitRoot, ancestor: string, tip: string): Promise<boolean> {

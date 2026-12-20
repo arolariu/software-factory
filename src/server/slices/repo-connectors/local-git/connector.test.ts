@@ -1,13 +1,50 @@
+import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
+import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import * as commands from './git.js';
 import { createLocalGitConnector } from './connector.js';
 import { createLocalConnectionRecords } from '../../identity/module.js';
-import { connectedFixture, localFixture } from './fixtures.js';
+import { connectedFixture, localFixture, localInstance } from './fixtures.js';
+import { commitRefs } from './refs.js';
 import { createLocalSelections } from './selection.js';
 import { jsonEntry } from './tracker.js';
 
+it('isolates two copies after a failed first operation', async () => {
+  const a = await localFixture(openMigratedTestDb());
+  writeFileSync(join(a.root, 'README.md'), 'private');
+  a.db.exec("UPDATE identities SET login='edited'");
+  a.git('branch', 'private');
+  const next = a.git('commit-tree', 'HEAD^{tree}', '-p', a.initial, '-m', 'new');
+  await expect(commitRefs(a.repo, [{ ref: 'main', expected: a.initial, next }]))
+    .rejects.toMatchObject({ code: 'LOCAL_GIT_CHECKED_OUT' });
+  expect(existsSync(join(a.repo.gitDir, 'index.lock'))).toBe(false);
+  const b = await localFixture(openMigratedTestDb());
+  expect(a.repo.identity).not.toBe(b.repo.identity);
+  expect(readFileSync(join(b.root, 'README.md'), 'utf8')).toBe('initial\n');
+  expect(b.repo.branches).toEqual(['main']);
+  expect(b.db.prepare('SELECT login FROM identities').get()).toEqual({ login: 'fixture' });
+  expect(b.db.pragma('foreign_keys', { simple: true })).toBe(1);
+  const { base, data } = localInstance(openMigratedTestDb());
+  expect(existsSync(data)).toBe(true);
+  expect(existsSync(join(base, 'project'))).toBe(false);
+}, 30_000);
+
+it('verifies both bound tips together and reports tracker drift before a bad target', async () => {
+  const { git, binding, connectionId, connector, owner } = await connectedFixture(openMigratedTestDb());
+  const spy = vi.spyOn(commands, 'gitText');
+  try {
+    expect((await connector.verify(connectionId, owner)).head).toBe(binding.head);
+    expect(spy.mock.calls.filter(([, args]) => args[0] === 'for-each-ref')).toHaveLength(1);
+    git('branch', 'other');
+    git('branch', '-f', binding.artifactBranch, 'other');
+    git('symbolic-ref', 'refs/heads/main', 'refs/heads/other');
+    await expect(connector.verify(connectionId, owner)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  } finally { spy.mockRestore(); }
+}, 30_000);
+
 it('keeps stable identity and alias across a move, and does not replace its pinned lineage with a different copy', async () => {
-  const { db, connector, owner, connectionId, initial, base, binding, git, root } = await connectedFixture();
+  const { db, connector, owner, connectionId, initial, base, binding, git, root } = await connectedFixture(openMigratedTestDb());
   const records = createLocalConnectionRecords(db);
   expect(() => records.owner('not-an-owner')).toThrow('ACCESS_DENIED');
   expect(() => records.attach('not-an-owner', binding.repositoryId, connectionId, 1, 'replacement')).toThrow('ACCESS_DENIED');
@@ -24,7 +61,7 @@ it('keeps stable identity and alias across a move, and does not replace its pinn
 }, 60_000);
 
 it('uses a stable fallback artifact locator without a login and rejects a different directory at selection time', async () => {
-  const { db, data, root, git, initial } = await localFixture();
+  const { db, data, root, git, initial } = await localFixture(openMigratedTestDb());
   db.exec('UPDATE identities SET login=NULL');
   const selections = createLocalSelections(db, data);
   const connector = createLocalGitConnector(db, selections);
@@ -42,8 +79,8 @@ it('uses a stable fallback artifact locator without a login and rejects a differ
 }, 45_000);
 
 it('does not adopt a tracker grafted onto project history or an unrelated branch receipt', async () => {
-  const { git, binding, initial, root, owner, connector } = await connectedFixture();
-  const { db, data } = await localFixture();
+  const { git, binding, initial, root, owner, connector } = await connectedFixture(openMigratedTestDb());
+  const { db, data } = localInstance(openMigratedTestDb());
   const selections = createLocalSelections(db, data);
   const fresh = createLocalGitConnector(db, selections);
   const selectionId = await selections.stageLocalSelection(owner.id, root);
@@ -64,7 +101,7 @@ it('does not adopt a tracker grafted onto project history or an unrelated branch
 }, 60_000);
 
 it('refuses an indirect target before creating a tracker, and rechecks changed Git configuration before writes', async () => {
-  const { git, data, root, db, initial } = await localFixture();
+  const { git, data, root, db, initial } = await localFixture(openMigratedTestDb());
   const owner = { id: 'owner' };
   const selections = createLocalSelections(db, data);
   const connector = createLocalGitConnector(db, selections);
@@ -84,7 +121,7 @@ it('refuses an indirect target before creating a tracker, and rechecks changed G
 }, 60_000);
 
 it('does not initialize the artifact ref if the target changes after the last inspection', async () => {
-  const { git, db, data, root, initial } = await localFixture();
+  const { git, db, data, root, initial } = await localFixture(openMigratedTestDb());
   const selections = createLocalSelections(db, data);
   const connector = createLocalGitConnector(db, selections);
   const selectionId = await selections.stageLocalSelection('owner', root);
@@ -100,13 +137,13 @@ it('does not initialize the artifact ref if the target changes after the last in
 }, 30_000);
 
 it('will not adopt a tracker with missing issue records, counter rollback, or an unreferenced history entry', async () => {
-  const fixture = await connectedFixture();
+  const fixture = await connectedFixture(openMigratedTestDb());
   const { connector, binding, initial, git, owner, root } = fixture;
   const tracker = connector.tracker(binding);
   const counter = jsonEntry('local/counters.json', { nextIssue: 2, nextPull: 1 });
   await tracker.publish(binding.head, 'gap', [counter]);
   async function importCopy() {
-    const { db, data } = await localFixture();
+    const { db, data } = localInstance(openMigratedTestDb());
     const selections = createLocalSelections(db, data);
     const fresh = createLocalGitConnector(db, selections);
     const selectionId = await selections.stageLocalSelection(owner.id, root);
@@ -126,7 +163,7 @@ it('will not adopt a tracker with missing issue records, counter rollback, or an
 }, 90_000);
 
 it('binds the approved tips once, without an OAuth grant, and reconnects only to the same tracker', async () => {
-  const { db, git, data, root, initial } = await localFixture();
+  const { db, git, data, root, initial } = await localFixture(openMigratedTestDb());
   const owner = { id: 'owner' };
   const selections = createLocalSelections(db, data);
   const connector = createLocalGitConnector(db, selections);
@@ -177,7 +214,7 @@ it('binds the approved tips once, without an OAuth grant, and reconnects only to
 }, 60_000);
 
 it('holds writes when a local target or tracker disappears and never reinitializes it on reconnect', async () => {
-  const { owner, connector, binding, git, initial, connectionId, root } = await connectedFixture();
+  const { owner, connector, binding, git, initial, connectionId, root } = await connectedFixture(openMigratedTestDb());
   const items = connector.workItems(connectionId, owner);
   git('checkout', '-qb', 'other');
   git('branch', '-d', 'main');

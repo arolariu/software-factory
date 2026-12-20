@@ -213,6 +213,9 @@ root for ten minutes. The owner confirms the target and artifact refs. The
 [connector](../../src/server/slices/repo-connectors/local-git/connector.ts) creates
 or adopts an orphan tracker, binds the repository UUID and filesystem identity
 to the connection generation, and schedules Sync without a repository grant.
+Within a single tracker read, the connector lists the pinned tree once and
+reads validated blob IDs in groups of up to four. Live ref observations are
+not carried across operations or used in place of conditional writes.
 Sync can record a proven manual merge before refreshing the local issue and PR lists.
 
 [Settings](../../src/web/slices/settings/SettingsPage.svelte) asks the owner to
