@@ -50,6 +50,7 @@ interface RepoTemplate {
 }
 
 let repoTemplate: RepoTemplate | null = null;
+let workflowTemplate: Promise<RepoTemplate> | undefined;
 
 beforeAll(async () => {
   const root = mkdtempSync(join(tmpdir(), 'factory-workspace-template-'));
@@ -75,6 +76,7 @@ beforeAll(async () => {
 });
 
 afterAll(() => {
+  workflowTemplate = undefined;
   if (repoTemplate !== null) {
     rmSync(repoTemplate.root, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
     repoTemplate = null;
@@ -90,8 +92,8 @@ interface TestFixture {
   port: GitWorkspacePort;
 }
 
-function buildRepoFixture(root: string): TestFixture {
-  if (repoTemplate === null) {
+function buildRepoFixture(root: string, template = repoTemplate): TestFixture {
+  if (template === null) {
     throw new Error('Repo template not initialized.');
   }
   const bareRemote = join(root, 'remote.git');
@@ -99,16 +101,32 @@ function buildRepoFixture(root: string): TestFixture {
   const seedDir = join(root, 'seed');
 
   mkdirSync(workspacesRoot, { recursive: true });
-  cpSync(repoTemplate.bareRemote, bareRemote, { recursive: true });
-  cpSync(repoTemplate.seedDir, seedDir, { recursive: true });
+  cpSync(template.bareRemote, bareRemote, { recursive: true });
+  cpSync(template.seedDir, seedDir, { recursive: true });
 
   const port = createGitWorkspacePort({ workspacesRoot, allowLocalRemotes: true });
-  return { root, bareRemote, workspacesRoot, seedDir, initialSha: repoTemplate.initialSha, port };
+  return { root, bareRemote, workspacesRoot, seedDir, initialSha: template.initialSha, port };
 }
 
 function createRepoFixture(registerCleanup: RegisterCleanup): TestFixture {
   const root = makeTempDir('factory-workspace-fixture-', registerCleanup);
   return buildRepoFixture(root);
+}
+
+async function createWorkflowFixture(registerCleanup: RegisterCleanup): Promise<TestFixture> {
+  if (!repoTemplate) throw new Error('Repo template not initialized.');
+  const templateRoot = join(repoTemplate.root, 'workflows');
+  workflowTemplate ??= (async () => {
+    const seed = buildRepoFixture(templateRoot);
+    const initialSha = await pushRemoteCommit(seed, 'main', {
+      '.github/workflows/ci.yml': 'name: CI\non: push\n',
+      '.github/workflows/legacy.yml': 'name: Legacy\n',
+      '.github/workflows/rename-old.yml': 'name: Rename Me\njobs:\n  test:\n    runs-on: ubuntu-latest\n',
+    }, 'Seed workflows on main');
+    return { ...seed, initialSha };
+  })();
+  const template = await workflowTemplate;
+  return buildRepoFixture(makeTempDir('factory-workspace-fixture-', registerCleanup), template);
 }
 
 export async function withRepoFixture<T>(fn: (fixture: TestFixture) => Promise<T>): Promise<T> {
@@ -1287,21 +1305,9 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
   });
 
   it('allows unchanged inherited .github/workflows/** from MERGE_HEAD during conflict validation and commitAll', async ({ onTestFinished }) => {
-    const fixture = createRepoFixture(onTestFinished);
+    const fixture = await createWorkflowFixture(onTestFinished);
     const runId = 'run_inherit_workflows1';
     const branchName = runBranchName(85, runId);
-
-    // Seed initial workflows on main before creating the run branch
-    await pushRemoteCommit(
-      fixture,
-      'main',
-      {
-        '.github/workflows/ci.yml': 'name: CI\non: push\n',
-        '.github/workflows/legacy.yml': 'name: Legacy\n',
-        '.github/workflows/rename-old.yml': 'name: Rename Me\njobs:\n  test:\n    runs-on: ubuntu-latest\n',
-      },
-      'Seed workflows on main',
-    );
 
     const { workspacePath } = await fixture.port.ensureWorkspace({
       runId,
@@ -1389,11 +1395,9 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
   });
 
   it('rejects resolver edits to workflows, created workflows, and .git/** during conflict resolution even with allowInheritedFromMergeHead', async ({ onTestFinished }) => {
-    const fixture = createRepoFixture(onTestFinished);
+    const fixture = await createWorkflowFixture(onTestFinished);
     const runId = 'run_reject_wf_tamper1';
     const branchName = runBranchName(87, runId);
-
-    await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: CI\n' }, 'Seed workflow');
 
     const { workspacePath } = await fixture.port.ensureWorkspace({
       runId,
@@ -1502,11 +1506,10 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
   });
 
   it('rejects unmerged workflow conflicts even when allowInheritedFromMergeHead is true', async ({ onTestFinished }) => {
-    const fixture = createRepoFixture(onTestFinished);
+    const fixture = await createWorkflowFixture(onTestFinished);
     const runId = 'run_unmerged_workflow1';
     const branchName = runBranchName(86, runId);
 
-    await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: Base\n' }, 'Seed workflow');
     // Push conflicting branch commit directly to remote branch so branch already has a workflow change
     await pushRemoteCommit(fixture, branchName, { '.github/workflows/ci.yml': 'name: Branch\n' }, 'Branch workflow');
     await pushRemoteCommit(fixture, 'main', { '.github/workflows/ci.yml': 'name: Main\n' }, 'Main workflow');
@@ -1537,35 +1540,30 @@ describe.concurrent('createGitWorkspacePort', { timeout: 60_000 }, () => {
   });
 
   it('ensureDirectory creates nested workspace directories safely and refuses symlinks, traversal, and protected paths', async ({ onTestFinished }) => {
-    const fixture = createRepoFixture(onTestFinished);
-    const runId = 'run_ensure_dir_safe_01';
-    const branchName = runBranchName(87, runId);
+    const root = makeTempDir('factory-workspace-directories-', onTestFinished);
+    const workspacesRoot = join(root, 'workspaces');
+    const port = createGitWorkspacePort({ workspacesRoot });
+    const workspacePath = join(workspacesRoot, 'run_ensure_dir_safe_01');
+    mkdirSync(workspacePath, { recursive: true });
+    writeFileSync(join(workspacePath, 'README.md'), 'existing file');
 
-    const { workspacePath } = await fixture.port.ensureWorkspace({
-      runId,
-      remoteUrl: fixture.bareRemote,
-      defaultBranch: 'main',
-      branchName,
-      auth: testAuth,
-    });
-
-    await fixture.port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
+    await port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
     expect(existsSync(join(workspacePath, 'docs', 'plans', 'issue-87'))).toBe(true);
     // Calling again on existing safe directory is idempotent
-    await fixture.port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
+    await port.ensureDirectory!(workspacePath, 'docs/plans/issue-87');
 
     // Reject traversal, absolute, and protected paths
-    await expect(fixture.port.ensureDirectory!(workspacePath, '../outside')).rejects.toThrow(/WORKSPACE_ESCAPE/);
-    await expect(fixture.port.ensureDirectory!(workspacePath, '.git/hooks')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
-    await expect(fixture.port.ensureDirectory!(workspacePath, '.github/workflows/sub')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
-    await expect(fixture.port.ensureDirectory!(workspacePath, 'README.md/sub')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    await expect(port.ensureDirectory!(workspacePath, '../outside')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    await expect(port.ensureDirectory!(workspacePath, '.git/hooks')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
+    await expect(port.ensureDirectory!(workspacePath, '.github/workflows/sub')).rejects.toThrow(/FORBIDDEN_PATH_MODIFIED/);
+    await expect(port.ensureDirectory!(workspacePath, 'README.md/sub')).rejects.toThrow(/WORKSPACE_ESCAPE/);
 
     // Reject symlink pointing outside workspace (directory junction on Windows, symlink on POSIX)
-    const outsideDir = join(fixture.root, 'outside-target');
+    const outsideDir = join(root, 'outside-target');
     mkdirSync(outsideDir, { recursive: true });
     const symlinkDocs = join(workspacePath, 'linked-docs');
     symlinkSync(outsideDir, symlinkDocs, process.platform === 'win32' ? 'junction' : 'dir');
-    await expect(fixture.port.ensureDirectory!(workspacePath, 'linked-docs/plans/issue-87')).rejects.toThrow(/WORKSPACE_ESCAPE/);
+    await expect(port.ensureDirectory!(workspacePath, 'linked-docs/plans/issue-87')).rejects.toThrow(/WORKSPACE_ESCAPE/);
     expect(existsSync(join(outsideDir, 'plans'))).toBe(false);
   });
 });
