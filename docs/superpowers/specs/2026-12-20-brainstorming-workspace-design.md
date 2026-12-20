@@ -1,6 +1,6 @@
 # A workspace for brainstorming, reviewing an idea and recovering a draft
 
-**Status:** Proposed for owner review, 2026-12-20. This describes a follow-up
+**Status:** Approved for [implementation planning](../plans/2026-12-20-brainstorming-workspace.md), 2026-12-20. This describes a follow-up
 to the [shipped work-item brainstorm](2026-12-18-work-item-brainstorming-design.md),
 not current behavior.
 
