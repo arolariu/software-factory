@@ -93,8 +93,16 @@ it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed ste
   wait.resolve();
   if (mode === 'legacy') {
     id = store.start(binding, team).id;
+    const first = store.beginRound(binding, id)!;
+    store.record(first, { kind: 'candidate', peer: 1, summary: 'First draft', draft: { title: 'Export', body: 'One page.', labels: [] } });
+    for (let peer = 1; peer <= 5; peer++) {
+      store.record(first, { kind: 'vote', peer, version: 1, verdict: 'agree', explanation: 'First version.' });
+    }
+    store.command(binding, id, {
+      action: 'refine', text: 'Include all pages', requestId: 'refine', expectedSequence: store.read(binding, id).sequence,
+    });
     const key = store.beginRound(binding, id)!;
-    for (let peer = 1; peer <= 5; peer++) store.record(key, { kind: 'proposal', text: 'Consider version two', peer });
+    for (let peer = 1; peer <= 5; peer++) store.record(key, { kind: 'proposal', text: 'Agree on v2', peer });
     store.record(key, { kind: 'pause', problem: 'DRAFT_TIMEOUT' });
   } else {
     if (mode === 'group') control.timeoutPeers = new Set([2, 4]);
@@ -103,7 +111,10 @@ it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed ste
   }
   const read = () => service.read(owner, 'c', id);
   await vi.waitFor(() => expect(read().state).toBe('paused'));
-  expect(read().current).toBeNull();
+  if (mode === 'legacy') {
+    expect(read()).toMatchObject({ votes: [], current: { version: 1 }, recovery: 'review_saved' });
+    expect(control.calls).toBe(0);
+  } else expect(read().current).toBeNull();
   if (mode === 'writer') expect(read().votes).toHaveLength(5);
   if (mode === 'group') expect(read().votes).toHaveLength(3);
   control.stages.length = 0;
@@ -119,10 +130,11 @@ it.each(['writer', 'group', 'changed', 'legacy'])('resumes only the reviewed ste
   expect(await service.command(owner, 'c', id, command)).toEqual(result);
   await vi.waitFor(() => expect(read().state).toBe('ready'));
   expect(control.stages).toHaveLength(plan.normal);
-  expect(control.stages.at(-1)).toBe('revise:1');
+  expect(control.stages.at(-1)).toBe(mode === 'legacy' ? 'revise:2' : 'revise:1');
   expect(control.stages).not.toContain('contribute:1');
   if (mode === 'group') expect(control.stages.slice(0, 2).sort()).toEqual(['review:2','review:4']);
-  expect(read()).toMatchObject({ round: 1, current: { version: 1 }, decisionBasis: 'idea' });
+  const version = mode === 'legacy' ? 2 : 1;
+  expect(read()).toMatchObject({ round: version, current: { version }, decisionBasis: 'idea' });
 });
 
 it('yields between full retention batches and cancels a scheduled follow-up on shutdown', async () => {
@@ -356,9 +368,9 @@ it('only refines a ready board and releases the entire team when a stale refinem
   expect(read().roster.map(p => p.credits)).toEqual([5, 5]);
 });
 
-async function portal() {
+async function portal(highWaterMark?: number) {
   const { service, wait, control } = setup();
-  const app = Fastify();
+  const app = Fastify(highWaterMark ? { http: { highWaterMark } } : {});
   const sseRegistry = createSseSessionRegistry();
   const origin = 'https://factory.example';
   const guards = createSessionGuards({ origin, resolveRequester: () => owner, verifyCsrf: () => true });
@@ -424,6 +436,28 @@ it('closes an idle live view after repository access changes, even without a new
     await vi.advanceTimersByTimeAsync(15_000);
     expect((await reader.read()).done).toBe(true);
   } finally { vi.useRealTimers(); }
+});
+
+it('catches up to the final committed sequence after a burst fills the live stream buffer', async () => {
+  const { service, wait, host, headers, root, post, sseRegistry } = await portal(1024);
+  const { id } = (await post(root, { ...input, agents: 20 })).json();
+  const stream = await fetch(`${host}${root}/${id}/stream`, { headers, signal: AbortSignal.timeout(5_000) });
+  const reader = stream.body!.pipeThrough(new TextDecoderStream()).getReader();
+  const first = await reader.read();
+  expect(first.value).toContain('"state":"discussing"');
+  wait.resolve();
+  let notices = '';
+  while (!notices.includes('"state":"ready"')) {
+    const next = await reader.read();
+    if (next.done) break;
+    notices += next.value;
+  }
+  const board = service.read(owner, 'c', id);
+  expect(board.state).toBe('ready');
+  expect(notices).toContain(`id: ${board.sequence}\n`);
+  expect(notices).not.toContain('A proposal');
+  sseRegistry.closeForSession('sample');
+  expect((await reader.read()).done).toBe(true);
 });
 
 it('exposes comparable prices and recovers from a cold start without dispatching a model turn', async () => {

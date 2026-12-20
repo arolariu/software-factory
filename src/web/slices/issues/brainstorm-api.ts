@@ -80,9 +80,9 @@ export async function readWorkspace(key: string, signal: AbortSignal): Promise<B
   return { ...result, board: await readBoard(result.connectionId, key, signal, result.board) };
 }
 
-export async function readBoard(id: string, key: string, signal: AbortSignal, previous?: BrainstormDetailDto) {
-  const posts = [...(previous?.posts ?? [])];
-  let cursor = previous?.nextCursor ?? previous?.sequence ?? 0;
+export async function readBoard(id: string, key: string, signal: AbortSignal, previous: BrainstormDetailDto) {
+  const posts = [...previous.posts];
+  let cursor = previous.nextCursor ?? previous.sequence;
   let page: BrainstormDetailDto;
   do {
     page = await readPortal<BrainstormDetailDto>(`${room(id, key)}?afterSeq=${cursor}`, signal);
@@ -156,6 +156,7 @@ export function boardProblem(code?: string, source?: 'github-publication' | 'rep
       return 'The discussion changed. Review the latest version before continuing.';
     case 'BRAINSTORM_CONTEXT_FULL':
       return 'The discussion is too long to include every instruction. Archive it and start with a shorter brief.';
+    case 'BRAINSTORM_ROUND_TIMEOUT': return 'The round reached its time limit. Completed steps are saved.';
     case 'DRAFT_INVALID_INPUT': return 'Remove sensitive information or shorten the text before posting.';
     case 'DRAFT_TIMEOUT': return 'The round timed out. Check the discussion before continuing.';
     case 'DRAFT_INVALID_RESPONSE': return 'An agent returned an invalid response. Valid replies are saved. Check the incomplete step before continuing.';

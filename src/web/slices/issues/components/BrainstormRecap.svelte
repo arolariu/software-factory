@@ -15,6 +15,8 @@
   let next = $state<number | null>(null);
   let busy = $state(false), error = $state('');
   const item = $derived(items.find(r => r.current.version === selected) ?? items[0]);
+  const goal = $derived(board.posts.find(p => p.kind === 'idea'));
+  const guidance = $derived(board.posts.find(p => p.kind === 'guidance' && p.sequence === item?.guidanceSequence));
   const proposals = $derived(new Map(board.posts.filter(p => p.round === item?.round && p.kind === 'proposal')
     .map(p => [p.peer, p])));
 
@@ -25,15 +27,22 @@
     try {
       const page = await readRounds(connectionId, board.id, more ? next : null, request.signal);
       if (request.signal.aborted) return;
-      const loaded = new Set(items.map(r => r.current.version));
-      items = more ? [...items, ...page.items.filter(r => !loaded.has(r.current.version))] : page.items;
-      next = page.nextCursor;
-      if (!more && version && !items.some(r => r.current.version === version)) {
+      if (!more && version && !page.items.some(r => r.current.version === version)) {
         const older = await readRounds(connectionId, board.id, version + 1, request.signal);
         if (request.signal.aborted) return;
         const target = older.items.find(r => r.current.version === version);
-        if (target) items = [...items, target];
+        if (!target) {
+          error = 'This recap is no longer available. Reopen the session to check its saved history.';
+          return;
+        }
+        if (page.nextCursor === version + 1) {
+          page.items.push(...older.items);
+          page.nextCursor = older.nextCursor;
+        } else page.items.push(target);
       }
+      const loaded = new Set(items.map(r => r.current.version));
+      items = more ? [...items, ...page.items.filter(r => !loaded.has(r.current.version))] : page.items;
+      next = page.nextCursor;
     } catch (problem) {
       if (request.signal.aborted) return;
       if (accessProblem(problem) || problemCode(problem) === 'NOT_FOUND') onLost(problem);
@@ -51,7 +60,7 @@
   <div class="choices" role="group" aria-label="Saved rounds">
     {#each items as round (round.current.version)}
       <button type="button" aria-pressed={item === round} onclick={() => selected = round.current.version}>
-        Round {round.round} · v{round.current.version}
+        {`Round ${round.round} · v${round.current.version}`}
       </button>
     {/each}
     {#if next}<button type="button" disabled={busy} onclick={() => void load(true)}>Older rounds</button>{/if}
@@ -63,15 +72,18 @@
   {#if item}
     {@const agreed = item.votes.filter(v => v.verdict === 'agree').length}
     <div class="recap">
-      <strong>Round {item.round} recap · {item.basis === 'idea' ? 'Idea verdicts' : 'Earlier draft review'}</strong>
-      <span>{agreed} of {board.roster.length} agree</span>
+      <strong>{`Round ${item.round} recap · ${item.basis === 'idea' ? 'Idea verdicts' : 'Earlier draft review'}`}</strong>
+      <span>{`${agreed} of ${board.roster.length} agree`}</span>
+      {#if goal}<p><strong>Goal:</strong> {goal.text}</p>{/if}
+      {#if guidance}<p><strong>Latest guidance:</strong> {guidance.text}</p>{/if}
       <p>{item.current.summary}</p>
     </div>
     {#each board.roster as member (member.peer)}
       {@const proposal = proposals.get(member.peer)}
       {@const vote = item.votes.find(v => v.peer === member.peer)}
+      {@const verdict = vote ? vote.verdict === 'agree' ? 'Agreed' : 'Objected' : 'No verdict'}
       <article>
-        <strong>Agent {member.peer} · {member.model} · {vote ? vote.verdict === 'agree' ? 'Agreed' : 'Objected' : 'No verdict'}</strong>
+        <strong>{`Agent ${member.peer} · ${member.model} · ${verdict}`}</strong>
         {#if proposal}
           <p>{proposal.text}</p>
           <button type="button" class="quiet-action" onclick={() => onShow(proposal)}>Show in log</button>
@@ -79,7 +91,7 @@
         {#if vote}<p class:blocked={vote.verdict === 'object'}>{vote.explanation}</p>{/if}
       </article>
     {/each}
-    <h3>Saved work item v{item.current.version} · {item.current.title}</h3>
+    <h3>{`Saved work item v${item.current.version} · ${item.current.title}`}</h3>
     <p>Labels: {item.current.labels.join(', ') || 'None'}</p>
     <MarkdownPreview markdown={item.current.body} />
   {:else if !busy && !error}

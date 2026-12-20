@@ -74,9 +74,9 @@
 
   function draftSeed(): StartBrainstormDto['seed'] | undefined {
     const prompt = idea.trim();
-    const title = seed?.title?.trim();
-    const body = seed?.body;
-    const labels = seed?.labels ?? [];
+    const title = seed.title?.trim();
+    const body = seed.body;
+    const labels = seed.labels ?? [];
     if (prompt) return { prompt, ...(title && { title }), ...(body && { body }), labels };
     if (title) return { title, ...(body && { body }), labels };
     if (body?.trim()) return { body, labels };
@@ -104,7 +104,7 @@
   }
 
   onMount(() => {
-    idea = seed?.prompt ?? '';
+    idea = seed.prompt ?? '';
     void load();
     return () => { controller.abort(); };
   });
@@ -197,7 +197,9 @@
       {:else if busy}
         <p role="status">Checking agents and available models…</p>
       {:else}
-        {#if options}<p role="alert">{boardProblem(options.availability.available ? undefined : options.availability.reasonCode, 'repository')}</p>{/if}
+        {#if options && !options.availability.available}
+          <p role="alert">{boardProblem(options.availability.reasonCode, 'repository')}</p>
+        {/if}
         <button type="button" onclick={() => void load()}>Retry setup</button>
       {/if}
       <p class="muted">Copilot receives your draft and available repository context. More agents and higher effort can use more credits. The board stays private to this Factory.</p>

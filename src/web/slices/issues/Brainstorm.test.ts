@@ -1,6 +1,7 @@
 import { mount, tick, unmount } from 'svelte';
 import { afterEach, expect, it, vi } from 'vitest';
 import { cdp, page, userEvent } from 'vitest/browser';
+import type { BrainstormPost } from '../../../shared/slices/issues/brainstorm.js';
 import Portal from '../../routes/Portal.test-helper.svelte';
 import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { connections, sampleIssue } from './work-pages.test-helper.js';
@@ -23,9 +24,9 @@ let cleanup: () => Promise<void>;
 afterEach(async () => { await cleanup(); vi.useRealTimers(); vi.unstubAllGlobals(); });
 
 type Transport = (url: string, init?: RequestInit) => Response | Promise<Response> | undefined;
-async function open(local = false, respond?: Transport) {
+async function open(local = false, respond?: Transport, path = '/issues') {
   const original = location.href;
-  history.replaceState(null, '', '/issues');
+  history.replaceState(null, '', path);
   sessionStorage.removeItem('factory.scope');
   const target = document.createElement('div');
   document.body.append(target);
@@ -107,7 +108,7 @@ async function open(local = false, respond?: Transport) {
     history.replaceState(null, '', original);
     sessionStorage.removeItem('factory.scope');
   };
-  await button('New work item').click();
+  if (path === '/issues') await button('New work item').click();
   return { control, writes, detail, disconnect: () => source?.dispatchEvent(new Event('error')), change(state: string) {
     control.state = state;
     control.sequence++;
@@ -675,6 +676,151 @@ it('counts filtered sessions, opens inline setup and archives without starting a
   expect(writes.map(w => w.input['action'])).toEqual(['archive', 'resume']);
 });
 
+it('does not turn a reloaded composer handoff into a blank session or a model request', async () => {
+  const requests: string[] = [];
+  const { writes } = await open(false, url => {
+    if (url.includes('brainstorm')) requests.push(url);
+    return undefined;
+  }, '/brainstorming?new=1');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/draft is no longer available/);
+  await expect.element(button('Start brainstorming')).not.toBeInTheDocument();
+  await backToIssues();
+  await expect.element(button('New work item')).toBeVisible();
+  expect(requests).toEqual([]);
+  expect(writes).toHaveLength(0);
+});
+
+it('cancels setup without sending a board request when model selection is still pending', async () => {
+  const { control, writes } = await open();
+  const delayed = Promise.withResolvers<Response>();
+  control.respond = url => url.endsWith('/options') ? delayed.promise : undefined;
+  const title = page.getByLabelText('Title', { exact: true });
+  await title.fill('Original idea');
+  await button('Brainstorm with AI').click();
+  await expect.element(page.getByText(/Checking agents/)).toBeVisible();
+  await button('Cancel').click();
+  delayed.reject(new DOMException('Left setup', 'AbortError'));
+  await expect.element(title).toHaveValue('Original idea');
+  expect(writes).toHaveLength(0);
+});
+
+it('does not retarget a scoped library to a different supported repository', async () => {
+  const { writes } = await open(false, url => {
+    if (url === '/api/connections') return Response.json({ items: [enterprise, ...connections] });
+    if (url.endsWith('/brainstorms?repo=enterprise')) return Response.json({ items: [], nextCursor: null });
+    return undefined;
+  }, '/brainstorming?repo=enterprise');
+  await expect.element(button('New brainstorm')).toBeDisabled();
+  await expect.element(page.getByText(/Choose a GitHub.com or Classic Git repository/)).toBeVisible();
+  await expect.element(button('Export orders')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('uses the selected library destination for setup and retires the private idea on access loss', async () => {
+  const { control, writes } = await open(false, url => {
+    if (url === '/api/connections') return Response.json({ items: [...connections,
+      { ...connections[0], id: 'c2', repoId: 'r2', name: 'Storefront', provider: 'local_git', host: 'local' }] });
+    if (url.startsWith('/api/brainstorms')) return Response.json({ items: [], nextCursor: null });
+    return undefined;
+  }, '/brainstorming');
+  await expect.element(page.getByText('No brainstorms yet')).toBeVisible();
+  await button('Archived 0').click();
+  await expect.element(page.getByText('No sessions with this status')).toBeVisible();
+  await button('New brainstorm').click();
+  const field = page.getByLabelText('What are you exploring?');
+  await field.fill('For the first repository only');
+  control.respond = url => {
+    if (url.endsWith('/c2/issues/brainstorms/options')) return Response.json({
+      accountId: 'account', total: 20, available: 20, availability: { available: true },
+      models: [{ ...models[0], tokenPricing: { unit: 'ai_credits', batchSize: 100, inputPrice: 1, outputPrice: 2 } }, models[2]],
+    });
+    if (url.endsWith('/c2/issues/brainstorms')) return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+    return undefined;
+  };
+  await page.getByRole('main').getByRole('combobox', { name: 'Repository' }).selectOptions('r2');
+  await expect.element(field).toHaveValue('');
+  await expect.element(button('Start brainstorming')).toBeDisabled();
+  await field.fill('For the local tracker');
+  await page.getByRole('checkbox', { name: 'Include a second model family' }).click();
+  await expect.element(page.getByText(/No complete token prices.*second family/)).toBeVisible();
+  await button('Start brainstorming').click();
+  await expect.element(page.getByText(/Reopen Brainstorms after restoring access/)).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  expect(writes).toMatchObject([{ url: '/api/connections/c2/issues/brainstorms', input: { seed: { prompt: 'For the local tracker' } } }]);
+});
+
+it('refreshes live stages and reconciles an archive error by re-reading instead of sending a second command', async () => {
+  const { control, writes, detail } = await open();
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  let initial = true;
+  control.respond = url => {
+    if (url.endsWith('/commands')) {
+      control.state = 'archived';
+      return Response.json({ code: 'BRAINSTORM_CHANGED' }, { status: 409 });
+    }
+    if (url === '/api/brainstorms') return Response.json({ items: initial ? [
+      { ...detail(), stage: 'propose' }, { ...detail(), id: 'second', stage: 'verdict', title: 'Search' },
+      { ...detail(), id: 'third', round: 0, title: 'Starting' },
+    ] : [{ ...detail(), stage: 'draft' }], nextCursor: null });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await expect.element(page.getByText('Proposals', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('Idea verdicts', { exact: true })).toBeVisible();
+  await expect.element(page.getByText(/Preparing · 2 agents/)).toBeVisible();
+  initial = false;
+  control.state = 'paused';
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect.element(page.getByText('Drafting', { exact: true })).toBeVisible();
+  await button('Archive').click();
+  await expect.element(page.getByText(/discussion changed/)).toBeVisible();
+  await expect.element(button('Export orders')).not.toBeInTheDocument();
+  await button('Retry').click();
+  await expect.element(button('Resume')).toBeEnabled();
+  expect(writes.map(w => w.input['action'])).toEqual(['archive']);
+});
+
+it('follows a creation to an uncertain result in the library without reissuing the create', async () => {
+  const { control, writes } = await open();
+  control.state = 'publishing';
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  await button('Brainstorms').click();
+  await expect.element(button('Creating 1')).toBeVisible();
+  await expect.element(button('Archive')).not.toBeInTheDocument();
+  control.state = 'uncertain';
+  await vi.advanceTimersByTimeAsync(10_000);
+  await expect.element(button('Check creation 1')).toBeVisible();
+  await button('Export orders').click();
+  await expect.element(button('Recheck')).toBeEnabled();
+  expect(writes).toHaveLength(0);
+});
+
+it('keeps the library repository and status filters when returning from a workspace', async () => {
+  const { control, writes } = await open(false, url => url === '/api/connections' ? Response.json({ items: [
+    ...connections, { ...connections[0], id: 'c2', repoId: 'r2', name: 'contoso/other' },
+  ] }) : undefined);
+  const reads: string[] = [];
+  control.state = 'paused';
+  control.respond = url => {
+    if (url.startsWith('/api/brainstorms?')) reads.push(url);
+    return undefined;
+  };
+  const main = page.getByRole('main');
+  await button('Brainstorms').click();
+  const repository = main.getByLabelText('Repository', { exact: true });
+  await repository.selectOptions('r2');
+  await button('Paused 1').click();
+  await button('Export orders').click();
+  await expect.element(tab(/Message board/)).toBeVisible();
+  const before = reads.length;
+  await main.getByRole('link', { name: 'Brainstorming' }).click();
+  await expect.element(button('Export orders')).toBeVisible();
+  expect(reads.slice(before)).toEqual(['/api/brainstorms?repo=r2&state=paused']);
+  await expect.element(repository).toHaveValue('r2');
+  await expect.element(button('Paused 1')).toHaveAttribute('aria-pressed', 'true');
+  expect(writes).toHaveLength(0);
+});
+
 it('renames a session without modifying its draft or putting its new name into history', async () => {
   const { writes, detail, control } = await open();
   await button('Brainstorms').click();
@@ -684,9 +830,33 @@ it('renames a session without modifying its draft or putting its new name into h
   control.respond = url => url.includes('/brainstorms/board?') ? Response.json({ ...detail(), displayName: 'Saved export idea' }) : undefined;
   await button('Save name').click();
   await expect.element(page.getByRole('heading', { name: 'Saved export idea' })).toBeVisible();
+  await button('Rename').click();
+  await expect.element(page.getByLabelText('Session name')).toHaveValue('Saved export idea');
+  await page.getByLabelText('Session name').fill('  ');
+  await expect.element(button('Save name')).toBeDisabled();
+  await button('Cancel').click();
   expect(writes).toHaveLength(1);
   expect(writes[0]?.input).toMatchObject({ action: 'rename', name: 'Saved export idea', expectedSequence: 2 });
   expect(`${location.href} ${JSON.stringify(history.state)}`).not.toContain('Saved export idea');
+});
+
+it('keeps a refused name editable, then ends editing when approval in another tab locks the session', async () => {
+  const { control, writes, change } = await open();
+  control.state = 'ready';
+  control.respond = url => url.endsWith('/commands') ? Response.json({ code: 'BRAINSTORM_CHANGED' }, { status: 409 }) : undefined;
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await button('Rename').click();
+  const field = page.getByLabelText('Session name');
+  await field.fill('Queued export');
+  await button('Save name').click();
+  await expect.element(page.getByText(/discussion changed/)).toBeVisible();
+  await expect.element(field).toHaveValue('Queued export');
+  change('publishing');
+  await expect.element(page.getByText('Creating work item')).toBeVisible();
+  await expect.element(field).not.toBeInTheDocument();
+  await expect.element(button('Rename')).not.toBeInTheDocument();
+  expect(writes.map(w => w.input['action'])).toEqual(['rename']);
 });
 
 it('explains both unavailable brainstorm actions on Enterprise without blocking ordinary composing', async () => {
@@ -902,6 +1072,213 @@ it('explains a writer timeout, charges only after recovery confirmation, and nev
   await vi.waitFor(() => expect(writes[1]?.input).toMatchObject({ action: 'retry', attempt: 1, planId: 'reviewed', expectedSequence: 2 }));
 });
 
+it('distinguishes proposals, a correcting reviewer, writing and a saved provisional draft with an objection', async () => {
+  const { control, detail, change, writes } = await open();
+  const snapshot = detail();
+  const posts: BrainstormPost[] = [
+    { ...snapshot.posts[0]!, kind: 'idea' }, { ...snapshot.posts[1]!, kind: 'proposal' },
+  ];
+  let stage = 'propose';
+  control.respond = url => {
+    if (!url.includes('/brainstorms/board?')) return;
+    const complete = stage === 'complete';
+    return Response.json({
+      ...detail(), decisionBasis: 'idea', current: complete ? snapshot.current : snapshot.previous, previous: null,
+      posts, votes: stage === 'draft' || complete
+        ? [snapshot.votes[0], { peer: 2, verdict: 'object', explanation: 'Check the limit.' }] : [],
+      progress: { stage, writer: 2, attempt: 1, proposals: stage === 'propose' ? 1 : 2,
+        verdicts: stage === 'draft' || complete ? 2 : 0, corrections: stage === 'propose' ? 0 : 1,
+        steps: complete ? [] : [{ peer: 2, status: stage === 'verdict' ? 'correcting' : 'working', problem: null }] },
+    });
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByText('Proposals 1/2')).toBeVisible();
+  await expect.element(page.getByText('Idea verdicts 0/2')).toBeVisible();
+  stage = 'verdict';
+  posts.push({ ...posts[1]!, sequence: 3, peer: 1, text: 'Review export limits' });
+  change('discussing');
+  await expect.element(page.getByText('Corrections 1/3')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: /Agent 2 .* correcting/ })).toBeVisible();
+  stage = 'draft';
+  posts.push({ ...posts[1]!, sequence: 4, peer: 1, version: null, kind: 'agree', text: 'Clear goal.' },
+    { ...posts[1]!, sequence: 5, version: null, kind: 'object', text: 'Check the limit.' });
+  control.sequence = 4;
+  change('discussing');
+  await expect.element(page.getByText(/Agent 2 writing v2/)).toBeVisible();
+  await expect.element(button('Round 2 recap')).not.toBeInTheDocument();
+  await tab(/Work item/).click();
+  await expect.element(page.getByText(/Last saved draft · v1/)).toBeVisible();
+  stage = 'complete';
+  posts.push({ ...posts[1]!, sequence: 6, kind: 'revision', version: 2, text: 'Includes all pages' });
+  change('discussing');
+  await expect.element(page.getByText('Round saved')).toBeVisible();
+  change('paused');
+  await expect.element(page.getByText('Provisional draft')).toBeVisible();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  await tab(/Message board/).click();
+  await expect.element(button('View objection')).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Round 2 recap' })).toMatchTextContent(/1 of 2 agree/);
+  await button('View objection').click();
+  await expect.element(page.getByRole('region', { name: 'Event horizon' })).toMatchTextContent(/Agent 2.*Idea/);
+  expect(writes).toHaveLength(0);
+});
+
+it('offers six turns, not approval, for a legacy v1 with five saved proposals mentioning agreement on v2', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.sequence = 6;
+  const peers = [1, 2, 3, 4, 5];
+  control.respond = url => {
+    if (url.endsWith('/recovery')) return Response.json({
+      action: 'review_saved', attempt: 0, stage: 'verdict', planId: 'fresh', peers, context: 'unknown', normal: 6, maximum: 9,
+    });
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), recovery: 'review_saved', problem: 'DRAFT_TIMEOUT', current: detail().previous, previous: null, votes: [],
+      roster: peers.map(peer => ({ ...detail().roster[0], peer })),
+      posts: [detail().posts[0], ...peers.map(peer => ({ ...detail().posts[1], sequence: peer + 1, peer, text: 'Agree on v2' }))],
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/5 proposals saved.*No idea verdicts/);
+  await expect.element(page.getByText('0 of 5 agree')).toBeVisible();
+  await button('Review saved proposals').click();
+  await expect.element(page.getByText(/6 model turns.*up to 9/)).toBeVisible();
+  await expect.element(page.getByText(/Repository context could not be verified/)).toBeVisible();
+  await button('Cancel').click();
+  await tab(/Work item/).click();
+  await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  expect(writes.some(w => w.input['action'])).toBe(false);
+  await button('Review saved proposals').click();
+  await button('Confirm review').click();
+  await vi.waitFor(() => expect(writes.at(-1)?.input).toMatchObject({ action: 'review_saved', attempt: 0, expectedSequence: 6 }));
+});
+
+it('reuses the priced group retry after a lost acknowledgement without authorizing another round', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  let lost = true;
+  control.respond = url => {
+    if (url.endsWith('/recovery')) return Response.json({
+      action: 'retry', attempt: 1, stage: 'propose', planId: 'group', peers: [1, 2], context: 'unchanged', normal: 5, maximum: 8,
+    });
+    if (url.endsWith('/commands')) {
+      if (lost) return Promise.reject(new TypeError('Response lost'));
+      control.state = 'discussing';
+      return Response.json({ id: 'board', sequence: 3 }, { status: 202 });
+    }
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), current: null, previous: null, votes: [], problem: 'DRAFT_TIMEOUT', recovery: 'retry',
+      progress: { stage: 'propose', proposals: 0, verdicts: 0, writer: 2, corrections: 0,
+        steps: [1, 2].map(peer => ({ peer, status: 'failed', problem: 'DRAFT_TIMEOUT' })) },
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/agent timed out.*Agent 1, Agent 2/);
+  await button('Retry 2 failed agents').click();
+  await expect.element(page.getByText(/5 model turns.*up to 8/)).toBeVisible();
+  await button('Confirm retry').click();
+  await expect.element(page.getByText(/request could not be completed/)).toBeVisible();
+  lost = false;
+  await button('Confirm retry').click();
+  await expect.element(button('Pause agents')).toBeVisible();
+  const commands = writes.filter(w => w.url.endsWith('/commands'));
+  expect(commands.map(w => w.input['action'])).toEqual(['retry', 'retry']);
+  expect(commands[1]?.input).toEqual(commands[0]?.input);
+});
+
+it('names the failed step and requires a new review when the repository changed after automatic correction', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.respond = url => {
+    if (url.endsWith('/recovery')) return Response.json({
+      action: 'review_saved', attempt: 1, stage: 'verdict', planId: 'changed', peers: [1, 2], context: 'changed', normal: 3, maximum: 5,
+    });
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), decisionBasis: 'idea', problem: 'DRAFT_INVALID_RESPONSE', votes: [],
+      progress: { stage: 'verdict', proposals: 2, verdicts: 1, writer: 2, corrections: 1,
+        steps: [{ peer: 1, status: 'submitted', problem: null }, { peer: 2, status: 'failed', problem: 'DRAFT_INVALID_RESPONSE' }] },
+      recovery: 'retry',
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/idea verdict.*automatic correction.*Agent 2/i);
+  await button('Retry this agent').click();
+  await expect.element(page.getByText(/repository context changed/i)).toMatchTextContent(/labels.*fresh verdicts/i);
+  await expect.element(page.getByText(/3 model turns.*up to 5/)).toBeVisible();
+  expect(writes.some(w => w.input['action'])).toBe(false);
+  await button('Confirm review').click();
+  await vi.waitFor(() => expect(writes.at(-1)?.input).toMatchObject({ action: 'review_saved', planId: 'changed' }));
+});
+
+it('retires an outdated recovery estimate and drops the board if access disappears during recheck', async () => {
+  const { control, change, detail, writes } = await open();
+  control.state = 'paused';
+  const pending = Promise.withResolvers<Response>();
+  let previews = 0;
+  control.respond = url => {
+    if (url.endsWith('/recovery')) {
+      if (++previews === 1) return Response.json({ code: 'BRAINSTORM_BUSY' }, { status: 409 });
+      if (previews === 2) return pending.promise;
+      return Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+    }
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), current: null, previous: null, recovery: 'retry', problem: 'BRAINSTORM_ROUND_TIMEOUT',
+      displayName: control.sequence > 2 ? 'Renamed elsewhere' : 'Export orders',
+      progress: { stage: 'verdict', proposals: 2, verdicts: 0, writer: 2, corrections: 0,
+        steps: [1, 2].map(peer => ({ peer, status: 'queued', problem: null })) },
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByText(/round reached its time limit/)).toBeVisible();
+  await button('Review remaining steps').click();
+  await expect.element(page.getByText(/running or restarting/i)).toBeVisible();
+  await button('Review remaining steps').click();
+  await expect.element(button('Checking context…')).toBeDisabled();
+  change('paused');
+  await expect.element(page.getByRole('heading', { name: 'Renamed elsewhere' })).toBeVisible();
+  pending.resolve(Response.json({ action: 'retry', planId: 'obsolete', peers: [1, 2], normal: 3, maximum: 6 }));
+  await expect.element(button('Review remaining steps')).toBeEnabled();
+  await expect.element(button('Confirm retry')).not.toBeInTheDocument();
+  await button('Review remaining steps').click();
+  await expect.element(page.getByText(/access to the original repository/)).toBeVisible();
+  await expect.element(page.getByRole('log')).not.toBeInTheDocument();
+  expect(control.closed).toBe(true);
+  expect(writes.every(w => w.url.endsWith('/recovery'))).toBe(true);
+});
+
+it('keeps the first draft absent and does not repeat review when a writer needs help', async () => {
+  const { control, change, detail, writes } = await open();
+  control.state = 'paused';
+  let problem: string | null = 'DRAFT_INVALID_RESPONSE';
+  control.respond = url => url.includes('/brainstorms/board?') ? Response.json({
+    ...detail(), current: null, previous: null, problem, recovery: 'retry',
+    progress: { stage: 'draft', proposals: 2, verdicts: 2, writer: 2, corrections: 1,
+      steps: [{ peer: 2, status: 'failed', problem }] },
+  }) : undefined;
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  const alert = page.getByRole('alert');
+  await expect.element(alert).toMatchTextContent(/automatic correction limit.*v1 was not saved.*No draft yet/);
+  problem = 'COPILOT_REAUTH_REQUIRED';
+  change('paused');
+  await expect.element(alert).toMatchTextContent(/Connect your Copilot account.*2 idea verdicts saved/);
+  problem = null;
+  change('paused');
+  await expect.element(alert).toMatchTextContent(/Writing stopped.*2 idea verdicts saved/);
+  await expect.element(button('Retry drafting')).toBeEnabled();
+  await expect.element(button('Continue one round')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
 it('labels idea agreement honestly and opens the attributed recap and a previous version', async () => {
   const { control, detail, writes } = await open();
   control.state = 'ready';
@@ -919,12 +1296,157 @@ it('labels idea agreement honestly and opens the attributed recap and a previous
   await button('Brainstorms').click();
   await page.getByRole('button', { name: /Export orders/ }).click();
   await expect.element(page.getByText(/Idea agreed.*Draft for your review/)).toBeVisible();
+  const recap = page.getByRole('region', { name: 'Round 2 recap' });
+  await expect.element(recap).toMatchTextContent(/2 of 2 agree/);
+  await expect.element(recap).toMatchTextContent(/Includes all pages/);
   await button('Round 2 recap').click();
   await expect.element(page.getByText(/Agent 2.*gpt-5.*Agreed/)).toBeVisible();
   await expect.element(page.getByText('Check pagination', { exact: true })).toBeVisible();
   await button('Round 1 · v1').click();
   await expect.element(page.getByText('One page', { exact: true })).toBeVisible();
   await expect.element(button('Approve and create GitHub issue')).not.toBeInTheDocument();
+  await button('Review work item').click();
+  await expect.element(page.getByText(/Review the exact text/)).toBeVisible();
+  await expect.element(page.getByText('All pages', { exact: true })).toBeVisible();
+  expect(writes).toHaveLength(0);
+});
+
+it('opens an older recap by version, deduplicates overlapping pages and jumps to the attributed proposal', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  control.sequence = 9;
+  const saved = detail();
+  const earlier = {
+    round: 2, basis: 'idea', guidanceSequence: 2, current: saved.current,
+    votes: [saved.votes[0], { peer: 2, verdict: 'object', explanation: 'Keep the result bounded' }],
+  };
+  const later = { ...earlier, round: 3, current: { ...saved.current, version: 3 }, guidanceSequence: 7 };
+  const latest = { ...later, round: 4, current: { ...saved.current, version: 4 } };
+  const oldest = { ...earlier, round: 1, basis: 'draft', current: saved.previous, votes: [], guidanceSequence: 1 };
+  const proposal = { ...saved.posts[1]!, sequence: 3 };
+  const reads: string[] = [];
+  control.respond = url => {
+    if (url.includes('/rounds')) {
+      const before = new URL(url, location.href).searchParams.get('before');
+      reads.push(before ?? 'latest');
+      if (before === '3') return Response.json({ items: [earlier, oldest], nextCursor: null });
+      if (before === '4') return Response.json({ items: [later, earlier, oldest], nextCursor: null });
+      return Response.json({ items: [latest], nextCursor: 4 });
+    }
+    if (url.includes('/brainstorms/board?')) return Response.json({
+      ...detail(), current: latest.current, previous: later.current, round: 4, posts: [
+        saved.posts[0], { ...saved.posts[0], sequence: 2, kind: 'guidance', round: 1, text: 'Set a page limit' },
+        proposal, { ...proposal, kind: 'agree', peer: 1, version: null, sequence: 4, text: 'Fits' },
+        { ...proposal, kind: 'object', version: null, sequence: 5, text: 'Keep the result bounded' },
+        { ...proposal, kind: 'revision', version: 2, sequence: 6, text: 'Includes all pages' },
+        { ...saved.posts[0], sequence: 7, kind: 'guidance', round: 2, text: 'Support all rows' },
+        { ...proposal, sequence: 8, round: 3, text: 'Next suggestion' },
+        { ...proposal, sequence: 9, round: 3, kind: 'revision', version: 3, text: 'New version' },
+      ],
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('region', { name: 'Round 2 recap' })).toMatchTextContent(/1 of 2 agree/);
+  await button('Round 2 recap').click();
+  await expect.element(page.getByText(/Latest guidance: Set a page limit/)).toBeVisible();
+  await expect.element(page.getByText(/Agent 2 .* Objected/)).toBeVisible();
+  await expect.element(page.getByText('Keep the result bounded')).toBeVisible();
+  await button('Older rounds').click();
+  await expect.element(button('Round 1 · v1')).toBeVisible();
+  expect(button('Round 2 · v2').elements()).toHaveLength(1);
+  await button('Show in log').click();
+  await expect.element(page.getByRole('row', { name: /Check pagination/ })).toHaveAttribute('aria-current', 'true');
+  expect(reads).toEqual(['latest', '3', '4']);
+  expect(writes).toHaveLength(0);
+});
+
+it('retries an unavailable history read and removes saved text on later revocation', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'paused';
+  let reads = 0;
+  control.respond = url => {
+    if (!url.includes('/rounds')) return;
+    if (++reads === 1) return new Response(null, { status: 503 });
+    if (reads === 2) return Response.json({ items: [{
+      round: 2, basis: 'idea', current: detail().current, votes: detail().votes, guidanceSequence: 1,
+    }], nextCursor: 2 });
+    return Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await tab(/Recaps/).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/request could not be completed/);
+  await button('Retry').click();
+  await expect.element(page.getByText('Check pagination')).toBeVisible();
+  await button('Older rounds').click();
+  await expect.element(page.getByText(/access to the original repository/)).toBeVisible();
+  await expect.element(page.getByText('Check pagination')).not.toBeInTheDocument();
+  expect(control.closed).toBe(true);
+  expect(writes).toHaveLength(0);
+});
+
+it('does not show a historical response that arrives after leaving Recaps', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'discussing';
+  const held = Promise.withResolvers<Response>();
+  let reading: AbortSignal | null | undefined;
+  control.respond = (url, init) => {
+    if (!url.endsWith('/rounds')) return;
+    reading = init?.signal;
+    return held.promise;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await tab(/Recaps/).click();
+  await expect.element(page.getByText(/Reading saved rounds/)).toBeVisible();
+  await tab(/Message board/).click();
+  expect(reading?.aborted).toBe(true);
+  held.resolve(Response.json({ items: [{ round: 1, current: detail().previous, votes: [] }], nextCursor: null }));
+  control.respond = url => url.endsWith('/rounds') ? Response.json({ items: [], nextCursor: null }) : undefined;
+  await tab(/Recaps/).click();
+  await expect.element(page.getByText(/Recaps appear here when a round finishes/)).toBeVisible();
+  await expect.element(button('Round 1 · v1')).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it('never presents a different version as the requested recap if it expired during a read', async () => {
+  const { control, detail, writes } = await open();
+  control.state = 'published';
+  control.respond = url => {
+    if (url.endsWith('/rounds')) return Response.json({ nextCursor: 2, items: [{
+      round: 2, basis: 'idea', current: detail().current, votes: detail().votes, guidanceSequence: 1,
+    }] });
+    if (url.endsWith('/rounds?before=2')) return Response.json({ items: [], nextCursor: null });
+    if (url.includes('/brainstorms/board?')) return Response.json({ ...detail(),
+      posts: [detail().posts[0], { ...detail().posts[1], kind: 'revision', version: 1, round: 1 }],
+    });
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await button('Round 1 recap').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/recap.*no longer available/);
+  await expect.element(page.getByText(/Saved work item v2/)).not.toBeInTheDocument();
+  expect(writes).toHaveLength(0);
+});
+
+it.each(['stalled', 'regressed'] as const)('rejects a %s cursor before showing a partial saved discussion', async mode => {
+  const { control, detail, writes } = await open();
+  control.respond = url => {
+    if (url.endsWith('/brainstorms/board?afterSeq=0')) {
+      return Response.json({ ...detail(), nextCursor: 2, sequence: 5 });
+    }
+    if (url.endsWith('/brainstorms/board?afterSeq=2')) {
+      return Response.json({ ...detail(), nextCursor: mode === 'stalled' ? 2 : null, sequence: mode === 'stalled' ? 5 : 1 });
+    }
+    return undefined;
+  };
+  await button('Brainstorms').click();
+  await button('Export orders').click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be completed/);
+  await expect.element(page.getByRole('log')).not.toBeInTheDocument();
   expect(writes).toHaveLength(0);
 });
 

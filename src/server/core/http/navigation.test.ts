@@ -36,6 +36,8 @@ describe('HTTP navigation classification', () => {
       'sec-fetch-mode': 'navigate',
     }))).toBe(true);
     expect(isPageNavigation(fakeRequest('HEAD', 'https://factory.example/runs/run.1'))).toBe(true);
+    expect(isPageNavigation(fakeRequest('GET', '/brainstorming/board.1'))).toBe(true);
+    expect(isPageNavigation(fakeRequest('GET', '/brainstorming/board.1/missing.js'))).toBe(false);
 
     expect(isPageNavigation(fakeRequest('POST', '/overview'))).toBe(false);
     expect(isPageNavigation(fakeRequest('GET', '/overview', { accept: 'text/html', 'sec-fetch-mode': 'cors' }))).toBe(false);

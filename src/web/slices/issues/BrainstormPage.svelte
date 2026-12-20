@@ -23,6 +23,8 @@
   let stopWatching: (() => void) | undefined;
   const connection = $derived(shell.connections?.find(c => c.id === binding?.connectionId && c.repoId === binding.repoId &&
     c.access === 'checked' && c.state === 'connected' && (c.generation === undefined || c.generation === binding.generation)));
+  const title = $derived(board && connection ? board.displayName ?? board.title : 'Brainstorm');
+  const canRename = $derived(board && connection && !['published', 'publishing', 'uncertain'].includes(board.state));
   const route = bindRouteRead('factory:brainstorm', () => read, outcome => {
     if (signal.aborted) return;
     if (!outcome.ok) { fail(outcome.error); return; }
@@ -70,20 +72,22 @@
     if (!board || !connection || board.publication || signal.aborted) return;
     if (reading) { dirty = true; return reading; }
     const target = connection.id, key = board.id;
+    let previous = board;
     reading = (async () => {
       do {
         dirty = false;
-        const next = await readBoard(target, key, signal, board);
+        previous = await readBoard(target, key, signal, previous);
         if (signal.aborted) return;
         if (stale) { error = ''; stale = false; }
-        board = next;
-        if (next.publication) { await published(); return; }
+        board = previous;
+        if (previous.publication) { await published(); return; }
       } while (dirty && !signal.aborted);
     })().finally(() => { reading = undefined; });
     return reading;
   }
 
   $effect(() => {
+    if (!canRename) editing = false;
     if (!board || signal.aborted || !connection) return;
     if (board.publication) { void published(); return; }
     stopWatching ??= watchBoard(connection.id, board.id, board.sequence, refresh, signal,
@@ -112,7 +116,7 @@
     } finally { busy = false; }
   }
   async function rename() {
-    if (!board || !name.trim()) return;
+    if (!board || !canRename || !name.trim()) return;
     if (await command({ action: 'rename', requestId: crypto.randomUUID(), expectedSequence: board.sequence, name: name.trim() }) === 'accepted') {
       editing = false;
     }
@@ -126,17 +130,17 @@
       {#if connection}<span class="muted">{connection.name}</span>{/if}
     </div>
     <button type="button" class="quiet-action" onclick={() => shell.navigate(narrowed('/issues', shell.scope))}>Back to issues</button>
-    {#if editing && board && connection}
+    {#if editing && canRename}
       <form onsubmit={e => { e.preventDefault(); void rename(); }}>
         <input aria-label="Session name" bind:value={name} maxlength="256" />
         <button class="primary" disabled={busy || !name.trim()}>Save name</button>
         <button type="button" onclick={() => editing = false}>Cancel</button>
       </form>
     {:else}
-      <h1>{board && connection ? board.displayName ?? board.title : 'Brainstorm'}</h1>
-      {#if board && connection && !['published','publishing','uncertain'].includes(board.state)}
+      <h1>{title}</h1>
+      {#if canRename}
         <button type="button" class="quiet-action" disabled={busy} onclick={() => {
-          name = board?.displayName ?? board?.title ?? ''; editing = true;
+          name = title; editing = true;
         }}>Rename</button>
       {/if}
     {/if}

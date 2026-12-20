@@ -38,7 +38,7 @@ export const API_PREFIX_SEGMENTS = ['api', 'auth'] as const;
 
 /** Anchored regex matching all valid client-side SPA routes in the Software Factory portal. */
 export const PORTAL_PATH_PATTERN = new RegExp(
-  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|runs(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers|runners))?|active-sessions|statistics)?$`,
+  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers|runners))?|active-sessions|statistics)?$`,
 );
 
 /** Canonical map from machine-readable problem code to `[httpStatus, humanTitle]`. */
@@ -102,8 +102,9 @@ export const API_PROBLEMS = {
   DRAFT_UNKNOWN: [502, 'The AI draft request failed'],
   BRAINSTORM_CHANGED: [409, 'The brainstorm changed. Review the latest version.'],
   BRAINSTORM_BUSY: [409, 'Not enough brainstorming workers are available'],
-  BRAINSTORM_NO_CONSENSUS: [409, 'Every agent must agree on this version before approval'],
+  BRAINSTORM_NO_CONSENSUS: [409, 'Approval requires unanimous agreement and the matching saved draft'],
   BRAINSTORM_CONTEXT_FULL: [409, 'The required discussion context is too long'],
+  BRAINSTORM_ROUND_TIMEOUT: [504, 'The brainstorming round reached its time limit'],
   PIECE_OF_ACTIVE_RUN: [409, 'This issue is a piece of an active run'],
   PLAN_REVISION_CHANGED: [409, 'The plan revision has changed'],
   PLAN_DECISION_CLOSED: [409, 'The plan decision is closed'],

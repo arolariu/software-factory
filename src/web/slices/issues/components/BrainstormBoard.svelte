@@ -3,6 +3,7 @@
   import type {
     BrainstormCommandDto, BrainstormDetailDto, BrainstormPost, BrainstormRecoveryDto,
   } from '../../../../shared/slices/issues/brainstorm.js';
+  import { BRAINSTORM_CORRECTIONS } from '../../../../shared/slices/issues/constants.js';
   import { icons } from '../../../shell/ui/icons.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { submitKey, tabKeys } from '../../../shell/ui/keys.js';
@@ -55,6 +56,23 @@
   const writing = $derived(!tab && (active || paused || (ready && (refining || !!text.trim()))));
   const approved = $derived(board.votes.filter(vote => vote.verdict === 'agree').length);
   const verdicts = $derived(new Map(board.votes.map(vote => [vote.peer, vote.verdict])));
+  const recapTotals = $derived.by(() => {
+    const totals = new Map<number, number>();
+    const ballot = new Map<number, boolean>();
+    let round = 0;
+    for (const post of board.posts) {
+      if (post.round !== round) { round = post.round; ballot.clear(); }
+      // Context review can replace a verdict in the same round. Legacy draft votes carry a version.
+      if (post.peer && post.version === null && (post.kind === 'agree' || post.kind === 'object')) {
+        ballot.set(post.peer, post.kind === 'agree');
+      }
+      if (post.kind === 'revision' && ballot.size === board.roster.length) {
+        totals.set(round, [...ballot.values()].filter(Boolean).length);
+      }
+    }
+    if (progress?.stage === 'complete') totals.set(board.round, approved);
+    return totals;
+  });
   const unanimous = $derived(ready && approved === board.roster.length && !!board.current);
   const unread = $derived(board.posts.filter(p => p.sequence > seen).length);
   const current = $derived(follow ? board.posts.at(-1) : board.posts.findLast(p => p.sequence <= (selected ?? seen)));
@@ -108,11 +126,17 @@
     selectionTop = log.scrollTop;
   }
   function trackSize(node: HTMLElement) {
+    const pane = node.parentElement!;
     const observer = new ResizeObserver(() => {
-      if (follow) jump();
+      if (follow) {
+        jump();
+        // A tall recovery notice can leave less room than the disk and one log row.
+        pane.scrollTop = pane.scrollHeight;
+      }
       else if (selected && node.scrollTop === selectionTop && current) showPost(current);
     });
     observer.observe(node);
+    observer.observe(pane);
     return () => observer.disconnect();
   }
   function move(event: KeyboardEvent, index: number) {
@@ -203,31 +227,37 @@
     </div>
   {/if}
   {#if board.missingContext?.length}
-    <p class="notice" role="status" aria-label="Missing repository context">
-      The factory could not load repository {board.missingContext.join(' and ')}. Check the draft for missing context.
+    <p class="notice missing" role="status" aria-label="Missing repository context">
+      Missing repository {board.missingContext.join(' and ')}. Check the draft.
     </p>
   {/if}
   {#if active && progress}
     <div class="progress" role="status">
-      <span class:current-step={progress.stage === 'propose'}>Proposals {progress.proposals}/{board.roster.length}</span>
-      <span class:current-step={progress.stage === 'verdict'}>Idea verdicts {progress.verdicts}/{board.roster.length}</span>
+      <span class:current-step={progress.stage === 'propose'}>{`Proposals ${progress.proposals}/${board.roster.length}`}</span>
+      <span class:current-step={progress.stage === 'verdict'}>{`Idea verdicts ${progress.verdicts}/${board.roster.length}`}</span>
       {#if progress.stage === 'draft'}
-        <strong>Agent {progress.writer} writing v{targetVersion}…</strong>
+        <strong>{`Agent ${progress.writer} writing v${targetVersion}…`}</strong>
       {:else if progress.stage === 'complete'}<span>Round saved</span>{/if}
-      {#if progress.corrections}<span>Corrections {progress.corrections}/3</span>{/if}
+      {#if progress.corrections}<span>{`Corrections ${progress.corrections}/${BRAINSTORM_CORRECTIONS}`}</span>{/if}
     </div>
   {/if}
   {#if paused && board.recovery}
     <div class="recovery">
       <p role="alert">
         {#if board.recovery === 'review_saved'}
-          {progress?.proposals ?? board.roster.length} proposals saved. The earlier repository context cannot be verified. No idea verdicts were recorded.
+          {`${board.roster.length} proposals saved.`} The earlier repository context cannot be verified. No idea verdicts were recorded.
         {:else if progress?.stage === 'draft'}
-          {board.problem === 'DRAFT_TIMEOUT' ? 'Writing timed out.' : 'Writing stopped.'}
-          Draft v{targetVersion} was not saved. {board.current ? `v${board.current.version} is unchanged.` : 'No draft yet.'}
-          {progress.verdicts} idea verdicts saved.
+          {#if board.problem === 'DRAFT_INVALID_RESPONSE'}The writer could not produce a valid work item within the automatic correction limit.
+          {:else if board.problem === 'DRAFT_TIMEOUT'}Writing timed out.
+          {:else if board.problem}{boardProblem(board.problem)}
+          {:else}Writing stopped.{/if}
+          {`Draft v${targetVersion} was not saved.`} {board.current ? `v${board.current.version} is unchanged.` : 'No draft yet.'}
+          {`${progress.verdicts} idea verdicts saved.`}
         {:else}
-          {board.problem ? boardProblem(board.problem) : 'Discussion paused.'}
+          {#if board.problem === 'DRAFT_INVALID_RESPONSE'}
+            {progress?.stage === 'verdict' ? 'Idea verdicts' : 'Proposals'} incomplete after automatic correction. Valid replies are saved.
+          {:else if board.problem === 'DRAFT_TIMEOUT'}An agent timed out. Valid replies are saved.
+          {:else}{board.problem ? boardProblem(board.problem) : 'Discussion paused.'}{/if}
           {#if failed.length}Incomplete: {failed.map(s => `Agent ${s.peer}`).join(', ')}.{/if}
         {/if}
       </p>
@@ -235,10 +265,10 @@
         {@const plan = recovery.plan}
         <div class="estimate">
           {#if plan.context !== 'unchanged'}
-            <p>Repository context {plan.context === 'changed' ? 'changed' : 'could not be verified'}. Keep the proposals and collect fresh verdicts before drafting.</p>
+            <p>Repository context {plan.context === 'changed' ? 'changed' : 'could not be verified'}. Documentation, labels or recent issues may differ. Keep the proposals and collect fresh verdicts before drafting.</p>
           {/if}
-          <p>{plan.stage === 'draft' ? 'Writer' : 'Agents'}: {plan.peers.join(', ')}.
-            {plan.normal} model turn{plan.normal === 1 ? '' : 's'} to finish this round, up to {plan.maximum} with corrections.</p>
+          <p>{`${plan.stage === 'draft' ? 'Writer' : 'Agents'}: ${plan.peers.join(', ')}.`}
+            {`${plan.normal} model turn${plan.normal === 1 ? '' : 's'} to finish this round, up to ${plan.maximum} with corrections.`}</p>
           <button type="button" class="primary" disabled={busy || !!text.trim()} onclick={async () => {
             if (recovery && await onCommand(recovery.command) !== 'uncertain') preview = undefined;
           }}>{plan.action === 'review_saved' ? 'Confirm review' : 'Confirm retry'}</button>
@@ -308,10 +338,20 @@
                     onclick={() => showPost(post)} onkeydown={event => move(event, index)}>{author}</button></td>
                   <td>
                     {#if post.kind === 'revision' && post.version}
-                      <button type="button" class="recap-link" onclick={() => select(2, post.version ?? undefined)}>Round {post.round} recap</button>
+                      {@const version = post.version}
+                      <button type="button" class="recap-link" onclick={() => select(2, version)}>{`Round ${post.round} recap`}</button>
                     {:else}<span class="kind" data-kind={post.kind}>{postLabel(post)}</span>{/if}
                   </td>
-                  <td>{post.text}</td>
+                  <td>
+                    {#if post.kind === 'revision'}
+                      {@const agrees = recapTotals.get(post.round)}
+                      <section class="round-summary" aria-label={`Round ${post.round} recap`}>
+                        <strong>Draft v{post.version} · {agrees === undefined ? 'Earlier draft review' :
+                          `${agrees} of ${board.roster.length} agree on the idea`}</strong>
+                        <span>{post.text}</span>
+                      </section>
+                    {:else}{post.text}{/if}
+                  </td>
                 </tr>
               {/each}
             </tbody>
@@ -414,7 +454,9 @@
   .recovery > p, .estimate p { flex: 1 1 42ch; }
   .estimate { flex-basis: 100%; }
   .recap-link { padding: 0; border: 0; background: transparent; color: var(--action); font-weight: 650; }
-  tr:has(.recap-link) { background: var(--quiet); }
+  tr:has(.recap-link) { background: var(--selection); }
+  .round-summary { display: grid; gap: var(--space-1); }
+  .round-summary strong { font-size: var(--text-label); }
   .summary, .agreement, .actions, .compose { display: flex; align-items: center; gap: var(--space-3); flex-wrap: wrap; }
   .summary { padding: var(--space-3) var(--inset); column-gap: var(--space-4); }
   .round { font-weight: 600; }
@@ -440,7 +482,8 @@
   .board > p, .board > .notice { margin: 0 var(--inset) var(--space-2); }
   h3, p { margin: 0; }
   h3 { font-size: var(--text-section); }
-  .pane { flex: 1; grid-template-rows: auto minmax(100px, 1fr) auto; }
+  .pane { flex: 1; min-block-size: 0; overflow: auto; grid-template-rows: auto minmax(92px, 1fr) auto; }
+  .pane:not(.draft) { container: discussion / size; }
   .posts { grid-row: 2; contain: size; overflow: auto; overflow-anchor: none; overscroll-behavior: contain; scrollbar-gutter: stable; }
   .posts:focus-visible, .roster:focus-visible, .draft:focus-visible { outline: 2px solid var(--link); outline-offset: -2px; }
   .posts > p { padding: var(--inset); }
@@ -461,7 +504,7 @@
   tr[aria-current='true'] { background: color-mix(in srgb, var(--selection) 54%, var(--surface)); }
   tr[aria-current='true'] .sender { color: var(--action); }
   .jump { justify-self: center; }
-  .draft { grid-template-rows: none; align-content: start; gap: var(--space-3); padding: var(--inset); overflow: auto; }
+  .draft { grid-template-rows: none; align-content: start; gap: var(--space-3); padding: var(--inset); }
   .votes, .actions { border-block-start: 1px solid var(--line); gap: var(--space-3); }
   .votes { padding-block-start: var(--space-3); }
   .actions { padding: var(--space-4) var(--inset); justify-content: end; }
@@ -477,7 +520,9 @@
   }
   @media (max-width: 680px) {
     .board { --inset: var(--space-4); }
-    .summary { gap: var(--space-1) var(--space-3); }
+    .summary { gap: var(--space-1) var(--space-3); padding-block: var(--space-2); }
+    .missing, .recovery { font-size: var(--text-label); padding-block: var(--space-1); }
+    .recovery > p { flex-basis: 24ch; }
     .usage { order: 1; }
     .remaining { order: 2; }
     .proof-tabs { gap: var(--space-4); }

@@ -217,7 +217,7 @@ it.each([[2, 180_000], [20, 720_000]] as const)('bounds the round deadline for %
     expect(f.read().state).toBe('discussing');
     await vi.advanceTimersByTimeAsync(1);
     await pending;
-    expect(f.read()).toMatchObject({ state: 'paused', problem: 'DRAFT_TIMEOUT' });
+    expect(f.read()).toMatchObject({ state: 'paused', problem: 'BRAINSTORM_ROUND_TIMEOUT' });
     expect(f.read().roster[0]).toMatchObject({ credits: null, usageIncomplete: true });
     expect(f.release).toHaveBeenCalledOnce();
   } finally { vi.useRealTimers(); }

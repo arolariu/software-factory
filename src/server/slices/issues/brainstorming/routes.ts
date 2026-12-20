@@ -83,20 +83,40 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
     let cursor = Number(typeof header === 'string' && /^[0-9]{1,15}$/.test(header) ? header : request.query.afterSeq ?? 0);
     const response = reply.raw;
     let closed = false;
+    let waiting = false;
     let timer: ReturnType<typeof setInterval>;
     const close = () => {
       if (closed) return;
       closed = true;
       clearInterval(timer);
+      response.off('drain', onDrain);
       unsubscribe();
       untrack();
       if (!response.writableEnded && !response.destroyed) response.end();
     };
+    function write(chunk: string) {
+      if (!response.write(chunk)) {
+        waiting = true;
+        response.once('drain', onDrain);
+      }
+    }
     const send = ({ id, sequence, state }: BrainstormNoticeDto) => {
-      if (closed || sequence <= cursor) return;
+      if (closed || waiting || sequence <= cursor) return;
       cursor = sequence;
-      if (!response.write(`id: ${sequence}\ndata: ${JSON.stringify({ id, sequence, state })}\n\n`)) close();
+      write(`id: ${sequence}\ndata: ${JSON.stringify({ id, sequence, state })}\n\n`);
     };
+    function catchUp(keepalive: boolean) {
+      void guards.requireRead(request).then(({ requester: current }) => {
+        if (closed) return;
+        send(service.read(current, id, key, cursor));
+        if (keepalive && !waiting) write(': keepalive\n\n');
+      }).catch(close);
+    }
+    // Notices are cursors, not posts. One authorized read after drain covers the entire burst.
+    function onDrain() {
+      waiting = false;
+      catchUp(false);
+    }
     const unsubscribe = service.subscribe(requester, id, key, send, close);
     const untrack = sseRegistry.track(sessionId, close);
     reply.hijack();
@@ -107,13 +127,7 @@ export function registerBrainstormRoutes(registrar: RouteRegistrar, options: Iss
       'X-Accel-Buffering': 'no', 'X-Content-Type-Options': 'nosniff',
     });
     response.flushHeaders();
-    timer = setInterval(() => {
-      void guards.requireRead(request).then(({ requester: current }) => {
-        if (closed) return;
-        send(service.read(current, id, key, cursor));
-        if (!closed && !response.write(': keepalive\n\n')) close();
-      }).catch(close);
-    }, 15_000).unref();
+    timer = setInterval(() => catchUp(true), 15_000).unref();
     send(initial);
   });
 }

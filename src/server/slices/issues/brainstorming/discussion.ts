@@ -117,7 +117,9 @@ async function runRound(input: DiscussionInput, key: RoundKey, signal: AbortSign
       store.record(key, { kind: 'usage', peer, credits });
       const unsafe = error instanceof InvalidPeerReply && !error.correctable;
       const problem = unsafe ? 'DRAFT_INVALID_INPUT' : discussionProblem(error);
-      logEvent('warn', 'BRAINSTORM_TURN_FAILED', { ...timing(), category: problem, timedOut: problem === 'DRAFT_TIMEOUT' });
+      logEvent('warn', 'BRAINSTORM_TURN_FAILED', {
+        ...timing(), category: problem, timedOut: problem === 'DRAFT_TIMEOUT' || problem === 'BRAINSTORM_ROUND_TIMEOUT',
+      });
       signal.throwIfAborted();
       if (problem === 'DRAFT_INVALID_RESPONSE' && !request.correction) {
         return ask(stage, peer, { ...request, correction: true });
@@ -165,7 +167,7 @@ export async function runDiscussion(input: DiscussionInput, signal: AbortSignal)
       const extraGroups = Math.ceil(lease.peers.length / BRAINSTORM_SLOTS) - 1;
       const timer = setTimeout(() => {
         logEvent('warn', 'BRAINSTORM_ROUND_TIMEOUT', { timedOut: true, durationMs: 180_000 + extraGroups * 90_000 });
-        turn.abort(new ApiFailure('DRAFT_TIMEOUT'));
+        turn.abort(new ApiFailure('BRAINSTORM_ROUND_TIMEOUT'));
       }, 180_000 + extraGroups * 90_000);
       let redirected = false;
       const unsubscribe = store.subscribe(id, (notice, guidanceSequence) => {

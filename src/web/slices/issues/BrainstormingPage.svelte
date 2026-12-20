@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, untrack } from 'svelte';
   import type { BrainstormLibraryDto, BrainstormSummaryDto } from '../../../shared/slices/issues/brainstorm.js';
+  import { BRAINSTORM_PAGE_SIZE } from '../../../shared/slices/issues/constants.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -22,12 +23,15 @@
     ['publishing', 'Creating'], ['uncertain', 'Check creation'], ['published', 'Published'],
   ];
   const fromDraft = untrack(() => shell.url.searchParams.get('new') === '1');
-  const origin = fromDraft ? shell.drafts.queues.read('brainstorm-origin', (value): value is BrainstormOrigin =>
+  const queues = untrack(() => shell.drafts.queues);
+  const origin = fromDraft ? queues.read('brainstorm-origin', (value): value is BrainstormOrigin =>
     value instanceof BrainstormOrigin) : undefined;
-  shell.drafts.queues.drop('brainstorm-origin');
+  queues.drop('brainstorm-origin');
   let setup = $state(fromDraft);
-  let filter = $state<State | null>(null);
-  let selected = $state('');
+  let filter = $state(queues.read('brainstorm-status', (v): v is State => filters.some(([key]) => key === v)) ?? null);
+  let selected = $state(queues.read('brainstorm-repository', (v): v is string => typeof v === 'string') ?? '');
+  queues.drop('brainstorm-status');
+  queues.drop('brainstorm-repository');
   const targets = $derived((shell.connections ?? []).filter(c => c.state === 'connected' && c.access === 'checked' &&
     supportsBrainstorm(c) && (!shell.scope || c.repoId === shell.scope)));
   const repo = $derived(shell.scope ?? (selected || null));
@@ -47,12 +51,20 @@
     const { signal } = pending;
     busy = true;
     error = '';
-    const prior = more ? library : undefined;
+    const pages = more ? 1 : Math.max(1, Math.ceil((library?.items.length ?? 0) / BRAINSTORM_PAGE_SIZE));
+    let result = more ? library : undefined;
+    const seen = new Set(result?.items.map(item => item.id));
     try {
-      const page = await read(repo, filter, prior?.nextCursor ?? null, signal);
-      if (signal.aborted) return;
-      const seen = new Set(prior?.items.map(item => item.id));
-      library = prior ? { ...page, items: [...prior.items, ...page.items.filter(item => !seen.has(item.id))] } : page;
+      // Refresh all loaded pages together: a live session can move across a page boundary.
+      for (let i = 0; i < pages; i++) {
+        const page = await read(repo, filter, result?.nextCursor ?? null, signal);
+        if (signal.aborted) return;
+        const items = page.items.filter(item => !seen.has(item.id));
+        for (const item of items) seen.add(item.id);
+        result = { ...page, items: [...(result?.items ?? []), ...items] };
+        if (!page.nextCursor) break;
+      }
+      library = result;
     } catch (problem) {
       if (signal.aborted) return;
       library = undefined;
@@ -68,7 +80,7 @@
     library = undefined;
     untrack(() => void load());
     const refresh = () => {
-      if (!document.hidden && !busy && !updating && library?.counts.discussing && library.items.length <= 50) void load();
+      if (!document.hidden && !busy && !updating && library && (library.counts.discussing || library.counts.publishing)) void load();
     };
     const timer = setInterval(refresh, 10_000);
     document.addEventListener('visibilitychange', refresh);
@@ -98,9 +110,16 @@
     } finally { updating = false; }
   }
 
+  function openWorkspace(id: string) {
+    if (!fromDraft) {
+      queues.put('brainstorm-status', filter);
+      queues.put('brainstorm-repository', selected);
+    }
+    shell.navigate(`/brainstorming/${encodeURIComponent(id)}`);
+  }
   function start(id: string) {
     origin?.started(id);
-    shell.navigate(`/brainstorming/${encodeURIComponent(id)}`);
+    openWorkspace(id);
   }
   const back = () => shell.navigate(narrowed('/issues', shell.scope));
 </script>
@@ -126,7 +145,7 @@
           </select>
         </label>
       {:else}
-        <p class="muted">{target.name} · {target.provider === 'local_git' ? 'Classic Git' : 'GitHub'}</p>
+        <p class="muted">{`${target.name} · ${target.provider === 'local_git' ? 'Classic Git' : 'GitHub'}`}</p>
       {/if}
       {#key target.id}
         <BrainstormSetup connection={target} seed={origin?.seed ?? { prompt: '' }}
@@ -174,11 +193,16 @@
       </div>
       {#each library.items as item (item.id)}
         <div class="line">
-          <button type="button" id={`${uid}-${item.id}`} class="topic" onclick={() => shell.navigate(`/brainstorming/${encodeURIComponent(item.id)}`)}>
+          <button type="button" id={`${uid}-${item.id}`} class="topic" onclick={() => openWorkspace(item.id)}>
             {item.displayName ?? item.title}
           </button>
           <span>{targets.find(c => c.id === item.connectionId)?.name ?? 'Repository unavailable'}</span>
-          <span data-numeric>Round {item.round} · {item.agents} agents</span>
+          <span data-numeric>
+            {`${item.round ? `Round ${item.round}` : 'Preparing'} · ${item.agents} agents`}
+            {#if item.stage && item.stage !== 'complete' && (item.state === 'paused' || item.state === 'discussing')}
+              <span class="stage">{item.stage === 'propose' ? 'Proposals' : item.stage === 'verdict' ? 'Idea verdicts' : 'Drafting'}</span>
+            {/if}
+          </span>
           <StatusChip status={boardStatuses[item.state]} />
           <time datetime={item.updatedAt}>{new Date(item.updatedAt).toLocaleString()}</time>
           {#if ['discussing', 'ready', 'paused', 'archived'].includes(item.state)}
@@ -211,6 +235,8 @@
     align-items: center; gap: var(--space-3); padding: var(--space-4); overflow-wrap: anywhere; }
   .headings { color: var(--muted); font-weight: 600; background: var(--quiet); padding-block: var(--space-2); }
   .line + .line { border-block-start: 1px solid var(--line); }
+  .stage { display: block; color: var(--muted); }
+  .line > :global(.status) { justify-self: start; }
   .line:hover, .line:focus-within { background: var(--quiet); }
   .topic { background: none; border: none; padding: 0; color: var(--action); font-weight: 650; text-align: start; justify-content: start; }
   .topic:hover { text-decoration: underline; }

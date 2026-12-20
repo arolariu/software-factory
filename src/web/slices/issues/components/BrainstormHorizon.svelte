@@ -213,4 +213,12 @@
     .small .name span { display: none; }
     .unavailable { margin-inline-start: auto; }
   }
+  @container discussion (max-height: 336px) {
+    .sky { block-size: clamp(184px, 100cqh - 92px, 244px); min-block-size: 0; }
+    .dense .agent { block-size: 26px; padding: 1px; }
+    .dense .name, .dense .orb svg { display: none; }
+    .dense .number { display: block; font: var(--text-label)/1 var(--mono); font-weight: 600; }
+    .dense .orb { inline-size: 24px; block-size: 24px; }
+    .agent[data-status='working'] .orb, .agent[data-status='correcting'] .orb { outline-offset: 0; }
+  }
 </style>
