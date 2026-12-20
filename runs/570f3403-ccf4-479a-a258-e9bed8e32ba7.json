@@ -14,9 +14,9 @@
     "deviceName": "aolariu-devbox",
     "epoch": 1,
     "claimedAt": "2026-12-13T11:27:55.162Z",
-    "lastHeartbeatAt": "2026-12-18T12:55:31.298Z"
+    "lastHeartbeatAt": "2026-12-20T00:10:08.850Z"
   },
-  "snapshotVersion": 408,
+  "snapshotVersion": 409,
   "updatedAt": "2026-12-13T17:21:25.849Z",
   "createdAt": "2026-12-13T11:27:55.162Z",
   "requester": {
@@ -1184,9 +1184,9 @@
         "aiCredits": 65.20277,
         "premiumRequests": null
       },
-      "observationMarker": 1797598469919,
+      "observationMarker": 1797603524792,
       "createdAt": "2026-12-13T11:54:46.882Z",
-      "updatedAt": "2026-12-18T12:54:31.191Z"
+      "updatedAt": "2026-12-18T14:18:46.747Z"
     }
   ],
   "conflictStage": {
