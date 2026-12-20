@@ -16,12 +16,14 @@ afterAll(() => {
 });
 
 export function localInstance(db: SQLite.Database) {
-  const base = mkdtempSync(join(tmpdir(), 'factory-repo-'));
-  const data = join(base, 'data');
+  let base: string | undefined;
   onTestFinished(() => {
-    db.close();
-    rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+    try { db.close(); } finally {
+      if (base) rmSync(base, { recursive: true, force: true, maxRetries: 5 });
+    }
   });
+  base = mkdtempSync(join(tmpdir(), 'factory-repo-'));
+  const data = join(base, 'data');
   mkdirSync(data);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities(id,user_id,provider,issuer,subject,login)
@@ -37,13 +39,20 @@ export async function localFixture(db: SQLite.Database) {
     '-c', `core.hooksPath=${data}`, '-c', 'commit.gpgSign=false',
     '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', ...args,
   ], { cwd: root, windowsHide: true, encoding: 'utf8' }).trim();
-  if (!seed) {
+  let initial: string;
+  if (seed) {
+    cpSync(seed.root, root, { recursive: true });
+    initial = seed.initial;
+  } else {
     mkdirSync(root);
     git('init', '-qb', 'main');
     writeFileSync(join(root, 'README.md'), 'initial\n');
     git('add', 'README.md');
     git('commit', '-qm', 'seed');
-    const initial = git('rev-parse', 'HEAD');
+    initial = git('rev-parse', 'HEAD');
+  }
+  const repo = await inspectLocalRepository(root, data);
+  if (!seed) {
     const template = mkdtempSync(join(tmpdir(), 'factory-repo-template-'));
     try {
       cpSync(root, template, { recursive: true });
@@ -51,11 +60,8 @@ export async function localFixture(db: SQLite.Database) {
     } finally {
       if (!seed) rmSync(template, { recursive: true, force: true, maxRetries: 5 });
     }
-  } else {
-    cpSync(seed.root, root, { recursive: true });
   }
-  const repo = await inspectLocalRepository(root, data);
-  return { db, base, root, data, git, initial: seed.initial, repo };
+  return { db, base, root, data, git, initial, repo };
 }
 
 export async function connectedFixture(db: SQLite.Database) {

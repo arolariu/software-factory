@@ -85,14 +85,13 @@ export async function trackerPaths(repo: GitRoot, head: string): Promise<Map<str
   for (const row of tree.split('\0')) {
     if (!row) continue;
     const match = /^100644 blob ([a-f0-9]{40})\t(.+)$/.exec(row);
-    if (!match || !match[1] || !match[2]) throw new ApiFailure('LOCAL_GIT_DRIFT');
+    if (!match || !match[1] || !match[2] || paths.has(match[2])) throw new ApiFailure('LOCAL_GIT_DRIFT');
     try {
       paths.set(assertLocalPath(match[2]), match[1]);
     } catch (error) {
       if (error instanceof TypeError) throw new ApiFailure('LOCAL_GIT_DRIFT');
       throw error;
     }
-
   }
   return paths;
 }

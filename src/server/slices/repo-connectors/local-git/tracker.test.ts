@@ -29,6 +29,15 @@ it('reads nine records in 4/4/1 groups and keeps each view pinned to its commit'
   } finally { spy.mockRestore(); }
 }, 60_000);
 
+it('rejects ambiguous tracker paths before choosing a blob', async () => {
+  const { repo, initial } = await localFixture(openMigratedTestDb());
+  const tree = ['a', 'b'].map(id => `100644 blob ${id.repeat(40)}\tmanifest.json\0`).join('');
+  const spy = vi.spyOn(commands, 'gitText').mockResolvedValueOnce(tree);
+  try {
+    await expect(openTrackerView(repo, initial)).rejects.toMatchObject({ code: 'LOCAL_GIT_DRIFT' });
+  } finally { spy.mockRestore(); }
+}, 30_000);
+
 it('reads only exact direct refs and never reuses a prior observation', async () => {
   const { repo, initial, git } = await localFixture(openMigratedTestDb());
   git('branch', 'topic/child');

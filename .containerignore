@@ -379,6 +379,7 @@ src/server/slices/repo-connectors/local-git/**
 !src/server/slices/repo-connectors/local-git/connector.test.ts
 !src/server/slices/repo-connectors/local-git/git.ts
 !src/server/slices/repo-connectors/local-git/fixtures.ts
+!src/server/slices/repo-connectors/local-git/fixtures.test.ts
 !src/server/slices/repo-connectors/local-git/merge.ts
 !src/server/slices/repo-connectors/local-git/merge.test.ts
 !src/server/slices/repo-connectors/local-git/refs.ts
