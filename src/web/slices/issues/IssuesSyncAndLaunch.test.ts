@@ -915,6 +915,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   const checkAccess = vi.fn(async () => {});
   let connectionReads = 0;
   let runOptionsMode: 'unavailable' | 'ok' = 'ok';
+  const optionReads: string[] = [];
   let createdCount = 0;
 
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
@@ -936,7 +937,8 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
         comments: { items: [], nextCursor: null },
       });
     }
-    if (url.endsWith('/run-options')) {
+    if (url.includes('/run-options')) {
+      optionReads.push(url);
       return Response.json(runOptionsMode === 'unavailable'
         ? { ...runOptions, start: { available: false, reasonCode: 'MODE_DISABLED' } }
         : runOptions);
@@ -999,6 +1001,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   runOptionsMode = 'ok';
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await expect.element(page.getByText(/and started a run\./)).toBeVisible();
+  expect(optionReads.at(-1)).toMatch(/\/run-options\?refresh=1$/);
   await unmount(instance);
 
   // Stale issue detail responses (resolve & reject) + re-entrant syncScope and startPendingRun guards
@@ -1577,7 +1580,7 @@ it('propagates ui.action.run.launch traceparent across await readRunOptions on p
   expect(launchSpans).toHaveLength(1);
   const expectedTracePattern = new RegExp(`^00-${launchSpans[0]!.traceId}-[0-9a-f]{16}-01$`);
   expect(retryTraceparents.map((entry) => entry.url)).toEqual([
-    '/api/connections/c1/run-options',
+    '/api/connections/c1/run-options?refresh=1',
     '/api/auth/csrf',
     '/api/connections/c1/runs',
   ]);

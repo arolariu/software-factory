@@ -1,6 +1,7 @@
 import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
+import { shellContext } from '../../../shell/context.js';
 import CustomRunDialog from './CustomRunDialog.svelte';
 
 let target: HTMLDivElement;
@@ -73,6 +74,24 @@ it('retries only the failed launch read in the same dialog', async () => {
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/c1/run-options', '/api/connections/c1/run-options?refresh=1']);
+  expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it('offers a repository access check before reloading custom options on an expired grant', async () => {
+  const calls: string[] = [];
+  const onConfirm = vi.fn();
+  vi.stubGlobal('fetch', async (url: string) => {
+    calls.push(url);
+    return calls.includes('check c1') ? Response.json(options) : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+  });
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+    context: shellContext({ checkAccess: async (id) => { calls.push(`check ${id}`); } }),
+  });
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/repository access could not be verified/i);
+  await page.getByRole('button', { name: 'Check repository access' }).click();
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  expect(calls).toEqual(['/api/connections/c1/run-options', 'check c1', '/api/connections/c1/run-options?refresh=1']);
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
@@ -280,6 +299,33 @@ it('lets the owner recheck an unverified runtime without silently moving the cus
   await expect.element(page.getByRole('button', { name: 'Create work item and start run' })).toHaveAttribute('aria-disabled', 'true');
   await github.click();
   await expect.element(instructions).toHaveValue('Keep the public API.');
+  expect(onConfirm).not.toHaveBeenCalled();
+});
+
+it('keeps the selected runtime across an empty catalog and a new default on reload', async () => {
+  const both = {
+    ...options, workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: { ...options.models, items: options.models.items.map((item) => ({ ...item, workModes: ['github_managed', 'factory_managed'] })) },
+  };
+  const onConfirm = vi.fn();
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      ...both, defaults: { ...both.defaults, workMode: 'factory_managed' },
+      workModes: { github_managed: { available: false, reasonCode: 'COPILOT_ASSIGNMENT_UNVERIFIED' }, factory_managed: { available: true } },
+    }))
+    .mockResolvedValueOnce(Response.json({ ...both, defaults: null, models: { availability: { available: true }, items: [] } }))
+    .mockResolvedValueOnce(Response.json(both)));
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const instructions = page.getByLabelText('Custom instructions (optional)');
+  await instructions.fill('Local workspace only.');
+  const reload = page.getByRole('button', { name: 'Reload options' });
+  await reload.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/not available/);
+  await reload.click();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeChecked();
+  await expect.element(instructions).toHaveValue('Local workspace only.');
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
