@@ -1,4 +1,4 @@
-import { context, type Context } from '@opentelemetry/api';
+import { context } from '@opentelemetry/api';
 import type {
   ArtifactBranchDriftFileDto,
   ArtifactBranchDriftResponse,
@@ -170,8 +170,6 @@ export function contractChanges(a: JobContract, b: JobContract): Array<[string, 
       ['Reasoning effort', a.reasoningEffort, b.reasoningEffort],
       ['Runtime', runtimeLabels[a.runtime], runtimeLabels[b.runtime]],
       ['Output policy', outputPolicyLabels[a.outputPolicy], outputPolicyLabels[b.outputPolicy]],
-      ['Skills', a.skills.join(', '), b.skills.join(', ')],
-      ['MCP servers', a.mcpServers.join(', '), b.mcpServers.join(', ')],
     ] as Array<[string, string, string]>
   ).filter(([, before, after]) => before !== after);
 }
@@ -179,12 +177,6 @@ export function contractChanges(a: JobContract, b: JobContract): Array<[string, 
 /** Returns `true` when two {@link JobContract} values have identical field values. */
 export function contractsEqual(a: JobContract, b: JobContract): boolean {
   return contractChanges(a, b).length === 0;
-}
-
-/** Toggles `item` inside `contract.skills` or `contract.mcpServers` in place. */
-export function toggleLoadoutItem(contract: JobContract, kind: 'skills' | 'mcpServers', item: string): void {
-  const list = contract[kind];
-  contract[kind] = list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 }
 
 /** Classifies a unified diff patch line as `'added'`, `'removed'`, or `'same'`. */
@@ -520,53 +512,24 @@ export function publishedDraftLabel(draft: StagedDraft): string {
   return draft.kind === 'pr' ? `PR #${draft.publishedNumber}` : `Issue #${draft.publishedNumber}`;
 }
 
-/** Loaded model, skill, and MCP server catalog names for job contract pickers. */
 export interface FactoryCatalogs {
   models: string[];
-  skills: string[];
-  mcpServers: string[];
 }
 
-async function readNamedItems(url: string, signal: AbortSignal, traceContext?: Context): Promise<string[] | null> {
-  const res = await tracedFetch(url, { signal }, traceContext);
-  if (!res.ok) return null;
-  const body = (await res.json()) as { items?: Array<{ name?: string }> };
-  const names = (body.items ?? [])
-    .map((item) => item.name)
-    .filter((n): n is string => typeof n === 'string' && n.length > 0);
-  return [...new Set(names)];
-}
-
-/** Loads available Copilot models, skills, and MCP servers in parallel using `tracedFetch`. */
+/** Loads the available job models for the selected Copilot account. */
 export async function loadFactoryCatalogs(
   readModels: (accountId: string, signal: AbortSignal) => Promise<{ models: Array<{ id: string; policy: string }> | null }>,
   signal: AbortSignal,
 ): Promise<FactoryCatalogs> {
   const parentCtx = context.active();
-  const result: FactoryCatalogs = { models: [], skills: [], mcpServers: [] };
-  await Promise.allSettled([
-    readNamedItems('/api/settings/skills', signal, parentCtx).then((names) => {
-      if (names) result.skills = names;
-    }),
-    readNamedItems('/api/settings/mcp-servers', signal, parentCtx).then((names) => {
-      if (names) result.mcpServers = names;
-    }),
-    tracedFetch('/api/copilot/accounts', { signal }, parentCtx).then(async (res) => {
-      if (!res.ok) return;
-      const accounts = (await res.json()) as {
-        defaultAccountId?: string | null;
-        items?: Array<{ id: string; state: string }>;
-      };
-      const items = accounts.items ?? [];
-      const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
-      if (!account || account.state === 'needs_auth') return;
-      const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
-      if (catalog.models) {
-        result.models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
-      }
-    }),
-  ]);
-  return result;
+  const res = await tracedFetch('/api/copilot/accounts', { signal }, parentCtx);
+  if (!res.ok) throw new Error('Could not load Copilot accounts.');
+  const accounts: { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> } = await res.json();
+  const items = accounts.items ?? [];
+  const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
+  if (!account || account.state === 'needs_auth') return { models: [] };
+  const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
+  return { models: [...new Set((catalog.models ?? []).filter((m) => m.policy !== 'disabled').map((m) => m.id))] };
 }
 
 /** Minimal connection-scoped draft store interface matching `shell.drafts.forConnection`. */

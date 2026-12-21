@@ -85,9 +85,9 @@ function makeSeededJobs(): JobDto[] {
     targetBranch: 'main',
     model: 'claude-sonnet-4.6',
     reasoningEffort: 'medium' as const,
-    runtime: 'byoc' as const,
-    skills: ['ci-triage'],
-    mcpServers: ['github-mcp'],
+    runtime: 'factory_managed' as const,
+    skills: [],
+    mcpServers: [],
     outputPolicy: 'draft_issues' as const,
   };
   const digestContract = {
@@ -257,12 +257,6 @@ function installMockApi(state: MockServerState) {
     if (url === '/api/auth/csrf') {
       if (state.pendingCsrf) await state.pendingCsrf;
       return Response.json({ csrfToken: 'csrf-tok' });
-    }
-    if (url.includes('/api/settings/skills')) {
-      return Response.json({ items: [{ name: 'ci-triage' }, { name: 'dep-audit' }] });
-    }
-    if (url.includes('/api/settings/mcp-servers')) {
-      return Response.json({ items: [{ name: 'github-mcp' }, { name: 'playwright-mcp' }] });
     }
     if (url === '/api/copilot/accounts') {
       return Response.json({ defaultAccountId: 'acc-1', items: [{ id: 'acc-1', state: 'connected' }] });
@@ -936,10 +930,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   await page.getByLabelText('Target branch').fill('release');
   await page.getByRole('button', { name: 'Daily 08:00' }).click();
   await page.getByRole('button', { name: 'High' }).click();
-  await page.getByRole('button', { name: 'dep-audit', exact: true }).click();
-  await page.getByRole('button', { name: 'ci-triage', exact: true }).click();
-  await page.getByRole('button', { name: 'playwright-mcp', exact: true }).click();
-  await page.getByRole('button', { name: 'github-mcp', exact: true }).click();
+  await page.getByRole('group', { name: 'Execution runtime' }).getByRole('button', { name: 'GitHub' }).click();
   await expect.element(page.getByText(/You choose which issues to publish/)).toBeVisible();
   await page.getByRole('button', { name: 'Draft PR', exact: true }).click();
   await expect.element(page.getByText(/GitHub-managed creates a tracking issue with your instructions/)).toBeVisible();
@@ -1069,7 +1060,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
 
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
   await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
-  await expect.element(page.getByText('You can save this job, but BYOC jobs cannot run yet.')).toBeVisible();
+  await expect.element(page.getByRole('region', { name: 'Job inspector' }).getByText('GitHub-managed', { exact: true })).toBeVisible();
   await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
   await page.getByRole('button', { name: 'Use this template' }).click();
   await expect.element(page.getByRole('heading', { name: 'daily-pr-digest', level: 2 })).toBeVisible();
@@ -1186,7 +1177,7 @@ it('run now never submits a draft or historical version', async () => {
     expect(copy).toContain(fact);
   }
   expect(copy).toMatch(/last observed/i);
-  expect(copy).not.toMatch(/local-only|BYOC/);
+  expect(copy).not.toMatch(/local-only/);
   await expect.element(branch).toHaveValue('local-only');
   await branch.fill('main');
   await note.fill('Local note');
@@ -1853,14 +1844,14 @@ it('handles empty repositories, initial server errors and empty catalogs gracefu
   await unmount(app);
   app = undefined;
 
-  // Empty catalogs (no models/skills/MCP) on a BYOC job with a non-ready branch, plus deleting the last job and initializing from New job form
+  // Empty model catalog on a job with a non-ready branch, plus deleting the last job and initializing from New job form
   const uninitRepo = makeRepo({ connectionId: 'conn-empty', name: 'org/empty-repo', artifactBranch: null });
   const soleJob: JobDto = {
     ...makeSeededJobs()[0]!,
-    id: 'sole-byoc',
+    id: 'sole-job',
     connectionId: 'conn-empty',
     targetRepo: 'org/empty-repo',
-    name: 'sole-byoc',
+    name: 'sole-job',
     contract: { ...makeSeededJobs()[0]!.contract, model: '', skills: [], mcpServers: [] },
     executions: [],
   };
@@ -1878,10 +1869,8 @@ it('handles empty repositories, initial server errors and empty catalogs gracefu
   }));
 
   app = mount(JobsPage, { target, props });
-  await expect.element(page.getByRole('heading', { name: 'sole-byoc', level: 2 })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: 'sole-job', level: 2 })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Run now' })).toBeDisabled();
-  await expect.element(page.getByText(/No skills in this factory yet/i)).toBeVisible();
-  await expect.element(page.getByText(/No MCP servers configured yet/i)).toBeVisible();
   await expect.element(page.getByText(/Link a Copilot account/i)).toBeVisible();
 
   await page.getByRole('button', { name: 'Sync' }).click();
@@ -2692,8 +2681,7 @@ it('explains unsupported outputs without replacing a saved or new job choice', a
   const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
   app = mount(JobsPage, { target, props });
   const runtime = page.getByRole('group', { name: 'Execution runtime' });
-  await expect.element(runtime.getByRole('button', { name: 'BYOC' })).toHaveAttribute('aria-pressed', 'true');
-  await expect.element(page.getByText(/BYOC is definition only/)).toBeVisible();
+  await expect.element(runtime.getByRole('button', { name: 'Factory' })).toHaveAttribute('aria-pressed', 'true');
   await runtime.getByRole('button', { name: 'GitHub' }).click();
   await expect.element(page.getByRole('button', { name: 'Draft issues' })).toHaveAttribute('aria-pressed', 'true');
   await expect.element(page.getByText(/GitHub-managed.*choose Draft PR/i)).toBeVisible();
@@ -2771,8 +2759,6 @@ it('routes jobs api and loadFactoryCatalogs fetches through tracedFetch with tra
     if (url === '/api/telemetry/ingest') return new Response(null, { status: 204 });
     seen.set(`${(init?.method ?? 'GET').toUpperCase()} ${url}`, new Headers(init?.headers).get('traceparent'));
     if (url === '/api/jobs') return Response.json({ items: [], repositories: [] });
-    if (url === '/api/settings/skills') return Response.json({ items: [{ name: 'audit-skill' }] });
-    if (url === '/api/settings/mcp-servers') return Response.json({ items: [{ name: 'docs-mcp' }] });
     if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
     return Response.json({});
   });
@@ -2789,15 +2775,15 @@ it('routes jobs api and loadFactoryCatalogs fetches through tracedFetch with tra
     const records = allIngestedTelemetryRecords(fetchMock.mock.calls);
 
     expect(seen.get('GET /api/jobs')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(seen.get('GET /api/settings/skills')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
-    expect(seen.get('GET /api/settings/mcp-servers')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
+    expect(seen.has('GET /api/settings/skills')).toBe(false);
+    expect(seen.has('GET /api/settings/mcp-servers')).toBe(false);
     expect(seen.get('GET /api/copilot/accounts')).toMatch(/^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
 
     const httpRoutes = records
       .filter((r) => r.signal === 'trace' && r.name === 'ui.http.request')
       .map((r) => `${String(r.attrs['http.request.method'])} ${String(r.attrs['http.route'])}`);
     expect(httpRoutes).toContain('GET /api/jobs');
-    expect(httpRoutes).toContain('GET /api/settings/skills');
+    expect(httpRoutes).not.toContain('GET /api/settings/skills');
     expect(httpRoutes).toContain('GET /api/copilot/accounts');
   } finally {
     await handle.shutdown();
@@ -2827,7 +2813,6 @@ it('wraps JobsPage job pause toggle in ui.action.job.toggle linked to POST /api/
         repositories: [makeRepo({ connectionId: 'conn-1', name: 'org/repo' })],
       });
     }
-    if (url === '/api/settings/skills' || url === '/api/settings/mcp-servers') return Response.json({ items: [] });
     if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
     if (url === '/api/connections/conn-1/jobs/job-1/status' && init?.method === 'POST') {
       return Response.json({ ...jobFixture, status: 'paused', updatedAt: '2026-12-13T10:05:00.000Z' });

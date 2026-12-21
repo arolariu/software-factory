@@ -55,13 +55,6 @@ const githubContract: JobContractDocument = {
   outputPolicy: 'draft_pr',
 };
 
-const byocContract: JobContractDocument = {
-  ...baseContract,
-  runtime: 'byoc',
-  skills: ['triage'],
-  mcpServers: ['github-ci'],
-};
-
 const defaultConnections: JobConnectionInfo[] = [
   { id: 'c1', repoId: 'r1', name: 'org/repo-one', provider: 'github', host: 'github.com' },
   { id: 'c2', repoId: 'r2', name: 'org/ado-repo', provider: 'azure_devops', host: 'dev.azure.com' },
@@ -632,29 +625,6 @@ describe('createJobScheduler', () => {
   });
 
   describe('concurrency & runtime boundaries', () => {
-    it('skips byoc jobs silently on cron ticks and rejects runNow with 409 CAPABILITY_UNAVAILABLE', async () => {
-      const branch = new InMemoryArtifactBranch();
-      const byocJob = makeJobDoc('byoc-job', { contract: byocContract });
-      branch.seedJob(byocJob, makeVersionDoc(byocJob));
-
-      const { scheduler, factoryManaged, githubManaged } = createHarness({
-        branch,
-        now: () => Date.parse('2026-12-10T07:31:00.000Z'),
-      });
-
-      await scheduler.tick(requester);
-      expect(factoryManaged.execute).not.toHaveBeenCalled();
-      expect(githubManaged.launch).not.toHaveBeenCalled();
-      expect(branch.commitHistory).toHaveLength(0);
-
-      await expect(
-        scheduler.runNow(requester, 'c1', 'byoc-job', { requestId: 'req-byoc-1' }),
-      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
-      expect(factoryManaged.execute).not.toHaveBeenCalled();
-      expect(githubManaged.launch).not.toHaveBeenCalled();
-      await scheduler.close();
-    });
-
     it('rejects runNow with 409 JOB_RUN_ALREADY_ACTIVE when a non-expired running run exists', async () => {
       const nowMs = Date.parse('2026-12-10T07:35:00.000Z');
       const branch = new InMemoryArtifactBranch();
@@ -2634,10 +2604,10 @@ describe('createJobScheduler', () => {
       await scheduler.close();
     });
 
-    it('Thread #4: revalidates reloaded contract on CAS retry and rejects with CAPABILITY_UNAVAILABLE without launching githubManaged if edited to byoc', async () => {
+    it('rejects a newly invalid contract on stale-head retry before launching either executor', async () => {
       const nowMs = Date.parse('2026-12-10T09:00:00.000Z');
       const branch = new InMemoryArtifactBranch();
-      const job = makeJobDoc('switch-to-byoc', { status: 'paused', contract: baseContract });
+      const job = makeJobDoc('edited-job', { status: 'paused', contract: baseContract });
       branch.seedJob(job, makeVersionDoc(job));
 
       const githubManaged: GitHubManagedJobExecutor = {
@@ -2658,21 +2628,20 @@ describe('createJobScheduler', () => {
         githubManaged,
       });
 
-      // Between initial checkAvailability (factory_managed) and CAS retry, another edit switches job to byoc!
       branch.failNextCommitWithStaleHead = () => {
         branch.seedFile(
-          'jobs/switch-to-byoc/job.yaml',
-          serializeJobYaml({
+          'jobs/edited-job/job.yaml',
+          Buffer.from(JSON.stringify({
             ...job,
             updatedAt: '2026-12-10T09:00:00.000Z',
-            contract: byocContract,
-          }),
+            contract: { ...baseContract, runtime: 'unsupported' },
+          })),
         );
       };
 
       await expect(
-        scheduler.runNow(requester, 'c1', 'switch-to-byoc', { requestId: 'req-switch-byoc' }),
-      ).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
+        scheduler.runNow(requester, 'c1', 'edited-job', { requestId: 'req-edited' }),
+      ).rejects.toMatchObject({ code: 'JOB_INVALID_YAML' });
       expect(githubManaged.launch).not.toHaveBeenCalled();
       expect(factoryManaged.execute).not.toHaveBeenCalled();
 

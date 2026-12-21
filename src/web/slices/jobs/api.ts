@@ -375,8 +375,6 @@ export function runUpdateContractAction(
           contract: {
             ...submitted,
             targetBranch: submitted.targetBranch.trim() || 'main',
-            skills: submitted.runtime === 'byoc' ? submitted.skills : [],
-            mcpServers: submitted.runtime === 'byoc' ? submitted.mcpServers : [],
           },
         },
         undefined,

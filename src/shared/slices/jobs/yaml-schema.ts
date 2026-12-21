@@ -88,8 +88,8 @@ export const JobContractSchema = strictObject({
   model: noControlString(128, 0),
   reasoningEffort: Type.Enum(jobReasoningEfforts),
   runtime: Type.Enum(jobRuntimes),
-  skills: Type.Array(noControlString(64, 1), { maxItems: 100 }),
-  mcpServers: Type.Array(noControlString(64, 1), { maxItems: 100 }),
+  skills: Type.Array(noControlString(64, 1), { maxItems: 0 }),
+  mcpServers: Type.Array(noControlString(64, 1), { maxItems: 0 }),
   outputPolicy: Type.Enum(jobOutputPolicies),
 });
 export type JobContractDocument = Static<typeof JobContractSchema>;
@@ -283,9 +283,6 @@ function assertValidContract(contract: JobContractDocument): void {
   }
   if (!validateTimezone(contract.timezone)) {
     throw new Error(`Invalid IANA timezone: "${contract.timezone}".`);
-  }
-  if (contract.runtime !== 'byoc' && (contract.skills.length > 0 || contract.mcpServers.length > 0)) {
-    throw new Error('Skills and MCP servers are only permitted on the byoc runtime.');
   }
 }
 

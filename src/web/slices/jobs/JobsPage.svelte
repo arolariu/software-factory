@@ -68,7 +68,7 @@
   let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
-  let modelCatalog = $state<string[]>([]), skillCatalog = $state<string[]>([]), mcpCatalog = $state<string[]>([]);
+  let modelCatalog = $state<string[]>([]);
   let catalogsLoaded = $state(false);
 
   const githubRepos = $derived(repositories.filter((repo) => repo.provider === 'github'));
@@ -362,8 +362,12 @@
   onMount(() => {
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
-      skillCatalog = loaded.skills; mcpCatalog = loaded.mcpServers; modelCatalog = loaded.models;
+      modelCatalog = loaded.models;
       if (!newJob.model && loaded.models[0]) newJob.model = loaded.models[0];
+      catalogsLoaded = true;
+    }, (error: unknown) => {
+      if (signal.aborted) return;
+      errorNotice = formatJobsError(error, 'Could not load Copilot models.');
       catalogsLoaded = true;
     });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
@@ -444,7 +448,7 @@
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
             <JobContractPane mode="edit" {uid} {busy} split={contractSplit} {catalogsLoaded}
-              {modelCatalog} {skillCatalog} {mcpCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
+              {modelCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
               onKeepContract={() => { syncedContract = cloneContract(job.contract); }}
               onRevertContract={() => { syncContractFromJob(job); statusNotice = 'Reverted unsaved contract changes.'; errorNotice = ''; }}
               onSaveContract={() => void saveContract(job, contract)} />

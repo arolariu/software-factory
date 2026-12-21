@@ -4,7 +4,6 @@ import type { JobRuntime, OutputPolicy } from './model.js';
 export function jobGuidance(runtime: JobRuntime, policy: OutputPolicy): string | null {
   const choices = JOB_OUTPUTS[runtime];
   if (choices.includes(policy)) return null;
-  if (!choices.length) return 'BYOC is definition only. Save this job for later or choose a supported runtime to execute it.';
   return `${RUNTIME_LABELS[runtime]} cannot run this output. Choose ${choices.map((choice) => OUTPUT_POLICY_LABELS[choice]).join(' or ')}.`;
 }
 

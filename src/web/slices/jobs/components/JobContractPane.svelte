@@ -23,7 +23,6 @@
     runNowTitle,
     runtimeLabels,
     starterTemplates,
-    toggleLoadoutItem,
     type JobContract,
     type JobRepositoryStatus,
     type JobTemplate,
@@ -38,8 +37,6 @@
     split = false,
     catalogsLoaded = false,
     modelCatalog = [],
-    skillCatalog = [],
-    mcpCatalog = [],
     readyRepos = [],
     initializableRepos = [],
     job = null,
@@ -72,8 +69,6 @@
     split?: boolean;
     catalogsLoaded?: boolean;
     modelCatalog?: readonly string[];
-    skillCatalog?: readonly string[];
-    mcpCatalog?: readonly string[];
     readyRepos?: readonly JobRepositoryStatus[];
     initializableRepos?: readonly JobRepositoryStatus[];
     job?: ScheduledJob | null;
@@ -114,20 +109,6 @@
   const modelOptions = $derived.by(() => {
     const set = new Set(modelCatalog);
     if (contract?.model) set.add(contract.model);
-    return [...set];
-  });
-  const skillOptions = $derived.by(() => {
-    const set = new Set(skillCatalog);
-    if (contract) {
-      for (const s of contract.skills) set.add(s);
-    }
-    return [...set];
-  });
-  const mcpOptions = $derived.by(() => {
-    const set = new Set(mcpCatalog);
-    if (contract) {
-      for (const m of contract.mcpServers) set.add(m);
-    }
     return [...set];
   });
 </script>
@@ -232,11 +213,8 @@
       <span class="muted">{`Reasoning: ${selectedTemplate.reasoningEffort}`}</span>
     </div>
     <div class="meta-cell">
-      <span class="meta-label">Runtime &amp; loadout</span>
+      <span class="meta-label">Runtime</span>
       <strong>{runtimeLabels[selectedTemplate.runtime]}</strong>
-      <span class="muted">
-        {selectedTemplate.runtime === 'byoc' ? 'You can save this job, but BYOC jobs cannot run yet.' : 'No factory skills or MCP tools'}
-      </span>
     </div>
     <div class="meta-cell">
       <span class="meta-label">Output policy</span>
@@ -442,8 +420,7 @@
 
     <div class="field">
       <div class="field-top">
-        <span class="field-label">Runtime &amp; BYOC loadout</span>
-        <span class="muted">{contract.runtime === 'byoc' ? 'BYOC jobs cannot run yet' : 'No factory skills or MCP tools'}</span>
+        <span class="field-label">Runtime</span>
       </div>
       <div class="segmented" role="group" aria-label="Execution runtime">
         {#each JOB_RUNTIMES_LIST as rt (rt)}
@@ -453,56 +430,10 @@
             aria-pressed={contract.runtime === rt}
             onclick={() => { contract.runtime = rt; }}
           >
-            {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
+            {rt === 'factory_managed' ? 'Factory' : 'GitHub'}
           </button>
         {/each}
       </div>
-      {#if contract.runtime === 'byoc'}
-        <div class="loadout-group">
-          <span class="muted sub-label">Skills</span>
-          {#if skillOptions.length > 0}
-            <div class="chip-grid">
-              {#each skillOptions as skill (skill)}
-                {@const attached = contract.skills.includes(skill)}
-                <button
-                  type="button"
-                  class="toggle-chip mono"
-                  class:on={attached}
-                  aria-pressed={attached}
-                  onclick={() => toggleLoadoutItem(contract, 'skills', skill)}
-                >
-                  {skill}
-                </button>
-              {/each}
-            </div>
-          {:else}
-            <p class="field-hint">No skills in this factory yet. Add skills in <a href="/settings/skills">Skills</a>.</p>
-          {/if}
-        </div>
-        <div class="loadout-group">
-          <span class="muted sub-label">MCP servers</span>
-          {#if mcpOptions.length > 0}
-            <div class="chip-grid">
-              {#each mcpOptions as server (server)}
-                {@const attached = contract.mcpServers.includes(server)}
-                <button
-                  type="button"
-                  class="toggle-chip mono"
-                  class:on={attached}
-                  aria-pressed={attached}
-                  onclick={() => toggleLoadoutItem(contract, 'mcpServers', server)}
-                >
-                  {server}
-                </button>
-              {/each}
-            </div>
-          {:else}
-            <p class="field-hint">No MCP servers configured yet. Add servers in <a href="/settings/mcp-servers">MCP servers</a>.</p>
-          {/if}
-        </div>
-      {:else}
-        <p class="field-hint">Only BYOC definitions can store a loadout. The scheduler does not execute BYOC jobs.</p>
-      {/if}
     </div>
 
     <div class="field">
@@ -653,22 +584,6 @@
   }
   .segmented button:last-child { border-inline-end: 0; }
   .segmented button.on { background: var(--selection); color: var(--action-hover); }
-  .loadout-group { display: flex; flex-direction: column; gap: var(--space-1); }
-  .sub-label { font-size: var(--text-label); font-weight: 600; }
-  .chip-grid { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-  .toggle-chip {
-    min-height: var(--target);
-    padding: 0 var(--space-3);
-    font-size: var(--text-label);
-    border-color: var(--line);
-    color: var(--muted);
-    background: var(--surface);
-  }
-  .toggle-chip.on {
-    background: var(--selection);
-    border-color: var(--action);
-    color: var(--action-hover);
-  }
   .contract-foot {
     margin-block-start: auto;
     padding-block-start: var(--space-3);

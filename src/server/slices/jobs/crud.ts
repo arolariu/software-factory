@@ -143,10 +143,7 @@ function assertNoForbiddenSecret(field: string, value: string | readonly string[
   }
 }
 
-function validateContract(
-  contract: JobContractDocument,
-  mode: 'strict' | 'normalize',
-): JobContractDocument {
+function validateContract(contract: JobContractDocument): JobContractDocument {
   const cron = contract.cron.trim();
   if (!parseCron(cron)) {
     throw new ApiFailure('INVALID_REQUEST', undefined, [{ field: 'contract.cron', code: 'INVALID_CRON' }]);
@@ -171,14 +168,11 @@ function validateContract(
   assertNoForbiddenSecret('contract.skills', contract.skills);
   assertNoForbiddenSecret('contract.mcpServers', contract.mcpServers);
 
-  if (mode === 'strict' && contract.runtime !== 'byoc' && (contract.skills.length > 0 || contract.mcpServers.length > 0)) {
+  if (contract.skills.length > 0 || contract.mcpServers.length > 0) {
     throw new ApiFailure('INVALID_REQUEST', undefined, [
-      { field: 'contract.runtime', code: 'BYOC_ONLY_LOADOUT' },
+      { field: contract.skills.length ? 'contract.skills' : 'contract.mcpServers', code: 'UNSUPPORTED_SELECTION' },
     ]);
   }
-
-  const skills = contract.runtime === 'byoc' ? [...new Set(contract.skills)] : [];
-  const mcpServers = contract.runtime === 'byoc' ? [...new Set(contract.mcpServers)] : [];
 
   return {
     cron,
@@ -187,8 +181,8 @@ function validateContract(
     model,
     reasoningEffort: contract.reasoningEffort,
     runtime: contract.runtime,
-    skills,
-    mcpServers,
+    skills: [],
+    mcpServers: [],
     outputPolicy: contract.outputPolicy,
   };
 }
@@ -397,7 +391,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
       const versionNote = input.versionNote ?? 'Initial version';
       assertNoForbiddenSecret('versionNote', versionNote);
 
-      const contract = validateContract(input.contract, 'strict');
+      const contract = validateContract(input.contract);
       const instructions = validateInstructions(input.instructions);
 
       const fingerprint = requestFingerprint({
@@ -473,7 +467,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
 
     async updateContract(requester, connectionId, jobId, input) {
       const connection = await resolveGitHubConnection(requester, connectionId);
-      const contract = validateContract(input.contract, 'normalize');
+      const contract = validateContract(input.contract);
       const fingerprint = requestFingerprint({
         op: 'updateContract',
         connectionId,

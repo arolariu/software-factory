@@ -67,7 +67,7 @@ function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
     targetBranch: 'main',
     model: 'claude-sonnet-4.6',
     reasoningEffort: 'medium' as const,
-    runtime: 'byoc' as const,
+    runtime: 'factory_managed' as const,
     skills: [],
     mcpServers: [],
     outputPolicy: 'draft_issues' as const,
@@ -125,7 +125,6 @@ function makeRepo(overrides: Partial<JobRepositoryStatus> = {}): JobRepositorySt
 describe('jobs-model', () => {
   it('only offers executable output pairs and exposes unknown schedule codes without provider text', () => {
     for (const policy of ['draft_pr', 'draft_issues', 'report_only'] as const) {
-      expect(jobGuidance('byoc', policy)).toMatch(/definition only/i);
       expect(jobGuidance('factory_managed', policy) === null).toBe(policy !== 'draft_pr');
       expect(jobGuidance('github_managed', policy) === null).toBe(policy === 'draft_pr');
     }
@@ -164,6 +163,8 @@ describe('jobs-model', () => {
 
   it('keeps all starterTemplates repo-scoped and builds clean create payloads', () => {
     for (const tpl of starterTemplates) {
+      const { contract } = buildTemplateCreateInput(tpl, [], 'model', 'main');
+      expect(contract.runtime).toBe(contract.outputPolicy === 'draft_pr' ? 'github_managed' : 'factory_managed');
       expect(tpl.description.toLowerCase()).not.toContain('across connected repositories');
       expect(tpl.instructions.toLowerCase()).not.toContain('across connected repositories');
       expect(tpl.description.toLowerCase()).not.toContain('factory-wide');
@@ -302,7 +303,7 @@ describe('jobs-model', () => {
     expect(repoBranchLabel(ado)).toBe('GitHub required');
   });
 
-  it('computes metrics, durations, labels, and loads model/skill/mcp catalogs', async () => {
+  it('computes metrics, durations, labels, and loads the model catalog', async () => {
     const runs = [
       makeExecution({ number: 1, durationSec: 90, credits: 1.4, outcome: 'succeeded' }),
       makeExecution({ number: 2, durationSec: 10, credits: 0, outcome: 'failed' }),
@@ -432,16 +433,11 @@ describe('jobs-model', () => {
     const ac = new AbortController();
     const originalFetch = globalThis.fetch;
     try {
-      globalThis.fetch = async (url) => {
-        const href = String(url);
-        if (href.includes('/api/settings/skills')) return Response.json({ items: [{ name: 'ci-triage' }, { name: '' }] });
-        if (href.includes('/api/settings/mcp-servers')) return new Response(null, { status: 500 });
-        return Response.json({ items: [{ id: 'a1', state: 'connected' }] });
-      };
+      globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'connected' }] });
       const loaded = await jobsModel.loadFactoryCatalogs(async () => ({
         models: [{ id: 'm1', policy: 'enabled' }, { id: 'm2', policy: 'disabled' }],
       }), ac.signal);
-      expect(loaded).toEqual({ models: ['m1'], skills: ['ci-triage'], mcpServers: [] });
+      expect(loaded).toEqual({ models: ['m1'] });
 
       globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'needs_auth' }] });
       const needsAuth = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
@@ -452,8 +448,7 @@ describe('jobs-model', () => {
       expect(emptyAccounts.models).toEqual([]);
 
       globalThis.fetch = async () => new Response(null, { status: 500 });
-      const failedAccounts = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
-      expect(failedAccounts.models).toEqual([]);
+      await expect(jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal)).rejects.toThrow(/Copilot accounts/);
     } finally {
       globalThis.fetch = originalFetch;
     }

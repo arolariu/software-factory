@@ -154,17 +154,16 @@ describe('jobs slice YAML schemas and integrity validators', () => {
     expect(parseJobRunYaml(runBytes)).toEqual(run);
     expect(validateJobArtifactFile('jobs/nightly-ci-triage/runs/sched-20261210T0730Z.yaml', runBytes)).toEqual({ valid: true });
 
-    const deletedByoc = makeJobDoc({
+    const deletedJob = makeJobDoc({
       status: 'deleted',
       deletedAt: '2026-12-10T10:00:00.000Z',
       contract: {
         ...makeJobDoc().contract,
-        runtime: 'byoc',
-        skills: ['code-review'],
-        mcpServers: ['github-mcp'],
+        runtime: 'github_managed',
+        outputPolicy: 'draft_pr',
       },
     });
-    expect(parseJobYaml(serializeJobYaml(deletedByoc))).toEqual(deletedByoc);
+    expect(parseJobYaml(serializeJobYaml(deletedJob))).toEqual(deletedJob);
   });
 
   it('classifies valid job artifact paths and rejects traversal, bad slugs, and unknown files', () => {
@@ -256,16 +255,16 @@ describe('jobs slice YAML schemas and integrity validators', () => {
     expect(() => serializeJobRunYaml(makeRunDoc({ drafts: hugeDrafts }))).toThrow(/exceeds maximum/i);
   });
 
-  it('rejects non-BYOC skills/mcpServers, invalid cron/timezone, deletedAt/trigger mismatches, and unknown fields', () => {
+  it('rejects nonempty skills/mcpServers, invalid cron/timezone, deletedAt/trigger mismatches, and unknown fields', () => {
     const withSkills = makeJobDoc({
       contract: { ...makeJobDoc().contract, runtime: 'factory_managed', skills: ['review'] },
     });
-    expect(() => serializeJobYaml(withSkills)).toThrow(/byoc/i);
+    expect(() => serializeJobYaml(withSkills)).toThrow(/schema/i);
 
     const withMcp = makeJobDoc({
       contract: { ...makeJobDoc().contract, runtime: 'github_managed', mcpServers: ['linear'] },
     });
-    expect(() => serializeJobYaml(withMcp)).toThrow(/byoc/i);
+    expect(() => serializeJobYaml(withMcp)).toThrow(/schema/i);
 
     const badCron = makeJobDoc({
       contract: { ...makeJobDoc().contract, cron: '99 99 * * *' },

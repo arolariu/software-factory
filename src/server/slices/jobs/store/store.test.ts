@@ -194,9 +194,7 @@ describe('createJobStore', () => {
       status: 'active',
       contract: {
         ...baseContract,
-        runtime: 'byoc',
-        skills: ['triage'],
-        mcpServers: ['github'],
+        outputPolicy: 'report_only',
       },
     }));
     store.upsertJobRecord('c1', 'u1', sha('2'), makeJob({
@@ -228,8 +226,7 @@ describe('createJobStore', () => {
     expect(jobs.map((j) => j.jobId)).toEqual(['daily-digest', 'paused-job']);
 
     const digest = jobs[0]!;
-    expect(digest.contract.skills).toEqual(['triage']);
-    expect(digest.contract.mcpServers).toEqual(['github']);
+    expect(digest.contract).toEqual({ ...baseContract, outputPolicy: 'report_only' });
     expect(digest.versions.map((v) => v.version)).toEqual([1, 2, 3]);
     expect(digest.runs).toHaveLength(20);
     expect(digest.runs.map((r) => r.runNumber)).toEqual(

@@ -347,13 +347,11 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
           syncErrorCode: null,
         });
         if (current.outcome === 'running' && nextDoc.outcome !== 'running') {
-          if (current.runtime !== 'byoc') {
-            recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
-              'job.id': jobId,
-              'execution.id': runKey,
-              'connection.id': connectionId,
-            });
-          }
+          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
+            'job.id': jobId,
+            'execution.id': runKey,
+            'connection.id': connectionId,
+          });
           githubRunSpanContexts.delete(runExecutionKey(connectionId, jobId, runKey));
         }
         return store.getJobRun(connectionId, jobId, runKey)!;
@@ -538,7 +536,7 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
           syncErrorCode: null,
         });
         store.clearScheduleProblem(connectionId, jobId);
-        if (job.contract.runtime !== 'byoc') recordJobStarted(job.contract.runtime);
+        recordJobStarted(job.contract.runtime);
         return { job, run: store.getJobRun(connectionId, jobId, runKey)!, instructions: versionDoc.instructions };
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {
