@@ -211,6 +211,23 @@ it('pages through servers and lists only archived ones when asked', async () => 
   expect(rowOf(root, 'sentry')).toBeUndefined();
 });
 
+it('does not report an empty catalog while the first read is pending or unavailable', async () => {
+  const first = Promise.withResolvers<Response>();
+  let attempts = 0;
+  serve({ [`GET ${base}?archived=false`]: () => ++attempts === 1 ? first.promise : listing() });
+  const root = mountServers();
+  const summary = page.getByRole('region', { name: 'Server summary' });
+  await expect.element(page.getByText('Loading MCP servers…')).toBeVisible();
+  await expect.element(summary).not.toBeInTheDocument();
+  first.resolve(problem(503, 'UNAVAILABLE'));
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(root.textContent).not.toMatch(/Servers \(0\)|0 servers|No MCP servers yet/);
+  await expect.element(summary).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry loading servers' }).click();
+  await expect.element(summary).toMatchTextContent(/0 servers/);
+  await expect.element(page.getByText('No MCP servers yet.')).toBeVisible();
+});
+
 it('says when there are no servers to show', async () => {
   serve({
     [`GET ${base}?archived=false`]: () => listing(),
@@ -602,6 +619,27 @@ it('explains stale edits without overwriting the current server', async () => {
 
   await page.getByRole('button', { name: 'Cancel' }).click();
   expect(root.querySelector('h2')?.textContent).toBe('docs');
+});
+
+it.each([false, true])('directs changes to the owning plugin but keeps inspection available (archived: %s)', async (archived) => {
+  const owned = row('kit-docs', { archived, ownerPluginId: 'kit' });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => archived ? listing() : listing(owned),
+    [`GET ${base}?archived=true`]: () => listing(owned),
+    [`GET ${base}/${owned.id}`]: () => json(detailOf(owned, [remoteVersion(1, owned.target)])),
+  }, writes);
+  const root = mountServers();
+  if (archived) await page.getByLabelText('Archived').click();
+  await open(root, owned.name);
+  for (const name of ['Edit', 'Archive', 'Restore', 'Delete']) {
+    await expect.element(page.getByRole('button', { name, exact: true })).not.toBeInTheDocument();
+  }
+  const hint = page.getByText(/managed by a plugin/i);
+  await expect.element(hint.getByRole('link', { name: 'Plugins' })).toHaveAttribute('href', '/plugins');
+  await page.getByRole('tab', { name: 'Versions' }).click();
+  await expect.element(page.getByRole('tabpanel', { name: 'Versions' })).toMatchTextContent(/v1/);
+  expect(writes).toEqual([]);
 });
 
 it('archives, restores and deletes a server after confirmation', async () => {

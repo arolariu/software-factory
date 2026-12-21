@@ -268,20 +268,24 @@
         </div>
       {:else}
         <div class="group toolbar">
-          <button class="primary" type="button" disabled={busy} onclick={() => edit(server.latestVersion, latest)}>Edit</button>
-          {#if server.archived}
-            <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
+          {#if server.ownerPluginId}
+            <span>Managed by a plugin. Edit this server's definition in <a href="/plugins">Plugins</a>.</span>
           {:else}
-            <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
-          {/if}
-          <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
-            onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
-          {#if confirmingDelete}
-            <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
-              <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
-              <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
-              <button type="button" onclick={cancelDelete}>Cancel</button>
-            </div>
+            <button class="primary" type="button" disabled={busy} onclick={() => edit(server.latestVersion, latest)}>Edit</button>
+            {#if server.archived}
+              <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
+            {:else}
+              <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
+            {/if}
+            <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
+              onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
+            {#if confirmingDelete}
+              <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
+                <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
+                <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
+                <button type="button" onclick={cancelDelete}>Cancel</button>
+              </div>
+            {/if}
           {/if}
           <span class="toolbar-meta" data-numeric>{`v${server.latestVersion} · ${latest.timeoutMs / 1000} s timeout`}</span>
         </div>

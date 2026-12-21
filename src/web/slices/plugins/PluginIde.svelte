@@ -9,6 +9,7 @@
   import { studioSave, tabKeys } from '../../shell/ui/keys.js';
   import OpenFileTabs from '../../shell/ui/OpenFileTabs.svelte';
   import { safeMarkdown } from '../../shell/ui/markdown.js';
+  import McpToolCatalogPanel from '../mcp-servers/components/McpToolCatalogPanel.svelte';
   import { estimateFileBytes, formatByteCount, starterFileStub } from './api.js';
 
   export type IdeTab = 'edit' | 'preview' | 'diff' | 'mcp';
@@ -468,7 +469,7 @@
           {:else}
             {#each detail.mcpServers as mcp (mcp.server.id)}
               {@const needsSec = mcp.secrets.some((s) => s.referenced && s.state !== 'set')}
-              <div class="mcp-panel" class:needs-secret={needsSec}>
+              <div class="mcp-panel" class:needs-secret={needsSec} role="group" aria-labelledby={`${uid}-${mcp.server.id}`}>
                 <div class="mcp-head">
                   <strong class="mono" id={`${uid}-${mcp.server.id}`}>{mcp.server.name}</strong>
                   <span class="chip">{mcp.server.transport}</span>
@@ -484,28 +485,23 @@
                 </div>
                 <div class="mcp-body">
                   {#if mcp.pendingListing}
-                    <div class="pending-listing">
-                      <span>{`Pending tool listing (${mcp.pendingListing.tools.length} tools) awaits acceptance.`}</span>
-                      <button type="button" class="compact-btn primary" disabled={busy}
-                        onclick={() => onAcceptListing(mcp.server.id, mcp.pendingListing!.id)}>Accept listing</button>
+                    <McpToolCatalogPanel panelId={`${uid}-${mcp.server.id}-tools`} hidden={false} {busy}
+                      transport={mcp.server.transport} listingNeeded={mcp.server.listingNeeded}
+                      pendingListing={mcp.pendingListing} acceptedListing={mcp.acceptedListing}
+                      declaredTools={mcp.versions[0]?.declaredTools ?? []}
+                      onaccept={(listingId) => onAcceptListing(mcp.server.id, listingId)} />
+                  {:else}
+                    <div>
+                      <span class="muted label-sm">{`Tools (${mcp.server.tools.count} · ${mcp.server.tools.source}):`}</span>
+                      <div class="tool-chips">
+                        {#each mcp.acceptedListing?.tools ?? mcp.versions[0]?.declaredTools ?? [] as tool (tool.name)}
+                          <span class="chip mono">{tool.name}</span>
+                        {:else}
+                          <span class="muted">None listed yet</span>
+                        {/each}
+                      </div>
                     </div>
                   {/if}
-                  <div>
-                    <span class="muted label-sm">{`Tools (${mcp.server.tools.count} · ${mcp.server.tools.source}):`}</span>
-                    <div class="tool-chips">
-                      {#if mcp.acceptedListing}
-                        {#each mcp.acceptedListing.tools as tool (tool.name)}
-                          <span class="chip mono">{tool.name}</span>
-                        {/each}
-                      {:else if mcp.versions[0]?.declaredTools.length}
-                        {#each mcp.versions[0].declaredTools as tool (tool.name)}
-                          <span class="chip mono">{tool.name}</span>
-                        {/each}
-                      {:else}
-                        <span class="muted">None listed yet</span>
-                      {/if}
-                    </div>
-                  </div>
                   {#if mcp.secrets.length > 0}
                     <div class="secrets-list">
                       {#each mcp.secrets as sec (sec.name)}
@@ -727,8 +723,7 @@
   .mcp-panel.needs-secret { border-color: var(--amber-mark); }
   .mcp-head { padding: 8px 12px; background: var(--quiet); border-block-end: 1px solid var(--line); display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
   .mcp-action { margin-inline-start: auto; }
-  .mcp-body { padding: 12px; display: grid; gap: 10px; }
-  .pending-listing { padding: 8px 10px; border-radius: var(--radius); background: var(--amber-fill); color: var(--amber-ink); display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: var(--text-label); font-weight: 650; }
+  .mcp-body { padding: 12px; display: grid; grid-template-columns: minmax(0, 1fr); gap: 10px; overflow-wrap: anywhere; }
   .label-sm { font-size: var(--text-label); font-weight: 600; }
   .tool-chips { display: flex; flex-wrap: wrap; gap: 5px; margin-block-start: 4px; }
   .secrets-list { display: grid; gap: 8px; }

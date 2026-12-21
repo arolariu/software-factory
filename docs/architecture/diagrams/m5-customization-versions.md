@@ -12,7 +12,7 @@ stateDiagram-v2
     state "Public HTTPS server" as HTTPS {
       [*] --> Unlisted
       Unlisted --> Pending : owner lists tools
-      Pending --> Accepted : owner accepts the listing
+      Pending --> Accepted : owner reviews changes and accepts the full listing
       Accepted --> Pending : owner lists changed tools
       Accepted --> Unlisted : change target
       Pending --> Unlisted : change target
@@ -22,11 +22,14 @@ stateDiagram-v2
 
 Archive and restore apply to the whole entry. Stored versions are immutable.
 Duplicate a built-in skill to edit a copy. Edit plugin-owned server definitions
-in the plugin. The owner can inspect and export content without granting a run
-access to it.
+in the plugin. Saving another version does not purge servers already archived
+outside the current package. Reintroducing a definition reuses its record;
+deleting the whole plugin removes its servers and their secrets.
+The owner can inspect and export content without granting a run access to it.
 
 Listing uses the server's confirmed secrets. Changing the target requires
 the owner to confirm the new destination before using those secrets.
+Plugins and MCP servers share the [listing review](../../../src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte).
 Local and SSE definitions show declared tools only. Listing and acceptance
 never invoke a tool.
 

@@ -34,3 +34,7 @@ Use `Agents`, `Skills`, `MCP servers` and `Docs & scripts` to filter or
 inspect the package. Keep `Edit`, `Preview`, `Diff` and `MCP` distinct.
 Show pending configuration beside the file tools. Preserve import review
 and confirmation of deletion.
+
+In **MCP**, show the [pending tool changes](../../src/web/slices/mcp-servers/components/McpToolCatalogPanel.svelte)
+separately from accepted and declared tools. Acceptance applies to the
+complete reviewed listing, even when filtered.

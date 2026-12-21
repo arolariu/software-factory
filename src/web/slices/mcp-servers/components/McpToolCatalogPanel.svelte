@@ -28,7 +28,7 @@
     pendingListing: ToolListing | null;
     acceptedListing: ToolListing | null;
     declaredTools: readonly DeclaredToolDto[];
-    onlisttools: () => void;
+    onlisttools?: () => void;
     onaccept: (listingId: string) => void;
   } = $props();
 
@@ -98,16 +98,18 @@
   </div>
 {/snippet}
 
-<div class="group" {hidden} id={panelId} role="tabpanel" aria-label="Tools">
-  <h3>Tools</h3>
-  {#if transport === 'http'}
-    {#if listingNeeded}
-      <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
+<div class:group={!!onlisttools} {hidden} id={panelId} role={onlisttools ? 'tabpanel' : 'group'} aria-label="Tools">
+  {#if onlisttools}
+    <h3>Tools</h3>
+    {#if transport === 'http'}
+      {#if listingNeeded}
+        <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
+      {/if}
+      <p class="muted">Listing contacts this HTTPS server with its configured headers. Review the result before accepting it.</p>
+      <button type="button" disabled={busy} onclick={onlisttools}>List tools</button>
+    {:else}
+      <p class="muted">Tools are declared, not listed.</p>
     {/if}
-    <p class="muted">Listing contacts this HTTPS server with its configured headers. Review the result before accepting it.</p>
-    <button type="button" disabled={busy} onclick={onlisttools}>List tools</button>
-  {:else}
-    <p class="muted">Tools are declared, not listed.</p>
   {/if}
 
   {#if pendingListing}
@@ -216,7 +218,7 @@
   .changes { margin-block-end: .65rem; }
   .changes button { white-space: normal; overflow-wrap: anywhere; padding: 0; }
   [data-change]:focus { outline: 2px solid var(--link); outline-offset: -2px; }
-  .table-wrap { overflow-x: auto; }
+  .table-wrap { overflow-x: auto; container-type: inline-size; }
   .tools {
     inline-size: 100%;
     table-layout: fixed;
@@ -266,7 +268,7 @@
     padding: 0;
     list-style: none;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
     gap: 8px;
   }
   .declared-specimen {
@@ -291,7 +293,7 @@
   }
   .specimen-desc { margin: 0; font-size: var(--text-label); color: var(--ink); line-height: 1.4; }
 
-  @media (max-width: 720px) {
+  @container (max-width: 520px) {
     .tools, .tools tbody { display: block; inline-size: 100%; }
     .tools thead {
       position: absolute;

@@ -29,6 +29,7 @@ export const MCP_IMPORT_PROBLEMS: Readonly<Record<string, string>> = {
 /** Top-level problem sentences displayed in `McpServerDetail` during edits, deletes, and listing acceptance. */
 export const MCP_DETAIL_PROBLEMS: Readonly<Record<string, string>> = {
   INVALID_SERVER: "The server wasn't saved. Fix these problems, then try again.",
+  PLUGIN_OWNED: 'This server is managed by a plugin. Open Plugins to change its definition.',
   SERVER_CHANGED: 'A newer version was saved. Cancel to load it, then edit again.',
   LISTING_SUPERSEDED: 'A newer listing replaced this one. Review it, then accept it.',
 };

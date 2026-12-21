@@ -38,7 +38,10 @@ Show the setup guide before selection. Stack panes on smaller screens.
 
 ## Surface specifics
 
-- Derive counts from the loaded server rows. Do not start tool listings on mount.
+- Derive counts only from a successful read. Show loading or retry guidance
+  instead of empty totals when the register is unavailable.
+- Link plugin-owned definitions to Plugins instead of offering direct edits,
+  archive, restore or deletion. Do not start tool listings on mount.
 - Compare added, removed and changed declarations with
   the accepted version. Listing and acceptance are separate owner actions.
   Do not promote pending tools or imply delivery to an active session.

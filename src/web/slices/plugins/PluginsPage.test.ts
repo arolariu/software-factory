@@ -543,6 +543,38 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await expect.element(page.getByRole('button', { name: /Save as/i })).toBeDisabled();
 });
 
+it('shows the proposed tool definitions separately from the accepted listing before accepting the reviewed ID', async () => {
+  const detail = makeDetail('set', true);
+  const server = detail.mcpServers[0]!;
+  const pending = server.pendingListing!;
+  const old = pending.tools[0]!;
+  server.acceptedListing = { ...pending, id: 'prior', acceptedAt: at, tools: [old] };
+  pending.tools = [{ ...old, name: 'find_work', description: 'Find by title', inputSchema: { type: 'string' }, definitionHash: hash2 }];
+  pending.changes = { added: ['find_work'], removed: ['list_milestones'], changed: [] };
+  const writes: string[] = [];
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [detail.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(detail),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+    'POST /api/settings/mcp-servers/srv-1/tool-listings/lst-1/accept': () => {
+      server.acceptedListing = { ...pending, acceptedAt: at };
+      server.pendingListing = null;
+      return json(server);
+    },
+  }, writes);
+  mountPlugins();
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  await expect.element(page.getByRole('button', { name: 'Review removed tool list_milestones' })).toBeVisible();
+  await page.getByRole('button', { name: 'Review added tool find_work' }).click();
+  await expect.element(page.getByRole('row', { name: /find_work/ })).toMatchTextContent(/Find by title.*"string"/);
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Accept listing' }).click();
+  await expect.element(page.getByText('Accepted tool listing.')).toBeVisible();
+  await expect.element(page.getByText('find_work', { exact: true })).toBeVisible();
+  expect(writes).toEqual(['POST /api/settings/mcp-servers/srv-1/tool-listings/lst-1/accept']);
+});
+
 it('keeps local and streaming plugin tools inspectable without offering execution or HTTP discovery', async () => {
   const secrets = { total: 0, ready: 0 };
   const detail = makeDetail('set', false, { secrets, parts: { ...makePluginRow().parts, mcpServers: 2 } });

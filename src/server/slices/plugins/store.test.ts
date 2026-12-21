@@ -1,7 +1,9 @@
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import SQLite from 'better-sqlite3';
 import { afterEach, expect, it } from 'vitest';
+import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
@@ -18,9 +20,8 @@ afterEach(() => {
   while (cleanups.length > 0) cleanups.pop()!();
 });
 
-function setup() {
+function setup(db = openMigratedTestDb()) {
   const dir = mkdtempSync(join(tmpdir(), 'sf-plugin-store-'));
-  const db = openMigratedTestDb();
   db.exec(`
     INSERT INTO users VALUES ('u1'), ('u2');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('id-1','u1','github','portal:github.com','42');
@@ -92,6 +93,8 @@ it('creates, lists, inspects, reads versions, adds versions, diffs idempotently,
   expect(() => stores.plugins.list(outsider, {})).toThrowError(expect.objectContaining({ code: 'ACCESS_DENIED' }));
 
   const ownedServerId = created.detail.mcpServers[0]!.server.id;
+  expect(stores.servers.detail(owner, ownedServerId).server).toMatchObject({ ownerPluginId: created.detail.plugin.id });
+  expect(stores.servers.list(owner, {}).items).toMatchObject([{ id: ownedServerId, ownerPluginId: created.detail.plugin.id }]);
   expect(() => stores.servers.archive(owner, ownedServerId)).toThrowError(expect.objectContaining({ code: 'PLUGIN_OWNED' }));
   expect(() => stores.servers.remove(owner, ownedServerId)).toThrowError(expect.objectContaining({ code: 'PLUGIN_OWNED' }));
   stores.servers.setSecret(owner, ownedServerId, 'TRACKER_TOKEN', 'secret-abc');
@@ -187,6 +190,43 @@ it('imports .zip archives (dryRun + install + update), strips literal secrets to
   expect(() => stores.servers.detail(owner, ownedId)).toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
   const countVault = vault.get<string>('nonexistent', 'none');
   expect(countVault).toBeNull();
+});
+
+it('preserves an archived v53 server and its secret across unrelated plugin saves after upgrade', () => {
+  const db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, migrations.slice(0, 53));
+  const { stores } = setup(db);
+  const plugin = stores.plugins.create(owner, {
+    name: 'docs-kit', files: [{ path: 'docs/guide.md', text: 'Guide' }],
+  }).detail.plugin;
+  const settings = { url: 'https://docs.example/mcp', headers: { 'X-Docs': '${DOCS}' } };
+  const server = stores.servers.create(owner, {
+    name: 'docs-kit-index', transport: 'http', settings, declaredTools: [{ name: 'search' }],
+  }).detail.server;
+  stores.servers.setSecret(owner, server.id, 'DOCS', crypto.randomUUID());
+  // v53 archived a server omitted from the current package if a role still referenced it.
+  db.prepare('UPDATE mcp_servers SET owner_plugin_id = ?, archived_at = 1 WHERE id = ?').run(plugin.id, server.id);
+  db.exec("INSERT INTO default_loadout_settings VALUES ('u1', 1)");
+  db.prepare("INSERT INTO default_loadout_tools VALUES ('u1', 'implementer', ?, 'search')").run(server.id);
+  migrate(db);
+
+  const edited = stores.plugins.addVersion(owner, plugin.id, {
+    baseVersion: 1, files: [{ path: 'docs/guide.md', text: 'Updated guide' }],
+  });
+  expect(edited.detail.mcpServers).toEqual([]);
+  expect(stores.servers.detail(owner, server.id)).toMatchObject({
+    server: { archived: true }, versions: [{ version: 1 }], secrets: [{ name: 'DOCS', state: 'set' }],
+  });
+  const restored = stores.plugins.addVersion(owner, plugin.id, {
+    baseVersion: 2,
+    files: [{ path: 'mcp.json', text: JSON.stringify({ mcpServers: { index: { type: 'http', ...settings, tools: ['search'] } } }) }],
+  });
+  expect(restored.detail.mcpServers).toMatchObject([{
+    server: { id: server.id, archived: false }, secrets: [{ name: 'DOCS', state: 'set' }],
+  }]);
+  stores.plugins.remove(owner, plugin.id);
+  expect(() => stores.servers.detail(owner, server.id)).toThrow('NOT_FOUND');
 });
 
 it('removes obsolete plugin-owned servers and compensates the vault on collision', () => {

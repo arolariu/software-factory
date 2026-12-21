@@ -74,7 +74,7 @@
     ),
   );
   const summary = $derived(summarizeMcpFleet(servers));
-  const lifecycleStep = $derived(activeLifecycleStep(summary));
+  const lifecycleStep = $derived(loaded ? activeLifecycleStep(summary) : null);
 
   async function openImport() {
     if (inspector && !await inspector.allowClose()) return;
@@ -238,7 +238,11 @@
     {/snippet}
   </PageHeader>
 
-  <McpTelemetryRibbon {summary} {archived} />
+  {#if loaded}
+    <McpTelemetryRibbon {summary} {archived} />
+  {:else if lifetime.pending}
+    <p class="muted" role="status">Loading MCP servers…</p>
+  {/if}
 
   {#if !selected && (status || alert)}
     <div class="sheet page-notices">
@@ -248,6 +252,9 @@
           <p>{alert}</p>
           {#if fields.length}<ul>{#each fields as message, index (index)}<li>{message}</li>{/each}</ul>{/if}
         </div>
+        {#if !loaded && !panel}
+          <button type="button" disabled={busy} onclick={() => void perform(() => load())}>Retry loading servers</button>
+        {/if}
       {/if}
     </div>
   {/if}
@@ -355,7 +362,7 @@
       style:grid-template-columns={selected && width >= MCP_SPLIT_MIN_WIDTH_PX ? `${registerWidth}px 8px minmax(0, 1fr)` : undefined}>
       <section class="sheet server-rail" aria-label="Server index">
         <div class="pane-head">
-          <span class="pane-title" data-numeric>{`Servers (${servers.length}${nextCursor ? '+' : ''})`}</span>
+          <span class="pane-title" data-numeric>{loaded ? `Servers (${servers.length}${nextCursor ? '+' : ''})` : 'Servers'}</span>
           <label class="toggle"><input type="checkbox" checked={archived} disabled={busy && !lifetime.paging} onchange={async (event) => {
             const next = event.currentTarget.checked;
             event.currentTarget.checked = archived;
@@ -422,7 +429,9 @@
         <section class="sheet overview-pane roomy" aria-label="MCP fleet overview">
           <div class="pane-head">
             <span class="pane-title">Fleet anatomy &amp; quick start</span>
-            <span class="muted" data-numeric>{servers.length} {servers.length === 1 ? 'server' : 'servers'} in view</span>
+            {#if loaded}
+              <span class="muted" data-numeric>{servers.length} {servers.length === 1 ? 'server' : 'servers'} in view</span>
+            {/if}
           </div>
 
           <div class="overview-body">
@@ -605,6 +614,7 @@
   .upload { position: relative; cursor: pointer; }
   .upload:focus-within { outline: 2px solid var(--link); outline-offset: 3px; }
   .upload input { position: absolute; inline-size: 1px; block-size: 1px; opacity: 0; pointer-events: none; }
+  .page-notices > button { margin: var(--space-2) var(--space-4); }
   .notice p { margin: 0; }
   .notice ul { margin: .4rem 0 0; padding-inline-start: 1.2rem; }
   .group { padding: .85rem 1.25rem; }

@@ -124,6 +124,7 @@ describe('registerPluginRoutes', () => {
     });
     expect(created.statusCode).toBe(201);
     const pluginId = created.json().detail.plugin.id as string;
+    expect(created.json().detail.mcpServers[0].server.ownerPluginId).toBe(pluginId);
     expect(created.json().strippedSecrets).toHaveLength(1);
 
     expect((await inject({ method: 'GET', url: `${PLUGINS_URL}/${pluginId}`, headers: headersFor('sess-owner', false) })).statusCode)

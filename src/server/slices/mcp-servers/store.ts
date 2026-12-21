@@ -258,6 +258,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     const referenced = secrets.filter((secret) => secret.referenced);
     return {
       id: server.id, name: server.name, origin: server.origin, archived: server.archived_at !== null, latestVersion: server.version,
+      ...(server.owner_plugin_id !== null && { ownerPluginId: server.owner_plugin_id }),
       transport: server.transport, target: server.target, tools: toolSummary(listings.accepted, JSON.parse(server.declared_tools_json)),
       secrets: { total: referenced.length, ready: referenced.filter((secret) => secret.state === 'set').length },
       reviewPending: listings.pending !== undefined, incomplete: referenced.some((secret) => secret.state !== 'set'),
@@ -548,7 +549,8 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       }
 
       for (const prev of owned) {
-        if (keepIds.has(prev.id)) continue;
+        // Older plugin revisions can leave archived servers outside the current package.
+        if (keepIds.has(prev.id) || prev.archived_at !== null) continue;
         for (const secret of secretsOfServer.all(prev.id)) staleVaultRefs.push(secret.vault_ref);
         deleteServer.run(prev.id);
         audit({ actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);

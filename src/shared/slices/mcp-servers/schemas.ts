@@ -47,6 +47,7 @@ export const McpServerRow = strictObject({
   id,
   name: serverName,
   origin: Type.Literal('owner'),
+  ownerPluginId: Type.Optional(id),
   archived: Type.Boolean(),
   latestVersion: version,
   transport,
