@@ -175,9 +175,11 @@ shared schema does not by itself make a capability available.
   A mutation and its CSRF read share the action's trace and cancellation signal.
   The slices own their endpoints, validation and error messages.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
-  older database before migrating it, checks the schema, opens the managed portal and
-  starts workers after binding the listener. On shutdown it drains requests and workers
-  before closing the stores and releasing the lock.
+  older database before migrating it and checks the schema. With [credential
+  cleanup pending](data-model.md#migrations), the portal must open and verify the
+  existing vault before serving. It cannot substitute an empty vault. Workers
+  start after the listener binds. Shutdown drains requests and workers before
+  closing the stores and releasing the lock.
 
 ## How work moves
 
@@ -342,8 +344,11 @@ the stale offer. The owner can recheck expired repository access or
 [reload options](runtime-capability-matrix.md#admission-and-defaults) without
 starting work. After a refusal, the owner must choose a runtime again.
 This also applies [after publishing an issue](diagrams/s4-draft-and-publish-a-work-item.md):
-a refused start releases the launcher, while an unconfirmed start retains
-the exact request for retry. Neither repeats publication.
+an unavailable offer or refused start leaves **New work item** available.
+If a filter hides the issue or its row is collapsed, the checked repository
+gets a notice with the reason and an action to reveal the issue. The portal
+clears filters only on request. An unconfirmed start retains the exact request
+for retry. None of these paths repeats publication.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -528,8 +533,20 @@ the definition and activates the schedule. Replacing edited recipe fields
 requires confirmation. If a reviewed repository is no longer ready, the
 portal keeps the draft and requires a new selection. It [checks the target
 again before dispatch](diagrams/s15-job-claims.md) and locks the form while
-creation is pending. **Stale Issue Hygiene** reports
-only on timestamped open issues in the supplied repository snapshot.
+creation is pending. Both creation paths wait for the model lookup. Only
+enabled models are offered for new jobs. If none are available, the form
+shows **Runtime default** and explains why. Loading a new catalog never
+changes a saved model. **Stale Issue Hygiene** reports only on timestamped
+open issues in the supplied repository snapshot.
+
+If a creation response is lost, the schedule may already be active. The
+[portal](../../src/web/slices/jobs/job-confirmations.ts) keeps the submitted
+name, settings, instructions and request ID in memory for that owner and
+repository across navigation. A poll or **Sync** can offer **View saved job**.
+Only a successful **Sync** that verifies the branch and finds no matching job
+allows **Retry original request**. It reuses the original inputs, not later
+edits. Starting a separate job requires confirmation and does not send it.
+
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
 formats the same three occurrences in job and browser time, including each
 instant's offset. An identical zone appears once.
@@ -593,7 +610,8 @@ The [client entry hook](../../src/web/hooks.client.ts) initializes browser telem
 before the first layout and route reads. Navigation events use route templates, not raw URLs.
 The [branch metadata validators](../../src/shared/slices/artifacts/branch-metadata.ts)
 reuse compiled schemas for exact matches without sharing mutable schema bytes
-between callers ([S13](diagrams/s13-artifact-sync.md)).
+between callers. [Sync](diagrams/s13-artifact-sync.md) recognizes the v53
+run schema across JSON formatting changes without accepting retired run values.
 
 ## Deployment
 

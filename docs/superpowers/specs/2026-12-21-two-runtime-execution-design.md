@@ -108,7 +108,8 @@ remove or renumber an earlier step.
   rely on cascading deletes. Check foreign keys before commit.
 - Collect obsolete key, grant and flow references before dropping their
   tables, even on an installation with no runs. Keep only those references
-  durably pending across the application commit. Once the matching vault opens, perform
+  durably pending across the application commit. Never initialize a replacement
+  vault or marker with cleanup pending. Once the matching vault opens, perform
   idempotent deletion and clear each pending reference only after success.
   On failure surface the error and retain the reference for restart. Do not
   scan or clear unrelated vault entries, log secrets or call a provider.
@@ -132,7 +133,8 @@ before [hydration](../../../src/server/slices/artifacts/metadata-sync/hydrator.t
 can read any work.
 
 - Trust only the current schema and the exact previously published run
-  schema as upgrade input. No arbitrary supersets, unknown schema variants
+  schema as upgrade input. Compare JSON values: ignore whitespace and object
+  key order, not array order. No arbitrary supersets, unknown schema variants
   or broader permission to accept payloads. Work-item validation is unchanged.
 - Validate actual run and session values against the **current** two-mode
   schema on every path, including hydration, fast-forward and takeover.

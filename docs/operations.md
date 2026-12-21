@@ -326,6 +326,9 @@ If a run is refused, fix the prerequisite, then **Retry loading options**.
 Use **Reload options** to check again without reopening the issue, or
 **Check repository access** if verification expired. Choose a runtime and
 start again. If you published the issue at the same time, it stays published.
+If the queue hides that issue, use **Show work item** in the refusal notice.
+The action says when it will also clear filters. You can still publish other
+work items while a prerequisite is unavailable.
 For an unconfirmed start, retry the original request rather than creating a
 second issue or choosing another runtime.
 
@@ -354,6 +357,14 @@ changes elsewhere, compare the newer values with your draft before saving
 over them. **Jobs** reopens unsaved instructions and their note on the
 original version. Review the latest version in **History** before saving a
 new one. Save before reloading the browser or signing out.
+
+If **Jobs** cannot confirm creation, the schedule may already be active.
+Use **Sync** in the same signed-in tab. Choose **View saved job** if it
+appears. If Sync verifies the repository and finds no matching job,
+**Retry original request** resends the original schedule and instructions,
+not later edits. **Start a separate job** stops tracking the old request
+without cancelling it. After a reload, check the saved jobs before creating
+another schedule.
 
 Visual evidence is off by default. When required for frontend work on either runtime,
 describe the previous state and the intended result in a `## Before and after`

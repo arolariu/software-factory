@@ -143,9 +143,10 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
 | `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
-The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the exact
-previously published run schema for reads. The current validator checks both
-run and session modes. Normal metadata writes publish the current schema.
+The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
+previously published run schema by its complete JSON value, ignoring whitespace
+and object key order but not array order. This exception is read-only. The
+current validator checks both run and session modes. Normal metadata writes publish the current schema.
 Upgrade cooperating installations together: older builds can reject it.
 
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
@@ -219,9 +220,12 @@ Database triggers prevent inserting or editing historical listings. Explicit
 server or plugin deletion still removes its history.
 
 Only obsolete credential references are queued in the application database.
-On opening the vault, Identity deletes each entry with `synchronous = FULL`
-before acknowledging its reference in the separate application database.
-An interrupted cleanup retries on the next start.
+With cleanup pending, [Identity](../../src/server/slices/identity/credentials.ts)
+requires an existing vault and verifies its stored marker against the key.
+A missing, uninitialized or mismatched vault stops startup without clearing
+the queue. Each deletion uses `synchronous = FULL` before the application
+acknowledges the reference. If the process stops between those commits, the
+next start can safely repeat the deletion in the verified vault.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.
