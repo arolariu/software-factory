@@ -1107,6 +1107,26 @@ it('does not list tools on selection, and separates the proposed listing from ac
   expect(writes).toEqual([['list', undefined], ['accept', undefined]]);
 });
 
+it('shows historical tools without presenting an old proposal as a decision', async () => {
+  const server = { ...sentry, reviewPending: false };
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(server),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(server, [sentryVersion], {
+      acceptedListing: { ...toolListing('old', [tool('find', 'Find a title')], {}, at), source: 'historical' },
+      pendingListing: { ...toolListing('later', [tool('preview', 'Show a preview')]), source: 'historical' },
+    })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  expect(texts(listingBlock(root, 'Previously accepted listing'), 'tbody code')).toEqual(['find']);
+  expect(texts(listingBlock(root, 'Historical listing (not accepted)'), 'tbody code')).toEqual(['preview']);
+  expect(root.textContent).not.toContain('Pending tool review');
+  await expect.element(page.getByRole('button', { name: 'Accept listing' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'List tools' })).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
 it('filters listing changes, links removals to accepted definitions and accepts the entire proposal', async () => {
   const accepted = toolListing('l-1', [
     tool('same', 'Unchanged'), tool('edit', 'Old'), tool('gone', 'Prior tool', { inputSchema: { title: '<b>Old</b>' } }),

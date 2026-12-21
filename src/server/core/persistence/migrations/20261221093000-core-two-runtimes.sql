@@ -69,7 +69,7 @@ DROP TABLE runner_artifact_snapshots;
 DROP TABLE byoc_settings;
 
 -- Foreign keys are checked at the end of each migration; cascades are disabled here.
-DELETE FROM mcp_tool_listings WHERE source = 'runner' OR server_id IN (SELECT id FROM retired_mcp_seed);
+DELETE FROM mcp_tool_listings WHERE server_id IN (SELECT id FROM retired_mcp_seed);
 DELETE FROM mcp_server_secrets WHERE server_id IN (SELECT id FROM retired_mcp_seed);
 DELETE FROM mcp_server_versions WHERE server_id IN (SELECT id FROM retired_mcp_seed);
 DELETE FROM mcp_servers WHERE id IN (SELECT id FROM retired_mcp_seed);
@@ -530,23 +530,10 @@ ALTER TABLE mcp_server_versions_next RENAME TO mcp_server_versions;
 CREATE TRIGGER mcp_server_versions_immutable BEFORE UPDATE ON mcp_server_versions
   BEGIN SELECT RAISE(ABORT, 'server versions are immutable'); END;
 
-CREATE TABLE mcp_tool_listings_next (
-  id TEXT PRIMARY KEY NOT NULL,
-  server_id TEXT NOT NULL REFERENCES mcp_servers(id) ON DELETE CASCADE,
-  listed_version INTEGER NOT NULL,
-  target TEXT NOT NULL,
-  source TEXT NOT NULL CHECK (source = 'listed'),
-  tools_json TEXT NOT NULL CHECK (json_valid(tools_json)),
-  listed_at INTEGER NOT NULL,
-  accepted_at INTEGER,
-  FOREIGN KEY (server_id, listed_version) REFERENCES mcp_server_versions(server_id, version) ON DELETE CASCADE
-);
-INSERT INTO mcp_tool_listings_next (
-  id, server_id, listed_version, target, source, tools_json, listed_at, accepted_at
-)
-SELECT
-  id, server_id, listed_version, target, source, tools_json, listed_at, accepted_at
-FROM mcp_tool_listings;
-DROP TABLE mcp_tool_listings;
-ALTER TABLE mcp_tool_listings_next RENAME TO mcp_tool_listings;
-CREATE INDEX mcp_tool_listings_by_version ON mcp_tool_listings (server_id, listed_version);
+-- Keep original provenance and rowids: the newest accepted row is the review baseline.
+CREATE TRIGGER mcp_tool_listings_current_insert BEFORE INSERT ON mcp_tool_listings
+  WHEN NEW.source <> 'listed'
+  BEGIN SELECT RAISE(ABORT, 'historical tool listings are read-only'); END;
+CREATE TRIGGER mcp_tool_listings_current_update BEFORE UPDATE ON mcp_tool_listings
+  WHEN OLD.source <> 'listed' OR NEW.source <> 'listed'
+  BEGIN SELECT RAISE(ABORT, 'historical tool listings are read-only'); END;

@@ -2,7 +2,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
+import Value from 'typebox/value';
 import { afterEach, expect, it } from 'vitest';
+import { McpServerDetail } from '../../../shared/slices/mcp-servers/schemas.js';
 import { migrate, migrations } from '../../core/persistence/migrations.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
@@ -190,6 +192,46 @@ it('imports .zip archives (dryRun + install + update), strips literal secrets to
   expect(() => stores.servers.detail(owner, ownedId)).toThrowError(expect.objectContaining({ code: 'NOT_FOUND' }));
   const countVault = vault.get<string>('nonexistent', 'none');
   expect(countVault).toBeNull();
+});
+
+it('keeps the latest accepted v53 tools for both owner and plugin servers without making history actionable', () => {
+  const db = new SQLite(':memory:');
+  db.pragma('foreign_keys = ON');
+  migrate(db, migrations.slice(0, 53));
+  const { stores: { servers, plugins } } = setup(db);
+  const url = 'https://docs.example/mcp';
+  const direct = servers.create(owner, { name: 'docs', transport: 'http', settings: { url, headers: {} } }).detail.server.id;
+  const plugin = plugins.create(owner, {
+    name: 'kit', files: [{ path: 'mcp.json', text: JSON.stringify({ mcpServers: { index: { type: 'http', url } } }) }],
+  }).detail;
+  const linked = plugin.mcpServers[0]!.server.id;
+  const earlier = servers.recordListing(owner, direct, [{ name: 'superseded' }]);
+  servers.acceptListing(owner, direct, earlier.id);
+  const schema = { type: 'object', properties: { title: { type: 'string' } } };
+  const reviewed = [{ name: 'find', inputSchema: schema }];
+  const latest = servers.recordListing(owner, direct, reviewed);
+  servers.acceptListing(owner, direct, latest.id);
+  const only = servers.recordListing(owner, linked, reviewed);
+  servers.acceptListing(owner, linked, only.id);
+  const pending = servers.recordListing(owner, linked, [{ name: 'preview' }]);
+  db.prepare("UPDATE mcp_tool_listings SET source='runner' WHERE id<>?").run(earlier.id);
+  migrate(db);
+
+  const saved = servers.detail(owner, direct);
+  expect(Value.Check(McpServerDetail, saved)).toBe(true);
+  expect(saved.acceptedListing).toMatchObject({ id: latest.id, source: 'historical', tools: reviewed });
+  const owned = plugins.detail(owner, plugin.plugin.id).mcpServers[0]!;
+  expect(Value.Check(McpServerDetail, owned)).toBe(true);
+  expect(owned).toMatchObject({
+    server: { reviewPending: false },
+    acceptedListing: { id: only.id, source: 'historical', tools: reviewed },
+    pendingListing: { id: pending.id, source: 'historical', acceptedAt: null },
+  });
+  expect(() => servers.acceptListing(owner, linked, pending.id)).toThrow('CAPABILITY_UNAVAILABLE');
+  const current = servers.recordListing(owner, linked, [{ name: 'discover' }]);
+  expect(current).toMatchObject({ source: 'listed', acceptedAt: null, changes: { added: ['discover'], removed: ['find'] } });
+  expect(servers.acceptListing(owner, linked, current.id).acceptedListing?.id).toBe(current.id);
+  expect(servers.recordListing(owner, direct, reviewed)).toMatchObject({ source: 'listed', acceptedAt: null });
 });
 
 it('preserves an archived v53 server and its secret across unrelated plugin saves after upgrade', () => {

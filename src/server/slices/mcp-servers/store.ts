@@ -24,7 +24,7 @@ import {
 
 type Origin = 'owner';
 type Author = 'release' | 'owner';
-type ListingSource = 'listed';
+type ListingSource = ToolListing['source'];
 
 interface ServerRecord {
   id: string; name: string; origin: Origin; owner_plugin_id: string | null; archived_at: number | null;
@@ -72,7 +72,8 @@ const latest = `SELECT s.id, s.name, s.origin, s.owner_plugin_id, s.archived_at,
     (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start
   FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id
     AND v.version = (SELECT max(version) FROM mcp_server_versions WHERE server_id = s.id)`;
-const selectListing = 'SELECT id, listed_version, target, source, tools_json, listed_at, accepted_at FROM mcp_tool_listings';
+const selectListing = `SELECT id, listed_version, target, CASE WHEN source = 'listed' THEN source ELSE 'historical' END AS source,
+  tools_json, listed_at, accepted_at FROM mcp_tool_listings`;
 const newestFirst = 'ORDER BY rowid DESC LIMIT 1';
 const selectSecret = 'SELECT name, vault_ref, confirmed_target, changed_at FROM mcp_server_secrets';
 
@@ -261,7 +262,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       ...(server.owner_plugin_id !== null && { ownerPluginId: server.owner_plugin_id }),
       transport: server.transport, target: server.target, tools: toolSummary(listings.accepted, JSON.parse(server.declared_tools_json)),
       secrets: { total: referenced.length, ready: referenced.filter((secret) => secret.state === 'set').length },
-      reviewPending: listings.pending !== undefined, incomplete: referenced.some((secret) => secret.state !== 'set'),
+      reviewPending: listings.pending?.source === 'listed', incomplete: referenced.some((secret) => secret.state !== 'set'),
       listingNeeded: needsListing(server, listings), updatedAt: iso(server.updated_at),
     };
   }
@@ -468,7 +469,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         if (listedVersion !== undefined && listedVersion < server.run_start) throw new ApiFailure('SERVER_CHANGED');
         const listed = listedTools(tools);
         const { accepted, pending } = listingsOf(server);
-        const unchanged = accepted !== undefined && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
+        const unchanged = accepted?.source === 'listed' && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
         if (unchanged && pending === undefined) return toListing(accepted, accepted);
         const at = clock();
         const listing: ListingRecord = {
@@ -489,6 +490,9 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         const server = find(id);
         const listing = listingOf.get(listingId, id);
         if (!listing) throw new ApiFailure('NOT_FOUND');
+        if (listing.source === 'historical') {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: 'listing', code: 'READ_ONLY' }]);
+        }
         if (newestIn.get(id, server.run_start)?.id !== listing.id) throw new ApiFailure('LISTING_SUPERSEDED');
         if (listing.accepted_at === null) {
           const at = clock();

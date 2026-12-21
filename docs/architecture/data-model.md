@@ -210,6 +210,14 @@ It clears an unsupported default without changing model selections. Incompatible
 work or unresolved writes block the transaction, leaving the prior version intact.
 Only a pending write can be reconciled and retried. Unsupported run or job
 history requires the [previous build](../operations.md#recovery-and-backups).
+
+The migration removes tool listings only for the retired built-in server.
+It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
+uses insertion order, not wall-clock time, to find the latest accepted tools
+for the current target. The original source, schema and acceptance time survive.
+Database triggers prevent inserting or editing historical listings. Explicit
+server or plugin deletion still removes its history.
+
 Only obsolete credential references are queued in the application database.
 On opening the vault, Identity deletes each entry with `synchronous = FULL`
 before acknowledging its reference in the separate application database.

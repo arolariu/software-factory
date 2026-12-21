@@ -484,7 +484,7 @@
                   {/if}
                 </div>
                 <div class="mcp-body">
-                  {#if mcp.pendingListing}
+                  {#if mcp.pendingListing || mcp.acceptedListing?.source === 'historical'}
                     <McpToolCatalogPanel panelId={`${uid}-${mcp.server.id}-tools`} hidden={false} {busy}
                       transport={mcp.server.transport} listingNeeded={mcp.server.listingNeeded}
                       pendingListing={mcp.pendingListing} acceptedListing={mcp.acceptedListing}

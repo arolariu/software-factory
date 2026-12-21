@@ -101,7 +101,8 @@ remove or renumber an earlier step.
   model choices. Drop obsolete execution, assignment and credential tables.
   Retain indexes, constraints and history for surviving work.
 - Remove only the obsolete built-in MCP record and its dependent rows, not
-  an owner record with the same name. Remove the obsolete listing source.
+  an owner record with the same name. Retire the obsolete listing source for
+  writes. Keep its reviews read-only without reviving superseded tools.
   Preserve owner definitions, immutable versions and their secrets. Account
   for foreign-key enforcement being disabled during the migration; do not
   rely on cascading deletes. Check foreign keys before commit.

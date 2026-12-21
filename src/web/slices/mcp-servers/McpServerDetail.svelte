@@ -290,7 +290,7 @@
           <span class="toolbar-meta" data-numeric>{`v${server.latestVersion} · ${latest.timeoutMs / 1000} s timeout`}</span>
         </div>
 
-        {#if detail.pendingListing}
+        {#if detail.pendingListing?.source === 'listed'}
           {@const pendingBanner = detail.pendingListing}
           <div class="wayfind-banner" data-numeric>
             <span>{`Pending tool review: +${pendingBanner.changes.added.length} added · ${pendingBanner.changes.removed.length} removed · ${pendingBanner.changes.changed.length} changed`}</span>

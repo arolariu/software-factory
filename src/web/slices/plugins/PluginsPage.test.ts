@@ -575,6 +575,22 @@ it('shows the proposed tool definitions separately from the accepted listing bef
   expect(writes).toEqual(['POST /api/settings/mcp-servers/srv-1/tool-listings/lst-1/accept']);
 });
 
+it('shows the previously accepted tool schema in Plugins even without a new proposal', async () => {
+  const detail = makeDetail('set', false);
+  const server = detail.mcpServers[0]!;
+  server.acceptedListing = { ...makeServer('set', true).pendingListing!, source: 'historical', acceptedAt: at };
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [detail.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(detail),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+  });
+  mountPlugins();
+  await page.getByRole('tab', { name: /MCP/ }).click();
+  await expect.element(page.getByRole('row', { name: /list_milestones/ })).toMatchTextContent(/List milestones.*\{\}/);
+  await expect.element(page.getByRole('button', { name: 'Accept listing' })).not.toBeInTheDocument();
+});
+
 it('keeps local and streaming plugin tools inspectable without offering execution or HTTP discovery', async () => {
   const secrets = { total: 0, ready: 0 };
   const detail = makeDetail('set', false, { secrets, parts: { ...makePluginRow().parts, mcpServers: 2 } });

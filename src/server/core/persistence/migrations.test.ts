@@ -90,7 +90,8 @@ it('upgrades v53 without rerouting work, reusing activity cursors or dropping ow
       INSERT INTO mcp_server_versions VALUES ('mine',1,'http','{}',30000,'https://example.org','[]','owner',NULL,NULL,1);
       INSERT INTO mcp_server_secrets VALUES ('mine','DOCS','owner-ref','https://example.org',1);
       INSERT INTO mcp_tool_listings VALUES ('saved','mine',1,'https://example.org','listed','[]',1,1),
-        ('obsolete','mine',1,'https://example.org','runner','[]',2,NULL);
+        ('unreviewed','mine',1,'https://example.org','runner','[]',2,NULL),
+        ('seed-list','seed',1,'builtin:software-factory','runner','[]',3,3);
     `);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
@@ -108,7 +109,15 @@ it('upgrades v53 without rerouting work, reusing activity cursors or dropping ow
     expect(db.prepare('SELECT seq FROM run_activity_events ORDER BY seq').pluck().all()).toEqual([1, 3]);
     expect(db.prepare('SELECT id,owner_plugin_id FROM mcp_servers').all()).toEqual([{ id: 'mine', owner_plugin_id: 'p' }]);
     expect(db.prepare('SELECT vault_ref FROM mcp_server_secrets').pluck().all()).toEqual(['owner-ref']);
-    expect(db.prepare('SELECT id FROM mcp_tool_listings').pluck().all()).toEqual(['saved']);
+    expect(db.prepare('SELECT id, source, accepted_at FROM mcp_tool_listings ORDER BY rowid').all()).toEqual([
+      { id: 'saved', source: 'listed', accepted_at: 1 },
+      { id: 'unreviewed', source: 'runner', accepted_at: null },
+    ]);
+    for (const sql of [
+      "INSERT INTO mcp_tool_listings VALUES ('new','mine',1,'https://example.org','runner','[]',4,NULL)",
+      "UPDATE mcp_tool_listings SET source='runner' WHERE id='saved'",
+      "UPDATE mcp_tool_listings SET accepted_at=4 WHERE id='unreviewed'",
+    ]) expect(() => db.exec(sql)).toThrow('read-only');
     expect(db.prepare('SELECT credential_ref FROM identity_retired_credentials ORDER BY 1').pluck().all())
       .toEqual(['flow-ref', 'gateway-ref', 'grant-ref']);
     expect(db.prepare('SELECT id FROM artifact_effects').all()).toEqual([]);
@@ -118,7 +127,6 @@ it('upgrades v53 without rerouting work, reusing activity cursors or dropping ow
       "UPDATE run_defaults SET work_mode='byoc'", "UPDATE runs SET work_mode='byoc'",
       "UPDATE run_sessions SET work_mode='byoc'", "UPDATE run_activity_events SET runtime_source='byoc'",
       "UPDATE job_records SET runtime='byoc'", "UPDATE job_runs SET runtime='byoc'",
-      "UPDATE mcp_tool_listings SET source='runner'",
     ]) expect(() => db.exec(sql)).toThrow('CHECK');
     expect(() => db.exec('UPDATE mcp_server_versions SET timeout_ms=2000')).toThrow('server versions are immutable');
   } finally { db.close(); }

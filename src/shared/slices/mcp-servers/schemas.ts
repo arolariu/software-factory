@@ -105,13 +105,13 @@ export const ToolDto = strictObject({
 });
 export type ToolDto = Static<typeof ToolDto>;
 
-/** Accepted or pending remote MCP tool listing with diff summary against the accepted baseline. */
+/** Tool listing with changes against the accepted baseline. Historical listings are read-only. */
 export const ToolListing = strictObject({
   id,
   listedAt: at,
   acceptedAt: nullable(at),
   target: Type.String(),
-  source: Type.Literal('listed'),
+  source: Type.Enum(['listed', 'historical']),
   tools: Type.Array(ToolDto),
   changes: strictObject({ added: toolNames, removed: toolNames, changed: toolNames }),
 });
