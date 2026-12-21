@@ -88,7 +88,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 
 it.each([
   ['upgrade', 'UPGRADE_BLOCKED', 'Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.'],
-  ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'both databases'],
+  ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
   prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
   const previous = process.exitCode;
@@ -103,6 +103,10 @@ it.each([
     expect(message).toContain(`Factory startup failed: ${code}\n`);
     expect(message).toContain(remedy);
     expect(message).not.toMatch(/private cleanup failure|pending-ref|SQLITE|job_pending/);
+    if (failure === 'cleanup') {
+      expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
+      expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
+    }
   } finally {
     process.exitCode = previous;
     await telemetry.shutdown();

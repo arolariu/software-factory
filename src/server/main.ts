@@ -418,7 +418,7 @@ export async function runCli(
       if (failureCode === 'UPGRADE_BLOCKED') {
         stderrStream.write('Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.\n');
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
-        stderrStream.write('Check that both databases are writable and restart this version of Software Factory.\n');
+        stderrStream.write(`${CredentialCleanupError.recovery}\n`);
       }
     } catch {
       // Never fail CLI error reporting if stderr is closed or unwritable.

@@ -106,7 +106,7 @@ impl StartupIssue {
                 "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry."
             }
             Self::CredentialCleanup => {
-                "Credential cleanup failed. Check that both databases are writable and restart this version of Software Factory."
+                "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
             }
             Self::Runtime => {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."

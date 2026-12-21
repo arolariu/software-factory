@@ -404,7 +404,10 @@ Listing a server's tools does not authorize any session to invoke them.
   the upgrade, reconcile them in the previous version and retry. Do not force
   a version change. If [vault cleanup](architecture/data-model.md#migrations)
   fails after migration (`CREDENTIAL_CLEANUP_FAILED`), check write access to
-  both databases and restart the new build.
+  both databases. A pending cleanup requires an existing, initialized vault.
+  If the vault is missing or invalid, stop the factory, restore both databases
+  from the same backup and use the matching vault key. Do not create an empty
+  vault. Restart the new build to retry cleanup.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

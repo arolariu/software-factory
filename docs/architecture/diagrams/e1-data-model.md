@@ -48,7 +48,9 @@ erDiagram
 
 This is a subset of `factory.sqlite` (schema `v54`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
-Identity acknowledges pending credential cleanup only after each vault deletion.
+With credential cleanup pending, Identity opens only an existing, initialized
+vault and verifies its marker. It acknowledges each reference after the vault
+deletion, never against a newly created database.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical

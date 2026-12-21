@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { get } from 'node:http';
 import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
@@ -93,6 +93,52 @@ it('refuses overlapping server listeners without disturbing the original', async
 const nativeKey = () => Buffer.alloc(32, 7);
 const desktopOrigin = 'https://factory.localhost';
 const desktop = { channelToken: 'ab'.repeat(32) };
+
+it.each(['missing', 'empty', 'unmarked', 'wrong key'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
+  const original = join(root, 'original.sqlite');
+  const vaultPath = join(dataDir, 'credentials.sqlite');
+  const appPath = join(dataDir, 'factory.sqlite');
+  const vault = openCredentialVault(original, nativeKey());
+  const retired = vault.put('retired', { fixture: 1 });
+  const owner = vault.put('owner', { fixture: 2 });
+  vault.close();
+  const db = openDatabase(appPath);
+  migrate(db, migrations.slice(0, 53));
+  db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
+  db.close();
+  if (failure === 'empty') openDatabase(vaultPath).close();
+  if (failure === 'unmarked') {
+    openCredentialVault(vaultPath, nativeKey()).close();
+    const invalid = openDatabase(vaultPath);
+    invalid.exec('DELETE FROM vault_marker');
+    invalid.close();
+  }
+  if (failure === 'wrong key') openCredentialVault(vaultPath, Buffer.alloc(32, 4)).close();
+  const options = { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
+  await expect(startServer(options).then((server) => server.close())).rejects.toThrow(/vault|credential/i);
+  const upgraded = openDatabase(appPath);
+  try {
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
+  } finally { upgraded.close(); }
+  if (failure === 'missing') expect(existsSync(vaultPath)).toBe(false);
+  else {
+    const invalid = openDatabase(vaultPath);
+    try {
+      if (failure === 'empty') expect(invalid.prepare("SELECT 1 FROM sqlite_schema WHERE name='vault_marker'").get()).toBeUndefined();
+      if (failure === 'unmarked') expect(invalid.prepare('SELECT 1 FROM vault_marker').get()).toBeUndefined();
+    } finally { invalid.close(); }
+    renameSync(vaultPath, join(root, 'invalid.sqlite'));
+  }
+  renameSync(original, vaultPath);
+  const server = await startServer(options);
+  await server.close();
+  const recovered = openCredentialVault(vaultPath, nativeKey());
+  try {
+    expect(recovered.get(retired, 'retired')).toBeNull();
+    expect(recovered.get(owner, 'owner')).toEqual({ fixture: 2 });
+  } finally { recovered.close(); }
+});
 
 it('fails startup on interrupted v53 vault cleanup and retries before serving even without a configured App', async () => {
   const vaultPath = join(dataDir, 'credentials.sqlite');

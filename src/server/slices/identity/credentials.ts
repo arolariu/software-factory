@@ -25,25 +25,28 @@ const aad = (ref: string, binding: string) => Buffer.from(JSON.stringify([ref, b
  * Opens or initializes the encrypted `credentials.sqlite` vault backed by a 32-byte AES-256-GCM key,
  * verifying key affinity against `vault_marker` and binding every entry's AAD to `[ref, binding]`.
  */
-export function openCredentialVault(path: string, material: Uint8Array) {
+export function openCredentialVault(path: string, material: Uint8Array, existingOnly = false) {
   if (material.byteLength !== VAULT_KEY_BYTE_LENGTH) {
     throw new Error('Credential encryption requires a 32-byte key.');
   }
+  const db = openDatabase(path, 'vault', { fileMustExist: existingOnly });
   const key = Buffer.from(material);
-  const db = openDatabase(path);
   try {
     // Vault changes must survive power loss before the separate application DB can acknowledge them.
     db.pragma('synchronous = FULL');
-    db.exec(`CREATE TABLE IF NOT EXISTS credential_entries (
-      id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, tag BLOB NOT NULL, ciphertext BLOB NOT NULL
-    )`);
-    db.exec(`CREATE TABLE IF NOT EXISTS vault_marker (
-      id INTEGER PRIMARY KEY CHECK (id=1), salt BLOB NOT NULL, mac BLOB NOT NULL
-    )`);
+    if (!existingOnly) {
+      db.exec(`CREATE TABLE IF NOT EXISTS credential_entries (
+        id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, tag BLOB NOT NULL, ciphertext BLOB NOT NULL
+      )`);
+      db.exec(`CREATE TABLE IF NOT EXISTS vault_marker (
+        id INTEGER PRIMARY KEY CHECK (id=1), salt BLOB NOT NULL, mac BLOB NOT NULL
+      )`);
+    }
     db.transaction(() => {
       const marker = db
         .prepare<[], { salt: Buffer; mac: Buffer }>('SELECT salt,mac FROM vault_marker WHERE id=1')
         .get();
+      if (!marker && existingOnly) throw new Error('Missing credential vault marker.');
       const salt = marker?.salt ?? randomBytes(VAULT_MARKER_SALT_BYTES);
       const mac = createHmac('sha256', key)
         .update(VAULT_MARKER_HMAC_DOMAIN)
@@ -116,16 +119,29 @@ export function drainRetiredCredentials(db: SQLite.Database, vault: Pick<Credent
   }
 }
 
-export class CredentialCleanupError extends Error {}
+export class CredentialCleanupError extends Error {
+  static readonly recovery = 'Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.';
+
+  constructor(cause?: unknown) {
+    super(`Credential cleanup failed. ${CredentialCleanupError.recovery}`, { cause });
+  }
+}
+
+export function hasPendingCredentialCleanup(db: SQLite.Database): boolean {
+  return db.prepare('SELECT 1 FROM identity_retired_credentials LIMIT 1').get() !== undefined;
+}
 
 export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
-  const vault = openCredentialVault(path, material);
+  if (!hasPendingCredentialCleanup(db)) return openCredentialVault(path, material);
+  // An absent entry is a safe replay only after verifying the pre-existing vault.
+  let vault: CredentialVault | undefined;
   try {
+    vault = openCredentialVault(path, material, true);
     drainRetiredCredentials(db, vault);
     return vault;
   } catch (cause) {
-    vault.close();
-    throw new CredentialCleanupError('Credential cleanup failed. Check that both databases are writable and restart.', { cause });
+    vault?.close();
+    throw new CredentialCleanupError(cause);
   }
 }
 

@@ -1,11 +1,11 @@
 import { randomBytes } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { drainRetiredCredentials, openCredentialVault, withVaultCompensation } from './credentials.js';
+import { drainRetiredCredentials, openApplicationVault, openCredentialVault, withVaultCompensation } from './credentials.js';
 
 describe('openCredentialVault and withVaultCompensation', () => {
   it('retries interrupted cleanup without touching owner credentials', () => {
@@ -26,6 +26,10 @@ describe('openCredentialVault and withVaultCompensation', () => {
           BEGIN SELECT RAISE(ABORT, 'vault deletion is not durable'); END`);
       } finally { guard.close(); }
       db.prepare('INSERT INTO identity_retired_credentials VALUES (?)').run(retiredRef);
+      const absent = join(directory, 'absent.sqlite');
+      expect(() => openApplicationVault(db, absent, key)).toThrow('Credential cleanup failed');
+      expect(existsSync(absent)).toBe(false);
+      expect(pending()).toEqual([retiredRef]);
       expect(() => drainRetiredCredentials(db, {
         delete(ref) {
           vault.delete(ref);
@@ -36,9 +40,8 @@ describe('openCredentialVault and withVaultCompensation', () => {
       vault.close();
       db.close();
       db = openDatabase(appPath);
-      vault = openCredentialVault(path, key);
+      vault = openApplicationVault(db, path, key);
       expect(vault.get(retiredRef, 'retired')).toBeNull();
-      drainRetiredCredentials(db, vault);
       expect(pending()).toEqual([]);
       expect(vault.get(ownerRef, 'owner')).toEqual({ fixture: 1 });
     } finally {

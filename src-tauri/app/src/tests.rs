@@ -206,7 +206,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop readiness failed: Credential cleanup failed."),
-            "Credential cleanup failed. Check that both databases are writable and restart this version of Software Factory.",
+            "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.",
         ),
         (
             io::Error::other("unclassified private failure C:\\private\\token"),

@@ -8,6 +8,7 @@ import {
   createGitHubDeviceFlow,
   createRegistry,
   CredentialCleanupError,
+  hasPendingCredentialCleanup,
   openApplicationVault,
 } from '../../slices/identity/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
@@ -91,6 +92,7 @@ export function openManagementRuntime(
     throw new OwnerAppError(OWNER_APP_MISMATCH_MESSAGE);
   }
   const vaultExists = existsSync(vaultPath);
+  if (!vaultExists && hasPendingCredentialCleanup(db)) throw new CredentialCleanupError();
   const key = (() => {
     try {
       return options.loadVaultKey
