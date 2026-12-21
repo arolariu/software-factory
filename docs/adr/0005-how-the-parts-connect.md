@@ -4,7 +4,7 @@ date: 2026-11-28
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0006", "0008", "0010", "0015", "0017", "0018", "0020", "0022"]
+amended_by: ["0006", "0008", "0010", "0015", "0017", "0018", "0020", "0022", "0037"]
 ---
 
 # The portal uses one origin and the server owns coordination
@@ -20,17 +20,14 @@ observable without handing credentials to the browser or duplicating a write.
 
 ## Decision
 
-1. **One origin.** The server MUST serve the SPA and JSON routes together. Native
-   and runner boundaries are separate ([ADR 0008](0008-runners-reach-the-factory-over-one-iroh-link.md),
-   [ADR 0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)).
+1. **One origin.** The server MUST serve the SPA and JSON routes together.
 2. **Server-owned state.** The server MUST compute eligibility, available actions,
    run state, pending decisions and freshness.
 3. **Identity.** The factory MUST use the authorized account and purpose, not ambient
    credentials. [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
    proposes consolidating the separate grants.
-4. **Execution.** Replaced by [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md).
-   GitHub is not the only execution host.
-5. **Platforms.** Also replaced by 0010. [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md)
+4. **Execution.** [ADR 0037](0037-two-execution-runtimes.md) defines the two runtime adapters.
+5. **Platforms.** Also governed by 0037. [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md)
    proposes the common connector port and Azure DevOps writes.
 6. **Observe.** The server SHOULD poll providers; a local or desktop deployment
    MUST NOT require a publicly reachable webhook receiver.

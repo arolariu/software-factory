@@ -4,7 +4,7 @@ date: 2026-11-29
 supersedes: []
 superseded_by: []
 amends: []
-amended_by: ["0026"]
+amended_by: ["0026", "0037"]
 ---
 
 # Each factory has one owner, and every capability it ships is on
@@ -56,6 +56,12 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
   - "Every route stays gated until its proof passes" (PR #17's text and the `github-team-runs` diagrams).
   - In the BYOC spec and proofs plan: "a failed proof disables only what depends on it" becomes "a failed proof blocks merging what depends on it", and the account limit of 3 becomes a default the owner can tune.
 - **Risk:** one owner's tokens do all the work, so a compromised factory exposes that owner's access. The vault, short-lived tokens and the trust boundaries carry that weight (ADR 0009; ADRs 0022 and 0023, planned).
+
+## Amendments
+
+- 2026-12-21: [ADR 0037](0037-two-execution-runtimes.md) retires the
+  examples about pairing compute in rules 1, 6 and 7. The one-owner,
+  availability and explicit consent requirements are unchanged.
 
 ## References
 
