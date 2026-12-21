@@ -1,15 +1,13 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
   import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
   import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
-  import { readRunners, RunnerApiError } from '../runners/api.js';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
-  import { resolveRead, type Pending } from '../../shell/http/pending.js';
+  import type { Pending } from '../../shell/http/pending.js';
   import { bindRouteRead } from '../../shell/http/route-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import { pageTitles, settingsSection, type SettingsTab } from '../../shell/routing/routes.js';
@@ -48,9 +46,6 @@
   let runtime = $state<RuntimeTab>('github');
   let width = $state(0);
   let loadoutsSummary = $state<LoadoutsSummary | null>();
-  let runnersData = $state<RunnersResponseDto | null>();
-  let relaySettings = $state<RunnersResponseDto['settings']>();
-  const runnerReads = requestVersion();
 
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
@@ -114,14 +109,13 @@
       ...connectionsTabSummary(connections, copilotAccounts, settings?.copilotEnabled) },
     { id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills,
       ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName, loadoutsSummary) },
-    { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.runners,
-      ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel, runnersData?.runners.length) },
+    { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.host,
+      ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel) },
   ]);
 
   function followHash(hash: string) {
     const next = settingsSection(hash);
     if (next && next !== 'shortcuts') activeTab = next;
-    if (hash.toLowerCase() === '#runners') runtime = 'byoc';
     if (['#compute', '#team-runs'].includes(hash.toLowerCase())) runtime = 'github';
   }
 
@@ -163,26 +157,6 @@
     return lifetime.signal.aborted ? undefined : read.result;
   }
 
-  function applyRelaySettings(next: RunnersResponseDto['settings']) {
-    if (!relaySettings || next.version >= relaySettings.version) relaySettings = next;
-  }
-
-  async function loadRunnersSummary(pending = resolveRead(readRunners, lifetime.signal)) {
-    const ticket = runnerReads.next();
-    runnersData = undefined;
-    const result = await pending;
-    if (!runnerReads.current(ticket) || lifetime.signal.aborted) return;
-    if (result.ok) {
-      const body = result.value;
-      runnersData = Array.isArray(body.runners) && body.gateway && body.settings ? body : null;
-      if (runnersData) applyRelaySettings(runnersData.settings);
-    } else {
-      runnersData = null;
-      const error = result.error;
-      if (error instanceof RunnerApiError && (error.status === 401 || error.status === 403)) relaySettings = undefined;
-    }
-  }
-
   function showTeamRuns(current: InstanceSettings) {
     teamRunsMode = current.teamRuns;
     visualEvidenceEnabled = current.visualEvidenceEnabled;
@@ -219,9 +193,6 @@
     if (next.owner === undefined) return;
     const sameOwner = next.owner !== null && me?.user.id === next.owner.user.id;
     if (!sameOwner) {
-      runnerReads.next();
-      runnersData = undefined;
-      relaySettings = undefined;
       catalog = undefined;
       settings = undefined;
       savedRunDefaults = null;
@@ -237,7 +208,6 @@
       showTeamRuns(settings);
     }
     connections = next.connections;
-    void loadRunnersSummary(next.runners);
     copilotAccounts = next.settings.copilotEnabled ? next.accounts?.items : [];
     defaultCopilotAccount = next.accounts?.defaultAccountId ?? null;
     if (!runDefaultsDirty) {
@@ -456,9 +426,8 @@
           onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }}
           onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
-          bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {runnersData} {relaySettings} {loadoutsSummary}
-          onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)}
-          onRelaySaved={applyRelaySettings} onRetryRunners={() => void loadRunnersSummary()} />
+          bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {loadoutsSummary}
+          onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)} />
       </div>
     {/if}
   </section>

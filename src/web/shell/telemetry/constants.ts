@@ -151,7 +151,6 @@ export const API_PARAM_PARENTS: Readonly<Record<string, ApiRouteParamRule>> = {
   accounts: { param: ':id', staticSegments: new Set(['default']) },
   flows: { param: ':id' },
   pairings: { param: ':id' },
-  runners: { param: ':id', staticSegments: new Set(['pairings']) },
   skills: { param: ':id', staticSegments: new Set(['generate']) },
   agents: { param: ':id', staticSegments: new Set(['generate']) },
   plugins: { param: ':id', staticSegments: new Set(['import-zip']) },

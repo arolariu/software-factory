@@ -25,14 +25,13 @@ it('renders all switchyard records as native read-only map buttons', async () =>
   });
 
   await expect.element(page.getByRole('region', { name: 'Software Factory runtime switchyard' })).toBeVisible();
-  expect(target.querySelectorAll('button')).toHaveLength(15);
+  expect(target.querySelectorAll('button')).toHaveLength(11);
   expect(target.querySelectorAll('input, select, textarea, a')).toHaveLength(0);
   expect([...target.querySelectorAll('button')].filter((button) => button.getAttribute('aria-pressed') === 'true')).toHaveLength(1);
   expect(page.getByRole('button', { name: 'Open the work item record' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open the runtime contract' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open GitHub-managed runtime information' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open Factory-managed runtime information' })).toBeVisible();
-  expect(page.getByRole('button', { name: 'Open BYOC runtime information' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Open the pull-request destination record' })).toBeVisible();
 });
 
@@ -47,16 +46,12 @@ it('reports the selected runtime and every route-specific stage without navigati
   const selections: readonly [string, InformationRecordId][] = [
     ['Open GitHub-managed runtime information', 'github-managed'],
     ['Open Factory-managed runtime information', 'factory-managed'],
-    ['Open BYOC runtime information', 'byoc'],
     ['Open the GitHub-managed plan stage', 'github-plan'],
     ['Open the GitHub-managed implementation stage', 'github-implement'],
     ['Open the GitHub-managed review stage', 'github-review'],
     ['Open the Factory-managed plan stage', 'factory-direct'],
     ['Open the Factory-managed implementation stage', 'factory-implement'],
     ['Open the Factory-managed review stage', 'factory-review'],
-    ['Open the BYOC plan stage', 'byoc-plan'],
-    ['Open the BYOC implementation stage', 'byoc-implement'],
-    ['Open the BYOC review stage', 'byoc-review'],
   ];
 
   for (const [name, record] of selections) {
@@ -73,7 +68,7 @@ it('reports the selected runtime and every route-specific stage without navigati
 it('focuses one complete runtime route while retaining the other route shapes', () => {
   app = mount(RuntimeSwitchyard, {
     target,
-    props: { selectedRecord: 'byoc-review', onSelect: vi.fn() },
+    props: { selectedRecord: 'factory-review', onSelect: vi.fn() },
   });
 
   const routes = Object.fromEntries(
@@ -82,11 +77,11 @@ it('focuses one complete runtime route while retaining the other route shapes', 
       route.dataset['active'],
     ]),
   );
-  expect(routes).toEqual({ github: 'false', factory: 'false', byoc: 'true' });
-  expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(3);
+  expect(routes).toEqual({ github: 'false', factory: 'true' });
+  expect(target.querySelectorAll('path[data-runtime-route]')).toHaveLength(2);
 });
 
-it('routes all three live execution lanes into the draft pull request', () => {
+it('routes both execution lanes into the draft pull request', () => {
   app = mount(RuntimeSwitchyard, {
     target,
     props: { selectedRecord: 'runtime-contract', onSelect: vi.fn() },
@@ -95,7 +90,6 @@ it('routes all three live execution lanes into the draft pull request', () => {
   const route = (runtime: string) => target.querySelector<SVGPathElement>(`path[data-runtime-route="${runtime}"]`)!;
   const end = (runtime: string) => route(runtime).getPointAtLength(route(runtime).getTotalLength());
   expect(end('github').x).toBe(end('factory').x);
-  expect(end('byoc').x).toBe(end('github').x);
 });
 
 it('supports arrow-key navigation across switchyard stations and route previews', () => {
@@ -107,17 +101,17 @@ it('supports arrow-key navigation across switchyard stations and route previews'
 
   const factoryButton = target.querySelector<HTMLButtonElement>('button[data-record="factory-managed"]')!;
   factoryButton.focus();
-  factoryButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
-  expect(onSelect).toHaveBeenLastCalledWith('byoc');
-  expect(document.activeElement?.getAttribute('data-record')).toBe('byoc');
+  factoryButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
+  expect(onSelect).toHaveBeenLastCalledWith('github-managed');
+  expect(document.activeElement?.getAttribute('data-record')).toBe('github-managed');
 
-  const byocButton = target.querySelector<HTMLButtonElement>('button[data-record="byoc"]')!;
-  byocButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
-  expect(onSelect).toHaveBeenLastCalledWith('byoc-plan');
+  const githubButton = target.querySelector<HTMLButtonElement>('button[data-record="github-managed"]')!;
+  githubButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+  expect(onSelect).toHaveBeenLastCalledWith('github-plan');
 
-  byocButton.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
-  byocButton.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
-  byocButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }));
+  githubButton.dispatchEvent(new PointerEvent('pointerenter', { bubbles: true }));
+  githubButton.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }));
+  githubButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }));
   factoryButton.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }));
   expect(onSelect).toHaveBeenCalledTimes(2);
 });

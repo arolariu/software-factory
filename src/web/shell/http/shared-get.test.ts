@@ -81,9 +81,9 @@ it('retires both pre-write and post-write transports on session loss', async () 
       init.signal!.addEventListener('abort', () => reject(init.signal!.reason), { once: true });
     });
   });
-  const read = (signal: AbortSignal) => tracedFetch('/api/runners', { signal });
+  const read = (signal: AbortSignal) => tracedFetch('/api/settings/plugins', { signal });
   const before = beginRead(read);
-  supersedeGet('/api/runners');
+  supersedeGet('/api/settings/plugins');
   const after = beginRead(read);
   expect(requests.map((signal) => signal.aborted)).toEqual([false, false]);
   retireReads();
@@ -98,7 +98,7 @@ it('never shares different filters, CSRF, setup, commands, cross-origin or custo
   const pair = (url: string, init = {}) => [1, 2].map(() => tracedFetch(url, { signal, ...init }));
   await Promise.all([
     ...pair('/api/settings/skills?archived=false'), ...pair('/api/settings/skills?archived=true'),
-    ...pair('/api/auth/csrf'), ...pair('/api/setup/status'), ...pair('/api/runners', { method: 'POST' }),
+    ...pair('/api/auth/csrf'), ...pair('/api/setup/status'), ...pair('/api/settings/plugins', { method: 'POST' }),
     ...pair('/api/me', { headers: { Accept: 'application/json' } }), ...pair('https://elsewhere.invalid/api/me'),
   ]);
   expect(fetch).toHaveBeenCalledTimes(12);

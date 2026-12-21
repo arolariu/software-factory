@@ -70,18 +70,12 @@ const noContent = () => new Response(null, { status: 204 });
 // The default loadouts section loads with the instance settings: the initial defaults, with nothing to choose from yet.
 const emptyRole = { skills: [], tools: [] };
 const readyRole = { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] };
-const emptyRunners = {
-  gateway: { state: 'unavailable', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-  settings: { version: 0, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-  runners: [],
-};
 const loadoutReads: Record<string, unknown> = {
   '/api/copilot/default-loadouts': { version: 0, roles: { planner: emptyRole, implementer: emptyRole, reviewer: emptyRole } },
   '/api/copilot/default-loadouts/preview': { roles: { planner: readyRole, implementer: readyRole, reviewer: readyRole } },
   '/api/settings/skills': { items: [], nextCursor: null },
   '/api/settings/plugins': { items: [], nextCursor: null },
   '/api/settings/mcp-servers': { items: [], nextCursor: null },
-  '/api/runners': emptyRunners,
 };
 const openTab = (name: string) => page.getByRole('tab', { name, exact: true }).click();
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
@@ -853,41 +847,7 @@ it('links the owner to the skill and MCP server stores', async () => {
   expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toContain('Skills');
   expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toContain('MCP servers');
   await openTab('Managed Runtimes');
-  await openTab('BYOC');
-  const runnersSection = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'BYOC Setup')?.closest('.band');
-  expect(runnersSection?.querySelector('a[href="/settings/runners"]')?.textContent).toBe('Manage runners');
-  expect(runnersSection?.textContent).toContain('iroh QUIC');
-  expect(runnersSection?.textContent).not.toContain('Pairing does not enable BYOC execution.');
-});
-
-it('retries a failed BYOC read and saves the account limit separately from unsaved host settings', async () => {
-  const wire = signedInOwner();
-  const base = wire.getMockImplementation()!;
-  const writes: unknown[] = [];
-  let available = false;
-  wire.mockImplementation(async (url, init) => {
-    if (String(url) === '/api/runners' && !available) return new Response(null, { status: 503 });
-    if (String(url) === '/api/settings/byoc' && init?.method === 'PATCH') {
-      writes.push(JSON.parse(String(init.body)));
-      return json({ version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 8 });
-    }
-    return base(url, init);
-  });
-  mountSetup();
-  await openTab('Managed Runtimes');
-  await openTab('Factory');
-  await page.getByLabelText('Max concurrent local sessions (1–8)').fill('6');
-  await openTab('BYOC');
-  await expect.element(page.getByText('Runner status unavailable')).toBeVisible();
-  available = true;
-  await page.getByRole('button', { name: 'Retry BYOC setup' }).click();
-  const form = page.getByRole('form', { name: 'Relay settings' });
-  await form.getByLabelText('Account session limit').fill('8');
-  await form.getByRole('button', { name: 'Save' }).click();
-  await expect.element(page.getByText('0 runners paired · session limit 8')).toBeVisible();
-  expect(writes).toEqual([{ version: 0, relayMode: 'none', relayUrl: null, accountSessionLimit: 8 }]);
-  await openTab('Factory');
-  await expect.element(page.getByLabelText('Max concurrent local sessions (1–8)')).toHaveValue(6);
+  expect(page.getByRole('tablist', { name: 'Runtime' }).getByRole('tab').elements()).toHaveLength(2);
 });
 
 it('keeps fresh owner and account requests alive when a disconnect resolves first', async () => {
@@ -921,72 +881,6 @@ it('keeps fresh owner and account requests alive when a disconnect resolves firs
   expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
   await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Reconnect Sample' })).toBeEnabled();
-});
-
-it.each([200, 503, 401, 'incomplete owner'] as const)('scopes relay edits to the signed-in owner when disconnecting a repository refreshes BYOC (%s)', async (status) => {
-  const wire = signedInOwner();
-  const base = wire.getMockImplementation()!;
-  let disconnected = false;
-  let retry = false;
-  wire.mockImplementation(async (url, init) => {
-    if (url === '/api/connections') return json({ items: [{
-      id: 'sample', repoId: 'repo', name: 'Sample', provider: 'github', host: 'github.com',
-      repositoryUrl: 'https://github.com/org/sample', accountLabel: 'Owner',
-      state: disconnected ? 'needs_auth' : 'connected', access: disconnected ? 'denied' : 'checked',
-    }] });
-    if (url === '/api/connections/sample/authorization' && init?.method === 'DELETE') {
-      disconnected = true;
-      return noContent();
-    }
-    if (url === '/api/me' && disconnected && status === 'incomplete owner') {
-      return json({ user: { displayName: 'Unknown' }, accounts: [] });
-    }
-    if (url === '/api/runners' && disconnected && typeof status === 'number') {
-      if (status !== 200 && !retry) return new Response(null, { status });
-      return json({ ...emptyRunners, settings: { ...emptyRunners.settings, version: 1, accountSessionLimit: 6 } });
-    }
-    return base(url, init);
-  });
-  mountSetup();
-  const guarded = () => !window.dispatchEvent(new Event('beforeunload', { cancelable: true }));
-  const limit = page.getByLabelText('Account session limit');
-  const save = page.getByRole('form', { name: 'Relay settings' }).getByRole('button', { name: 'Save' });
-  await openTab('Managed Runtimes');
-  await openTab('BYOC');
-  await limit.fill('9');
-  await openTab('Connections');
-  expect(guarded()).toBe(true);
-  await page.getByRole('button', { name: 'Disconnect Sample' }).click();
-  await page.getByRole('dialog').getByRole('button', { name: 'Disconnect', exact: true }).click();
-  if (status === 'incomplete owner') {
-    await expect.element(page.getByRole('alert')).toBeVisible();
-    await openTab('Managed Runtimes');
-    await expect.element(limit).toHaveValue(9);
-    expect(guarded()).toBe(true);
-    return;
-  }
-  await expect.element(page.getByText('needs_auth', { exact: true })).toBeVisible();
-  await openTab('Managed Runtimes');
-  if (status !== 200) {
-    await expect.element(page.getByText('Runner status unavailable')).toBeVisible();
-    if (status === 401) {
-      expect(guarded()).toBe(false);
-      await expect.element(limit).not.toBeInTheDocument();
-      return;
-    }
-    expect(guarded()).toBe(true);
-    await expect.element(limit).toHaveValue(9);
-    await expect.element(save).toBeDisabled();
-    retry = true;
-    await page.getByRole('button', { name: 'Retry BYOC setup' }).click();
-  }
-  await expect.element(page.getByText('0 runners paired · session limit 6')).toBeVisible();
-  expect(guarded()).toBe(true);
-  await expect.element(limit).toHaveValue(9);
-  await expect.element(save).toBeEnabled();
-  await page.getByRole('button', { name: 'Revert relay changes' }).click();
-  await expect.element(limit).toHaveValue(6);
-  expect(guarded()).toBe(false);
 });
 
 it.each(['/api/authorization/flows', '/api/me'])('keeps setup usable and retries a failed %s read without starting a flow', async (failed) => {
@@ -2006,67 +1900,6 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   const base = wire.getMockImplementation()!;
   wire.mockImplementation(async (url, init) => {
     if (String(url) === '/api/me') return ownerResponse('A-Test Operator');
-    if (String(url) === '/api/runners') {
-      return json({
-        gateway: { state: 'ready', reason: null, endpointId: 'node-1', directAddresses: [], relayUrl: null },
-        settings: { version: 1, relayMode: 'n0', relayUrl: null, accountSessionLimit: 4 },
-        runners: [{
-          id: '11111111-1111-4111-8111-111111111111',
-          name: 'devbox-runner',
-          publicKey: 'pk',
-          platform: 'linux',
-          arch: 'x64',
-          version: '0.4.0',
-          state: 'paired',
-          isDefault: true,
-          online: true,
-          linkPath: 'direct',
-          capacity: 4,
-          runningSessions: 1,
-          parkedSessions: 0,
-          copilotGrantState: 'active',
-          activeCopilotFlow: null,
-          lastHeartbeatAt: Date.now(),
-          createdAt: Date.now(),
-        }, {
-          id: '22222222-2222-4222-8222-222222222222',
-          name: 'standby-runner',
-          publicKey: 'pk2',
-          platform: 'windows',
-          arch: 'x64',
-          version: '0.4.0',
-          state: 'needs_copilot',
-          isDefault: false,
-          online: false,
-          linkPath: null,
-          capacity: 2,
-          runningSessions: 0,
-          parkedSessions: 0,
-          copilotGrantState: 'needs_reauth',
-          activeCopilotFlow: null,
-          lastHeartbeatAt: null,
-          createdAt: Date.now(),
-        }, {
-          id: '33333333-3333-4333-8333-333333333333',
-          name: 'offline-runner',
-          publicKey: 'pk3',
-          platform: 'macos',
-          arch: 'arm64',
-          version: '0.4.0',
-          state: 'paired',
-          isDefault: false,
-          online: false,
-          linkPath: null,
-          capacity: 2,
-          runningSessions: 0,
-          parkedSessions: 0,
-          copilotGrantState: 'active',
-          activeCopilotFlow: null,
-          lastHeartbeatAt: null,
-          createdAt: Date.now(),
-        }],
-      });
-    }
     return base(url, init);
   });
 
@@ -2103,22 +1936,13 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   crewTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
   await expect.element(page.getByRole('tab', { name: /Managed Runtimes/ })).toHaveAttribute('aria-selected', 'true');
 
-  // Clicking a visual runtime lane updates the Team runs radio group, and paired runner status is visible.
+  // Clicking a visual runtime lane updates the Team runs radio group.
   const factoryLane = page.getByRole('group', { name: 'Team runs' }).getByRole('radio', { name: /Factory-managed only/ });
   await factoryLane.click();
   await expect.element(factoryLane).toBeChecked();
   await openTab('Factory');
   const local = page.getByLabelText('Max concurrent local sessions (1–8)');
   await local.fill('6');
-  await openTab('BYOC');
-  const account = page.getByLabelText('Account session limit');
-  await account.fill('9');
-  await expect.element(page.getByText('devbox-runner')).toBeVisible();
-  expect(page.getByText('devbox-runner').element().closest('li')!.textContent).toContain('Engine not reported');
-  await expect.element(page.getByText('1/4 sessions')).toBeVisible();
-  await expect.element(page.getByText('Needs Copilot')).toBeVisible();
-  await expect.element(page.getByText('Offline')).toBeVisible();
-
   const computeTab = page.getByRole('tab', { name: /Managed Runtimes/ });
   computeTab.element().dispatchEvent(new KeyboardEvent('keydown', { key: 'End', bubbles: true }));
   await expect.element(computeTab).toHaveAttribute('aria-selected', 'true');
@@ -2126,7 +1950,6 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   await openTab('Reviewer');
   await expect.element(page.getByLabelText('Reviewer model')).toHaveValue('gpt-5');
   await openTab('Managed Runtimes');
-  await expect.element(account).toHaveValue(9);
   await openTab('Factory');
   await expect.element(local).toHaveValue(6);
   expect(page.getByRole('tablist', { name: 'Settings sections' }).getByRole('tab').elements()).toHaveLength(3);
@@ -2137,9 +1960,9 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   const prevUrl = location.href;
   try {
     history.replaceState(null, '', '/setup#connections');
-    location.hash = '#runners';
+    location.hash = '#runtimes';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
-    await expect.element(page.getByRole('tab', { name: 'BYOC' })).toHaveAttribute('aria-selected', 'true');
+    await expect.element(page.getByRole('tab', { name: 'Factory', exact: true })).toHaveAttribute('aria-selected', 'true');
     location.hash = '#unknown';
     window.dispatchEvent(new HashChangeEvent('hashchange'));
     await expect.element(computeTab).toHaveAttribute('aria-selected', 'true');
@@ -2150,10 +1973,6 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
     (github.element() as HTMLElement).focus();
     await userEvent.keyboard('{ArrowRight}');
     await expect.element(local).toHaveValue(6);
-    await openTab('BYOC');
-    await expect.element(account).toHaveValue(9);
-    await page.getByRole('button', { name: 'Revert relay changes' }).click();
-    await expect.element(account).toHaveValue(4);
   } finally {
     history.replaceState(null, '', prevUrl);
   }

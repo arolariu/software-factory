@@ -119,7 +119,6 @@ test('maps direct, legacy and invalid portal URLs without issuing invalid run re
     ['Jobs', ['/jobs', '/settings/jobs']], ['Plugins', ['/plugins', '/settings/plugins']],
     ['Settings', ['/setup#crew', '/settings', '/settings/', '/settings/factory', '/settings/copilot', '/settings/repository']],
     ['Agents', ['/settings/agents']], ['Skills', ['/settings/skills']], ['MCP servers', ['/settings/mcp-servers']],
-    ['Runners', ['/settings/runners']],
     ['Page not found', ['/nowhere', '/connections/github%2F123/issues', '/connections/a/b/c',
       '/connections/a/settings', '/runs/run%2Fbad']],
   ];

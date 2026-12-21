@@ -147,7 +147,7 @@ export interface ShellPorts {
   showToast(message: string, activate?: () => void): void;
   /** Navigates to `href` inside the SPA router. */
   navigate(href: string, options?: { remount?: boolean; replace?: boolean }): void;
-  /** Refreshes top-bar run and online-runner summary counts. */
+  /** Refreshes top-bar run summary counts. */
   refreshSummary?(): void;
   /** Reloads authenticated owner, Copilot account, and connection session state. */
   refreshSession?(): void | Promise<void>;

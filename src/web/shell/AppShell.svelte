@@ -156,7 +156,6 @@
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
-    if (pulse.runnersOnline) next.runners = { text: String(pulse.runnersOnline), tone: 'muted' };
     return next;
   });
   const readKey = createKeyReader(() => shortcuts.mode);
@@ -188,7 +187,6 @@
   function loadShellSummary() {
     if (connections?.length) void pulse.loadSummary(sessionController.signal);
     else pulse.recordPulse(null);
-    void pulse.loadRunners(sessionController.signal);
   }
 
   async function loadCredits(accounts: CopilotAccountsDto) {
@@ -294,7 +292,6 @@
         }
         return;
       }
-      pulse.startRunners(signal);
       applyConnections(atStart, result.value.items, true);
       if (connections?.length) {
         for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) {

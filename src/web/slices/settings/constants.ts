@@ -1,4 +1,3 @@
-import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
 import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../shared/slices/artifacts/manifest.js';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
@@ -25,13 +24,12 @@ export const SETTINGS_PHASE_TABS: readonly PhaseTab[] = [
 ];
 
 /** Ordered runtime tabs rendered in the Managed Runtimes workspace. */
-export const SETTINGS_RUNTIME_TABS: readonly RuntimeTab[] = ['github', 'factory', 'byoc'];
+export const SETTINGS_RUNTIME_TABS: readonly RuntimeTab[] = ['github', 'factory'];
 
 /** Short tab button labels for each managed runtime. */
 export const RUNTIME_TAB_TITLES: Readonly<Record<RuntimeTab, string>> = {
   github: 'GitHub',
   factory: 'Factory',
-  byoc: 'BYOC',
 };
 
 /** Minimum tab-strip width (px) enabling the side-by-side split phase workspace. */
@@ -122,7 +120,6 @@ export const RUNTIME_LANES: readonly RuntimeLaneOption[] = [
     summary: 'No automated team runs on connected repositories',
     github: false,
     factory: false,
-    byoc: false,
   },
   {
     value: 'factory_managed',
@@ -132,17 +129,15 @@ export const RUNTIME_LANES: readonly RuntimeLaneOption[] = [
     summary: 'Local Copilot SDK sessions on this host only',
     github: false,
     factory: true,
-    byoc: false,
   },
   {
     value: 'all',
     title: 'All runtimes',
     badge: 'All modes',
     family: 'working',
-    summary: 'GitHub cloud agents, local host sessions, and paired BYOC runners available',
+    summary: 'GitHub cloud agents and local sessions on this host',
     github: true,
     factory: true,
-    byoc: true,
   },
 ];
 
@@ -191,18 +186,9 @@ export function agenticTabSummary(
   return { badge: badge(), meta: `${model} · ${summary ? plural(summary.totalTools, 'tool') : '4 phases'}` };
 }
 
-export function runtimesTabSummary(mode: InstanceSettings['teamRuns'], device: string | undefined, count: number | undefined) {
-  return { badge: COMPUTE_BADGES[mode], meta: `${device || 'This host'} · ${count === undefined ? 'BYOC runners' : plural(count, 'runner')}` };
+export function runtimesTabSummary(mode: InstanceSettings['teamRuns'], device: string | undefined) {
+  return { badge: COMPUTE_BADGES[mode], meta: device || 'This host' };
 }
-
-/** Status-chip family mapping for the BYOC iroh QUIC gateway state. */
-export const GATEWAY_FAMILIES: Readonly<
-  Record<RunnersResponseDto['gateway']['state'], StatusFamily>
-> = {
-  ready: 'ready',
-  starting: 'working',
-  unavailable: 'waiting',
-};
 
 /** Terminal recovery guidance displayed when a GitHub device flow ends without pending/ready state. */
 export const DEVICE_FLOW_RECOVERY_TEXT: Partial<Record<FlowStatus['state'], string>> = {

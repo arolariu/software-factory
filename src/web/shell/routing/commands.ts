@@ -29,7 +29,6 @@ const pageKeywords: Partial<Record<RailId, string>> = {
   jobs: 'scheduled cron recurring sessions',
   agents: 'planner implementer reviewer merger custom agent definitions',
   plugins: 'packages zip agents skills mcp',
-  runners: 'byoc pairing gateway',
   settings: 'setup connections copilot account',
 };
 
@@ -112,7 +111,6 @@ export function buildCommands({ hrefs, connections, scope, activeRuns, nextDecis
       actions.push({ id, group, label, detail: null, keywords: '', action: { kind: 'navigate', href } });
     add('new', 'New work item', `/issues?new=1${scope ? `&repo=${encodeURIComponent(scope)}` : ''}`);
     if (nextDecision) add('next', 'Open next decision', nextDecision.href);
-    add('pair', 'Pair a BYOC runner', hrefs.runners);
     if (railCollapsed !== undefined) actions.push({
       id: 'rail', label: 'Toggle navigation rail', group: 'Actions', keywords: 'sidebar',
       detail: railCollapsed ? 'Expand' : 'Collapse', action: { kind: 'toggle-rail' },

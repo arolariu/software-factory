@@ -15,7 +15,6 @@ describe('HTTP navigation classification', () => {
     expect(isPageNavigation(fakeRequest('GET', '/%E0%A4%A'))).toBe(false);
     expect(isPortalPath('/settings/agents')).toBe(true);
     expect(isPortalPath('/settings/skills')).toBe(true);
-    expect(isPortalPath('/settings/runners')).toBe(true);
     expect(isPortalPath('/settings/plugins')).toBe(true);
     expect(isPortalPath('/plugins')).toBe(true);
     expect(isPortalPath('/connections/org.repo/runs')).toBe(true);

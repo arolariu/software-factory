@@ -267,7 +267,7 @@
   <div class="comparison-heading">
     <h3 id={`${uid}-runtime-comparison`}>Runtime comparison</h3>
     <span>
-      All three runtimes support GitHub.com issue runs. Classic Git supports Factory-managed only.
+      Both runtimes support GitHub.com issue runs. Classic Git supports Factory-managed only.
       {#if tableCanScrollLeft || tableCanScrollRight}
         · Scroll table horizontally for all criteria
       {/if}
@@ -677,7 +677,6 @@
     background: var(--action);
   }
   .runtime-factory .runtime-swatch { background: var(--chart-3); }
-  .runtime-byoc .runtime-swatch { background: var(--blue-mark); }
 
   @container information (max-width: 960px) {
     .report-record {

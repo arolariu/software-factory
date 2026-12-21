@@ -1,6 +1,5 @@
 import type { CopilotAccountsDto, CopilotCatalogDto, MeDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import type { RunnersResponseDto } from '../../../shared/slices/runners/schemas.js';
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
 import type { Outcome } from '../../shell/http/pending.js';
@@ -16,14 +15,13 @@ export type SettingsSnapshot = {
   connections: ConnectionsDto['items'] | undefined;
   accounts?: CopilotAccountsDto | undefined;
   defaults?: Outcome<RunDefaults | 'unsupported'>;
-  runners: Promise<Outcome<RunnersResponseDto>>;
 });
 
 /** Selectable role tab inside the Agentic Runs phase workspace. */
 export type PhaseTab = LoadoutRole | 'merger';
 
 /** Selectable managed-runtime tab inside the Managed Runtimes panel. */
-export type RuntimeTab = 'github' | 'factory' | 'byoc';
+export type RuntimeTab = 'github' | 'factory';
 
 /** Visual status chip family used across Settings tabs, lanes, and wire rails. */
 export type StatusFamily = 'ready' | 'working' | 'action' | 'waiting' | 'failed';
@@ -70,5 +68,4 @@ export interface RuntimeLaneOption {
   readonly summary: string;
   readonly github: boolean;
   readonly factory: boolean;
-  readonly byoc: boolean;
 }

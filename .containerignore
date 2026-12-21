@@ -991,10 +991,6 @@ src/web/routes/settings/agents/**
 src/web/routes/settings/mcp-servers/**
 !src/web/routes/settings/mcp-servers/[+]page.svelte
 !src/web/routes/settings/mcp-servers/[+]page.ts
-!src/web/routes/settings/runners/
-src/web/routes/settings/runners/**
-!src/web/routes/settings/runners/[+]page.svelte
-!src/web/routes/settings/runners/[+]page.ts
 !src/web/routes/settings/skills/
 src/web/routes/settings/skills/**
 !src/web/routes/settings/skills/[+]page.svelte
@@ -1302,16 +1298,6 @@ src/web/slices/repo-connectors/**
 !src/web/slices/repo-connectors/LocalGitConnect.svelte
 !src/web/slices/repo-connectors/LocalGit.e2e.test.ts
 !src/web/slices/repo-connectors/local-git.ts
-!src/web/slices/runners/
-src/web/slices/runners/**
-!src/web/slices/runners/api.test.ts
-!src/web/slices/runners/api.ts
-!src/web/slices/runners/constants.ts
-!src/web/slices/runners/model.ts
-!src/web/slices/runners/RelaySettings.svelte
-!src/web/slices/runners/RunnerPairingPanel.svelte
-!src/web/slices/runners/RunnersPage.svelte
-!src/web/slices/runners/RunnersPage.test.ts
 !src/web/slices/runs/
 src/web/slices/runs/**
 !src/web/slices/runs/activity-client.test.ts

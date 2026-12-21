@@ -375,10 +375,6 @@ describe('scanArchitectureViolations', () => {
     expect(
       readFileSync(resolve(repoRoot, 'src/server/slices/runners/module.ts'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(400);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/runners/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/runners/api.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/runners/RunnersPage.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/runners/RelaySettings.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-gateway/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-gateway/audit.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-gateway/remote-client.ts'))).toBe(true);

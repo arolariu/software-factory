@@ -1,6 +1,5 @@
 import type { BuildDto } from '../../shared/core/schemas.js';
 import type { RunPulseDto, RunsOverviewDto } from '../../shared/slices/runs/schemas.js';
-import { RUNNERS_POLL_MS } from './constants.js';
 import { requestVersion } from './http/client.js';
 import type { Connection } from './routing/scope.js';
 import { tracedFetch } from './telemetry/fetch.js';
@@ -31,7 +30,7 @@ export interface RepoPulseCount { inFlight: number; needsYou: number; hasDecisio
 export function createShellPulse(isTerminal?: (state: Row['state']) => boolean) {
   const lifetime = new AbortController();
   const { signal } = lifetime;
-  const reads = requestVersion(), probes = requestVersion(), builds = requestVersion(), runners = requestVersion();
+  const reads = requestVersion(), probes = requestVersion(), builds = requestVersion();
   let summary = $state.raw<RunPulseDto['summary'] | null>(null);
   let unchecked = $state.raw<readonly string[]>([]);
   let stale = $state(false);
@@ -45,10 +44,7 @@ export function createShellPulse(isTerminal?: (state: Row['state']) => boolean) 
   let update = $state<string | null>(null);
   let dismissed = $state<string | null>(null);
   let authRescue = $state.raw<{ unsavedText?: string } | null>(null);
-  let runnersOnline = $state<number | null>(null);
-  let runnerRead: AbortController | undefined;
   let pulseRead: AbortController | undefined;
-  let timer: ReturnType<typeof setInterval> | undefined;
   const needsYouQueue = $derived(activeRuns.filter((run) => run.since).sort((a, b) =>
     Number(!!b.decisionLabel) - Number(!!a.decisionLabel) || a.since!.localeCompare(b.since!)));
   const incomplete = $derived(!!summary && (summary.runsInFlight !== activeRuns.length || summary.needsYouRuns !== needsYouQueue.length));
@@ -208,42 +204,13 @@ export function createShellPulse(isTerminal?: (state: Row['state']) => boolean) 
     }
   }
 
-  function stopRunners() {
-    runnerRead?.abort();
-    runnerRead = undefined;
-    clearInterval(timer);
-    timer = undefined;
-    runnersOnline = null;
-    runners.next();
-  }
-  async function loadRunners(session: AbortSignal) {
-    runnerRead?.abort();
-    runnerRead = new AbortController();
-    const ticket = runners.next();
-    try {
-      const response = await tracedFetch('/api/runners', { signal: AbortSignal.any([session, runnerRead.signal]) });
-      if (session.aborted || !runners.current(ticket)) return;
-      if (response.status === 401) return stopRunners();
-      if (!response.ok) return;
-      const data = await response.json() as { runners?: { online?: boolean }[] };
-      if (!session.aborted && runners.current(ticket) && Array.isArray(data?.runners)) {
-        runnersOnline = data.runners.filter((runner) => runner.online === true).length;
-      }
-    } catch {
-      if (!session.aborted && runners.current(ticket) && !offline) void checkHealth();
-    } finally {
-      if (runners.current(ticket)) runnerRead = undefined;
-    }
-  }
   function clearSession() {
-    stopRunners();
     recordPulse(null);
     authRescue = null;
   }
   return {
     get summary() { return summary; },
     get unchecked() { return unchecked.length; },
-    get runnersOnline() { return runnersOnline; },
     get activeRuns() { return activeRuns; },
     get awayChanges() { return stale ? [] : awayChanges; },
     get awayPartial() { return partialAtDeparture || !!unchecked.length || incomplete; },
@@ -265,11 +232,7 @@ export function createShellPulse(isTerminal?: (state: Row['state']) => boolean) 
         items: stale ? [] : other, partial, incomplete, stale,
       };
     },
-    recordPulse, loadSummary, loadRunners, checkHealth, checkBuildNow, clearSession,
-    startRunners(session: AbortSignal) {
-      clearInterval(timer);
-      timer = setInterval(() => { if (!document.hidden && !session.aborted && !runnerRead) void loadRunners(session); }, RUNNERS_POLL_MS);
-    },
+    recordPulse, loadSummary, checkHealth, checkBuildNow, clearSession,
     recordInitialBuild(value: string | null) { revision ??= value; },
     dismissUpdate() { dismissed = update; },
     reportAuthWriteBlocked(unsavedText?: string) { authRescue = unsavedText ? { unsavedText } : {}; },

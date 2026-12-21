@@ -390,7 +390,6 @@ it('records ui.navigate metrics with normalized route templates when telemetry i
       ['/settings/plugins', '/settings/plugins'],
       ['/settings/skills', '/settings/skills'],
       ['/settings/mcp-servers', '/settings/mcp-servers'],
-      ['/settings/runners', '/settings/runners'],
       ['/connections', '/connections'],
       ['/connections/conn-1/runs', '/connections/:connectionId/runs'],
     ];

@@ -68,8 +68,7 @@
   let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
-  let modelCatalog = $state<string[]>([]);
-  let catalogsLoaded = $state(false);
+  let modelCatalog = $state<string[]>([]), catalogsLoaded = $state(false);
 
   const githubRepos = $derived(repositories.filter((repo) => repo.provider === 'github'));
   const readyRepos = $derived(githubRepos.filter(isRepoReadyForJobs));
@@ -363,13 +362,10 @@
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
       modelCatalog = loaded.models;
-      if (!newJob.model && loaded.models[0]) newJob.model = loaded.models[0];
-      catalogsLoaded = true;
+      if (!newJob.model && modelCatalog[0]) newJob.model = modelCatalog[0];
     }, (error: unknown) => {
-      if (signal.aborted) return;
-      errorNotice = formatJobsError(error, 'Could not load Copilot models.');
-      catalogsLoaded = true;
-    });
+      if (!signal.aborted) errorNotice = formatJobsError(error, 'Could not load Copilot models.');
+    }).finally(() => { if (!signal.aborted) catalogsLoaded = true; });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
     return () => { release?.(); preserveJob(); };
   });

@@ -18,7 +18,6 @@ import { supersedeGet } from '../../shell/http/shared-get.js';
 import type { SessionReads } from '../../shell/session.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
-import { readRunners } from '../runners/api.js';
 import { MANAGEMENT_TELEMETRY_COMPONENT } from './constants.js';
 import type { ArtifactBranchAction, DeviceApprovalFlow, RunDefaults, SettingsSnapshot } from './types.js';
 
@@ -57,13 +56,12 @@ export async function readSettings(session: SessionReads, signal: AbortSignal): 
   const settings = part('instance settings', instance);
   if (!settings) return { ...base, owner: undefined };
   signal.throwIfAborted();
-  const runners = resolveRead(readRunners, signal);
   const [connections, accounts, defaults] = await Promise.all([
     initial?.connections ?? resolveRead(session.connections.read, signal),
     settings.copilotEnabled ? initial?.accounts ?? resolveRead(session.accounts.read, signal) : undefined,
     settings.copilotEnabled ? resolveRead(fetchRunDefaults, signal) : undefined,
   ]);
-  const snapshot = { ...base, owner, settings, runners, connections: part('repository connections', connections)?.items };
+  const snapshot = { ...base, owner, settings, connections: part('repository connections', connections)?.items };
   if (!accounts || !defaults) return snapshot;
   return { ...snapshot, accounts: part('Copilot accounts', accounts), defaults };
 }

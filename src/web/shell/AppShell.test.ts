@@ -71,9 +71,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Settings');
 });
 
 it.each([
@@ -97,7 +97,6 @@ it.each([
   ['/settings/agents', 'Agents', 'Agents'],
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
-  ['/settings/runners', 'Runners', 'Runners'],
   ['/nowhere', null, 'Page not found'],
 ] as const)('marks the rail entry for %s, and titles the page and the document', async (path, entry, title) => {
   show(path);
@@ -163,18 +162,18 @@ it('opens Information as a read-only page with active navigation', async () => {
   expect(location.pathname).toBe('/information');
   expect(current()).toEqual(['Information']);
   expect(document.title).toBe('Information · Software Factory');
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
-  for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes share one contract.' })).toBeVisible();
+  for (const name of ['GitHub-managed', 'Factory-managed']) {
     await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }
   await expect.element(page.getByRole('group', { name: 'Comparison fields' })).toBeVisible();
-  expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(15);
+  expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(11);
   expect(main()?.querySelectorAll('input:not([type=search]), select, textarea, a')).toHaveLength(0);
-  await page.getByRole('searchbox', { name: 'Search information' }).fill('BYOC plan');
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('Factory plan');
   expect(location.search).toBe('');
-  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^BYOC plan / }).click();
-  await expect.element(page.getByRole('heading', { name: /The BYOC runner prepares and pushes the plan/ })).toBeVisible();
-  expect(location.search).toBe('?record=byoc-plan');
+  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^Factory plan / }).click();
+  await expect.element(page.getByRole('heading', { name: /Factory-managed plans locally/ })).toBeVisible();
+  expect(location.search).toBe('?record=factory-direct');
   expect(current()).toEqual(['Information']);
 });
 
@@ -2598,152 +2597,16 @@ it('classifies portal errors and deduplicates/aborts concurrent copilot catalog 
   expect(abortedSignal?.aborted).toBe(true);
 });
 
-it('shows a muted online count badge on the Runners rail entry when online runners exist', async () => {
-  show('/overview', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runners') {
-      return Response.json({
-        gateway: { state: 'ready', reason: null, endpointId: 'ab12cd34ef56', directAddresses: [], relayUrl: null },
-        settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-        runners: [
-          { id: '11111111-1111-4111-8111-111111111111', online: true },
-          { id: '22222222-2222-4222-8222-222222222222', online: true },
-          { id: '33333333-3333-4333-8333-333333333333', online: false },
-        ],
-      });
-    }
-    return new Response(null, { status: 401 });
-  });
-  const runnersNavLink = target.querySelector('#rail a[href="/settings/runners"]');
-  await vi.waitFor(() => {
-    const badge = runnersNavLink?.querySelector('.badge');
-    expect(badge?.getAttribute('data-tone')).toBe('muted');
-    expect(badge?.textContent?.trim()).toBe('2');
-  });
-  await unmount(app!);
-
-  show('/overview', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runners') {
-      return Response.json({
-        gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-        settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-        runners: [{ id: '33333333-3333-4333-8333-333333333333', online: false }],
-      });
-    }
-    return new Response(null, { status: 401 });
-  });
-  await tick();
-  await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-});
-
-it('periodically refreshes the Runners rail badge even with zero connected repositories, pauses while hidden, and clears on 401, sign-out, and unmount', async () => {
+it('stays idle on Information without repositories', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  let hidden = false;
-  const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
-  Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
-  try {
-    let runnersResponse: () => Response = () => Response.json({
-      gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-      runners: [{ id: '11111111-1111-4111-8111-111111111111', online: false }],
-    });
-
-    const wire = show('/information', undefined, (url, init?: RequestInit) => {
-      if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') return runnersResponse();
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-signout' });
-      if (url === '/api/auth/logout' && init?.method === 'POST') return new Response(null, { status: 204 });
-      return new Response(null, { status: 401 });
-    });
-
-    await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(1));
-    expect(reads(wire, '/api/run-pulse')).toBe(0);
-    expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull();
-
-    // Runner transitions offline -> online on next 30s poll even with zero connected repositories
-    runnersResponse = () => Response.json({
-      gateway: { state: 'ready', reason: null, endpointId: 'ab12cd34ef56', directAddresses: [], relayUrl: null },
-      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-      runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-    });
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => {
-      const badge = target.querySelector('#rail a[href="/settings/runners"] .badge');
-      expect(badge?.getAttribute('data-tone')).toBe('muted');
-      expect(badge?.textContent?.trim()).toBe('1');
-    });
-    expect(reads(wire, '/api/runners')).toBe(2);
-
-    // Pauses while document.hidden is true
-    hidden = true;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire, '/api/runners')).toBe(2);
-
-    // Resumes when visible; transient 503 preserves badge and keeps polling
-    hidden = false;
-    runnersResponse = () => new Response(null, { status: 503 });
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(3));
-    expect(target.querySelector('#rail a[href="/settings/runners"] .badge')?.textContent?.trim()).toBe('1');
-
-    // Sign-out clears badge and stops the periodic timer
-    await page.getByRole('button', { name: 'Account: Test User', exact: true }).click();
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-    const callsAfterSignOut = reads(wire, '/api/runners');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire, '/api/runners')).toBe(callsAfterSignOut);
-    await unmount(app!);
-    app = undefined;
-
-    // 401 from /api/runners clears badge and stops periodic polling
-    let status401 = false;
-    const wire401 = show('/overview', undefined, (url) => {
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') {
-        if (status401) return new Response(null, { status: 401 });
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-        });
-      }
-      return new Response(null, { status: 401 });
-    });
-    await vi.waitFor(() => {
-      expect(target.querySelector('#rail a[href="/settings/runners"] .badge')?.textContent?.trim()).toBe('1');
-    });
-    status401 = true;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-    const callsAfter401 = reads(wire401, '/api/runners');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire401, '/api/runners')).toBe(callsAfter401);
-    await unmount(app!);
-    app = undefined;
-
-    // Unmount clears the periodic timer
-    const wireUnmount = show('/overview', undefined, (url) => {
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') {
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-        });
-      }
-      return new Response(null, { status: 401 });
-    });
-    await vi.waitFor(() => expect(reads(wireUnmount, '/api/runners')).toBe(1));
-    await unmount(app!);
-    app = undefined;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wireUnmount, '/api/runners')).toBe(1);
-  } finally {
-    if (originalHidden) Object.defineProperty(document, 'hidden', originalHidden);
-    else delete (document as { hidden?: boolean }).hidden;
-  }
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || url === '/api/copilot/accounts') return Response.json({ items: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(current()).toEqual(['Information']));
+  await vi.advanceTimersByTimeAsync(60_000);
+  const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts'];
+  expect(wire.mock.calls.map(([url]) => url).filter((url) => !expected.includes(url))).toEqual([]);
 });
-
