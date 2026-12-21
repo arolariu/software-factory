@@ -543,6 +543,45 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await expect.element(page.getByRole('button', { name: /Save as/i })).toBeDisabled();
 });
 
+it('keeps local and streaming plugin tools inspectable without offering execution or HTTP discovery', async () => {
+  const secrets = { total: 0, ready: 0 };
+  const detail = makeDetail('set', false, { secrets, parts: { ...makePluginRow().parts, mcpServers: 2 } });
+  const base = detail.mcpServers[0]!;
+  const version = base.versions[0]!;
+  const command = { command: 'docs', args: [], env: {} };
+  const target = JSON.stringify([command.command]);
+  detail.mcpServers = [
+    {
+      ...base, secrets: [],
+      server: { ...base.server, transport: 'local', secrets, target },
+      versions: [{ ...version, transport: 'local', target, settings: command }],
+    },
+    {
+      ...base, secrets: [],
+      server: { ...base.server, id: 'stream', name: 'acme-kit-feed', transport: 'sse', secrets, tools: { count: 0, source: 'none' } },
+      versions: [{ ...version, transport: 'sse', settings: { url: `${version.target}/feed`, headers: {} }, declaredTools: [] }],
+    },
+  ];
+  const writes: string[] = [];
+  serve({
+    'GET /api/settings/plugins?archived=false': () => json({ items: [detail.plugin], nextCursor: null }),
+    'GET /api/settings/plugins/p1': () => json(detail),
+    'GET /api/settings/plugins/p1/versions/2': () => json(v2Files),
+    'GET /api/settings/plugins/p1/versions/1': () => json(v1Files),
+  }, writes);
+  mountPlugins();
+  const tabs = page.getByRole('tablist', { name: 'Plugin inspector view' });
+  await tabs.getByRole('tab', { name: 'Edit' }).click();
+  await userEvent.keyboard('{End}');
+  await expect.element(tabs.getByRole('tab', { name: /MCP/ })).toHaveAttribute('aria-selected', 'true');
+  await expect.element(page.getByText('list_milestones', { exact: true })).toBeVisible();
+  await expect.element(page.getByText('None listed yet')).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'List tools' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{ArrowRight}');
+  await expect.element(tabs.getByRole('tab', { name: 'Edit' })).toHaveAttribute('aria-selected', 'true');
+  expect(writes).toEqual([]);
+});
+
 it('manages inline MCP vault secrets, tool listing/acceptance, .zip import preview, archive, and confirmed delete', async () => {
   let secretState: 'unset' | 'set' | 'unconfirmed' = 'unset';
   let pendingListing = false;

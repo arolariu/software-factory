@@ -405,7 +405,9 @@ it('displays the 4 read-only factory defaults with factory-configured models, fi
 it('completes only the active reference token and never grants or invokes a tool', async () => {
   const wire = serve({
     'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
-    'GET /api/settings/skills': () => json({ items: [{ name: 'first' }, { name: 'second' }, { name: 'second' }], nextCursor: 'more' }),
+    'GET /api/settings/skills': () => json({
+      items: [{ name: 'first' }, { name: 'second' }, { name: 'second' }, { name: 'secret', archived: true }], nextCursor: 'more',
+    }),
   });
   const root = await mountAgents();
   await page.getByRole('button', { name: 'New agent' }).last().click();
@@ -418,15 +420,21 @@ it('completes only the active reference token and never grants or invokes a tool
   await userEvent.keyboard('{ArrowDown}');
   const option = page.getByRole('option', { name: 'second' });
   await expect.element(option).toBeVisible();
+  expect(page.getByRole('listbox', { name: 'Known skills' }).getByRole('option').elements()).toHaveLength(1);
   expect(input.getAttribute('aria-activedescendant')).toBe(option.element().id);
+  input.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
+  await expect.element(skills).toHaveValue('first, sec, third');
   await userEvent.keyboard('{Escape}');
   await expect.element(option).not.toBeInTheDocument();
   await expect.element(skills).toHaveValue('first, sec, third');
-  await userEvent.keyboard('{ArrowDown}{Enter}');
+  await userEvent.keyboard('{ArrowDown}');
+  await option.click();
   await expect.element(skills).toHaveValue('first, second, third');
   expect(input.selectionStart).toBe(13);
   expect(root.textContent).toMatch(/Unverified: third/);
   await tools.fill('get_issue');
+  await expect.element(page.getByRole('combobox', { name: 'Tools (comma-separated)' })).not.toBeInTheDocument();
+  await expect.element(tools).toHaveAccessibleDescription('Tool names do not grant access.');
   await expect.element(tools).toHaveValue('get_issue');
   await skills.click();
   expect(wire.mock.calls.filter(([url]) => url === '/api/settings/skills')).toHaveLength(1);

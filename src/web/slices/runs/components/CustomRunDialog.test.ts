@@ -144,6 +144,27 @@ it('shows notices when run options fail, runs are unavailable, defaults are miss
   }
 });
 
+it('requires a fresh offer instead of substituting a runtime for an unknown saved mode', async () => {
+  const onConfirm = vi.fn();
+  vi.stubGlobal('fetch', vi.fn()
+    .mockResolvedValueOnce(Response.json({
+      ...options,
+      defaults: { ...options.defaults, workMode: 'retired' },
+      workModes: { ...options.workModes, retired: { available: true } },
+    }))
+    .mockResolvedValueOnce(Response.json(options)));
+  app = mount(CustomRunDialog, { target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm } });
+  const submit = page.getByRole('button', { name: 'Create work item and start run' });
+  await expect.element(page.getByText('Loading run options…')).not.toBeInTheDocument();
+  await expect.element(submit).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(page.getByRole('list', { name: 'Launch preview' })).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
+  expect(onConfirm).not.toHaveBeenCalled();
+  await submit.click();
+  expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ workMode: 'github_managed' }));
+});
+
 it('points to the appropriate setting and refuses a custom start when the account is unavailable', async () => {
   const onConfirm = vi.fn();
   vi.stubGlobal('fetch', async () => Response.json({ ...options, start: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' } }));

@@ -36,7 +36,7 @@ async function post<T>(
 }
 
 /** Reads run options (`GET /api/connections/:id/run-options`) for `connectionId`. */
-export function readRunOptions(
+export async function readRunOptions(
   connectionId: string,
   copilotAccountId: string | null,
   signal: AbortSignal,
@@ -44,7 +44,9 @@ export function readRunOptions(
 ): Promise<RunOptionsDto> {
   const parentCtx = traceContext ?? context.active();
   const query = copilotAccountId ? `?${new URLSearchParams({ copilotAccountId })}` : '';
-  return readPortal(`${connectionPath(connectionId)}/run-options${query}`, signal, undefined, parentCtx);
+  const options = await readPortal<RunOptionsDto>(`${connectionPath(connectionId)}/run-options${query}`, signal, undefined, parentCtx);
+  if (options.defaults && !isWorkMode(options.defaults.workMode)) throw new Error('Unsupported default runtime');
+  return options;
 }
 
 /** Starts a new supervised team run (`POST /api/connections/:id/runs`). */
