@@ -28,4 +28,4 @@ endpoints or execution modes).
 | Design | Views |
 |---|---|
 | Persistent drafts and consolidated grants | [M3 · Draft states](m3-draft-states.md) · [S12 · Token lifecycle](s12-token-lifecycle.md) |
-| Customization version review states | [M5 · Update review and version pinning](m5-customization-versions.md) |
+| Library versions and tool listing review | [M5 · Customization versions](m5-customization-versions.md) |
