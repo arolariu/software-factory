@@ -9,17 +9,78 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-21T09:45:08.314Z
 startedAt: 2026-12-21T09:00:08.314Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-21T09:00:55.409Z
+durationSec: 47
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 14.3924
+outcome: needs_decision
+summary: "Desktop and BYOC Runner both failed on seven commits, including the captured main head. Keep that work in
+  #163. One new draft targets brainstorming retry logic for review; no code-level duplication was verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (eec6606): 20 open PRs, 18 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 277d00b287f24d6751de6eeaeb90a665bf21384f23c34e6170bd39329898c1e6
+output:
+  reportMarkdown: >-
+    # Daily grooming report
+
+
+    **Scope:** The snapshot identifies `main` at `eec6606ef2e7` but contains no source tree. I could review commits,
+    PRs, issues, and workflow results, but could not pull `main` or complete a project-by-project code audit.
+
+
+    | Area | Evidence | Recommended action |
+
+    |---|---|---|
+
+    | Pipeline reliability | Desktop and BYOC Runner both failed on seven distinct commits from Dec 18–20. At the
+    captured head, both the [Desktop run](https://github.com/arolariu/software-factory/actions/runs/50686907795) and the
+    [BYOC Runner run](https://github.com/arolariu/software-factory/actions/runs/50686907811) failed. | Use existing
+    issue #163 and draft PR #164. Record the first failing step from each linked run in #163 before deciding whether the
+    workflows need a shared fix. Paired failures alone do not establish a shared cause. |
+
+    | Core simplification | PR #167 already targets custom diff, YAML, cache, queue, and cron logic. | Review those
+    replacements in #167 rather than opening parallel refactoring issues. |
+
+    | Brainstorming recovery | Merged PR #176 changed failed-stage recovery, worker-stop checks, and receipt
+    preservation across several commits. | One draft below asks who decides which stage resumes. It calls for a refactor
+    only if source inspection finds the same decision implemented twice. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Review which component selects the brainstorming stage to resume
+    summary: Trace one retry after a stage receipt has been saved. Distinguish the checks that make retry safe from the
+      decision about which stage runs next; consolidate only if that decision is duplicated.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      PR #176 introduced failed-stage recovery (`8c44ba85b15a`), worker-stop and context checks (`27b3cb93bf8c`), and
+      receipt preservation across retries (`61a1e138f94e`). These changes identify a path worth inspecting, not proof of
+      duplication.
+
+
+      **Review case:** A stage has a saved receipt, a later stage fails, and the user retries. Trace that case from the
+      retry request to the next worker start. Cite the file and symbol that checks whether the prior worker has stopped,
+      the one that reads saved progress, and the one that selects the stage to run.
+
+
+      **Completion criteria:** If two paths independently select the resume stage from the same saved state, consolidate
+      that decision and verify that the completed stage is not replayed and a replacement worker cannot start while the
+      prior worker is active. If there is already one decision point, identify it and close the review without changing
+      code.
+    labels:
+      - review
+      - backend
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
