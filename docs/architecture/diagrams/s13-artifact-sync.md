@@ -28,6 +28,9 @@ sequenceDiagram
     else Head changed
       Store->>Repo: Read changes and verify provenance and contents
       Store->>Store: Validate metadata records and any committed schemas
+      opt Known previous run schema
+        Store->>Store: Match the entire JSON value and apply the current record validator
+      end
       opt Historical workers metadata
         Store->>Store: Allow owner-verified additions only, never import or publish
       end
@@ -46,9 +49,10 @@ writes full issues and comments directly. The outbox cannot overwrite them with
 hosted metadata. Coalescing run updates retains every plan, decision and verdict.
 
 The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
-checks size and UTF-8 on every read. Only an exact match with a previously
-verified local schema reuses its validator. Reordered object keys still pass
-full verification; array order matters.
+checks size and UTF-8. The [compatibility check](../../../src/server/slices/artifacts/github/manifest-ops.ts)
+compares a canonical digest of the entire v53 run schema. JSON whitespace
+and object key order do not matter, but changed values, added fields and
+reordered arrays do. Only the current schema validates run records.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous

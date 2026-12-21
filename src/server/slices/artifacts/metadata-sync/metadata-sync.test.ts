@@ -719,7 +719,9 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
   const remoteRunSha = gitBlob(remoteRunBytes);
   const runSchema = getBranchMetadataSchemaArtifacts().find((schema) => schema.namespace === 'runs')!;
-  const runSchemaBytes = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+  const runSchemaBytes = Buffer.concat([
+    readFileSync(new URL('../v53-run-schema.test.json', import.meta.url)), Buffer.from('\r\n'),
+  ]);
   const runSchemaSha = gitBlob(runSchemaBytes);
   const hydratedRuns: RunBranchSnapshot[] = [];
   let failOnce = true;

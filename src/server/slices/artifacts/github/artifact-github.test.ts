@@ -32,6 +32,7 @@ import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helpe
 import { createArtifactBranchStore } from '../branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
 import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
+import { compilePublishedSchema } from './manifest-ops.js';
 import {
   ArtifactStaleHeadError,
   createArtifactGitHubService,
@@ -3401,10 +3402,32 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     };
   }
 
-  it('reads a previous run schema without authorizing a wider contract or migrating on read', async () => {
+  it('recognizes v53 schema values but validates runs against only the current contract', () => {
+    const previous = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+    const validate = compilePublishedSchema('runs/schema.json', Buffer.concat([previous, Buffer.from('\n')]));
+    const run = sampleRunSnapshot('r1');
+    expect(validate(JSON.stringify(run))).toBe(true);
+    expect(validate(JSON.stringify({ ...run, config: { ...run.config, workMode: 'byoc' } }))).toBe(false);
+    const altered = JSON.parse(previous.toString('utf8'));
+    altered.properties.config.properties.workMode.enum.reverse();
+    expect(() => compilePublishedSchema('runs/schema.json', Buffer.from(JSON.stringify(altered)))).toThrow();
+    expect(() => compilePublishedSchema('work-items/schema.json', previous)).toThrow();
+    expect(() => compilePublishedSchema('runs/schema.json', Buffer.from([0xff]))).toThrow();
+    expect(() => compilePublishedSchema('runs/schema.json', Buffer.from('['.repeat(65) + ']'.repeat(65)))).toThrow(/depth/);
+    expect(() => compilePublishedSchema('runs/schema.json', Buffer.concat([
+      previous, Buffer.alloc(branchMetadata.RUN_SNAPSHOT_MAX_BYTES, 32),
+    ]))).toThrow();
+  });
+
+  it.each(['original', 'reordered'])('reads a previous run schema without authorizing a wider contract or migrating on read (%s)', async (format) => {
     const f = createFixture();
     await f.service.ensureBranch(alice, 'conn-1');
-    const previous = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+    const fixture = readFileSync(new URL('../v53-run-schema.test.json', import.meta.url));
+    const previous = format === 'original' ? fixture : Buffer.from(JSON.stringify(
+      JSON.parse(fixture.toString('utf8')),
+      (_, value) => value && typeof value === 'object' && !Array.isArray(value)
+        ? Object.fromEntries(Object.entries(value).reverse()) : value,
+    ));
     const schema = branchMetadata.getBranchMetadataSchemaArtifacts().find((item) => item.namespace === 'runs')!;
     const oldHead = f.pushCommit(branchName, {
       [schema.repositoryPath]: previous,

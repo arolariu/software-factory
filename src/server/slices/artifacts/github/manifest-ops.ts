@@ -23,6 +23,7 @@ import {
   type ArtifactNamespace,
 } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { canonicalJson, nestedDeeperThan, sha256Hex } from '../../../core/security/digest.js';
 import type { ArtifactBranchRecord, ArtifactBranchStore } from '../types.js';
 import {
   ALLOWED_ARTIFACT_ROOT_TREES,
@@ -51,14 +52,21 @@ import type {
   VerifiedManifest,
 } from './types.js';
 
-// v53 published the same wider schema even on installations using only the two current modes.
-const PREVIOUS_RUN_SCHEMA_SHA256 = 'ea3581ef42ecfe768f2a3bfeaa34cc17e7c53454ad806c1eea11155ab033f880';
+// Pin the complete v53 schema by JSON value, not by the formatting of its Git blob.
+const V53_CANONICAL_RUN_SCHEMA_SHA256 = 'dc625f586cbdea01988a81fa68b4bea1599b0618860c149833ae4af9c9727cfd';
+const schemaDecoder = new TextDecoder('utf-8', { fatal: true });
 
 export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: string) => boolean {
-  if (path === RUN_METADATA_SCHEMA_PATH && sha256Digest(bytes) === PREVIOUS_RUN_SCHEMA_SHA256) {
+  if (path === RUN_METADATA_SCHEMA_PATH && bytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
     const current = getBranchMetadataSchemaArtifacts().find((schema) => schema.repositoryPath === path);
     if (!current) throw new TypeError('Missing local run schema.');
-    return compileBranchMetadataSchemaArtifact(path, current.bytes);
+    if (!bytes.equals(current.bytes)) {
+      const document: unknown = JSON.parse(schemaDecoder.decode(bytes));
+      if (nestedDeeperThan(document, 64)) throw new TypeError('Invalid run schema depth.');
+      if (sha256Hex(canonicalJson(document)) === V53_CANONICAL_RUN_SCHEMA_SHA256) {
+        return compileBranchMetadataSchemaArtifact(path, current.bytes);
+      }
+    }
   }
   return compileBranchMetadataSchemaArtifact(path, bytes);
 }
