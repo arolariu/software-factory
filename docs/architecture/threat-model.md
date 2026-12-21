@@ -240,7 +240,7 @@ STRIDE: **S** spoofing, **T** tampering, **R** repudiation, **I** information di
 | B5.4 | T | Tool descriptions or schemas change | Compare each listing with the accepted definitions and require separate acceptance | [M5](diagrams/m5-customization-versions.md) | Built |
 | B5.8 | D | Discovery exhausts server resources | Limit elapsed time, response size, page count and tools | Rule 13; [limits](../../src/server/slices/mcp-servers/constants.ts) | Built |
 | B5.9 | T, E | A plugin or skill steers a session | Owner libraries are separate from bundled phase packages | [ADR 0037](../adr/0037-two-execution-runtimes.md) | Built |
-| B5.10 | E, I | An archive escapes via paths or a literal secret lands in a blob | Validate entries, keep scripts inert and move secret values to the vault | [Plugins spec][s-plug] | Built |
+| B5.10 | E, I | An archive escapes via paths or a literal secret lands in a blob | Validate entries, keep scripts inert and move secret values to the vault | [Archive validation](../../src/server/core/security/zip-archive.ts) and [plugin store](../../src/server/slices/plugins/store.ts) | Built |
 | B6.1 | S, E | Text the factory posts mentions people or wakes `@copilot` | The neutralizer; only the factory's own prefix stays live | Rules 8, 9; R18, R19, R32, R35 | Proposed |
 | B6.2 | T, R | A marker forged in someone else's text confirms a write that never happened | Only the owner's writes since the reservation are searched; a bounded search never proves absence | [ADR 0015][a0015] rules 6, 9 | Proposed |
 | B6.3 | E | Agent output picks another repository, branch, work item or URL for an effect | Subjects come from the run's state; references verified (R33) | [ADR 0018][a0018]; rule 7 | Proposed |
@@ -408,7 +408,6 @@ a definition is separate from authority to run it.
 [a0031]: ../adr/0031-vendor-neutral-opentelemetry-with-unified-console-sink.md
 [tf]: diagrams/t2-telemetry-flow.md
 [s-rc]: ../superpowers/specs/2026-11-29-runtime-contract-design.md
-[s-plug]: ../superpowers/specs/2026-12-13-plugins-portal-and-store-design.md
 [s-conn]: ../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md
 [s-fm]: ../superpowers/specs/2026-11-29-factory-managed-runtime-and-drafting-design.md
 [s-id]: ../superpowers/specs/2026-11-29-identity-and-tokens-design.md
