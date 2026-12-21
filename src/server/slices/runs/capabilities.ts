@@ -132,7 +132,7 @@ async function inspect(
     try {
       githubManaged = (await github.copilotAssignable()) ? null : 'COPILOT_NOT_ASSIGNABLE';
     } catch {
-      githubManaged = 'COPILOT_NOT_ASSIGNABLE';
+      githubManaged = 'COPILOT_ASSIGNMENT_UNVERIFIED';
       transient = true;
     }
   }
@@ -160,9 +160,10 @@ export function createRunCapabilities(deps: CapabilityDeps) {
   }
 
   async function probe(
-    requester: Requester, connection: RunConnection, accountId: string, allowGitHub: boolean, requestedMode?: WorkMode,
+    requester: Requester, connection: RunConnection, accountId: string, allowGitHub: boolean,
+    requestedMode?: WorkMode, refresh = false,
   ): Promise<Probe> {
-    const checkGit = () => probeGit({ force: requestedMode === 'factory_managed' });
+    const checkGit = () => probeGit({ force: refresh || requestedMode === 'factory_managed' });
     if (connection.grantId === null) {
       const ports = await open(requester, connection.id, accountId);
       const start = typeof ports === 'string' ? ports :
@@ -174,6 +175,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     const key = probeKey(requester, connection.id, accountId);
     const at = now();
     // Only the picker reads and caches complete offers. Admission checks the requested mode.
+    if (refresh) probes.delete(key);
     const cached = requestedMode === undefined ? probes.get(key) : undefined;
     if (cached && cached.generation === connection.generation && cached.allowGitHub === allowGitHub && at < cached.expiresAt) {
       return cached.probe;
@@ -217,7 +219,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED', supported };
     if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED', supported };
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE', supported };
-    const found = await probe(requester, connection, account.id, mode === 'all', requestedMode);
+    const found = await probe(requester, connection, account.id, mode === 'all', requestedMode, query.refresh === '1');
     if (found.start !== null) return { accountId: account.id, reason: found.start, supported };
     return {
       connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,

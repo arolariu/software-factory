@@ -287,7 +287,7 @@ const pullFileContent = Type.Union([
 ]);
 
 /** Query-string schema for `GET /api/connections/:id/run-options`. */
-export const RunOptionsQuery = object({ copilotAccountId: Type.Optional(id) });
+export const RunOptionsQuery = object({ copilotAccountId: Type.Optional(id), refresh: Type.Optional(Type.Literal('1')) });
 export type RunOptionsQueryDto = Static<typeof RunOptionsQuery>;
 
 /** Response schema for `GET /api/connections/:id/run-options`. */

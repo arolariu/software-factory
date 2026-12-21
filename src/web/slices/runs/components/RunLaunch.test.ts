@@ -407,6 +407,35 @@ it('requires fresh options and an explicit runtime choice after GitHub assignmen
   expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed' }]);
 });
 
+it('can recheck a still-unavailable offer without starting or silently choosing a runtime', async () => {
+  const unverified = 'COPILOT_ASSIGNMENT_UNVERIFIED';
+  const { fetcher } = launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: unverified }],
+  }, { status: 409 }));
+  await configureButton().click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await github.click();
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not verify.*Copilot/i);
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({
+    start: unavailable(unverified), defaults: null,
+    workModes: { github_managed: unavailable(unverified), factory_managed: unavailable('GIT_UNAVAILABLE') },
+  })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(github).toBeDisabled();
+  await expect.element(github).toHaveAccessibleDescription(/could not verify.*Copilot/i);
+  await expect.element(startButton()).toBeDisabled();
+  fetcher.mockResolvedValueOnce(Response.json(runOptions()));
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(github).toBeEnabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(startButton()).toBeDisabled();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs',
+    '/api/connections/r.1/run-options?refresh=1', '/api/connections/r.1/run-options?refresh=1',
+  ]);
+});
+
 it('removes a quick start when write access is lost, even if the next options read fails', async () => {
   const { fetcher } = launch(runOptions(), () => Response.json({
     code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'WRITE_ACCESS_REQUIRED' }],
@@ -419,7 +448,7 @@ it('removes a quick start when write access is lost, even if the next options re
   await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
   await expect.element(startButton()).not.toBeInTheDocument();
   expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
-    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs', '/api/connections/r.1/run-options',
+    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs', '/api/connections/r.1/run-options?refresh=1',
   ]);
 });
 
@@ -460,8 +489,33 @@ it('retries an option read without starting work and links the unmet prerequisit
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
   await expect.element(startButton()).toBeDisabled();
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/r.1/run-options'));
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/r.1/run-options', '/api/connections/r.1/run-options?refresh=1']);
   expect(onAccessLost).toHaveBeenCalledOnce();
+});
+
+it('withdraws a valid offer while refreshing and rejects an incomplete response', async () => {
+  const { fetcher } = launch(runOptions());
+  await expect.element(startButton()).toBeEnabled();
+  const reload = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(reload.promise);
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(startButton()).not.toBeInTheDocument();
+  reload.resolve(Response.json({ items: [], nextCursor: null }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  fetcher.mockResolvedValueOnce(Response.json(runOptions()));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(startButton()).toBeDisabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it.each([
+  [401, 'AUTH_REQUIRED', '/settings'],
+  [403, 'ACCESS_DENIED', '/settings/repository'],
+] as const)('offers recovery rather than Start if a %s access error is not handled by the page', async (status, code, href) => {
+  launch(Response.json({ code }, { status }));
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
+  await expect.element(startButton()).not.toBeInTheDocument();
 });
 
 it('keeps a delayed option retry single-flight and discards its result after the launcher is closed', async () => {

@@ -133,7 +133,7 @@ export interface ShellPorts {
   /** Monotonic counter incremented whenever an access check mutates connection access states. */
   readonly accessVersion: number;
   /** Triggers an access verification check for `connectionId`. */
-  checkAccess(connectionId: string): Promise<void>;
+  checkAccess(connectionId: string, reason?: 'expired'): Promise<void>;
   checkRemaining?(ids: readonly string[]): Promise<void>;
   readonly accessProgress?: readonly AccessProgress[];
   /** Reports the current page's data freshness indicator to the top bar. */

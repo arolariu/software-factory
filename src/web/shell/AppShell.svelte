@@ -358,14 +358,14 @@
     if (next.accessChanged || refreshSummary) loadShellSummary();
   }
 
-  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
+  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry, reason?: 'expired'): Promise<void> {
     const { signal } = sessionController;
     const owner = drafts;
     const atStart = connectionSnapshot;
     const target = entry ? entry.target : connectionId === null ? undefined : atStart?.byId.get(connectionId)?.repo;
     const currentSession = () => !signal.aborted && drafts === owner && !accessExpired;
     const eligible = () => currentSession() && (!entry || (accessBatch.includes(entry) && entry.state === 'checking')) &&
-      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections)));
+      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections), reason));
     if (!eligible() || (connectionId !== null && checking.has(connectionId))) return;
     if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
@@ -407,9 +407,9 @@
     }
   }
 
-  async function checkAccess(connectionId: string): Promise<void> {
+  async function checkAccess(connectionId: string, reason?: 'expired'): Promise<void> {
     await trackAction('ui.action.work.access_check', { 'ui.component': 'AppShell', 'connection.id': connectionId }, () =>
-      performCheckAccess(connectionId),
+      performCheckAccess(connectionId, undefined, reason),
     );
   }
 

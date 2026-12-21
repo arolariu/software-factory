@@ -385,6 +385,8 @@ describe('registerRunRoutes', () => {
 
     // Reads
     expect((await app.inject({ url: '/api/connections/c/run-options', headers: authHeaders })).statusCode).toBe(200);
+    expect((await app.inject({ url: '/api/connections/c/run-options?refresh=1', headers: authHeaders })).json()).toEqual(sampleOptions);
+    expect((await app.inject({ url: '/api/connections/c/run-options?refresh=invalid', headers: authHeaders })).statusCode).toBe(400);
     expect((await app.inject({ url: '/api/connections/c/runs?state=active', headers: authHeaders })).statusCode).toBe(
       200,
     );

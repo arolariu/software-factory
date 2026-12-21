@@ -206,15 +206,21 @@ it('sends the CSRF token on unsafe calls', async () => {
 });
 
 it('reads options, runs and run details without a CSRF token', async () => {
-  const calls = serve(() => Response.json({ items: [], nextCursor: null }));
-  await expect(readRunOptions('conn:1', null, signal)).resolves.toEqual({ items: [], nextCursor: null });
-  await readRunOptions('conn:1', 'copilot 1', signal);
+  const off = { available: false, reasonCode: 'RUNS_DISABLED' } as const;
+  const options: RunOptionsDto = {
+    copilotAccountId: null, start: off, workModes: { github_managed: off, factory_managed: off },
+    models: { availability: off, items: [] }, defaults: null,
+    limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000 },
+  };
+  const calls = serve((url) => Response.json(url.includes('/run-options') ? options : { items: [], nextCursor: null }));
+  await expect(readRunOptions('conn:1', {}, signal)).resolves.toEqual(options);
+  await readRunOptions('conn:1', { copilotAccountId: 'copilot 1', refresh: '1' }, signal);
   await readRuns('conn:1', null, signal);
   await readRuns('conn:1', 'next/page', signal);
   await readRun('run:1', signal);
   expect(calls.map(({ url, init }) => [url, init?.method, init?.signal === signal])).toEqual([
     ['/api/connections/conn%3A1/run-options', undefined, true],
-    ['/api/connections/conn%3A1/run-options?copilotAccountId=copilot+1', undefined, true],
+    ['/api/connections/conn%3A1/run-options?copilotAccountId=copilot+1&refresh=1', undefined, true],
     ['/api/connections/conn%3A1/runs?state=active', undefined, true],
     ['/api/connections/conn%3A1/runs?state=active&cursor=next%2Fpage', undefined, true],
     ['/api/runs/run%3A1', undefined, true],

@@ -303,7 +303,7 @@ it('keeps factory_managed available when the GitHub copilotAssignable probe thro
   expect(options).toMatchObject({
     start: { available: true },
     workModes: {
-      github_managed: { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' },
+      github_managed: { available: false, reasonCode: 'COPILOT_ASSIGNMENT_UNVERIFIED' },
       factory_managed: { available: true },
     },
     defaults: { workMode: 'factory_managed', merger: { model: 'gpt-5' } },
@@ -487,6 +487,10 @@ it.each([connection, classicGit])('rechecks host Git for a factory-managed start
     await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' })))
       .rejects.toMatchObject(refused('GIT_UNAVAILABLE'));
     expect((await options()).workModes.factory_managed).toEqual(gitUnavailable);
+    vi.unstubAllEnvs();
+    const refreshed = await capabilities.options(requester, 'conn', { refresh: '1' });
+    expect(refreshed.workModes.factory_managed).toEqual({ available: true });
+    expect((await options()).workModes.factory_managed.available).toBe(true);
     if (target.provider === 'github') {
       await expect(capabilities.admit(requester, 'conn', start())).resolves.toMatchObject({ workMode: 'github_managed' });
     }
@@ -497,16 +501,25 @@ it.each([connection, classicGit])('rechecks host Git for a factory-managed start
 });
 
 it.each([
-  ['lost', false],
-  ['unverified', new ApiFailure('PROVIDER_ERROR')],
-] as const)('discards a cached offer when assignment is %s at start', async (_, assignment) => {
+  ['lost', false, 'COPILOT_NOT_ASSIGNABLE'],
+  ['unverified', new ApiFailure('PROVIDER_ERROR'), 'COPILOT_ASSIGNMENT_UNVERIFIED'],
+] as const)('discards a cached offer when assignment is %s at start', async (_, assignment, reason) => {
   const { state, capabilities } = world();
   expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed.available).toBe(true);
   state.assignable = assignment;
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused('COPILOT_NOT_ASSIGNABLE'));
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused(reason));
   state.assignable = false;
   expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed)
     .toEqual({ available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' });
+});
+
+it('rechecks repository permissions on explicit refresh even inside the offer lifetime', async () => {
+  const { state, capabilities } = world();
+  state.repository.canPush = false;
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('WRITE_ACCESS_REQUIRED', 'copilot'));
+  state.repository.canPush = true;
+  expect((await capabilities.options(requester, 'conn', { refresh: '1' })).start.available).toBe(true);
+  expect((await capabilities.options(requester, 'conn', {})).start.available).toBe(true);
 });
 
 it('refuses a run and discards the cached offer if push access disappears at the final repository read', async () => {

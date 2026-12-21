@@ -44,9 +44,14 @@ then factory-managed. With neither available, the picker leaves both unselected.
 At start the server rechecks the **requested** mode without reusing a cached
 offer or, for factory-managed execution, a cached Git version check. It
 re-reads the issue and verifies push access and the immutable repository ID.
-If a prerequisite fails, the server discards the offer and returns the reason
-in the `workMode` problem field. **Retry loading options** is read-only. The
-owner must select a runtime again before starting.
+On a capability refusal the server discards the offer and returns the reason
+in the `workMode` problem field. A failed GitHub lookup leaves assignment
+unverified, not confirmed unavailable. It does not disqualify local execution.
+**Retry loading options** and **Reload options** use `GET` with `refresh=1`
+to bypass both the offer and host Git caches. Ordinary reads retain their
+60-second cache. An expired access check instead offers **Check repository
+access** before reloading. None of these actions starts a run. After a
+refusal the owner must select a runtime again.
 
 | Requirement | Factory-managed | GitHub-managed |
 |---|---|---|

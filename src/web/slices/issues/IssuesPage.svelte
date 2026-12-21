@@ -15,7 +15,7 @@
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { createFilterReset } from '../workbench/queue-filters.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
-  import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
+  import { runStartRefusal, type RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -80,6 +80,7 @@
   const unsyncedRows = $derived([...publishedRows, ...createdRows]);
   let startingConnection = $state<string | null>(null);
   const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
+  const refusedStarts = new SvelteMap<string, string>();
 
   let startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null);
@@ -172,7 +173,7 @@
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut) {
       discussion.clear();
-      pendingStarts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
+      pendingStarts.clear(); refusedStarts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });
 
@@ -187,6 +188,15 @@
     if (entry) { linkedIssue = null; untrack(() => void showIssue(entry)); }
   });
 
+  function recordRun({ connection, item }: ScopedIssue, runId: string) {
+    const key = issueRowId(connection.id, item.key);
+    refusedStarts.delete(key);
+    if (expandedKey === key) startedRunId = runId;
+    createdRows = createdRows.map((row) =>
+      sameConnectionBinding(row.connection, connection) && row.item.key === item.key
+        ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row);
+  }
+
   async function runPendingStart(pending: PendingRunStart, traceContext: Context): Promise<void> {
     if (runStartBusy) return;
     const id = pending.connection.id;
@@ -197,15 +207,17 @@
         pending, loader.signal, () => loader.signedOut || loader.signal.aborted, traceContext,
       );
       if (!runId) return;
-      createdRows = createdRows.map((row) =>
-        row.connection.id === pending.connection.id && row.item.key === pending.issue.key
-          ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row);
-      if (expandedKey === issueRowId(id, pending.issue.key)) startedRunId = runId;
+      recordRun({ connection: pending.connection, item: pending.issue }, runId);
       syncNote = { connection: pending.connection, message: `Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.` };
       pendingStarts.delete(id);
       shell.refreshSummary?.();
     } catch (error) {
-      if (pendingStarts.has(id)) pendingStarts.set(id, {
+      const refusal = runStartRefusal(error);
+      if (pendingStarts.has(id) && refusal) {
+        pendingStarts.delete(id);
+        refusedStarts.set(issueRowId(id, pending.issue.key), refusal);
+        shell.refreshSummary?.();
+      } else if (pendingStarts.has(id)) pendingStarts.set(id, {
         ...pending,
         error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
       });
@@ -456,12 +468,13 @@
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
       {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} {pendingStarts}
+      startRefusal={expandedKey ? refusedStarts.get(expandedKey) : undefined}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={(entry) => void showIssue(entry)} onEditIssue={(entry) => { editing = entry; }}
-      onRunStarted={(runId) => { startedRunId = runId; }} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
+      onRunStarted={recordRun} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>

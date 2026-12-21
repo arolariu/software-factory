@@ -127,6 +127,17 @@ sequenceDiagram
     Factory->>Repo: Create or update issue
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
+    opt Created issue with a requested run
+      Portal->>Factory: Start with a separate request ID
+      alt Prerequisite refused
+        Factory-->>Portal: Explain why the run did not start
+        Portal-->>Owner: Keep the issue and offer a fresh runtime choice
+      else Start unconfirmed
+        Portal-->>Owner: Offer to retry the same run request only
+      else Run confirmed
+        Factory-->>Portal: Link the run to the published issue
+      end
+    end
     opt Confirmed edit conflict
       Owner->>Portal: Compare with latest
       Portal->>Factory: Read editable fields and revision

@@ -47,6 +47,7 @@
     currentAccess,
     startedRunId,
     pendingStarts,
+    startRefusal,
     automaticSyncError,
     automaticSyncFailures,
     automaticSyncProgressLabel,
@@ -85,6 +86,7 @@
     currentAccess: boolean;
     startedRunId: string | null;
     pendingStarts: ReadonlyMap<string, PendingRunStart>;
+    startRefusal: string | undefined;
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
     automaticSyncProgressLabel: string | null;
@@ -102,7 +104,7 @@
     onEditIssue: (entry: ScopedIssue) => void;
     onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
-    onRunStarted: (runId: string) => void;
+    onRunStarted: (entry: ScopedIssue, runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
     onResolveCollision: (kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) => Promise<string>;
@@ -306,10 +308,11 @@
                     pageFailed={discussion.pageFailed}
                     onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
+                    {startRefusal}
                     hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
                     {lifetime}
                     {remember}
-                    {onRunStarted}
+                    onRunStarted={(runId) => onRunStarted(entry, runId)}
                     {onLocalChange}
                   />
                 </td>

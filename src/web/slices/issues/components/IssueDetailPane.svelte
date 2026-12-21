@@ -26,6 +26,7 @@
     onRead: (cursor?: string) => Promise<void>;
     startedRunId: string | null;
     hasPendingStart: boolean;
+    startRefusal: string | undefined;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onRunStarted: (runId: string) => void;
@@ -43,6 +44,7 @@
     onRead,
     startedRunId,
     hasPendingStart,
+    startRefusal,
     lifetime,
     remember,
     onRunStarted,
@@ -125,6 +127,7 @@
     {:else if issue.state === 'open' && issue.run === null && !hasPendingStart}
       <RunLaunch
         connectionId={entry.connection.id}
+        initialRefusal={startRefusal}
         {issue}
         {lifetime}
         onStarted={(runId) => { onRunStarted(runId); shell.refreshSummary?.(); }}

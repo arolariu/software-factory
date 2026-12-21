@@ -35,6 +35,7 @@
   const availableModes = $derived(
     modes.filter(([mode]) => options?.workModes[mode]?.available === true),
   );
+  const modeAvailable = $derived(availableModes.some(([mode]) => mode === workMode));
   const models = $derived.by(() =>
     options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
   );
@@ -68,7 +69,7 @@
   const availableMode = (loaded: RunOptionsDto, mode: string | undefined): mode is WorkMode =>
     isWorkMode(mode) && loaded.workModes[mode]?.available === true;
 
-  async function load(subject: string) {
+  async function load(subject: string, refresh = false) {
     request?.abort();
     request = new AbortController();
     const signal = AbortSignal.any([lifetime, request.signal]);
@@ -76,10 +77,16 @@
     loading = true;
     error = '';
     options = undefined;
+    if (!refresh) model = '';
     try {
-      const loaded = await readRunOptions(subject, null, signal);
+      const loaded = await readRunOptions(subject, refresh ? { refresh: '1' } : {}, signal);
       if (serial !== loadSerial || !open || signal.aborted || subject !== connectionId) return;
       options = loaded;
+      // Keep an existing choice on reload. A different host needs an explicit selection.
+      if (model) {
+        if (availableMode(loaded, workMode)) selectMode(workMode);
+        return;
+      }
       const defaultMode = loaded.defaults?.workMode;
       const initialMode: WorkMode = availableMode(loaded, defaultMode)
         ? defaultMode
@@ -114,7 +121,7 @@
       <p class="muted" role="status">Loading run options…</p>
     {:else if error}
       <p class="notice" role="alert">{error}</p>
-      <button type="button" onclick={() => void load(connectionId)}>Retry loading options</button>
+      <button type="button" onclick={() => void load(connectionId, true)}>Retry loading options</button>
     {:else if options}
       {#if !options.start.available || !options.defaults}
         <p class="notice" role="alert">Runs are not available for this repository right now.</p>
@@ -123,7 +130,7 @@
           <p>{reasonText(options.start.reasonCode)} {#if fix}<a href={fix}>Open settings</a>{/if}</p>
         {:else}<p>Choose default models in <a href="/settings#agentic">Agentic Runs settings</a>.</p>{/if}
       {:else}
-        {#if availableModes.length > 1}
+        {#if availableModes.length > 1 || !modeAvailable}
           <fieldset class="runtime-group">
             <legend>Runtime</legend>
             <div class="modes">
@@ -146,7 +153,9 @@
             <p class="runtime-note muted">{`${workModeLabel[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
           {/if}
         {/each}
-        {#if models.length === 0}
+        {#if !modeAvailable}
+          <p class="notice" role="alert">The previous runtime is unavailable. Choose a runtime to continue.</p>
+        {:else if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}
           <label for={`${fieldId}-model`}>Planner model</label>
@@ -166,6 +175,9 @@
           <textarea id={`${fieldId}-instructions`} rows="6" maxlength="4000" bind:value={instructions} onkeydown={(event) => submitKey(event, confirm)}
             placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
         {/if}
+      {/if}
+      {#if availableModes.length < modes.length || !launch}
+        <button type="button" onclick={() => void load(connectionId, true)}>Reload options</button>
       {/if}
     {/if}
   </div>

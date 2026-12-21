@@ -2,20 +2,21 @@
   import { onMount } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import type { RunOptionsDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
-  import { problemCode, problemFields, requestVersion } from '../../../shell/http/client.js';
+  import { accessProblem, problemCode, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, safeRunId, startRun } from '../api.js';
+  import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, safeRunId, startRun } from '../api.js';
 
   type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
   type StartRun = StartRunDto;
   type Launch = Omit<StartRun, 'startRequestId' | 'workItemKey'>;
 
-  let { issue, connectionId, lifetime, onStarted, onAccessLost }: {
+  let { issue, connectionId, lifetime, onStarted, onAccessLost, initialRefusal }: {
     issue: IssueDetailDto['issue']; connectionId: string; lifetime: AbortSignal;
     onStarted: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
+    initialRefusal?: string | undefined;
   } = $props();
 
   const panel = new AbortController();
@@ -31,7 +32,7 @@
     const status = options?.workModes[mode];
     return !status || status.available || status.reasonCode !== 'PLATFORM_UNSUPPORTED';
   }));
-  let models = $state<Options['models']['items']>([]);
+  const models = $derived(options?.models.items ?? []);
   let loadFailed = $state(false);
   let reading = false;
   let configuring = $state(false);
@@ -77,28 +78,46 @@
         : undefined);
 
   onMount(() => {
-    void loadOptions();
+    if (initialRefusal) withdraw(initialRefusal);
+    else void loadOptions();
     return () => {
       starts.next();
       panel.abort();
     };
   });
 
-  async function loadOptions() {
-    if (reading || panel.signal.aborted || lifetime.aborted) return;
+  function withdraw(reason: string) {
+    problem = reason;
+    options = undefined;
+    loadFailed = true;
+    // A fresh offer may default to a different host than the owner chose.
+    requiresChoice = true;
+  }
+
+  async function loadOptions(refresh = false) {
+    if (reading || attempt || panel.signal.aborted || lifetime.aborted) return;
+    const expired = problem === 'ACCESS_UNVERIFIED';
+    if (options) requiresChoice = true;
+    options = undefined;
     reading = true;
     loadFailed = false;
     problem = '';
     const signal = AbortSignal.any([lifetime, panel.signal]);
     const requested = connectionId;
     try {
-      const loaded = await readRunOptions(requested, null, signal);
+      if (expired) {
+        await shell.checkAccess(requested, 'expired');
+        if (signal.aborted || requested !== connectionId) return;
+      }
+      const loaded = await readRunOptions(requested, refresh ? { refresh: '1' } : {}, signal);
       if (signal.aborted || requested !== connectionId) return;
-      models = loaded.models.items;
       options = loaded;
       if (requiresChoice) configure();
     } catch (error) {
-      if (!signal.aborted && requested === connectionId && !onAccessLost(error)) loadFailed = true;
+      if (signal.aborted || requested !== connectionId || onAccessLost(error)) return;
+      const access = accessProblem(error);
+      if (access) withdraw(access);
+      else loadFailed = true;
     } finally { reading = false; }
   }
 
@@ -144,20 +163,11 @@
       if (runId) onStarted(runId);
     } catch (error) {
       if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
+      const refusal = runStartRefusal(error);
       const code = problemCode(error);
-      if (code) {
-        attempt = undefined;
-        problem = code;
-        if (code === 'CAPABILITY_UNAVAILABLE') {
-          const fields = problemFields(error);
-          if (Array.isArray(fields)) problem = fields.find((entry) => entry?.field === 'workMode')?.code || code;
-          options = undefined;
-          models = [];
-          loadFailed = true;
-          // A fresh offer may default to a different host than the owner chose.
-          requiresChoice = true;
-        }
-      } else attempt = { input, state: 'retry' };
+      attempt = refusal || code ? undefined : { input, state: 'retry' };
+      if (refusal) withdraw(refusal);
+      else if (code) problem = code;
     }
   }
 </script>
@@ -179,7 +189,9 @@
       ? reasonText(problem, 'The selected run options are unavailable. Reload them before starting a run.')
       : 'Could not check run options.'}</p>
     {#if fix}<a href={fix}>Open settings</a>{/if}
-    <button type="button" onclick={loadOptions}>Retry loading options</button>
+    <button type="button" onclick={() => void loadOptions(true)}>
+      {problem === 'ACCESS_UNVERIFIED' ? 'Check repository access' : 'Retry loading options'}
+    </button>
   {:else if !options}
     <p class="muted" role="status">Checking run options...</p>
   {:else if attempt?.state === 'starting'}
@@ -208,6 +220,7 @@
       onclick={() => configuring ? cancel() : configure()}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="2.6" stroke-linecap="butt" d="M12 3.4V6m0 12v2.6M3.4 12H6m12 0h2.6M5.92 5.92l1.84 1.84m8.48 8.48 1.84 1.84M5.92 18.08l1.84-1.84m8.48-8.48 1.84-1.84"/></svg>
     </button>
+    <button type="button" class="quiet-action" onclick={() => void loadOptions(true)}>Reload options</button>
     {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}
     {#if fix}<a href={fix}>Open settings</a>{/if}
     <p class="note metadata-notice">Run metadata (including custom instructions and feedback) is synced to the repository's artifact branch and is visible to repository readers on public or shared repositories.</p>

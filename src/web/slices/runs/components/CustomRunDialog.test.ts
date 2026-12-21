@@ -72,7 +72,7 @@ it('retries only the failed launch read in the same dialog', async () => {
   });
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/c1/run-options'));
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/c1/run-options', '/api/connections/c1/run-options?refresh=1']);
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
@@ -176,13 +176,16 @@ it('requires a fresh offer instead of substituting a runtime for an unknown save
 
 it('points to the appropriate setting and refuses a custom start when the account is unavailable', async () => {
   const onConfirm = vi.fn();
-  vi.stubGlobal('fetch', async () => Response.json({ ...options, start: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' } }));
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('?refresh=1')
+    ? options : { ...options, start: { available: false, reasonCode: 'COPILOT_REAUTH_REQUIRED' } }));
   app = mount(CustomRunDialog, { target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm } });
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
   const confirm = page.getByRole('button', { name: 'Create work item and start run' });
   await expect.element(confirm).toHaveAttribute('aria-disabled', 'true');
   (confirm.element() as HTMLButtonElement).focus();
   await userEvent.keyboard('{Enter}');
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
@@ -255,6 +258,29 @@ it('displays the single active runtime when only one mode is available, includin
     implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' }, merger: { model: 'gpt-5' },
     customInstructions: 'Keep it concise.',
   });
+});
+
+it('lets the owner recheck an unverified runtime without silently moving the custom launch to it', async () => {
+  const factoryOnly = {
+    ...options, defaults: { ...options.defaults, workMode: 'factory_managed' },
+    models: { ...options.models, items: options.models.items.map((item) => ({ ...item, workModes: ['factory_managed'] })) },
+    workModes: { github_managed: { available: false, reasonCode: 'COPILOT_ASSIGNMENT_UNVERIFIED' }, factory_managed: { available: true } },
+  };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('?refresh=1') ? options : factoryOnly));
+  const onConfirm = vi.fn();
+  app = mount(CustomRunDialog, {
+    target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
+  });
+  const instructions = page.getByLabelText('Custom instructions (optional)');
+  await instructions.fill('Keep the public API.');
+  await expect.element(page.getByText(/could not verify whether Copilot/)).toBeVisible();
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await expect.element(github).not.toBeChecked();
+  await expect.element(page.getByRole('button', { name: 'Create work item and start run' })).toHaveAttribute('aria-disabled', 'true');
+  await github.click();
+  await expect.element(instructions).toHaveValue('Keep the public API.');
+  expect(onConfirm).not.toHaveBeenCalled();
 });
 
 it('allows switching between GitHub-managed and Factory-managed when both runtimes are available', async () => {

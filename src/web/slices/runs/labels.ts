@@ -8,6 +8,8 @@ export const teamRunsSettingsHref = '/settings#runtimes';
 
 export function prerequisiteHref(code: string): string | null {
   switch (code) {
+    case 'AUTH_REQUIRED': return '/settings';
+    case 'ACCESS_DENIED': return '/settings/repository';
     case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED': case 'REAUTH_REQUIRED':
     case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
     case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
@@ -23,6 +25,9 @@ const REASONS = new Map(
     PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
     WRITE_ACCESS_REQUIRED: 'You need write access to this repository.',
     COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
+    COPILOT_ASSIGNMENT_UNVERIFIED: 'GitHub could not verify whether Copilot can be assigned. Reload options to try again.',
+    ACCESS_UNVERIFIED: 'Repository access could not be verified. Check access before starting a run.',
+    AUTH_REQUIRED: 'Sign in again in Settings before starting a run.',
     COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',

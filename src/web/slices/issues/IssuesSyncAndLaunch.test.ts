@@ -623,6 +623,107 @@ it('validates custom starts, preserves input on cancel, and starts with chosen o
   });
 });
 
+it('rechecks an expired grant on the existing issue even when the shell still thinks access is checked', async () => {
+  const previous = location.href;
+  history.replaceState(null, '', '/issues');
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const calls: string[] = [];
+  const check = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || (url === '/api/access-checks' && init?.body === '{}')) return Response.json({ items: connections });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url === '/api/access-checks') {
+      calls.push(`check ${JSON.parse(String(init?.body)).connectionId}`);
+      return check.promise;
+    }
+    if (url.includes('/run-options')) { calls.push(url); return Response.json(runOptions); }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      calls.push('start');
+      return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    await page.getByRole('button', { name: row.title }).click();
+    const start = page.getByRole('button', { name: 'Start run', exact: true });
+    await start.click();
+    await expect.element(page.getByText(/repository access could not be verified/i)).toBeVisible();
+    await expect.element(start).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Check repository access' }).click();
+    await vi.waitFor(() => expect(calls).toEqual(['/api/connections/c1/run-options', 'start', 'check c1']));
+    check.resolve(Response.json({ items: connections }));
+    await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).not.toBeChecked();
+    await expect.element(start).toBeDisabled();
+    expect(calls).toEqual(['/api/connections/c1/run-options', 'start', 'check c1', '/api/connections/c1/run-options?refresh=1']);
+  } finally { history.replaceState(null, '', previous); }
+});
+
+it.each(['default', 'custom'])('releases a refused %s start for a fresh choice without republishing the issue', async (kind) => {
+  const starts: { startRequestId: string; workMode: string; workItemKey: string }[] = [];
+  let creates = 0;
+  const reads: string[] = [];
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', fetchedAt: null, items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      creates++;
+      return Response.json({ issue: row, description: { format: 'text', content: '' } }, { status: 201 });
+    }
+    if (url.includes('/run-options')) {
+      reads.push(url);
+      return Response.json(reads.length === 1 ? runOptions : {
+        ...runOptions, defaults: { ...runOptions.defaults, workMode: 'factory_managed' },
+        workModes: { github_managed: { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' }, factory_managed: { available: true } },
+        models: { ...runOptions.models, items: runOptions.models.items.map((model) => ({ ...model, workModes: ['factory_managed'] })) },
+      });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)));
+      return starts.length === 1 ? Response.json({
+        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'COPILOT_NOT_ASSIGNABLE' }],
+      }, { status: 409 }) : Response.json({ runId: 'new-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  await create.click();
+  await page.getByLabelText('Title').fill(row.title);
+  if (kind === 'custom') {
+    await page.getByRole('button', { name: 'Create work item and start custom agentic run' }).click();
+    await page.getByLabelText('Custom instructions (optional)').fill('Original selection only');
+    await page.getByRole('button', { name: 'Create work item and start run', exact: true }).click();
+  } else await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Copilot can't be assigned/);
+  await expect.element(page.getByRole('button', { name: 'Retry starting run' })).not.toBeInTheDocument();
+  await expect.element(create).toBeEnabled();
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await expect.element(factory).not.toBeChecked();
+  await expect.element(start).toBeDisabled();
+  expect(starts).toHaveLength(1);
+  await factory.click();
+  await start.click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/new-run');
+  expect(creates).toBe(1);
+  expect(reads).toEqual(['/api/connections/c1/run-options', '/api/connections/c1/run-options?refresh=1']);
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed', workItemKey: '42' }]);
+  expect(starts[1]!.startRequestId).not.toBe(starts[0]!.startRequestId);
+  expect(starts[1]).not.toHaveProperty('customInstructions');
+  await page.getByRole('button', { name: row.title }).click();
+  await expect.element(page.getByRole('link', { name: 'Run in flight' })).toHaveAttribute('href', '/runs/new-run');
+});
+
 it('does not start after creation failure and retries only the run start after it fails', async () => {
   let createAttempts = 0;
   let startAttempts = 0;

@@ -51,8 +51,11 @@ editing, publication and launch separate.
 
 Retain the full composer, previews, undo, attachment visibility warnings,
 draft cancellation and recovery. Preserve create-only and explicitly
-combined create-and-start choices. If launch fails, retry only the launch
-against the created issue. Show that retry and publication notices only
+combined create-and-start choices. Retry an unconfirmed launch with the
+same inputs and request ID. On a definite refusal keep the created issue,
+explain the failed check and let the owner reload and choose a runtime again.
+Keep reload available even when neither runtime is ready. Recheck expired
+repository access separately from starting work. Show recovery and publication notices only
 in the checked repository's scope. Before leaving an unsaved issue edit,
 let the owner stay and keep editing. Keep runtime preconditions actionable.
 Only show model choices the runtime honors. Preserve access, sync,

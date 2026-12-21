@@ -2,8 +2,8 @@ import { context, type Context } from '@opentelemetry/api';
 import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
-import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
+import { accessProblem, PortalReadError, problemCode, problemFields, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
 import { isWorkMode } from './constants.js';
 import { workModeLabel } from './labels.js';
@@ -39,15 +39,26 @@ async function post<T>(
 /** Reads run options (`GET /api/connections/:id/run-options`) for `connectionId`. */
 export async function readRunOptions(
   connectionId: string,
-  copilotAccountId: string | null,
+  query: RunOptionsQueryDto,
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<RunOptionsDto> {
   const parentCtx = traceContext ?? context.active();
-  const query = copilotAccountId ? `?${new URLSearchParams({ copilotAccountId })}` : '';
-  const options = await readPortal<RunOptionsDto>(`${connectionPath(connectionId)}/run-options${query}`, signal, undefined, parentCtx);
+  const params = new URLSearchParams(query);
+  const path = `${connectionPath(connectionId)}/run-options${params.size ? `?${params}` : ''}`;
+  const options = await readPortal<RunOptionsDto>(path, signal, undefined, parentCtx);
+  if (!options?.start || !options.workModes?.github_managed || !options.workModes.factory_managed ||
+      !options.models?.availability || !Array.isArray(options.models.items)) throw new Error('Incomplete run options');
   if (options.defaults && !isWorkMode(options.defaults.workMode)) throw new Error('Unsupported default runtime');
   return options;
+}
+
+/** Only a definite prerequisite refusal retires a launch. Unconfirmed writes keep their request ID. */
+export function runStartRefusal(error: unknown): string | undefined {
+  const code = problemCode(error);
+  if (code !== 'CAPABILITY_UNAVAILABLE') return accessProblem(error);
+  const fields = problemFields(error);
+  return (Array.isArray(fields) && fields.find((entry) => entry?.field === 'workMode')?.code) || code;
 }
 
 /** Starts a new supervised team run (`POST /api/connections/:id/runs`). */

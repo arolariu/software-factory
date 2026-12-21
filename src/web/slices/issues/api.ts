@@ -326,7 +326,7 @@ export async function launchPendingIssueRun(
 ): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
-  const options = pending.launch ? undefined : await readRunOptions(id, null, signal, parentCtx);
+  const options = pending.launch ? undefined : await readRunOptions(id, {}, signal, parentCtx);
   const launch: RunLaunchInput | undefined =
     pending.launch ?? (options && defaultRunLaunch(options));
   if (!launch) throw new Error('Run options unavailable');

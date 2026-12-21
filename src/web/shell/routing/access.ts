@@ -82,8 +82,8 @@ export function reconcileConnections(
   return { items: [...merged.values()], byId, accessChanged };
 }
 
-export function canCheckAccess(repo: Connection | undefined) {
-  return repo?.state === 'connected' && repo.access === 'unchecked';
+export function canCheckAccess(repo: Connection | undefined, reason?: 'expired') {
+  return repo?.state === 'connected' && (repo.access === 'unchecked' || (reason === 'expired' && repo.access === 'checked'));
 }
 
 /** Check one connection or all (`null`), revalidating the target after the CSRF read. */
