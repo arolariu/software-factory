@@ -50,7 +50,7 @@
   let railMode = $state<RailMode>('jobs'), filterText = $state(''), filterStatus = $state<FilterMode>('all');
   let filterRepository = $state(''), ledgerFilter = $state<LedgerFilter>('All');
   let selectedJobKey = $state<string | null>(null), selectedTemplateId = $state(starterTemplates[0]!.id);
-  let templateConnectionId = $state(''), templateEdited = $state(false);
+  let templateConnectionId = $state(''), templateReviewed = $state(false);
   let creating = $state(false), newJobEdited = $state(false);
   let studioTab = $state<StudioTab>('instructions'), editorExpanded = $state(false);
   const contractSplit = $derived(!editorExpanded && split && width - register - 10 >= CONTRACT_SPLIT_MIN_REMAINING_WIDTH);
@@ -150,7 +150,7 @@
       for (const repo of repositories) ownerDrafts.retireConnection(repo.connectionId);
       driftReview = null;
       listed = false; jobs = []; repositories = []; selectedJobKey = null;
-      templateConnectionId = ''; templateEdited = false;
+      templateConnectionId = ''; templateReviewed = false;
       creating = false; newJob = createInitialNewJobForm(); statusNotice = ''; errorNotice = '';
       listError = 'Check your sign-in and repository access to load scheduled jobs.';
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
@@ -171,7 +171,8 @@
     listError = ''; listed = true;
     jobs = nextJobs; repositories = nextRepos;
     newJob.connectionId = refreshedJobTarget(newJob.connectionId, previous, readyRepos, creating && newJobEdited);
-    templateConnectionId = refreshedJobTarget(templateConnectionId, previous, readyRepos, templateEdited);
+    templateReviewed ||= railMode === 'templates' && !!templateConnectionId;
+    templateConnectionId = refreshedJobTarget(templateConnectionId, previous, readyRepos, templateReviewed);
     if (!nextJobs.some((job) => jobKey(job) === selectedJobKey)) selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
   }
   const replaceJob = (updated: ScheduledJob) => {
@@ -303,7 +304,6 @@
     const current = () => !signal.aborted && draft === newJob && (template
       ? railMode === 'templates' && selectedTemplate === template && templateConnectionId === id
       : creating && draft.connectionId === id);
-    if (template) templateEdited = true;
     submitting = true; draft.error = ''; errorNotice = '';
     try {
       const created = await runCreateJobAction(id, input, signal, () => {
@@ -414,7 +414,7 @@
       {selectedJobKey} {selectedTemplateId} bind:filterText bind:filterStatus bind:filterRepository
       {activeCount} {pausedCount} {decisionCount} {totalMeasuredCredits}
       onChooseRegister={chooseRegister} onSelectJob={selectJob}
-      onSelectTemplate={(id) => { selectedTemplateId = id; templateEdited = true; }} onOpenNewJobForm={openNewJobForm} />
+      onSelectTemplate={(id) => { selectedTemplateId = id; templateReviewed = true; }} onOpenNewJobForm={openNewJobForm} />
 
     {#if split}
       <PaneDivider storageKey="jobs.register" label="Job register width" axis="x" min={MIN_REGISTER_WIDTH} max={Math.min(MAX_REGISTER_WIDTH, width - 540)}
@@ -424,7 +424,7 @@
     <section class="sheet inspector" aria-label="Job inspector" bind:clientHeight={inspectorHeight}>
       {#if railMode === 'templates'}
         <JobContractPane mode="template" {uid} busy={busy || syncing} {submitting} {jobs} {modelCatalog} {readyRepos} {initializableRepos}
-          {selectedTemplate} bind:templateConnectionId={() => templateConnectionId, (id: string) => { templateConnectionId = id; templateEdited = true; }}
+          {selectedTemplate} bind:templateConnectionId={() => templateConnectionId, (id: string) => { templateConnectionId = id; templateReviewed = true; }}
           onCreateJob={createJob}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
       {:else if creating}

@@ -2004,7 +2004,7 @@ it('requires a new target when a running-job poll finds drift on the repository 
   expect(calls.find(({ url }) => url === '/api/connections/conn-b/jobs')?.body).toMatchObject({ name: 'daily-pr-digest' });
 });
 
-it.each(['target', 'recipe'])('keeps Starter Templates from switching repositories after a %s choice and Sync', async (choice) => {
+it.each(['default', 'target', 'recipe'])('keeps Starter Templates from switching repositories after a %s choice and Sync', async (choice) => {
   const repo = makeRepo();
   const other = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
   const state = { jobs: makeSeededJobs(), repositories: choice === 'target' ? [other, repo] : [repo, other] };
@@ -2013,7 +2013,7 @@ it.each(['target', 'recipe'])('keeps Starter Templates from switching repositori
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
   const destination = page.getByLabelText('Template target repository');
   if (choice === 'target') await destination.selectOptions('conn-1');
-  else await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
+  else if (choice === 'recipe') await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
   await expect.element(destination).toHaveValue('conn-1');
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
   state.repositories = [];
