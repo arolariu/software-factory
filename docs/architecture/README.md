@@ -147,6 +147,7 @@ shared schema does not by itself make a capability available.
   read and directs edits of plugin-owned definitions to **Plugins**. Both
   inspectors show [pending tool changes](diagrams/m5-customization-versions.md).
   Filtering only changes the view. Acceptance still covers the complete listing ID.
+  Historical listings remain read-only, including proposals never accepted.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
   skill page on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline.
@@ -337,7 +338,12 @@ See [states and recovery](diagrams/m3-draft-states.md) and
 The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before starting
 an existing issue. A failed options read can be retried without a write.
 If a start fails its availability check, the portal explains why and withdraws
-the stale offer. Reloading the options requires a new runtime selection.
+the stale offer. The owner can recheck expired repository access or
+[reload options](runtime-capability-matrix.md#admission-and-defaults) without
+starting work. After a refusal, the owner must choose a runtime again.
+This also applies [after publishing an issue](diagrams/s4-draft-and-publish-a-work-item.md):
+a refused start releases the launcher, while an unconfirmed start retains
+the exact request for retry. Neither repeats publication.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -518,7 +524,11 @@ instead opens a tracking issue with the job instructions and assigns it to Copil
 to request a draft PR. It does not wait for a separate **Publish** action.
 In **New job**, a recipe fills the editable form without creating a job. The
 owner can review the schedule, runtime and output before **Create job** writes
-the definition and activates the schedule. **Stale Issue Hygiene** reports
+the definition and activates the schedule. Replacing edited recipe fields
+requires confirmation. If a reviewed repository is no longer ready, the
+portal keeps the draft and requires a new selection. It [checks the target
+again before dispatch](diagrams/s15-job-claims.md) and locks the form while
+creation is pending. **Stale Issue Hygiene** reports
 only on timestamped open issues in the supplied repository snapshot.
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
 formats the same three occurrences in job and browser time, including each

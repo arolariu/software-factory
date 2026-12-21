@@ -322,6 +322,13 @@ defaults for a single issue. In **Managed Runtimes**,
 `factory_managed` only, or `off`. Changing the policy can hold active work; it
 does not move a run to another runtime. See the [runtime comparison](architecture/runtime-capability-matrix.md).
 
+If a run is refused, fix the prerequisite, then **Retry loading options**.
+Use **Reload options** to check again without reopening the issue, or
+**Check repository access** if verification expired. Choose a runtime and
+start again. If you published the issue at the same time, it stays published.
+For an unconfirmed start, retry the original request rather than creating a
+second issue or choosing another runtime.
+
 Open **Files** on a run to inspect the current PR head. The explorer offers up to
 100 changed paths. Source and provider patch are each limited to 256 KiB; a
 patch can be partial. Use **Open PR** on GitHub for the complete review. If the
@@ -365,6 +372,8 @@ Listing a server's tools does not authorize any session to invoke them.
 - For a plugin-owned server, edit the definition in **Plugins**, not **MCP servers**.
   Both views let you inspect a proposed HTTPS listing against the accepted
   definitions. **Changes only** filters the view, not what you accept.
+  Historical listings are read-only. Use **List tools** on a public HTTPS
+  server to obtain a new proposal; the upgrade never contacts the server.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
