@@ -513,6 +513,7 @@ export function publishedDraftLabel(draft: StagedDraft): string {
 }
 
 export interface FactoryCatalogs {
+  state: 'loading' | 'unlinked' | 'needs_auth' | 'unavailable' | 'empty' | 'ready';
   models: string[];
 }
 
@@ -525,11 +526,15 @@ export async function loadFactoryCatalogs(
   const res = await tracedFetch('/api/copilot/accounts', { signal }, parentCtx);
   if (!res.ok) throw new Error('Could not load Copilot accounts.');
   const accounts: { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> } = await res.json();
-  const items = accounts.items ?? [];
+  const items = accounts.items;
+  if (!Array.isArray(items)) return { state: 'unavailable', models: [] };
   const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
-  if (!account || account.state === 'needs_auth') return { models: [] };
+  if (!account) return { state: 'unlinked', models: [] };
+  if (account.state === 'needs_auth') return { state: 'needs_auth', models: [] };
   const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
-  return { models: [...new Set((catalog.models ?? []).filter((m) => m.policy !== 'disabled').map((m) => m.id))] };
+  if (!catalog.models) return { state: 'unavailable', models: [] };
+  const models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
+  return { state: models.length ? 'ready' : 'empty', models };
 }
 
 /** Minimal connection-scoped draft store interface matching `shell.drafts.forConnection`. */

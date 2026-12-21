@@ -22,7 +22,7 @@
   import JobsRailPane from './components/JobsRailPane.svelte';
   import {
     CONTRACT_SPLIT_MIN_REMAINING_WIDTH, DEFAULT_CONTRACT_WIDTH, DEFAULT_INSPECTOR_HEIGHT,
-    DEFAULT_OUTPUT_HEIGHT, DEFAULT_REGISTER_WIDTH, INITIAL_NEW_JOB_INSTRUCTIONS,
+    DEFAULT_OUTPUT_HEIGHT, DEFAULT_REGISTER_WIDTH,
     JOBS_POLL_INTERVAL_MS, MAX_CONTRACT_WIDTH, MAX_REGISTER_WIDTH, MIN_CONTRACT_WIDTH,
     MIN_OUTPUT_HEIGHT, MIN_REGISTER_WIDTH, SPLIT_WORKBENCH_MIN_WIDTH,
   } from './constants.js';
@@ -34,7 +34,7 @@
     isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
     loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
     pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, restoreJobDrafts,
-    starterTemplates, type DriftReviewState, type FilterMode, type JobContract, type JobDraftStore,
+    starterTemplates, type DriftReviewState, type FactoryCatalogs, type FilterMode, type JobContract, type JobDraftStore,
     type JobExecution, type JobRepositoryStatus, type JobTemplate, type LedgerFilter,
     type NewJobFormState, type RailMode, type ScheduledJob, type StudioTab,
   } from './model.js';
@@ -68,7 +68,7 @@
   let syncedInstructions = $state('');
   let syncedContract = $state.raw<JobContract | null>(null);
   let newJob = $state<NewJobFormState>(createInitialNewJobForm());
-  let modelCatalog = $state<string[]>([]), catalogsLoaded = $state(false);
+  let modelCatalog = $state.raw<FactoryCatalogs>({ state: 'loading', models: [] });
 
   const githubRepos = $derived(repositories.filter((repo) => repo.provider === 'github'));
   const readyRepos = $derived(githubRepos.filter(isRepoReadyForJobs));
@@ -289,11 +289,11 @@
     });
   }
 
-  function cloneTemplate(template: JobTemplate, target = { connectionId: templateConnectionId, targetBranch: 'main' }) {
+  const repoJobNames = (connectionId: string) => jobs.filter((job) => job.connectionId === connectionId).map((job) => job.name);
+  function cloneTemplate(template: JobTemplate) {
     return runAction(`Could not create job from ${template.name}.`, async () => {
-      const sameRepoNames = jobs.filter((j) => j.connectionId === target.connectionId).map((j) => j.name);
-      const input = buildTemplateCreateInput(template, sameRepoNames, modelCatalog[0] ?? '', target.targetBranch);
-      const created = await runCreateJobAction(target.connectionId, input, 'clone_template');
+      const input = buildTemplateCreateInput(template, repoJobNames(templateConnectionId), modelCatalog.models[0]);
+      const created = await runCreateJobAction(templateConnectionId, input, 'clone_template');
       jobs = [created, ...jobs]; railMode = 'jobs'; creating = false;
       selectedJobKey = jobKey(created); studioTab = 'instructions';
       statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
@@ -303,8 +303,7 @@
   function openNewJobForm() {
     if (creating) return;
     creating = true; railMode = 'jobs'; newJobEdited = false;
-    newJob.instructions = INITIAL_NEW_JOB_INSTRUCTIONS; newJob.error = ''; newJob.name = ''; newJob.description = '';
-    if (!newJob.model && modelCatalog[0]) newJob.model = modelCatalog[0];
+    newJob = { ...createInitialNewJobForm(newJob.model || modelCatalog.models[0], newJob.connectionId), branch: newJob.branch };
     statusNotice = ''; errorNotice = '';
   }
 
@@ -361,11 +360,11 @@
   onMount(() => {
     void loadFactoryCatalogs(readCopilotCatalog, signal).then((loaded) => {
       if (signal.aborted) return;
-      modelCatalog = loaded.models;
-      if (!newJob.model && modelCatalog[0]) newJob.model = modelCatalog[0];
-    }, (error: unknown) => {
-      if (!signal.aborted) errorNotice = formatJobsError(error, 'Could not load Copilot models.');
-    }).finally(() => { if (!signal.aborted) catalogsLoaded = true; });
+      modelCatalog = loaded;
+      if (!newJob.model && loaded.models[0]) newJob.model = loaded.models[0];
+    }, () => {
+      if (!signal.aborted) modelCatalog = { state: 'unavailable', models: [] };
+    });
     const release = shell.guardLeave?.(() => creating && newJobEdited);
     return () => { release?.(); preserveJob(); };
   });
@@ -422,15 +421,15 @@
 
     <section class="sheet inspector" aria-label="Job inspector" bind:clientHeight={inspectorHeight}>
       {#if railMode === 'templates'}
-        <JobContractPane mode="template" {uid} {busy} {catalogsLoaded} {modelCatalog} {readyRepos} {initializableRepos}
+        <JobContractPane mode="template" {uid} {busy} {modelCatalog} {readyRepos} {initializableRepos}
           {selectedTemplate} bind:templateConnectionId
-          onCloneTemplate={(tpl, target) => void cloneTemplate(tpl, target)}
+          onCloneTemplate={cloneTemplate}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
       {:else if creating}
-        <JobContractPane mode="create" {uid} {busy} {catalogsLoaded} {modelCatalog} {readyRepos} {initializableRepos}
-          bind:newJob onSubmitNewJob={submitNewJob} onCancelNewJob={() => { creating = false; }}
+        <JobContractPane mode="create" {uid} {busy} {modelCatalog} {readyRepos} {initializableRepos}
+          bind:newJob onSubmitNewJob={submitNewJob} onCancelNewJob={leaveNewJob}
           onMarkNewJobEdited={() => { newJobEdited = true; }}
-          onCloneTemplate={(tpl, target) => void cloneTemplate(tpl, target)}
+          existingNames={repoJobNames(newJob.connectionId)}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
       {:else if selectedJob && draftContract}
         {@const job = selectedJob}
@@ -443,7 +442,7 @@
         <div class="dual-body" class:expanded={editorExpanded} class:split={contractSplit}
           style:grid-template-columns={contractSplit ? `${contractWidth}px 8px minmax(0, 1fr)` : undefined}>
           {#if !editorExpanded}
-            <JobContractPane mode="edit" {uid} {busy} split={contractSplit} {catalogsLoaded}
+            <JobContractPane mode="edit" {uid} {busy} split={contractSplit}
               {modelCatalog} {job} {selectedJobRepo} bind:contract={draftContract} {contractDirty} {savedChanges}
               onKeepContract={() => { syncedContract = cloneContract(job.contract); }}
               onRevertContract={() => { syncContractFromJob(job); statusNotice = 'Reverted unsaved contract changes.'; errorNotice = ''; }}

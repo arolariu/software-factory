@@ -45,5 +45,8 @@ Stack on narrow screens without hiding the selected result.
   upcoming runs, branch readiness and drift review. Distinguish saving a
   contract, saving instructions and running the job. Preview the artifact
   branch write before using a starter template.
+- A recipe in New job fills the form without writing. Keep the repository,
+  branch and model. Show what **Create job** activates and where the output goes.
+  Distinguish a missing account from a failed catalog read or no eligible models.
 - Use keyboard-operable resizers and restore focus on return. Empty, skipped,
   failed, unmeasured and partially read results are distinct.

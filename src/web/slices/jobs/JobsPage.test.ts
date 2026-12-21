@@ -563,7 +563,7 @@ it('loads persisted jobs from GET /api/jobs without localStorage, supports Sync,
 });
 
 it('protects instructions typed before a new job has a name, including when switching the register', async () => {
-  installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  const { writes } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
   let unsafe: () => boolean | string = () => false;
   const confirm = vi.fn().mockResolvedValue(false);
   const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => { unsafe = () => false; }; } });
@@ -572,13 +572,21 @@ it('protects instructions typed before a new job has a name, including when swit
   const instructions = page.getByLabelText(/Session instructions \(Markdown/);
   await instructions.fill('Pending instructions');
   expect(unsafe()).toBe(true);
+  const recipe = page.getByRole('button', { name: 'Nightly CI Failure Triage' });
+  await recipe.click();
+  expect(writes).toEqual([]);
+  await expect.element(instructions).toHaveValue('Pending instructions');
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ cancelLabel: 'Keep editing', confirmLabel: 'Replace edits' }));
   const templates = page.getByRole('tab', { name: /Starter Templates/ });
   await templates.click();
   await expect.element(instructions).toHaveValue('Pending instructions');
   await page.getByRole('button', { name: /pr-digest/ }).click();
   await expect.element(instructions).toHaveValue('Pending instructions');
-  expect(confirm).toHaveBeenCalledTimes(2);
+  expect(confirm).toHaveBeenCalledTimes(3);
   confirm.mockResolvedValue(true);
+  await recipe.click();
+  await expect.element(instructions).toHaveDisplayValue(/^# Nightly CI Failure Triage/);
+  expect(writes).toEqual([]);
   await templates.click();
   await expect.element(templates).toHaveAttribute('aria-selected', 'true');
   expect(unsafe()).toBe(false);
@@ -1053,11 +1061,7 @@ it('keeps targetRepo read-only, saves contract via PATCH, versions via POST, pau
   expect(calls.some((c) => c.method === 'DELETE' && c.url === '/api/connections/conn-1/jobs/security-sweep')).toBe(true);
   await expect.element(page.getByText('Deleted job security-sweep.')).toBeVisible();
 
-  // Quick-fill recipe in New job form & Starter Templates CTA create repo-scoped jobs via POST
-  await page.getByRole('button', { name: 'New job' }).click();
-  await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
-  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage', level: 2 })).toBeVisible();
-
+  // The dedicated Starter Templates preview has its own explicit creation actions.
   await page.getByRole('tab', { name: /Starter Templates/ }).click();
   await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
   await expect.element(page.getByRole('region', { name: 'Job inspector' }).getByText('GitHub-managed', { exact: true })).toBeVisible();
@@ -1963,14 +1967,77 @@ it('handles duplicate job IDs across repositories independently without crashing
   await expect.element(page.getByLabelText('Version change note')).toHaveValue('Repo A only');
 });
 
-it('uses the New Job form repository and branch when cloning a quick-fill recipe', async () => {
+it('keeps a GitHub-managed recipe editable until Create job activates the reviewed contract', async () => {
+  const repo = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
+  const existing = {
+    ...makeSeededJobs()[0]!, connectionId: repo.connectionId, repositoryId: repo.repositoryId,
+    targetRepo: repo.name, id: 'weekly-dep-audit', name: 'weekly-dep-audit',
+  };
+  const { calls, writes } = installMockApi({ jobs: [existing], repositories: [makeRepo(), repo] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  const model = page.getByLabelText('Model & reasoning effort');
+  await model.selectOptions('claude-haiku-4.5');
+  await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
+  await page.getByLabelText('New job target branch').fill('release/v2');
+  await page.getByRole('button', { name: 'Factory-managed' }).click();
+  await page.getByRole('button', { name: 'Report only' }).click();
+  await page.getByRole('button', { name: 'Weekly Dependency & CVE Audit' }).click();
+
+  expect(writes).toEqual([]);
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('weekly-dep-audit-2');
+  await expect.element(page.getByLabelText('Short description')).toHaveDisplayValue(/lockfiles/);
+  await expect.element(page.getByLabelText('Target repository & branch')).toHaveValue('conn-b');
+  await expect.element(page.getByLabelText('New job target branch')).toHaveValue('release/v2');
+  await expect.element(model).toHaveValue('claude-haiku-4.5');
+  await expect.element(page.getByLabelText(/Schedule \(5-field cron\)/)).toHaveValue('0 9 * * 1');
+  await expect.element(page.getByLabelText('New job timezone')).toHaveValue('UTC');
+  await expect.element(page.getByRole('button', { name: 'GitHub-managed' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('button', { name: 'Draft PR' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByText(/creates a tracking issue with your instructions and assigns it to Copilot/)).toBeVisible();
+  await expect.element(page.getByText(/job\.yaml.*versions\/v1\.yaml.*artifact branch.*activates/i)).toBeVisible();
+  const instructions = page.getByLabelText(/Session instructions \(Markdown/);
+  await expect.element(instructions).toHaveDisplayValue(/^# Weekly Dependency & CVE Audit/);
+  await instructions.fill('Review the lockfile on the release branch.');
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
+  expect(writes).toEqual(['POST /api/connections/conn-b/jobs']);
+  expect(calls.find(({ url }) => url === '/api/connections/conn-b/jobs')?.body).toMatchObject({
+    name: 'weekly-dep-audit-2',
+    instructions: 'Review the lockfile on the release branch.',
+    contract: {
+      runtime: 'github_managed', outputPolicy: 'draft_pr', targetBranch: 'release/v2', cron: '0 9 * * 1',
+      timezone: 'UTC', reasoningEffort: 'high', model: 'claude-haiku-4.5', skills: [], mcpServers: [],
+    },
+  });
+});
+
+it('protects a quick-filled draft even before any typing', async () => {
+  const { writes } = installMockApi({ jobs: [], repositories: [makeRepo()] });
+  const confirm = vi.fn().mockResolvedValue(false);
+  let unsafe: () => boolean | string = () => false;
+  const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => {}; } });
+  app = mount(JobsPage, { target, props, context });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
+  expect(unsafe()).toBe(true);
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('daily-pr-digest');
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ confirmLabel: 'Discard job' }));
+  confirm.mockResolvedValue(true);
+  await userEvent.keyboard('{Escape}');
+  expect(unsafe()).toBe(false);
+  expect(writes).toEqual([]);
+});
+
+it('keeps the New Job repository and branch when filling factory-managed recipes', async () => {
   const repoA = makeRepo({ connectionId: 'conn-a', repositoryId: 'repo-a', name: 'org/repo-a' });
   const repoB = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
   const state: MockServerState = {
     jobs: [],
     repositories: [repoA, repoB],
   };
-  const { calls } = installMockApi(state);
+  const { calls, writes } = installMockApi(state);
 
   app = mount(JobsPage, { target, props });
   await expect.element(page.getByText('No scheduled jobs yet')).toBeVisible();
@@ -1979,7 +2046,9 @@ it('uses the New Job form repository and branch when cloning a quick-fill recipe
   await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
   await page.getByLabelText('New job target branch').fill('release/v2');
   await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
-
+  expect(writes).toEqual([]);
+  await expect.element(page.getByText(/You choose which issues to publish/)).toBeVisible();
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
   const createCall = calls.find((c) => c.method === 'POST' && c.url === '/api/connections/conn-b/jobs');
   expect(createCall).toBeDefined();
   expect((createCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('release/v2');
@@ -1991,9 +2060,27 @@ it('uses the New Job form repository and branch when cloning a quick-fill recipe
   await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
   await page.getByLabelText('New job target branch').fill('   ');
   await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
-
+  expect(writes).toHaveLength(1);
+  await expect.element(page.getByText(/saves the report on the artifact branch/)).toBeVisible();
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
   const fallbackCall = calls.filter((c) => c.method === 'POST' && c.url === '/api/connections/conn-b/jobs').at(-1);
   expect((fallbackCall?.body?.['contract'] as Record<string, unknown>)?.['targetBranch']).toBe('main');
+});
+
+it('limits the hygiene template to timestamped open issues in the supplied snapshot', async () => {
+  const { calls, writes } = installMockApi({ jobs: [], repositories: [makeRepo()] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Stale .*Hygiene/ }).click();
+  expect(writes).toEqual([]);
+  await page.getByRole('button', { name: 'Create job from template' }).click();
+  const body = calls.find(({ url }) => url === '/api/connections/conn-1/jobs')?.body;
+  expect(body).toMatchObject({
+    contract: { runtime: 'factory_managed', outputPolicy: 'report_only' },
+    description: expect.stringMatching(/open issues.*snapshot/i),
+    instructions: expect.stringMatching(/updatedAt/),
+  });
+  expect([body?.['name'], body?.['description'], body?.['instructions']].join(' ')).not.toMatch(/branch|superseded/i);
 });
 
 it('displays and preserves non-preset IANA timezones in the contract editor', async () => {
@@ -2684,6 +2771,7 @@ it('keeps the chosen runtime while job models load without reading owner librari
   await page.getByRole('button', { name: 'Create blank job' }).click();
   const model = page.getByLabelText('Model & reasoning effort');
   await expect.element(model).toBeDisabled();
+  await expect.element(model).toMatchTextContent(/Loading models/);
   await page.getByLabelText('Job name').fill('weekly-fix');
   await page.getByRole('button', { name: 'GitHub-managed' }).click();
   await page.getByRole('button', { name: 'Draft PR' }).click();
@@ -2697,6 +2785,27 @@ it('keeps the chosen runtime while job models load without reading owner librari
       runtime: 'github_managed', outputPolicy: 'draft_pr', model: 'claude-sonnet-4.6', skills: [], mcpServers: [],
     },
   });
+});
+
+it.each([
+  ['an unavailable catalog', 'catalog', () => Response.json({ models: null }), /Copilot models are unavailable.*try again/i],
+  ['a failed catalog read', 'catalog', () => new Response(null, { status: 503 }), /Copilot models are unavailable.*try again/i],
+  ['a failed account read', 'accounts', () => new Response(null, { status: 503 }), /Copilot models are unavailable.*try again/i],
+  ['an empty catalog', 'catalog', () => Response.json({ models: [] }), /No eligible models.*Settings/i],
+  ['no linked account', 'accounts', () => Response.json({ items: [] }), /Link a Copilot account in Settings/],
+  ['expired access', 'accounts', () => Response.json({ items: [{ id: 'acc-1', state: 'needs_auth' }] }), /Reconnect Copilot in Settings/],
+] as const)('explains %s without clearing the saved model or blocking manual job entry', async (_, endpoint, reply, message) => {
+  const { spy } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
+  const fetch = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => String(input).endsWith(`/${endpoint}`) ? reply() : fetch(input, init));
+  app = mount(JobsPage, { target, props });
+  const inspector = page.getByRole('region', { name: 'Job inspector' });
+  await expect.element(inspector).toMatchTextContent(message);
+  await expect.element(page.getByLabelText('Model & reasoning effort')).toHaveValue('claude-sonnet-4.6');
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await expect.element(inspector).toMatchTextContent(message);
+  await page.getByLabelText('Job name').fill('manual');
+  await expect.element(page.getByRole('button', { name: 'Create job', exact: true })).toBeEnabled();
 });
 
 it('explains unsupported outputs without replacing a saved or new job choice', async () => {

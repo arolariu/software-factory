@@ -9,6 +9,10 @@ sequenceDiagram
   participant Branch as Artifact branch
   participant SDK as Local Copilot session
   actor Owner
+  Owner->>A: Fill New job from a recipe
+  A-->>Owner: Preview the editable schedule, runtime and output
+  Owner->>A: Create job
+  A->>Branch: Save the active definition and first instruction version
   par Same scheduled slot
     A->>Branch: Claim run key at expected head
   and

@@ -224,20 +224,20 @@ export const STARTER_TEMPLATES: readonly JobTemplate[] = [
 3. Stage draft work items grouped by document with exact file paths and line references.`,
   },
   {
-    id: 'tpl-branch-hygiene',
-    name: 'Stale Branch & Issue Hygiene',
-    slug: 'stale-branch-sweep',
+    id: 'tpl-issue-hygiene',
+    name: 'Stale Issue Hygiene',
+    slug: 'stale-issue-sweep',
     description:
-      'Identify merged branches older than 30 days and open issues that have been idle across multiple sprints.',
+      'Report open issues in the supplied snapshot that were last updated more than 30 days ago.',
     cron: '0 16 * * 5',
     timezone: 'UTC',
     reasoningEffort: 'low',
     runtime: 'factory_managed',
     outputPolicy: 'report_only',
-    instructions: `# Stale Branch & Issue Hygiene
+    instructions: `# Stale Issue Hygiene
 
-1. List branches merged into the target branch more than 30 days ago with no open pull request.
-2. List open issues with no recent activity and summarize whether they are superseded.
-3. Produce a cleanup checklist report only; never delete branches or close issues automatically.`,
+1. Use only open issues in the supplied snapshot. Skip issues without a valid \`updatedAt\` timestamp.
+2. List issues last updated more than 30 days before this run, oldest first. Include each issue's number, title and last update time.
+3. Report only on this sample. If no issues qualify, say so. Do not change any issues.`,
   },
 ];

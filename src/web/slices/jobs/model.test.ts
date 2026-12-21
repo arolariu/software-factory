@@ -437,17 +437,21 @@ describe('jobs-model', () => {
       const loaded = await jobsModel.loadFactoryCatalogs(async () => ({
         models: [{ id: 'm1', policy: 'enabled' }, { id: 'm2', policy: 'disabled' }],
       }), ac.signal);
-      expect(loaded).toEqual({ models: ['m1'] });
+      expect(loaded).toEqual({ state: 'ready', models: ['m1'] });
       const noCatalog = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
-      expect(noCatalog).toEqual({ models: [] });
+      expect(noCatalog).toEqual({ state: 'unavailable', models: [] });
+      const disabled = await jobsModel.loadFactoryCatalogs(async () => ({
+        models: [{ id: 'm2', policy: 'disabled' }],
+      }), ac.signal);
+      expect(disabled).toEqual({ state: 'empty', models: [] });
 
       globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'needs_auth' }] });
       const needsAuth = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
-      expect(needsAuth.models).toEqual([]);
+      expect(needsAuth).toEqual({ state: 'needs_auth', models: [] });
 
-      globalThis.fetch = async () => Response.json({});
+      globalThis.fetch = async () => Response.json({ items: [] });
       const emptyAccounts = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
-      expect(emptyAccounts.models).toEqual([]);
+      expect(emptyAccounts).toEqual({ state: 'unlinked', models: [] });
 
       globalThis.fetch = async () => new Response(null, { status: 500 });
       await expect(jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal)).rejects.toThrow(/Copilot accounts/);
