@@ -114,13 +114,13 @@ export function syncJobs(
   );
 }
 
-/** Input payload for {@link createJob} (`requestId` generated automatically). */
+/** Creation details before the owner submits the request. */
 export type CreateJobInput = Omit<CreateJobRequest, 'requestId'>;
 
 /** Creates a new scheduled job on `connectionId` (`POST /api/connections/:id/jobs`). */
 export function createJob(
   connectionId: string,
-  input: CreateJobInput,
+  input: CreateJobInput & { requestId?: string },
   signal?: AbortSignal,
   traceContext?: Context,
   beforeDispatch?: () => void,
@@ -128,7 +128,7 @@ export function createJob(
   return mutateJson<JobDto>(
     `${connPath(connectionId)}/jobs`,
     'POST',
-    { ...input, requestId: newRequestId() },
+    { ...input, requestId: input.requestId ?? newRequestId() },
     signal,
     traceContext,
     beforeDispatch,
@@ -448,7 +448,7 @@ export function runDeleteJobAction(job: JobDto): Promise<DeleteJobResponse> {
 /** Runs `ui.action.job.create` to create a blank or template-cloned job. */
 export function runCreateJobAction(
   connectionId: string,
-  input: CreateJobInput,
+  input: CreateJobRequest,
   signal: AbortSignal,
   beforeDispatch: () => void,
   operationName?: string,

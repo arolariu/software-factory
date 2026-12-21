@@ -1,9 +1,11 @@
+import { SvelteMap } from 'svelte/reactivity';
+import type { CreateJobRequest } from '../../../shared/slices/jobs/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
-import { JobsApiError, runSyncJobsAction, runTriggerJobAction } from './api.js';
+import { JobsApiError, runCreateJobAction, runSyncJobsAction, runTriggerJobAction, type CreateJobInput } from './api.js';
 import {
-  contractsEqual, hasRunningExecution, isRepoReadyForJobs, jobKey, jobRevisionKey, outputPolicyHints, outputPolicyLabels,
-  runtimeLabels, type JobDraftStore, type JobExecution, type JobRepositoryStatus, type ScheduledJob, type StagedDraft,
+  contractsEqual, hasRunningExecution, isRepoReadyForJobs, jobKey, jobRevisionKey, jobTargetKey, outputPolicyHints, outputPolicyLabels,
+  runtimeLabels, type JobDraftStore, type JobExecution, type JobRepositoryStatus, type JobTemplate, type ScheduledJob, type StagedDraft,
 } from './model.js';
 
 export const REVIEW_JOB = 'The job, selection or access changed. Sync and review the saved job again.';
@@ -17,6 +19,102 @@ export function discardNewJobPrompt(name: string): ConfirmRequest {
   };
 }
 
+interface CreateHold {
+  request: CreateJobRequest;
+  template: JobTemplate | undefined;
+  state: 'sending' | 'unknown' | 'retryable' | 'confirmed';
+}
+
+// Keep the submitted slug and payload outside the editor, but never beyond its connection's lifetime.
+const createHolds = new WeakMap<JobDraftStore, SvelteMap<string, CreateHold>>();
+
+function createRequests(store: JobDraftStore) {
+  const requests = createHolds.get(store) ?? new SvelteMap<string, CreateHold>();
+  createHolds.set(store, requests);
+  return requests;
+}
+
+function verifiedRepo(repo: JobRepositoryStatus) {
+  return isRepoReadyForJobs(repo) && !repo.syncErrorCode && !!repo.syncedHeadSha &&
+    repo.syncedHeadSha === repo.artifactBranch?.lastFactoryCommitSha && repo.syncedHeadSha === repo.artifactBranch.observedHeadSha;
+}
+
+function savedCreation(repo: JobRepositoryStatus, request: CreateJobRequest, jobs: readonly ScheduledJob[]) {
+  return jobs.find((job) => job.connectionId === repo.connectionId && job.repositoryId === repo.repositoryId &&
+    job.targetRepo === repo.name && job.name === request.name);
+}
+
+function confirmsCreation(job: ScheduledJob, repo: JobRepositoryStatus, request: CreateJobRequest) {
+  const first = job?.versions?.[0];
+  return first?.version === 1 && first.instructions === request.instructions && !!job.id &&
+    job.connectionId === repo.connectionId && job.repositoryId === repo.repositoryId && job.targetRepo === repo.name &&
+    job.name === request.name && job.description === request.description && job.status === 'active' && job.currentVersion === 1 &&
+    contractsEqual(job.contract, request.contract) && contractsEqual(first.contractSnapshot, request.contract) &&
+    !job.contract.skills.length && !job.contract.mcpServers.length && Array.isArray(job.executions);
+}
+
+export function pendingJobCreates(drafts: ShellPorts['drafts'], repositories: readonly JobRepositoryStatus[], jobs: readonly ScheduledJob[]) {
+  return repositories.flatMap((repo) => {
+    const requests = createHolds.get(drafts.forConnection(repo.connectionId));
+    const key = jobTargetKey(repo), hold = requests?.get(key);
+    if (!requests || !hold) return [];
+    const saved = savedCreation(repo, hold.request, jobs);
+    const retryable = hold.state === 'retryable' && !saved && verifiedRepo(repo);
+    const resolve = () => {
+      if (hold.state !== 'sending' && requests.get(key) === hold) requests.delete(key);
+    };
+    return [{ repo, hold, saved, retryable, resolve }];
+  });
+}
+
+export type PendingJobCreate = ReturnType<typeof pendingJobCreates>[number];
+export type JobCreateAction =
+  | { input: CreateJobInput; template?: JobTemplate; retry?: never }
+  | { retry: PendingJobCreate; template?: never };
+
+export async function submitJobCreate(
+  shell: ShellPorts, signal: AbortSignal, action: JobCreateAction,
+  current: () => { repo: JobRepositoryStatus | undefined; jobs: readonly ScheduledJob[] }, dispatch: () => void,
+) {
+  const { repo } = current(), { retry } = action;
+  if (!repo) return;
+  const { drafts, accessVersion, scope } = shell, { connectionId } = repo;
+  const store = drafts.forConnection(connectionId), requests = createRequests(store), key = jobTargetKey(repo);
+  const request = 'input' in action ? { ...action.input, requestId: crypto.randomUUID() } : action.retry.hold.request;
+  const template = retry ? retry.hold.template : action.template;
+  const valid = () => {
+    const { repo: next, jobs } = current();
+    return !signal.aborted && shell.drafts === drafts && shell.accessVersion === accessVersion && shell.scope === scope &&
+      drafts.forConnection(connectionId) === store && next && jobTargetKey(next) === key &&
+      (!retry || (retry.retryable && verifiedRepo(next) && !savedCreation(next, request, jobs)));
+  };
+  let sent = false;
+  try {
+    const created = await runCreateJobAction(connectionId, request, signal, () => {
+      if (!valid() || requests.get(key) !== retry?.hold) throw new DOMException('Job target changed', 'AbortError');
+      dispatch();
+      requests.set(key, { request, template, state: 'sending' });
+      sent = true;
+    }, template && 'clone_template');
+    if (!confirmsCreation(created, repo, request)) throw new TypeError('The job creation was not confirmed.');
+    if (!valid()) {
+      requests.set(key, { request, template, state: 'confirmed' });
+      return;
+    }
+    requests.delete(key);
+    return created;
+  } catch (error) {
+    // A refusal on replay says nothing about the original POST.
+    const uncertain = !(error instanceof JobsApiError) || error.status >= 500 || error.status === 408 || error.code.endsWith('_UNCERTAIN');
+    if ((sent && (uncertain || retry)) || (retry && requests.get(key) === retry.hold)) {
+      requests.set(key, { request, template, state: 'unknown' });
+      return;
+    }
+    if (sent) requests.delete(key);
+    throw error;
+  }
+}
+
 export function discardJobPrompt(job: ScheduledJob, run: JobExecution, draft: StagedDraft): ConfirmRequest {
   return {
     title: 'Discard this staged draft?',
@@ -27,8 +125,7 @@ export function discardJobPrompt(job: ScheduledJob, run: JobExecution, draft: St
 }
 
 export function savedJobForReview(job: ScheduledJob | null, repo: JobRepositoryStatus | null): ScheduledJob | null {
-  if (!job || !repo || !isRepoReadyForJobs(repo) || repo.syncErrorCode || !repo.syncedHeadSha ||
-      repo.syncedHeadSha !== repo.artifactBranch?.lastFactoryCommitSha || repo.syncedHeadSha !== repo.artifactBranch.observedHeadSha ||
+  if (!job || !repo || !verifiedRepo(repo) ||
       job.connectionId !== repo.connectionId || job.repositoryId !== repo.repositoryId || job.targetRepo !== repo.name) return null;
   return job;
 }
@@ -43,6 +140,13 @@ const runHolds = new WeakMap<JobDraftStore, Map<string, RunHold>>();
 export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: AbortSignal) {
   const result = await runSyncJobsAction();
   signal.throwIfAborted();
+  for (const repo of result.repositories) {
+    const requests = createHolds.get(drafts.forConnection(repo.connectionId));
+    const key = jobTargetKey(repo), hold = requests?.get(key);
+    if (!requests || !hold || hold.state === 'sending' || hold.state === 'confirmed') continue;
+    const missing = verifiedRepo(repo) && !savedCreation(repo, hold.request, result.items);
+    requests.set(key, { ...hold, state: missing ? 'retryable' : 'unknown' });
+  }
   const repos = new Map(result.repositories.map((repo) => [repo.connectionId, repo]));
   for (const job of result.items) {
     const held = runHolds.get(drafts.forConnection(job.connectionId));

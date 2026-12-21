@@ -10,7 +10,7 @@ sequenceDiagram
   participant SDK as Local Copilot session
   actor Owner
   Owner->>A: Fill New job from a recipe
-  A-->>Owner: Preview the repository, schedule, runtime and output
+  A-->>Owner: Preview the repository, schedule, runtime, model and output
   opt Refresh invalidates the reviewed target
     A-->>Owner: Keep the draft and block creation
     Owner->>A: Select a ready repository
@@ -21,6 +21,19 @@ sequenceDiagram
     A-->>Owner: No job sent
   end
   A->>Branch: Save the active definition and first instruction version
+  opt Creation response lost
+    A-->>Owner: Keep the original request and block a second creation
+    Owner->>A: Sync
+    A->>Branch: Verify head and read jobs
+    alt Job found
+      A-->>Owner: View saved job
+    else Verified absence
+      Owner->>A: Retry original request
+      A->>Branch: Reconcile or create using the same name, inputs and request ID
+    else Unable to verify
+      A-->>Owner: Keep the request pending
+    end
+  end
   par Same scheduled slot
     A->>Branch: Claim run key at expected head
   and

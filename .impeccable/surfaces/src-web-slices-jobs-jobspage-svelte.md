@@ -48,12 +48,21 @@ Stack on narrow screens without hiding the selected result.
 - A recipe in New job fills the form without writing. Keep the repository,
   branch and model. Ask before replacing edits, even to just the runtime,
   output policy or reasoning effort. Show what **Create job** activates and where the output goes.
-  Distinguish a missing account from a failed catalog read or no eligible models.
+- Let the owner edit while models load, but wait for the catalog before either
+  creation action. Offer and default to enabled models only. Keep saved models
+  visible. Show **Runtime default** when no model is available and distinguish
+  missing or expired access, a failed catalog read and no eligible models.
 - Default the repository only on untouched forms. If a refresh invalidates
   a reviewed target in New job or Starter Templates, keep the draft and ask
   the owner to choose a ready repository. Never substitute another target.
 - While creating a job, show progress and lock edits, dismissal and register
-  changes. Leaving cannot cancel a request already sent. On failure, keep
-  the submitted draft editable.
+  changes. Leaving cannot cancel a request already sent. Keep the draft
+  editable after a refusal or an error before sending.
+- If creation is unconfirmed, keep the original request in memory for that
+  owner and connection across navigation. Block another creation on the
+  same target. A poll or **Sync** can offer **View saved job**. Only after
+  **Sync** verifies the repository and finds no matching job, offer **Retry
+  original request** with the same name, settings, instructions and request ID.
+  Starting a separate job requires confirmation and never submits it.
 - Use keyboard-operable resizers and restore focus on return. Empty, skipped,
   failed, unmeasured and partially read results are distinct.

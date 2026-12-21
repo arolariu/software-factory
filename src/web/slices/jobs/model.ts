@@ -267,6 +267,11 @@ export function isRepoReadyForJobs(repo: JobRepositoryStatus): boolean {
   return repo.provider === 'github' && repo.artifactBranch?.state === 'ready';
 }
 
+/** The verified head can advance without changing the repository or its artifact branch. */
+export function jobTargetKey(repo: JobRepositoryStatus) {
+  return JSON.stringify([repo.connectionId, repo.repositoryId, repo.host, repo.name, repo.artifactBranch?.branchName]);
+}
+
 /** A refresh may suggest a default, but must not move reviewed work to another repository. */
 export function refreshedJobTarget(
   connectionId: string,
@@ -275,7 +280,7 @@ export function refreshedJobTarget(
   edited: boolean,
 ): string {
   const selected = previous.find((repo) => repo.connectionId === connectionId);
-  if (selected && ready.some((repo) => repo.connectionId === connectionId && repo.repositoryId === selected.repositoryId)) {
+  if (selected && ready.some((repo) => jobTargetKey(repo) === jobTargetKey(selected))) {
     return connectionId;
   }
   return edited ? '' : ready[0]?.connectionId ?? '';
@@ -547,7 +552,7 @@ export async function loadFactoryCatalogs(
   if (account.state === 'needs_auth') return { state: 'needs_auth', models: [] };
   const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
   if (!catalog.models) return { state: 'unavailable', models: [] };
-  const models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
+  const models = [...new Set(catalog.models.filter((m) => m.policy === 'enabled').map((m) => m.id))];
   return { state: models.length ? 'ready' : 'empty', models };
 }
 
