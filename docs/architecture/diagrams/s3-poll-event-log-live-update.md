@@ -4,7 +4,7 @@ How does an observation reach the Activity tab, including after a disconnect?
 
 ```mermaid
 sequenceDiagram
-  participant Source as Engine, GitHub poll, local SDK or runner
+  participant Source as Engine, GitHub poll or local SDK
   participant Factory
   participant Store as SQLite
   participant Portal as Static portal
@@ -49,9 +49,6 @@ sequenceDiagram
 
 The sequence is ordered but not gapless per run. The [SDK catalog](../../../src/server/slices/runs/activity/sdk-catalog.ts)
 classifies event types; it is not a guarantee that every event reaches a browser.
-For example, the [runner](../../../src-byoc/runner/src/session_manager.rs) drops
-`_delta` events and bounds payloads before forwarding them to the
-[BYOC bridge](../../../src/server/slices/runs/byoc-bridge.ts).
 The [run pulse](../../../src/server/slices/runs/pulse.ts) is global, not scoped to the
 current repository. Its weekly usage includes qualifying finished runs. It is
 independent of report refreshes and does not open an event stream.

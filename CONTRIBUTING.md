@@ -68,7 +68,6 @@ beside the module in `<module>.test.ts`; use `*.e2e.test.ts` for browser flows.
 | Portal components in Chromium | `npm exec -- vitest run --config vitest.ui.config.ts` |
 | Coverage | `npm run coverage` |
 | End-to-end flows | `npm run build` then `npm run test:browser` |
-| Runner and gateway | `bash scripts/test-byoc.sh` · [Prerequisites](docs/live-proofs.md#runner-checks) |
 | Desktop or container | [Native build and smoke checks](docs/operations.md#desktop) · [Image smoke checks](docs/operations.md#linux-container) |
 
 The [server/shared](vitest.config.ts) and [portal](vitest.ui.config.ts) suites
@@ -119,5 +118,5 @@ changes.
 
 Use an imperative title and the [pull request template](.github/PULL_REQUEST_TEMPLATE.md).
 Open the PR against `main`, name affected decisions, and include commands actually
-run and their outcomes and anything unverified. The desktop and runner workflows
-run on pushes to `main`; do not rely on them to validate a proposed branch.
+run and their outcomes and anything unverified. The desktop workflow runs
+on pushes to `main`; do not rely on it to validate a proposed branch.

@@ -35,4 +35,4 @@ The operator code expires after ten minutes; it is not a GitHub device code.
 The [managed routes](../../../src/server/core/composition/management-routes.ts) and
 [authorization service](../../../src/server/slices/settings/authorization.ts) distinguish
 these flows. [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
-proposes a single owner grant. [Runner authorization](s7-pair-a-runner.md) remains separate.
+proposes a single owner grant.

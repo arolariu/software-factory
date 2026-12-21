@@ -504,6 +504,9 @@ copies cannot coordinate writers. Stop the earlier instance first.
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.
+The [job format](../../src/shared/slices/jobs/yaml-schema.ts) retains empty `skills`
+and `mcpServers` arrays. A nonempty selection is invalid, not permission to
+change the definition or execute on another runtime.
 Factory-managed jobs save reports or issue drafts on that branch. Publishing a
 staged issue is a separate owner action. A [GitHub-managed job](../../src/server/slices/jobs/runtimes/github-managed.ts)
 instead opens a tracking issue with the job instructions and assigns it to Copilot
@@ -561,7 +564,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v54`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

@@ -25,16 +25,12 @@ into reviewed pull requests with Copilot. Start with the [documentation map](doc
 - Keep features in the matching `src/{shared,server,web}/slices/` directories.
   Follow the [import boundaries](docs/adr/0032-vertical-slice-architecture-across-shared-server-and-web.md)
   and [architecture checks](src/server/core/architecture-rules.test.ts).
-- Use capabilities, not new runtime-name branches outside adapters (`src/server/slices/runs/runtimes/github-managed/`,
-  `src/server/slices/runs/runtimes/factory-managed/`, `src/server/slices/runs/runtimes/byoc/`). Never silently change
-  runtime. All three runtimes (`github_managed`, `factory_managed`, `byoc`) can start
-  GitHub.com issue runs behind one contract; BYOC v1 uses single-PR parity with parallel
-  runs across issues (multi-PR per-piece swarm, session parking and BYOC scheduled jobs
-  remain deferred).
-- Keep owner customizations out of GitHub-managed and factory-managed runs. Pinned owner
-  skills, ADR 0016 plugins and remote HTTPS MCP tools (`src/server/slices/mcp-gateway/`) reach
-  BYOC sessions only; local stdio MCP returns `SANDBOX_UNAVAILABLE`. The factory's
-  bundled local phase packages are distinct. Drafting sessions have no tools.
+- Use capabilities outside the [runtime adapters](src/server/slices/runs/runtimes/).
+  GitHub.com issues support `github_managed` and `factory_managed`; Classic Git
+  supports only `factory_managed`. Never silently change runtime.
+- Keep owner agents, skills, plugins and MCP definitions separate from execution
+  ([ADR 0037](docs/adr/0037-two-execution-runtimes.md)). A factory-managed turn uses
+  its bundled phase package. Drafting and brainstorming sessions have no tools.
 - External writes require owner intent. Persist before notifying. Use request receipts
   and the relevant effect ledger; reserve, perform, then confirm. Reconcile uncertain
   outcomes rather than blindly retrying. Merge only on explicit owner confirmation.

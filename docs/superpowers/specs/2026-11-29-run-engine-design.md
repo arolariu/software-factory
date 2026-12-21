@@ -22,7 +22,7 @@ command interface and an `abandoned` effect state. Those are not current wire va
 `filing` and `waiting_for_merge` remain representable for compatibility. Today's
 approved, single-PR issue runs enter `working` directly without filing sub-issues.
 The [shared piece context](../../../src/server/slices/runs/piece-context.ts)
-can read supported older approved plans on all three runtimes. New plans must
+can read supported older approved plans on both runtimes. New plans must
 use the current schema.
 
 ## Plan and review documents
@@ -49,8 +49,7 @@ the validators rather than maintaining a second schema in prose.
 [shared schemas](../../../src/shared/slices/runs/schemas.ts). The [command handler](../../../src/server/slices/runs/commands/commands.ts)
 checks ownership, state and input. Start uses `startRequestId`; plan decisions,
 actions and merge requests use `requestId`. Replays are checked against receipts.
-Stop is state-guarded. A BYOC answer targets a specific open question, not a
-plan revision. Do not assume every operation accepts the same request body.
+Stop is state-guarded. Do not assume every operation accepts the same request body.
 
 For an in-portal merge the owner chooses a method and confirms the expected head.
 The server checks the live PR, marks it ready if necessary, and attempts the merge
@@ -92,8 +91,7 @@ rows in `run_effects`.
 ## Stop
 
 `stopping` ends new phase work. For local work the engine aborts the active turn
-and cleans the workspace. For BYOC it revokes the run's leases and requests
-rotation of any lent runner Copilot token. For cloud work it can observe
+and cleans the workspace. For cloud work it can observe
 outstanding tasks; it cannot promise immediate remote cancellation. A stop
 does not delete an existing PR or undo an external write.
 
@@ -104,9 +102,7 @@ A queued or running local turn cannot survive a process restart: recovery record
 the interruption and makes the appropriate retry or attention path available.
 Persisted results, such as a completed turn's commit, are evidence for reconciliation.
 The [run store](../../../src/server/slices/runs/store/store.ts) also keeps cost and
-activity records independent of the live session. For BYOC, a reconnect can
-[re-adopt a matching live session](../../architecture/diagrams/m4-runner-and-lease-states.md)
-at a new epoch. It cannot restart an ended container as a parked session.
+activity records independent of the live session.
 
 Only the owning installation advances a run. [Takeover](../../architecture/diagrams/s14-run-takeover.md)
 changes ownership through the artifact branch. Do not point two installations
@@ -115,5 +111,6 @@ at a shared SQLite directory.
 ## Extension points
 
 The proposed [runtime contract](2026-11-29-runtime-contract-design.md) would move
-adapter dispatch behind a registry. Per-piece BYOC pull requests and a factory-wide
-event hub are also proposals, not prerequisites for the existing engine.
+adapter dispatch behind a registry and expose capability-specific operations.
+A factory-wide event hub would provide cross-run notifications. Neither is
+required for the existing engine.

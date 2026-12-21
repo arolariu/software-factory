@@ -1,25 +1,24 @@
 # Connectors and Azure DevOps
 
-**Status:** Proposed for review, 29 November 2026. Details [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) (proposed). Builds on [ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md), the [runtime contract](2026-11-29-runtime-contract-design.md), the [persistent drafting proposal](2026-11-29-factory-managed-runtime-and-drafting-design.md) and [BYOC runner](2026-11-29-byoc-runner-design.md) designs.
+**Status:** Proposed for review, 29 November 2026. Details [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md). See [ADR 0037](../../adr/0037-two-execution-runtimes.md) and the [runtime contract](2026-11-29-runtime-contract-design.md).
 
 Factory-side names (modules, tables, routes, codes, fields) are proposed. Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md); event kinds and change notices are proposed in [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md); grants, their states and the `GRANT_*` reasons are [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s (proposed); other reason codes are illustrative until the API spec fixes them.
 
 ## Intent
 
 [Managed setup](../../../src/server/core/composition/management-runtime.ts) registers
-GitHub.com only. GitHub issue publication and all three single-PR runtimes are
+GitHub.com only. GitHub issue publication and both single-PR runtimes are
 implemented. The [Azure DevOps provider](../../../src/server/slices/repositories/azure-devops.ts)
 is not a managed connection or execution path. This proposal would put platform
 operations behind one connector port and add Azure DevOps sign-in and writes.
-Per-piece PRs also depend on the [swarm proposal](2026-11-29-byoc-runs-and-dispatch-design.md).
 
-**Done when**, on one GitHub and one Azure DevOps repository: the Azure DevOps one connects with Microsoft sign-in and syncs types, states, tags, areas and iterations; a draft publishes on each; a factory-managed run on each opens a draft pull request linked to its work item; a BYOC run on Azure DevOps files child work items, its runner pushes with per-push tokens, and the factory opens a linked draft pull request per piece; killing the factory during any write, then restarting it, neither repeats nor loses the write; both connectors pass one contract suite.
+**Done when**, on one GitHub and one Azure DevOps repository: Microsoft sign-in connects the organization and syncs types, states, tags, areas and iterations; a draft publishes on each; a factory-managed run on each opens a draft pull request linked to its work item; a restart during any write neither repeats nor loses the write; and both connectors pass one contract suite.
 
 ## Goals and non-goals
 
 **Goals:** one port, two connectors, one contract suite; Azure DevOps sign-in in management mode, sync, and every write the runtimes need; every write reserved, marked, confirmed and found again after a restart; one credential per runtime and purpose, with no long-lived Azure DevOps secret outside the vault.
 
-**Non-goals:** GitHub-managed on Azure DevOps (ADR 0010); Azure DevOps Server, or organizations outside `dev.azure.com`, as on `main`; GitHub repositories whose work items live in Azure Boards (the factory never writes `AB#n`); inbound webhooks or service hooks (ADR 0020); changing work-item states, merging, completing or abandoning pull requests, approving pipeline runs; process customization; personal access tokens, service principals and managed identities.
+**Non-goals:** GitHub-managed on Azure DevOps (ADR 0037); Azure DevOps Server, or organizations outside `dev.azure.com`, as on `main`; GitHub repositories whose work items live in Azure Boards (the factory never writes `AB#n`); inbound webhooks or service hooks (ADR 0020); changing work-item states, merging, completing or abandoning pull requests, approving pipeline runs; process customization; personal access tokens, service principals and managed identities.
 
 ## Platform facts this design relies on
 
@@ -29,7 +28,7 @@ Checked 29 November 2026, unless another source is named:
 - Azure DevOps work items have types, states with categories (Proposed, In Progress, Resolved, Completed, Removed), tags, Assigned To, Area Path, Iteration Path and parent/child links. Pull requests have reviewers, statuses and branch policies.
 - `AB#123` links a GitHub commit or pull request to Azure Boards only through the Azure Boards GitHub app; inside Azure Repos, a pull request carries work-item links.
 - Microsoft Entra ID supports the OAuth 2.0 device authorization grant. Azure DevOps accepts Entra access tokens for the resource `499b84ac-1321-427f-aa17-267ca6975798`; they last about an hour and can't be revoked before they expire.
-- Refreshing an Entra token doesn't revoke the old one ([BYOC runner design](2026-11-29-byoc-runner-design.md)).
+- Refreshing an Entra token doesn't revoke the old one.
 - Git has shallow clones, `core.hooksPath`, credential helpers and HTTPS remotes.
 - GitHub has REST endpoints for sub-issues and `blocked_by` dependencies. Today's
   [issue runs](../../architecture/README.md#plan-implement-review-and-merge) use one PR.
@@ -68,9 +67,7 @@ refresh stay with [identity](2026-11-29-identity-and-tokens-design.md).
 | Sync worker | `sync`, `capabilities` |
 | Drafts (ADR 0014) | Metadata, `createWorkItem`, `findEffect` |
 | Factory-managed adapter (ADR 0030) | `checkAccess`, `getWorkItem`, `gitCredentials` for its clone and push (with the owner's commit identity), `pushBranch`, `getBranchHead`, `openPullRequest`, `getPullRequest` |
-| BYOC filing and [token broker](../../../src/server/slices/runners/token-broker.ts) | `checkAccess`, `createChildWorkItem`, `linkWorkItems`, `comment`, `gitCredentials` for runner clones and pushes, `getBranchHead`, `openPullRequest`, `getPullRequest` |
 | GitHub-managed adapter (ADR 0012) | `comment`, `getPullRequest`, and the GitHub connector's client for agent tasks and for the effects it performs itself (`assign_copilot`, `unassign_copilot`, `request_copilot_review`, `approve_workflow_run`, `close_pull_request`), so tokens, R16 and R28 stay in one place |
-| Plugin imports ([plugins and loadouts](2026-11-29-plugins-and-loadouts-design.md)) | `gitCredentials` with `plugin_fetch` |
 | Recovery | `findEffect` |
 
 Connectors emit no events: the caller that writes or observes appends them (`pr.opened`, `pr.head_changed`, `pr.checks_changed`, `pr.state_changed`). A published draft is no run event: the drafts module writes the `draft.published` change notice, with ids only (ADR 0020).
@@ -103,10 +100,7 @@ interface Ticket<K extends EffectKind> {
   effectId: EffectId; kind: K; connectionId: ConnectionId;
   subject: { runId: RunId } | { draftId: DraftId }; reservedAt: string;   // bounds every search
 }
-type GitPurpose =
-  | { use: "factory_clone" | "factory_push"; runId: RunId; branch?: string }
-  | { use: "runner_clone" | "runner_push"; lease: LeaseRef; branch?: string; headSha?: string }
-  | { use: "plugin_fetch"; pluginId: PluginId };                              // read only
+type GitPurpose = { use: "factory_clone" | "factory_push"; runId: RunId; branch?: string };
 interface GitCredential {
   remoteUrl: string; username: string; secret: string; expiresAt: string;   // secret: memory only
   author?: { name: string; email: string };                                // the owner, for commits
@@ -128,7 +122,7 @@ interface GitCredential {
 | `linkWorkItems` | `link_sub_issue`, `add_dependency` | `link_work_item`: hierarchy, dependency or PR link | The relation | The relation |
 | `updateWorkItem` | `update_work_item` (new) | Same, JSON Patch tested against the revision | New revision | The fields |
 | `comment` | `post_comment`: issue or PR comment | `post_comment`: work-item comment or PR thread | Comment ID | The marker among comments since `reservedAt` |
-| `pushBranch`, runner pushes | `push_branch`: one branch, never forced | Same | Remote head is the commit | Same SHA: found; no branch: absent; another SHA: unknown |
+| `pushBranch` | `push_branch`: one branch, never forced | Same | Remote head is the commit | Same SHA: found; no branch: absent; another SHA: unknown |
 | `openPullRequest` | `open_pull_request`: draft, `Fixes #n` | Same, with work-item links (A11) | Number, URL | PRs from the source branch with the marker |
 
 ### Markers
@@ -176,7 +170,7 @@ The connector reads each type's states and categories from the project (A9) and 
 
 Checks sum up as `none`, `pending`, `passing` (every required item passed), `failing`, `awaiting_approval` (GitHub workflow runs held for approval, ADR 0012) or `unknown`. An unrecognized state is `unknown` and never counts as passed: PR #22's review found unknown conclusions read as passed. Reviewers and votes are read for display only.
 
-Links: a piece is a sub-issue or a child work item of the run's work item; a dependency is `blocked_by` or a dependency link; a piece's pull request carries `Fixes #<sub-issue>` or a link to its child; commits carry `Software-Factory-Run: <run-id>` (ADR 0013).
+Links: a run's single pull request links its work item. Piece dependencies remain part of the plan.
 
 ### Sync
 
@@ -197,7 +191,7 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 4. The owner picks a project and repository the grant can read; the connection references the grant; the first sync starts.
 
 - **One grant per organization**, with a fixed identity: another account is refused with `CONNECTION_ACCOUNT_CONFLICT`; switching means disconnecting first.
-- **Refreshes** are serialized per grant and keep the newest refresh token (A4). API calls and factory git refresh when fewer than 10 minutes remain (tunable); runner credentials are always fresh.
+- **Refreshes** are serialized per grant and keep the newest refresh token (A4). API calls and factory git refresh when fewer than 10 minutes remain (tunable).
 - **A refused refresh** sets the grant to `needs_renewal` with `GRANT_EXPIRED` ([grant states](2026-11-29-identity-and-tokens-design.md#grant-states)): its connections stop syncing, their active runs go to `needs_auth`, and one `grant_renewal` Needs you item asks for the same account again.
 - **Hosts:** tokens go only to `dev.azure.com` and the API hosts spike CN2 lists, Entra requests only to Entra's sign-in host; no redirect is followed.
 - **The Entra application** is the owner's: a public client allowing the device flow, with the Azure DevOps delegated permission, multi-tenant when the organizations span tenants (A3, A5). Its client ID is an instance setting in Settings › Factory (`entraClientId`): not a secret, and not a switch, since without it connecting Azure DevOps is unavailable with `ENTRA_CLIENT_MISSING` and a fix. A registration that Software Factory publishes for every instance was not chosen: every instance would depend on one publisher's registration and consent.
@@ -208,22 +202,19 @@ Links: a piece is a sub-issue or a child work item of the run's work item; a dep
 |---|---|---|---|
 | API calls, by connectors | The owner grant's user-to-server token (8 hours, ADR 0022) | The organization grant's Entra access token (about an hour) | Refresh token in the vault, access token in memory |
 | Factory clone, push | The same token | The same, with 10 minutes or more left | Memory, one git command |
-| Runner clone, push (BYOC) | A per-lease token from the runner's BYOC grant (ADR 0022, amending ADR 0009) | A fresh Entra token per clone and per push, through `token.get` | Runner memory, on the host |
-| Plugin fetch | The owner grant's token, read only | — | Memory, one git command |
-| Model calls | The owner grant on the factory host, or the runner's BYOC grant | The same: Azure DevOps runs use the owner's Copilot | As today |
+| Model calls | Owner's Copilot grant on the factory host | Same | Copilot runtime |
 
 Factory git (see [ADR 0030](../../adr/0030-factory-managed-local-sdk-orchestrator.md)):
 HTTPS only, with no credential in the URL. Scope authentication to one command.
 Disable hooks, submodules and ambient credential helpers. Push only the run
 branch without rewriting history.
 
-### BYOC on Azure DevOps
+### Factory-managed execution on Azure DevOps
 
-1. **Filing**, after plan approval: per piece, a `create_child_work_item` that inherits the run's work item's Area Path and Iteration Path; a `link_work_item` per dependency; then one `post_comment` with the plan on the run's work item.
-2. **Piece type:** the connection's `pieceWorkItemType`, else the default type of the task backlog level (A9), else `Task`; with none, BYOC is unavailable there with `PIECE_TYPE_MISSING`.
-3. **Clone and push:** the runner asks `token.get` for a clone, or for a push with the session branch and head SHA. The token broker checks the lease, its epoch and the run; for a push it reserves `push_branch` (runtime contract). It then calls `gitCredentials`; the connector takes a fresh Entra token from the token service, which records the issuance.
-4. **Pull request:** on `git.pushed`, `getBranchHead` must show the reserved SHA, which confirms the push. The factory then reserves `open_pull_request` and opens a draft from the session branch, linked to the piece's child.
-5. **Stop:** `token.get` is refused for the run at once; issued tokens live until they expire (ADR 0015 rule 16); the runner pushes nothing after a stop.
+After approval, implement the pieces on the run branch. The connector verifies the
+expected head, reserves each push as an effect and checks the resulting head
+before confirming it. The factory opens one draft PR linked to the original
+work item. Stop prevents new writes; reconcile any outstanding effects.
 
 ### Rate limits
 
@@ -236,7 +227,7 @@ Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-mi
 - `azure_devops_grants` (`identity`): `id`, `organization`, `tenant_id`, `entra_object_id`, `azure_devops_user_id`, `display_name`, `email`, `credential_ref` (the vault entry), `state` (`active`, `needs_renewal`, `revoked`: the identity design's grant states), `created_at`, `refreshed_at`, `last_error`.
 - `repo_connections` (`connectors`) gains nullable `azure_devops_grant_id`, `sync_area_path` and `piece_work_item_type`.
 - Snapshots (`connectors`) gain the `metadata` source, the normalized work-item fields and a stable `item_key` per row, so a poll updates one row (ADR 0020).
-- `credential_issuances` (`identity`, which records GitHub's issuances there too): `id`, `at`, `connection_id`, `purpose`, `run_id`, `lease_id`, `epoch`, `branch`, `expires_at`, `outcome` (`issued` or `refused`), `refusal`. Never a token.
+- `credential_issuances` (`identity`, which records GitHub's issuances there too): `id`, `at`, `connection_id`, `purpose`, `run_id`, `branch`, `expires_at`, `outcome` (`issued` or `refused`), `refusal`. Never a token.
 - Ledger rows for connector writes keep the connection, the marker or deterministic name, `reserved_at`, the expected values and the confirmed platform reference.
 
 1. No connector write without a reserved effect of its kind.
@@ -245,7 +236,7 @@ Migrations named as [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-mi
 4. Azure DevOps work-item keys are organization-scoped; one active run per work item (ADR 0018 default) uses them.
 5. A search that reached its bound never proves absence.
 6. No force-push, no push to a branch the factory didn't make for the run, no push once the run is `stopping`.
-7. Runner credentials only for a live lease at its current epoch, a run neither `stopping` nor terminal, and, for a push, the lease's session branch; every issuance and refusal is recorded.
+7. Git credentials serve one authorized operation on the expected repository and branch.
 8. Text the factory writes is neutralized, and its marker is the only live HTML comment.
 
 ## HTTP and protocol additions
@@ -262,9 +253,7 @@ and [wire schemas](../../../src/shared/slices/repositories/).
 | `PATCH /api/connections/{id}` | `{requestId, syncAreaPath?, pieceWorkItemType?}`; `422 VALUE_INVALID` when the snapshot has no such value. |
 | `GET /api/grants`, `DELETE /api/grants/{id}` ([identity design](2026-11-29-identity-and-tokens-design.md#http-and-protocol-additions)) | Lists every grant, organization grants (`kind` `organization`) included, with the fields the identity design names; deleting an organization grant removes its refresh token and is never refused: its connections stop syncing, and its runs wait in `needs_auth` with `GRANT_REVOKED`. |
 
-New problem codes: `REPOSITORY_URL_UNSUPPORTED` (422), `VALUE_INVALID` (422), `PLATFORM_REFUSED` (422: the platform refused a write the owner started directly, such as Create; its reason, neutralized) and `RATE_LIMITED` (503 with `Retry-After`, for a read the owner waits on); `CONNECTION_ACCOUNT_CONFLICT` (409) exists on `main`. New reasons: `ENTRA_CLIENT_MISSING`, `ACCESS_LOST`, `PIECE_TYPE_MISSING` (unavailable) and `RATE_LIMITED` (busy), worded in the [portal](#portal) with the identity design's `GRANT_EXPIRED` and `GRANT_REVOKED`.
-
-**Runner link** (the BYOC design owns it): `token.get` for a repository token names `clone` or `push`, and a push names `branch` and `headSha` (runtime contract); the answer carries `remoteUrl`, `username`, `token` and `expiresAt`. Refusals: `LEASE_NOT_CURRENT` (detail `LAPSED`, `REVOKED`, `MOVED` or `EPOCH_STALE`: the runner no longer holds the lease at the current epoch), `RUN_STOPPING`, `BRANCH_NOT_ALLOWED`, `GRANT_EXPIRED`, `GRANT_REVOKED`. For Azure DevOps, `token.rotated` is never sent: nothing can be rotated.
+New problem codes: `REPOSITORY_URL_UNSUPPORTED` (422), `VALUE_INVALID` (422), `PLATFORM_REFUSED` (422: the platform refused a write the owner started directly, such as Create; its reason, neutralized) and `RATE_LIMITED` (503 with `Retry-After`, for a read the owner waits on); `CONNECTION_ACCOUNT_CONFLICT` (409) exists on `main`. New reasons: `ENTRA_CLIENT_MISSING`, `ACCESS_LOST` (unavailable) and `RATE_LIMITED` (busy), worded in the [portal](#portal) with the identity design's `GRANT_EXPIRED` and `GRANT_REVOKED`.
 
 ## Failure handling and recovery
 
@@ -284,7 +273,7 @@ A rejected push (branch policy, permission, not a fast-forward) fails `push_bran
 ## Trust and permissions
 
 - **Azure DevOps** (A8; CN2 checks an account that isn't an administrator): read code, work items and pull requests; Contribute and Create branch on the repository; Contribute to pull requests; Edit work items in the area. A missing one is `PERMISSION_MISSING`, at probe time when the platform can evaluate it, else at the first write.
-- **GitHub App**, for the GitHub connector: Issues and Pull requests, read and write; Contents, read and write, because the factory and runners push branches (PR #22 asked it only for GitHub-managed); Checks, Commit statuses and Metadata, read. The App asks for the union of all runtimes' needs.
+- **GitHub App**, for the GitHub connector: Issues and Pull requests, read and write; Contents, read and write, because the factory pushes branches (PR #22 asked it only for GitHub-managed); Checks, Commit statuses and Metadata, read. The App asks for the union of all runtimes' needs.
 - **Tokens** follow invariant 3. Disconnecting deletes the refresh token; issued access tokens live up to 90 minutes unless the owner revokes the application's sessions in Microsoft Entra.
 - **Text:** PR #22's neutralizer applies (every `@` broken with a zero-width space, `<!--` escaped, `&` references neutralized); only the marker and GitHub-managed's leading `@copilot ` stay live. Platform text reaching a session is fenced as untrusted data (ADRs 0013, 0014).
 - The portal recommends protecting the default branch, so a leaked token can't push to it directly.
@@ -295,7 +284,7 @@ PR #20's control-room terms (https://github.com/arolariu/software-factory/pull/2
 
 - **Connect a repository** (scope picker, or Settings › Connections): GitHub or Azure DevOps; a repository URL, or an organization URL and then a project and repository. Without a grant, **Sign in to Microsoft** shows the code, Entra's link, the expiry and "Software Factory will act as you in contoso: read and change work items, code and pull requests. It never uses personal access tokens." Then **Connect** and the first sync.
 - **Settings › Connections:** each organization's grant with identity, state and last refresh; **Sign in again**; **Disconnect**, which warns that issued tokens last up to 90 minutes; per connection, the area path and the piece work-item type. **Settings › Factory:** the Entra client ID, with **Test sign-in**.
-- **Workbench** rows show type, state and category, tags, area and iteration. **Configure run** on Azure DevOps shows GitHub-managed unavailable with its reason, and pre-selects BYOC when available, else factory-managed with "BYOC is the recommended runtime for Azure DevOps" (ADR 0010 rule 7). The **Run page** shows statuses and policies, and links pieces to their child work items. **Needs you** shows `grant_renewal`, "Sign in to Microsoft again for contoso", with the code inline and the runs that wait.
+- **Workbench** rows show type, state and category, tags, area and iteration. On Azure DevOps, **Configure run** offers factory-managed execution only when available. The **Run page** shows statuses and policies. **Needs you** identifies the organization requiring sign-in and the runs waiting for access.
 
 | Reason | The owner sees | Fix |
 |---|---|---|
@@ -304,15 +293,14 @@ PR #20's control-room terms (https://github.com/arolariu/software-factory/pull/2
 | `GRANT_EXPIRED` | The Microsoft sign-in for contoso expired, or Microsoft revoked it. | Sign in again with the same account. |
 | `PERMISSION_MISSING` | Your account can't create branches in web-portal. | Ask a project administrator for Create branch. |
 | `ACCESS_LOST` | web-portal is gone, or out of your account's reach. | Reconnect, or remove the connection. |
-| `PIECE_TYPE_MISSING` | This process has no work-item type for BYOC pieces. | Choose one in Settings › Connections. |
-| `PLATFORM_UNSUPPORTED` | GitHub's Copilot cloud agent works only on GitHub repositories. | Use BYOC (recommended) or factory-managed. |
+| `PLATFORM_UNSUPPORTED` | GitHub's Copilot cloud agent works only on GitHub repositories. | Use factory-managed execution when available. |
 | `RATE_LIMITED` (busy) | Azure DevOps is slowing requests; work resumes at 14:05. | None. |
 
 ## Proofs and spikes before building
 
 On a disposable organization and repository. A failed spike blocks merging what depends on it (ADR 0011 rule 5).
 
-- **CN1 · Entra token for git:** a shallow clone and a new-branch push with a device-flow token, from the factory image, the Windows desktop host and a runner host (host git push, gitoxide clone); record Basic (and the username) or bearer; nothing persists the token.
+- **CN1 · Entra token for git:** a shallow clone and a new-branch push with a device-flow token, from the factory image and the Windows desktop host; record Basic (and the username) or bearer; nothing persists the token.
 - **CN2 · Device flow and grant:** an owner-registered public client completes the flow; a refresh token returns; access tokens last about an hour; what each refresh returns, and the old refresh token's fate; ID-token claims; the tenant learned before sign-in; one token across projects; Conditional Access and consent refusals; the API hosts; a non-administrator's permissions; 20 refreshes in 10 minutes accepted.
 - **CN3 · Markers:** the HTML comment survives creation, a web edit and an API read in a description, a work-item comment, a pull-request description and a thread comment; WIQL finds the work item; the footer fallback works.
 - **CN4 · Pieces per process:** on Basic, Agile, Scrum, CMMI and one inherited process, the task-level type, states and categories are read; a child is created with its parent link in one request; dependency links work; IDs are unique across projects.
@@ -333,9 +321,9 @@ On a disposable organization and repository. A failed spike blocks merging what 
 9. A device flow stores one refresh token per organization in the vault; a second repository there connects without a new sign-in.
 10. Another Entra identity for a connected organization is refused with `CONNECTION_ACCOUNT_CONFLICT`.
 11. A refused refresh marks the organization grant `needs_renewal`, stops its connections' syncs and moves their active runs to `needs_auth` with one `grant_renewal`; signing in again resumes them.
-12. `token.get` for a push is refused for a lease the runner no longer holds (`LEASE_NOT_CURRENT`: lapsed, revoked, moved or a stale epoch), a `stopping` or terminal run, or another branch; issuances and refusals are recorded without tokens.
+12. A changed head or superseded repository binding prevents a push.
 13. After a full Azure DevOps run against fixtures, no token appears in `factory.sqlite`, logs, events, DTOs, URLs, process arguments or files outside the vault.
-14. A BYOC piece on Azure DevOps is a child of the run's work item, of the resolved type, and its pull request links it.
+14. The draft pull request links the run's original work item.
 15. `Retry-After` makes the caller `busy` with `RATE_LIMITED` and retries after it; no effect fails.
 16. A factory-managed pull request is a draft linked to the run's work item: by a work-item link on Azure DevOps, by `Fixes #n` on GitHub.
 17. Publishing a draft on Azure DevOps creates a work item with the draft's type, tags, area, iteration and marker.

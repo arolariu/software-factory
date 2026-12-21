@@ -18,6 +18,7 @@ Mermaid block. Keep the source here rather than committing a second rendered cop
 | Run progress | [M1 · Run states](m1-run-states.md) · [M2 · GitHub agent tasks](m2-github-agent-task-states.md) · [S3 · Live activity](s3-poll-event-log-live-update.md) |
 | Decisions and recovery | [S10 · Owner actions](s10-needs-you.md) · [S11 · Stop and restart](s11-stop-and-recovery.md) · [M6 · Effects](m6-effect-ledger-entry.md) |
 | Multiple installations | [S13 · Metadata sync](s13-artifact-sync.md) · [S14 · Run takeover](s14-run-takeover.md) · [S15 · Scheduled job claims](s15-job-claims.md) |
+| Library versions and tool listing review | [M5 · Customization versions](m5-customization-versions.md) |
 | Data | [E1 · Core tables](e1-data-model.md) · [T1 · Trust boundaries](t1-trust-boundaries-and-data-flows.md) · [T2 · Telemetry](t2-telemetry-flow.md) |
 
 ## Proposed interactions
@@ -28,4 +29,3 @@ endpoints or execution modes).
 | Design | Views |
 |---|---|
 | Persistent drafts and consolidated grants | [M3 · Draft states](m3-draft-states.md) · [S12 · Token lifecycle](s12-token-lifecycle.md) |
-| Library versions and tool listing review | [M5 · Customization versions](m5-customization-versions.md) |

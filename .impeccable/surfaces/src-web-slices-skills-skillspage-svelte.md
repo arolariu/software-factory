@@ -9,9 +9,7 @@ related_targets: ["src/web/slices/skills/SkillDetail.svelte","src/web/slices/ski
 
 Mode: operate. [Skills](../../src/web/slices/skills/SkillsPage.svelte) at
 `/settings/skills` lets the owner inspect built-in playbooks and version custom
-skill bundles. Settings previews them in role loadouts, and BYOC runs pin and
-mount standalone skills read-only under `/loadout/skills`; GitHub-managed and factory-managed
-runs never mount owner skill bundles.
+skill bundles. Neither runtime loads owner skill bundles.
 
 ## Direction contract
 
@@ -51,7 +49,7 @@ the file editor and version controls. Skip the tree for a single file.
 - Check the [actual limits](../../src/server/slices/skills/format.ts),
   encoding, paths, frontmatter, hidden characters and local references.
   Show missing targets, depth, fan-out and cycles. Complexity is advisory,
-  not a new store limit. Keep saved-role usage distinct from runtime delivery.
+  not a new store limit.
 - Use [shared text sizes](../../src/web/portal.css), inline SVGs and accessible
   labels. See the browser tests for [catalog and creation](../../src/web/slices/skills/SkillsCatalogAndCreate.test.ts)
   and [versions and bundles](../../src/web/slices/skills/SkillsVersionsAndBundle.test.ts).

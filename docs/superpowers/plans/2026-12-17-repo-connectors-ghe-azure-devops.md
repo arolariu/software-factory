@@ -6,7 +6,7 @@
 
 **Architecture:** Add real GitHub, enterprise GitHub and ADO adapters behind connection-bound domain interfaces. Identity retains all credentials and OAuth lifecycle; existing domain slices retain state, effect ledgers and trust decisions. Prove uncertain platform contracts before building dependent production behavior.
 
-**Tech Stack:** Existing pinned TypeScript/Node, Fastify, TypeBox, SQLite/vault, Svelte 5, Vitest/Playwright and Rust runner/native desktop code; no new framework or service.
+**Tech Stack:** Existing pinned TypeScript/Node, Fastify, TypeBox, SQLite/vault, Svelte 5, Vitest/Playwright and Rust desktop code; no new framework or service.
 
 **Spec:** [Approved connector design](../specs/2026-12-17-repo-connectors-ghe-azure-devops-design.md).
 
@@ -17,7 +17,7 @@
 - One portal owner; linked repository/Copilot accounts never become portal logins. No users, tenants, feature flags, preview gates or automatic runtime/account fallback.
 - Platforms: GitHub.com EMU organizations, configured single-label `<tenant>.ghe.com`, Azure DevOps Services and supported legacy URL normalization. No GHES, Azure DevOps Server or legacy MSA-only OAuth.
 - **Secretless authorization only.** GitHub App device flow; hosted Entra device flow; genuine desktop/native S256 PKCE. No PATs, client secrets, certificates, app-only grants or hosted-PKCE workaround.
-- Full ADO artifact/job parity does not add deferred BYOC screenshots, BYOC scheduled jobs, multi-PR swarm or session parking.
+- Preserve the two-runtime contract in ADR 0037. Connector support does not grant new session or tool permissions.
 - External writes require explicit owner intent, persistent reservation and reconciliation. `unknown` is not `absent`. Merge/completion requires explicit owner confirmation and the reviewed head.
 - Keep identity as the sole vault/refresh owner. Preserve GitHub signed GraphQL artifact CAS, complete provenance validation and isolated host Git pushes.
 - Provider values remain `github` and `azure_devops`; connector kinds are `github`, `github_enterprise`, `azure_devops`.
@@ -35,13 +35,13 @@
 2. A profile changes while a request is in flight: no new dispatch under the old handle, but its original receipt remains reconcilable; pinned by Task 7.
 3. An ADO item disappears from a capped list and appears through two repository scopes: preserve native state and do not duplicate edits; pinned by Task 10.
 4. An artifact commit spoofs the owner's Git email or comparison evidence is incomplete: no automatic hydration, ownership step-down or takeover; pinned by Tasks 14 and 16.
-5. An old runner ignores an added auth field: no enterprise/bearer lease or credential reaches it; pinned by Task 19.
+5. The factory Git executor refuses unsupported credential schemes before releasing a token (Task 18).
 
 ---
 
 ## File map and shared interface decisions
 
-This is one coordinated plan: authorization binding, projections, snapshots and runner messages cross the same adapter seam. The tasks below are reviewable checkpoints, not independent partially enabled products. An unfinished capability stays unmerged, not hidden behind a switch.
+This is one coordinated plan: authorization binding, projections and snapshots cross the same adapter seam. The tasks below are reviewable checkpoints, not independent partially enabled products. An unfinished capability stays unmerged, not hidden behind a switch.
 
 | Location | Responsibility |
 |---|---|
@@ -51,7 +51,7 @@ This is one coordinated plan: authorization binding, projections, snapshots and 
 | `src/server/slices/repo-connectors/{github,github-enterprise}/connector.ts` | Thin policy/host adapters reusing the shared GitHub implementation |
 | `src/server/slices/repo-connectors/azure-devops/` | Bounded client, Boards, docs, PR policies, Git CAS/provenance and native attachments |
 | `src/server/slices/identity/` | Profile-aware registrations, linked grants, Entra transports and native callback; all credential lifecycle |
-| Existing `repositories`, `issues`, `artifacts`, `jobs`, `runs`, `runners` slices | Projections, receipts/effects, trust policy, engine transitions and leases |
+| Existing `repositories`, `issues`, `artifacts`, `jobs`, `runs` slices | Projections, receipts/effects, trust policy, engine transitions |
 | `src/web/slices/repo-connectors/` | Profiles band, smart URL form and typed connector client |
 | `src/server/core/composition/` | Wiring only; do not move provider behavior into composition |
 
@@ -95,7 +95,7 @@ Use existing `IssueRow`, `IssueDetailDto`, `IssueChanges`, documentation bounds 
 - [ ] Confirm owner-authorized disposable GitHub.com EMU, GHE cloud and ADO targets, public App IDs, delegated permissions, native redirect registration and the exact allowed write/cleanup actions. Do not infer this authorization from approval of the plan.
 - [ ] Prove the documented OAuth protocols on those targets: device-origin GitHub refresh, Entra device grant/refresh/denial and native public-client PKCE callback. Verify tenant/account mapping. Keep tokens in memory, not shell arguments or saved HTTP traces.
 - [ ] Prove Azure Repos orphan root creation and expected-old-head CAS using `refs`/`pushes`; race two heads and reconcile a dropped response. Prove authenticated push-actor/commit/ancestry evidence. ADO Git author email must fail the ownership test.
-- [ ] Prove the controlled Git credential-input mechanism on supported Windows, Linux and macOS hosts: both Basic and bearer work without raw/encoded secrets on argv, persisted files, agent environment or host execution of checkout configuration. Record the observed memory/IPC mechanism for Tasks 18-19 rather than assuming Unix file-descriptor behavior works on Windows.
+- [ ] Prove the controlled Git credential-input mechanism on supported Windows, Linux and macOS hosts: both Basic and bearer work without raw/encoded secrets on argv, persisted files, agent environment or host execution of checkout configuration. Record the observed memory/IPC mechanism for Task 18 rather than assuming Unix file-descriptor behavior works on Windows.
 - [ ] Prove WIT create/comment reconciliation markers, native attachment rendering separately in Boards and PRs, draft PR/work-item association, applicable blocking-policy evidence and source-head-bound completion. Prove all offered GitHub-managed task/review/workflow operations on each enterprise host.
 - [ ] Record only sanitized protocol outcomes and official operation references. If provenance, native auth or completion cannot meet the spec, stop the dependent work and ask the owner to revise the design; do not implement a weaker substitute.
 - [ ] Draft ADR 0033 as **proposed**, naming the linked-principal interpretation of accepted ADR 0011 and the storage/protocol/trust changes; cross-reference the competing proposals. Obtain explicit decision acceptance before merging the new trust model. Suggested commit: `docs: record enterprise connector contracts and proof requirements`.
@@ -169,7 +169,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 
 ## Task 7: Expose owner-only profiles, inspection and lifecycle operations
 
-**Files:** Create connector `module.ts`, `routes.ts`, `routes.test.ts`, `lifecycle.ts`, `lifecycle.test.ts`; modify composition `{management-runtime,management-routes,portal-routes}.ts`/existing tests and owning identity/run/job/runner public invalidation ports.
+**Files:** Create connector `module.ts`, `routes.ts`, `routes.test.ts`, `lifecycle.ts`, `lifecycle.test.ts`; modify composition `{management-runtime,management-routes,portal-routes}.ts`/existing tests and owning identity/run/job public invalidation ports.
 
 **Interfaces:** Produce the module methods in the shared decisions plus `profileImpact(requester: Requester, profileId: string): ProfileImpact` and `removeProfile(requester: Requester, profileId: string, input: { confirmed: true; expectedGeneration: number }): void`. `ProfileImpact` lists affected connection/run/job IDs and unresolved effects, not provider payloads. Register `/api/connectors/profiles`, `/api/connectors/inspect` and linked-flow start/poll/cancel routes using existing auth/Origin/CSRF guards.
 
@@ -177,7 +177,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
   `expect(inspected.candidateProfileIds).toHaveLength(2)`; `expect(dispatchedAfterReplacement).toBe(0)`; `expect(uncertainReceipt.principalId).toBe(oldPrincipalId)`. Also assert unauthenticated/CSRF denial and no cross-owner access.
 - [ ] Run `npm test -- src/server/slices/repo-connectors src/server/core/composition/management-routes.test.ts`; expect new cases to fail.
 - [ ] Compose profile metadata with identity-owned flows/bindings. Revalidate generation before every mutation/token release; coordinate owning-slice invalidation in one application transaction and notify after commit. Same-principal renewal is not replacement. Preserve in-flight outcome attribution and tombstones; no new-account replay.
-- [ ] Rerun tests and `npm run check`; test removal during a reserved write, a dispatched write, a scheduled slot and an active lease. No new run state or automatic principal transfer.
+- [ ] Rerun tests and `npm run check`; test removal during a reserved write, a dispatched write, a scheduled slot and an active run. No new run state or automatic principal transfer.
 - [ ] Commit: `feat: expose owner-controlled connector profiles and recovery`.
 
 ## Task 8: Extract GitHub read/documentation protocols behind the real seam
@@ -281,7 +281,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
   `expect(retriedUploads).toBe(0)` for unknown outcome; `expect(foreignDestinationWrites).toBe(0)`; `expect(canonicalArtifactDigest).toBe(originalDigest)`.
 - [ ] Run `npm test -- src/server/slices/artifacts/attachments src/server/slices/repo-connectors/azure-devops src/server/slices/issues`; expect failure.
 - [ ] Use the separately proved Boards/PR renderer paths. Reserve upload/publication effects, preserve uncertainty and validate image bytes, MIME, size, destination visibility and reference ownership. No authorization forwarding to attachment redirects; no public-link workaround for private content.
-- [ ] Rerun tests and `npm run check`; verify native rendering in owner-authorized disposable targets. Do not enable deferred BYOC capture.
+- [ ] Rerun tests and `npm run check`; verify native rendering in owner-authorized disposable targets.
 - [ ] Commit: `feat: publish validated native Azure DevOps attachments`.
 
 ## Task 16: Version snapshots and preserve cross-device authority
@@ -306,7 +306,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 - [ ] Add `two devices claim one ADO slot`, `changed profile does not inherit schedule` and `partial inputs stay labeled`:
   `expect(executedSlots).toBe(1)`; `expect(newPrincipalDispatches).toBe(0)`; `expect(output.inputCoverage.state).toBe('partial')`.
 - [ ] Run `npm test -- src/server/slices/jobs src/shared/slices/jobs`; expect new connector cases to fail.
-- [ ] Route factory-managed `report_only`/`draft_issues` through adapters, retain versioned contracts/claims and reconcile publication effects. Introduce v2 execution-bearing job/version/run documents when adding portable authority, retain validated legacy readers, and prove old readers reject v2 rather than execute it under an assumed account. Change shared job schemas where a GitHub-only target/ref assumption exists. Remove touched EMU heuristics in favor of real cloud-agent prerequisites. Do not add BYOC dispatch.
+- [ ] Route factory-managed `report_only`/`draft_issues` through adapters, retain versioned contracts/claims and reconcile publication effects. Introduce v2 execution-bearing job/version/run documents when adding portable authority, retain validated legacy readers, and prove old readers reject v2 rather than execute it under an assumed account. Change shared job schemas where a GitHub-only target/ref assumption exists. Remove touched EMU heuristics in favor of real cloud-agent prerequisites.
 - [ ] Rerun tests and `npm run check`; test drift, delayed completion, grant loss, duplicate draft publication and native type/Area defaults pinned in a job version.
 - [ ] Commit: `feat: run artifact-backed jobs through repository connectors`.
 
@@ -320,21 +320,8 @@ This is an experimental/decision task, not a production TDD task. Live proof out
   `expect(repositoryRequestGrantId).toBe(selectedRepositoryGrantId)`; `expect(inferenceRequestAccountId).toBe(selectedCopilotAccountId)` in a fixture with distinct accounts; `expect(completionHead).toBe(reviewedHead)`; `expect(forbiddenPushes).toBe(0)`.
 - [ ] Run `npm test -- src/server/slices/runs src/server/slices/repo-connectors`; expect new native-admission cases to fail.
 - [ ] Replace dotcom gates/remotes/authors/issue-number assumptions with the bound interfaces and native refs. Preserve engine states/limits/receipts and existing dotcom plan paths. Use host-correct cloud-agent task/review/workflow adapters only where Task 1 proved those operations; keep platform branching inside adapters. Implement Task 1's proved controlled Git credential channel without argv/persisted config/agent env, and protect conventional plus discovered configured pipeline YAML/template paths in guards and authoritative diffs. Incomplete policy inventory is an explicit precondition failure.
-- [ ] Rerun tests and `npm run check`; verify existing three-runtime dotcom cases, native item reread, closed/moved item, policy denial, inference entitlement mismatch, no runtime fallback and owner-confirmed merge reconciliation.
+- [ ] Rerun tests and `npm run check`; verify existing two-runtime dotcom cases, native item reread, closed/moved item, policy denial, inference entitlement mismatch, no runtime fallback and owner-confirmed merge reconciliation.
 - [ ] Commit: `feat: run factory-managed work on enterprise connectors`.
-
-## Task 19: Negotiate enterprise Git credentials with BYOC runners
-
-**Files:** Modify runners `{constants,types,token-broker,lease-coordinator,scheduler}.ts`/tests, `protocol/{protocol,validators}.ts`/tests; BYOC runtime `{context,github-validator,planning,pieces,watch,conflicts}.ts`/tests. Rename GitHub validator to `repository-validator.ts` with callers updated. Modify Rust runner `protocol.rs`, `link_client.rs`, `token.rs`, `git.rs`, `doctor.rs` and their sibling `tests.rs` modules; gateway forwarding/tests only if message handling changes.
-
-**Interfaces:** Retain link protocol v1 for unchanged sessions, negotiating explicit capabilities `repo.enterprise.v1` and `git.bearer.v1` in existing hello/welcome capability lists. A new runner advertises both only when implemented. For negotiated repository-token replies, add required `authScheme: 'basic_x_access_token' | 'bearer'`; legacy dotcom clients keep their existing token reply shape. Copilot token replies remain unchanged. Admission checks current connection capabilities again before lease offer and each `token.get`.
-
-- [ ] Add `old runner receives no unsupported lease or token`, `new runner handles both schemes` and `reconnect cannot reuse unsupported held lease`:
-  `expect(enterpriseLeaseOffersToOldRunner).toBe(0)`; `expect(bearerTokensToOldRunner).toBe(0)`; `expect(legacyDotcomRun.available).toBe(true)`. Rust tests assert bearer and Basic headers, secret scrubbing and malicious checkout config not executing on the host.
-- [ ] Run `npm test -- src/server/slices/runners src/server/slices/runs/runtimes/byoc` and `bash scripts/test-byoc.sh`; expect new compatibility/auth cases to fail.
-- [ ] Implement negotiated auth throughout clone, branch clone, isolated `push.git` and error redaction. Scope issuance to active epoch/binding and exact reserved push branch/head, while documenting that Entra token authority itself is broader. Keep secrets in zeroizing host memory, not argv, checkout, credential helpers or container. Validate remote changes through `ConnectorPullsPort`; probe actual repository and independently required Copilot endpoints.
-- [ ] Rerun both commands and `npm run check`; prove old/new runner combinations, expiry, revoke/stop, mismatched principal, stale epoch, reconnect and exact path validation. Confirm the production runner against disposable enterprise/ADO targets before merge.
-- [ ] Commit: `feat: negotiate enterprise repository access with BYOC runners`.
 
 ## Task 20: Build the selected unified Connections and native work UX
 
@@ -345,20 +332,20 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 - [ ] Add UI tests `requires personal versus enterprise choice`, `hosted device denial has no browser PKCE offer`, `partial discovery is visible` and `profile removal shows affected work`:
   `await expect.element(connectButton).toBeDisabled()` until an ambiguous profile is chosen; `await expect.element(pkceFallback).not.toBeInTheDocument()` for hosted mode, using the existing `vitest/browser` locator assertions. Assert existing unsaved drafts survive failed auth/metadata loads.
 - [ ] Run `npm exec -- vitest run --config vitest.ui.config.ts src/web/slices/repo-connectors src/web/slices/settings src/web/slices/issues src/web/slices/jobs src/web/slices/runs`; expect new behavior assertions to fail.
-- [ ] Implement the approved profiles strip, URL-first form, native scope/type choices and unified artifact rails using existing visual styles. Display actionable auth/policy/provenance/runner reasons and stale/partial coverage. Never conceal selected repository/account/runtime or reinterpret discovery scope as authorization. Preserve accessibility, cancellation, draft recovery and head-bound merge confirmation.
+- [ ] Implement the approved profiles strip, URL-first form, native scope/type choices and unified artifact rails using existing visual styles. Display actionable auth/policy/provenance reasons and stale/partial coverage. Never conceal selected repository/account/runtime or reinterpret discovery scope as authorization. Preserve accessibility, cancellation, draft recovery and head-bound merge confirmation.
 - [ ] Rerun the UI command and `npm run check`; validate responsive layout and keyboard flow in Chromium. No redesign beyond the selected Connections arrangement.
 - [ ] Commit: `feat: expose unified enterprise repository connections`.
 
 ## Task 21: Verify end-to-end compatibility and update shipped architecture
 
-**Files:** Create `src/web/slices/repo-connectors/connections.e2e.test.ts`; extend existing composition, migration, snapshot and runner end-to-end tests. Update `GLOSSARY.md`, `docs/adr/README.md`, `docs/architecture/{README,runtime-capability-matrix,data-model,threat-model}.md` and affected diagrams in `docs/architecture/diagrams/`. Check `.containerignore` and desktop/container build inputs.
+**Files:** Create `src/web/slices/repo-connectors/connections.e2e.test.ts`; extend existing composition, migration, snapshot and end-to-end tests. Update `GLOSSARY.md`, `docs/adr/README.md`, `docs/architecture/{README,runtime-capability-matrix,data-model,threat-model}.md` and affected diagrams in `docs/architecture/diagrams/`. Check `.containerignore` and desktop/container build inputs.
 
 **Interfaces:** No new product interface. Map every spec section 12 proof row to actual test/live evidence and every newly offered operation to a real precondition.
 
 - [ ] Add one browser scenario per meaningful connection flow using synthetic local provider responses: URL/profile selection -> auth completion -> connect -> native issue -> selected run -> drift/recovery/merge confirmation as applicable. Assert denied/blocked paths do not create a connection or write effect. Use no real corporate source/accounts in fixtures.
 - [ ] Run `npm run build`, then `npm run test:browser -- src/web/slices/repo-connectors/connections.e2e.test.ts`; expect new integrated cases to expose any missing wiring, then make only directly related fixes.
-- [ ] Run `npm run check`, `npm test`, `npm exec -- vitest run --config vitest.ui.config.ts`, `npm run coverage`, `bash scripts/test-byoc.sh`, `npm run desktop:smoke` and the documented Linux `bash scripts/container-smoke.sh` in its supported environment. Expect pass and both independent 95% coverage gates; report unavailable environments honestly rather than assuming success.
-- [ ] Repeat owner-authorized live contract proofs through production paths for EMU, GHE cloud and ADO. Verify cross-device sync/takeover, two-device job claims, explicit head-bound merge and grant/runner replacement recovery. Stop on any failed foundational proof; do not ship a silent fallback or flag.
+- [ ] Run `npm run check`, `npm test`, `npm exec -- vitest run --config vitest.ui.config.ts`, `npm run coverage`, `npm run desktop:smoke` and the documented Linux `bash scripts/container-smoke.sh` in its supported environment. Expect pass and both independent 95% coverage gates; report unavailable environments honestly rather than assuming success.
+- [ ] Repeat owner-authorized live contract proofs through production paths for EMU, GHE cloud and ADO. Verify cross-device sync/takeover, two-device job claims, explicit head-bound merge and grant replacement recovery. Stop on any failed foundational proof; do not ship a silent fallback or flag.
 - [ ] Update architecture/ADR status to describe only behavior actually verified and shipped; keep accepted Decisions intact. Add linked repository principal, connector profile, authorization binding and bounded discovery terminology. Reconcile moved-file assertions and all allowlist inputs.
 - [ ] Commit: `test: verify enterprise connectors and document shipped behavior`. Obtain the chosen final review and owner acceptance before integration; do not merge automatically.
 
@@ -368,7 +355,7 @@ This is an experimental/decision task, not a production TDD task. Live proof out
 - Sections 4-5: module ownership and auth/principal lifecycle in Tasks 3-7; no second vault or linked portal login.
 - Section 6: parsing, bounded discovery, overlapping items and native writes in Tasks 2/9-11.
 - Section 7: signed GitHub storage preserved, ADO evidence, attachments, snapshots and jobs in Tasks 13-17.
-- Sections 8-9: PR policies/completion, local and BYOC runs, Git custody and negotiated legacy compatibility in Tasks 12/18-19.
+- Sections 8-9: PR policies/completion, factory-managed runs and Git custody in Tasks 12 and 18.
 - Sections 10-11: forward-only upgrades and the selected UX in Tasks 3/10-11/13/16-17/20.
 - Sections 12-14: proof evidence and architecture/decision handoff in Tasks 1/21.
 - All five Review Focus cases have named tests. Public method/type names above are the vocabulary for subsequent tasks; implementation may split internals but must update dependent signatures atomically.

@@ -179,8 +179,7 @@ Do:
 Full: .impeccable/design-full.md
 
 Use the [design guide](.impeccable/design-full.md) for layout and interaction,
-the [portal index](.impeccable/surfaces/portal.md) for individual pages and
-the [runner brief](.impeccable/surfaces/src-byoc-runner-src-ui-assets-index-html.md)
-for its separate loopback UI. [Shared CSS](src/web/portal.css) and the
+and the [portal index](.impeccable/surfaces/portal.md) for individual pages.
+[Shared CSS](src/web/portal.css) and the
 [Svelte components](src/web/) define the rendered portal; the
 [component samples](.impeccable/design.json) illustrate the design.

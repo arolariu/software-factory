@@ -40,17 +40,15 @@ erDiagram
   runs ||--o{ run_activity_events : orders
   runs ||--o| run_workspaces : uses
   run_sessions ||--o| run_local_turns : executes
-  runs ||--o{ run_loadouts : pins
-  run_loadouts ||--o{ run_loadout_items : contains
-  runs ||--o{ byoc_leases : dispatches
-  runners ||--o{ byoc_leases : holds
-  byoc_leases ||--o{ byoc_questions : asks
-  runs ||--o{ byoc_tool_audit : audits
+  plugins |o--o{ mcp_servers : owns
+  mcp_servers ||--o{ mcp_server_versions : versions
+  mcp_server_versions ||--o{ mcp_tool_listings : describes
+  mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v53`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v54`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
-Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
+Identity acknowledges pending credential cleanup only after each vault deletion.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical

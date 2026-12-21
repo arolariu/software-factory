@@ -19,7 +19,7 @@ The owner writes a new work item in the factory with Copilot's help, as a draft 
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) makes factory-managed the only engine for drafting, in offline sessions that read from and write to no repository, and gives drafting no skills, plugins or MCP tools (rule 8).
+- [ADR 0037](0037-two-execution-runtimes.md) keeps drafting tool-free and separate from owner customizations.
 - [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) (accepted): publishing a work item starts from the owner's click (rule 7), and an action is unavailable only when a real precondition fails (rule 6).
 - `main` (d690a20) has no drafting, no create-issue route and no draft tables. Its repository providers only read, and sync stores per-connection snapshots of work items and pull requests.
 - PR #22 found that tool-less model sessions inside the factory work. Its planner ends with a JSON plan checked against a strict schema, with one correction turn; it marks issue text off as untrusted data and neutralizes agent text (`@` mentions, `<!--`, `&` references) before posting it.
@@ -57,7 +57,7 @@ Effect kinds are proposed in ADR 0018, and notice kinds in ADR 0020. The [design
 
 ## Considered options
 
-- **Drafting with customizations.** Skills, plugins and MCP tools in drafting sessions. Not chosen: customizations reach only BYOC sessions (ADR 0010 rule 8); the owner can revisit this.
+- **Drafting with customizations.** Rejected: a drafting session proposes text without tools or owner packages (ADR 0037 rule 4).
 - **Drafting on GitHub's Copilot cloud agent.** Not chosen: an agent task needs a repository and opens pull requests, and the agent doesn't serve Azure DevOps.
 - **Drafts as platform drafts.** Not chosen: GitHub has no issue drafts, and anything created on a platform before **Create** would be a write the owner didn't start (ADR 0011 rule 7).
 - **Read-only repository tools for the drafting session.** Better-grounded drafts. Not chosen: drafting is offline (settled); the snapshot carries the context instead.

@@ -26,7 +26,7 @@ Local repositories do not dispatch scheduled jobs.
 | Review | Mention review followed by a bounded native Copilot review request on a clean head; actionable findings return to a fix pass | Local reviewer turns produce verdict files; implementer turns address findings |
 | Model choice | Planner selection; GitHub controls mention execution. The merger selection is initial attribution, not a guarantee. | Planner, implementer, reviewer and merger models with supported reasoning efforts |
 | Execution boundary | GitHub's agent environment and repository configuration | File and shell tools on the host, **not a container sandbox**. Use trusted repositories. |
-| Factory customizations | No injected packages | One [bundled role package](../../agents/) per turn, not the owner's saved skills, plugins or MCP servers |
+| Factory customizations | No injected packages | One [bundled role package](../../agents/) per turn, not the owner's saved agents, skills, plugins or MCP servers |
 | Visual evidence | Supported when enabled | Supported when enabled |
 | Merge | Owner on GitHub or explicit confirmation in the portal | Same |
 | Source and sequence | [GitHub phases](../../src/server/slices/runs/runtimes/github-managed/) · [S5](diagrams/s5-github-managed-run.md) | [Local phases](../../src/server/slices/runs/runtimes/factory-managed/) · [S6](diagrams/s6-factory-managed-run.md) |

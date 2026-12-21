@@ -1,6 +1,6 @@
 # Runtime contract
 
-[ADR 0010](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+[ADR 0037](../../adr/0037-two-execution-runtimes.md)
 sets the direction: select a runtime explicitly and keep it for the run. This document
 separates the working contract from the proposed common adapter interface. Use the
 [capability matrix](../../architecture/runtime-capability-matrix.md) for prerequisites.
@@ -10,17 +10,16 @@ separates the working contract from the proposed common adapter interface. Use t
 The [HTTP schemas](../../../src/shared/slices/runs/schemas.ts) and
 [run types](../../../src/server/slices/runs/types.ts) use the same
 [wire values](../../../src/shared/slices/runs/constants.ts) for `workMode`:
-`github_managed`, `factory_managed` and `byoc`. All three handle GitHub.com
+`github_managed` and `factory_managed`. Both handle GitHub.com
 issues on one branch and one draft PR. Plan decisions, pieces, activity, recovery
 actions and owner-confirmed merges share one run model.
 
 The [engine dispatch tables](../../../src/server/slices/runs/engine/dispatch.ts)
 select the phase handler for the stored mode and state. Compare the sequences for
-[GitHub assignments and mentions](../../architecture/diagrams/s5-github-managed-run.md),
-[local SDK turns](../../architecture/diagrams/s6-factory-managed-run.md) and
-[runner leases](../../architecture/diagrams/s8-byoc-run.md). The factory's
-[bundled role packages](../../../agents/) are distinct from the owner's
-[pinned BYOC loadouts](../../architecture/diagrams/l5-plugin-install-to-session.md).
+[GitHub assignments and mentions](../../architecture/diagrams/s5-github-managed-run.md) and
+[local SDK turns](../../architecture/diagrams/s6-factory-managed-run.md).
+Factory-managed turns use the [bundled role packages](../../../agents/).
+Neither runtime receives owner agents, skills, plugins or MCP definitions.
 
 ### Run states and phases
 
@@ -44,9 +43,7 @@ payloads and replay protocol are not the current HTTP response shape.
 
 The server returns a reason and the available actions for a run or piece. Prefer
 these over inferring a button from the selected mode. Plan decisions are tied to a
-revision. A retry can carry guidance for the next attempt. BYOC sessions can
-ask the owner a question; the [run detail page](../../../src/web/slices/runs/components/RunPendingStack.svelte)
-offers choices or a free-text reply. General steering across runtimes remains proposed.
+revision. A retry can carry guidance for the next attempt. General steering across runtimes remains proposed.
 
 ### Effects
 
@@ -57,22 +54,22 @@ write just because a runtime process restarted.
 
 ### Portal
 
-`GET /api/connections/:id/run-options` describes availability per mode, model
-and runner. `POST /api/connections/:id/runs` checks [admission](../../../src/server/slices/runs/capabilities.ts)
+`GET /api/connections/:id/run-options` describes availability per mode and model.
+`POST /api/connections/:id/runs` checks [admission](../../../src/server/slices/runs/capabilities.ts)
 for the requested mode. The UI's initial selection is not authorization. A
 mirrored run is not actionable until the owner takes it over.
-[Jobs](../../../src/server/slices/jobs/scheduler/) have a separate contract: a
-job definition can mention BYOC, but the scheduler cannot execute it.
+[Jobs](../../../src/server/slices/jobs/scheduler/scheduler.ts) use the same two
+runtime values. Factory-managed jobs write reports or draft issues. GitHub-managed
+jobs request a draft PR. Both require empty skill and MCP selections.
 
 ## Proposed common adapter
 
-The design calls for a registry of GitHub-managed, factory-managed and BYOC adapters,
-not three independent engines. There is **no generic three-adapter registry today**.
+The design calls for a registry of GitHub-managed and factory-managed adapters.
 The following are interface requirements, not importable TypeScript symbols.
 
 | Operation | Responsibility |
 |---|---|
-| `capabilities`, `probe` | Describe supported phases, platforms, tools, models, concurrency and communication channels. Check a repository and optional runner without writing. Distinguish busy capacity from a missing prerequisite. |
+| `capabilities`, `probe` | Describe supported phases, platforms, tools, models, concurrency and communication channels. Check a repository without writing. Distinguish busy capacity from a missing prerequisite. |
 | `start`, `advance` | Start once and move to the next observation or wait. Return the next wake time instead of sleeping under the engine lock. |
 | `decidePlan`, `retry`, `steer`, `answer` | Apply an available command once, bound to the current revision, attempt or question. Refuse unsupported actions. |
 | `cancel`, `reconcile` | Stop new work; after interruption, compare the recorded intent with upstream evidence before allowing another write. |

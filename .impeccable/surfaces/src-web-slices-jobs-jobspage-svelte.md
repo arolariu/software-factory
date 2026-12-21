@@ -25,8 +25,7 @@ cron expressions, hashes, versions and instructions.
 in template previews and when creating or editing a job. Factory-managed jobs
 save reports or drafts on the artifact branch. The owner publishes individual
 issues. GitHub-managed draft PR jobs open a tracking issue with the instructions
-and assign Copilot at execution time. BYOC definitions can store loadouts but
-cannot run.
+and assign Copilot at execution time. Jobs cannot select owner skills or MCP servers.
 
 **FIRST VIEWPORT:** Keep `My Jobs` and `Starter Templates` in the compact
 register. Put the contract beside the studio and pin output below both.

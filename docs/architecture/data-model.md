@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v53`**) and registered SQL are the source of truth for columns, constraints and
+**`v54`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -19,6 +19,7 @@ directly.
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
 | [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
 | [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
+| [Pending vault cleanup](../../src/server/slices/identity/credentials.ts) | `identity_retired_credentials` |
 | [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
 | [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
@@ -142,6 +143,11 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
 | `workers/` | Reserved by both manifest versions. The factory does not publish here. |
 
+The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the exact
+previously published run schema for reads. The current validator checks both
+run and session modes. Normal metadata writes publish the current schema.
+Upgrade cooperating installations together: older builds can reject it.
+
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
 and `local/branches/` receipts. Each bounded `runs/` checkpoint names the exact
@@ -197,6 +203,14 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 `desktop-vault-key.lock` coordinate processes.
 
 ## Migrations
+
+[Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
+restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
+It clears an unsupported default without changing model selections. Incompatible
+work or unresolved writes block the transaction, leaving the prior version intact.
+Only obsolete credential references are queued in the application database.
+On opening the vault, Identity deletes each entry before acknowledging its
+reference. An interrupted cleanup retries on the next start.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

@@ -50,10 +50,6 @@ sequenceDiagram
     end
     alt Local turns
       Engine->>Runtime: Abort active turn and clean workspace
-    else BYOC leases
-      Engine->>Store: Revoke outstanding leases
-      Engine->>Runtime: Send revocation for offered work
-      Engine->>GitHub: Rotate lent runner Copilot token if needed
     else Cloud tasks
       Engine->>GitHub: Observe outstanding work
     end
@@ -61,10 +57,6 @@ sequenceDiagram
   else Server restarts
     Engine->>Store: Mark in-flight effects uncertain
     Engine->>Store: Recover interrupted local turns
-    opt BYOC runner reconnects
-      Runtime->>Engine: Report held sessions
-      Engine->>Store: Reconcile leases and advance matching epochs
-    end
     Engine->>GitHub: Reconcile effects with remote evidence
     alt Outcome verified
       Engine->>Store: Record result and resume eligible work

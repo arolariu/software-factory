@@ -23,7 +23,7 @@ Paths in historical **Context** sections may refer to earlier layouts.
 | [0002](0002-frontend-svelte-static-app-on-the-factory-origin.md) | Serve a Svelte SPA from the factory origin | Amended by 0036 for routing. [Portal HTTP client](../../src/web/shell/http/client.ts), [shell state, repository coverage, scoped commands, shortcuts, notification pauses, banner priority, draft review and display preferences](../architecture/README.md#from-the-browser-to-the-server), [routes, queue navigation, per-run stop requests, Elsewhere scroll restoration, deep links and leave guards](../architecture/diagrams/x1-portal-sitemap.md) and [same-origin evidence reads](../architecture/README.md#observe-and-recover); see proposed 0032 for slice layout |
 | [0003](0003-backend-one-node-process-fastify-modular-monolith.md) | Use one Node process and Fastify modules | [Server components](../architecture/diagrams/c3a-factory-server-components.md); see proposed 0032 for slice layout |
 | [0004](0004-storage-embedded-sqlite-and-a-separate-vault.md) | Use embedded SQLite and a separate credential vault | [Actual schema and backups](../architecture/data-model.md); [owner-confirmed MCP secret removal and partial reference lists](../architecture/README.md#from-the-browser-to-the-server) |
-| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026; [bounded access checks, per-binding reconciliation and owner-confirmed repository disconnect](../architecture/diagrams/s2-connect-a-repository-and-sync.md) and [bulk and duplicate-run stop reviews under current access](../architecture/diagrams/s11-stop-and-recovery.md) |
+| [0011](0011-one-owner-per-factory-and-every-capability-on.md) | One owner; preconditions rather than feature gates | Amended by 0026 and 0037; [bounded access checks, per-binding reconciliation and owner-confirmed repository disconnect](../architecture/diagrams/s2-connect-a-repository-and-sync.md) and [bulk and duplicate-run stop reviews under current access](../architecture/diagrams/s11-stop-and-recovery.md) |
 | [0026](0026-owner-initiated-in-portal-pull-request-merge.md) | Allow an explicit, head-bound owner merge in the portal | Amends 0011 and 0012; neither [live merge evidence](../architecture/diagrams/s10-needs-you.md) nor [base- and head-bound file previews](../architecture/threat-model.md#boundaries) authorize a merge |
 | [0036](0036-serve-a-static-sveltekit-portal-from-fastify.md) | Serve a static SvelteKit portal from Fastify | Amends 0002, 0031 and 0032. [Browser routes and loaders](../../src/web/routes/), [read lifetimes and recovery](../architecture/README.md#from-the-browser-to-the-server), [single application server](../architecture/diagrams/c2-containers.md) and [run pulse versus Activity](../architecture/diagrams/s3-poll-event-log-live-update.md) |
 | [0037](0037-two-execution-runtimes.md) | GitHub-managed and factory-managed execution behind one contract | Supersedes 0010 and amends 0005 and 0011. [Two-runtime design](../superpowers/specs/2026-12-21-two-runtime-execution-design.md) |
@@ -37,8 +37,8 @@ Paths in historical **Context** sections may refer to earlier layouts.
 | [0014](0014-work-items-are-drafted-offline-and-published-through-the-connector.md) | Drafting and explicit publication | [Bounded tool-less suggestions, field-aware undo, conflict review, local screenshot previews and confirmed draft discard](../architecture/diagrams/s4-draft-and-publish-a-work-item.md); only brainstorms persist a discussion (0035) |
 | [0015](0015-one-connector-per-platform-and-azure-devops-writes.md) | Connector port and Azure DevOps writes | Shared [URL inspection and non-secret profile schemas](../../src/shared/slices/repo-connectors/) exist; managed setup still registers GitHub.com only |
 | [0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) | Run state and effect reconciliation | See the [engine](../superpowers/specs/2026-11-29-run-engine-design.md) for current states and receipts and [owner decisions](../architecture/diagrams/s10-needs-you.md) for portal revalidation |
-| [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers all three runtimes; telemetry has a separate stream |
-| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v53`) and `user_version` still determine order |
+| [0020](0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) | Polling and unified event delivery | Unified `run_activity_events` covers both runtimes and the engine; telemetry has a separate stream |
+| [0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) | Storage ownership and migration ledger | Explicit versions (`v54`) and `user_version` still determine order |
 | [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes ([grant flows](../architecture/diagrams/s1-sign-in-claim-and-grants.md)) |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
@@ -76,8 +76,8 @@ The owner retired these proposals on 2026-12-21 with [0037](0037-two-execution-r
 
 ## Reserved numbers
 
-**0025** is reserved for CI and quality gates. The existing [desktop](../../.github/workflows/desktop-ci.yml)
-and [BYOC](../../.github/workflows/byoc-runner-ci.yml) workflows run on pushes to `main`;
+**0025** is reserved for CI and quality gates. The [desktop workflow](../../.github/workflows/desktop-ci.yml)
+runs on pushes to `main`;
 the reservation is not a required-check policy.
 
 ## Issue decisions

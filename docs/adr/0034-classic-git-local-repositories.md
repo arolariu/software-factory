@@ -55,5 +55,5 @@ an unsigned branch cannot silently transfer execution authority.
 ## References
 
 - [Classic Git design](../superpowers/specs/2026-12-17-classic-git-connector-design.md)
-- [Runtime contract](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+- [Runtime contract](0037-two-execution-runtimes.md)
 - [Explicit merge](0026-owner-initiated-in-portal-pull-request-merge.md)

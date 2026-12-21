@@ -54,7 +54,7 @@ Operators can also configure OTLP export without rebuilding the portal.
 13. Every server-originated and browser-ingested span, metric, and log MUST pass through `src/server/core/telemetry/sanitize.ts` before reaching `stdout`, `otel.ndjson`, SSE, or OTLP:
     - Hard-blocked attribute key substrings (`token`, `secret`, `password`, `passwd`, `cookie`, `authorization`, `auth_header`, `apikey`, `api_key`, `credential`, `private_key`, `prompt`, `transcript`, `body`, `content`, `message_text`, `diff`, `patch`, `stdout`, `stderr`, `sql_params`, `query_string`, `url.query`, `url.full`, `http.url`, `http.target`, `user_input`, `issue_body`, `pr_body`, `custom_instructions`) MUST always be dropped.
     - Values matching secret patterns (`gh[pousr]_`, `github_pat_`, `Bearer`, `Basic`, PEM private key blocks, URLs with `?` query strings or `user:pass@` credentials) MUST be replaced with `'[REDACTED]'`.
-    - Only allow-listed structured attribute namespaces (≤ 160 characters, primitives only) MAY be exported. Opaque correlation IDs (`run.id`, `session.id`, `job.id`, `runner.id`, `connection.id`, etc.) are permitted on traces and logs ONLY and MUST be stripped from metrics to keep metric cardinality bounded.
+    - Only allow-listed structured attribute namespaces (≤ 160 characters, primitives only) MAY be exported. Opaque correlation IDs (`run.id`, `session.id`, `job.id`, `connection.id`, etc.) are permitted on traces and logs ONLY and MUST be stripped from metrics to keep metric cardinality bounded.
     - Errors MUST be normalized into `SafeErrorInfo` (`type`, safe `code`, and up to 6 repo-relative stack `frames` matching `src/...`, `dist/...`, `assets/...`, or `node:...`); raw `error.message` and absolute host paths MUST NOT be emitted.
 
 ## Considered options
@@ -66,7 +66,7 @@ Operators can also configure OTLP export without rebuilding the portal.
 
 ## Consequences
 
-- **Good:** Developers and AI coding agents can reconstruct any failure across Svelte, Fastify, SQLite, git, external platforms, local Copilot sessions, scheduled jobs, and BYOC boundaries from one W3C-correlated NDJSON stream via `stdout`, `<dataDir>/telemetry/otel.ndjson`, or `GET /api/telemetry/{stream,recent}` with zero external infrastructure.
+- **Good:** Developers and AI coding agents can reconstruct any failure across Svelte, Fastify, SQLite, git, external platforms, local Copilot sessions and scheduled jobs from one W3C-correlated NDJSON stream via `stdout`, `<dataDir>/telemetry/otel.ndjson`, or `GET /api/telemetry/{stream,recent}` with zero external infrastructure.
 - **Good:** Operators who already run an OTLP collector can fan out sanitized server and browser signals using standard `OTEL_EXPORTER_OTLP_*` variables without rebuilding the portal or changing code.
 - **Good:** Zero new npm dependencies; desktop sidecar `stdout` IPC and CLI subcommands remain intact; Vitest output stays silent by default.
 - **Cost:** Shared OTel JS v3 browser modules add `15.77 kB` gzipped to the Vite web bundle.

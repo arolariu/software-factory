@@ -164,8 +164,7 @@ Production Proof is a compact, light-only workbench: a pale proof rail, a lilac 
 
 An issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the [shared CSS](../src/web/portal.css) and [portal components](../src/web/) for current behavior.
 
-See the [portal surface index](surfaces/portal.md) and the separate
-[runner UI](surfaces/src-byoc-runner-src-ui-assets-index-html.md) for interaction
+See the [portal surface index](surfaces/portal.md) for interaction
 requirements. Review each changed surface, update its brief and record the
 provenance of any shipped raster assets.
 
@@ -236,7 +235,7 @@ In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the 
 
 Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Under the [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md), target at least 18 complete **single-line** rows at 1080 × 720 and 24 at 1440 × 900. Longer titles and [calendar dates](../src/web/shell/ui/when.ts) can wrap and reduce the visible count. Keep the action accessible without scrolling sideways.
 
-[Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub, Factory and BYOC within Managed Runtimes.
+[Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub and Factory within Managed Runtimes.
 
 ## Elevation & Depth
 
