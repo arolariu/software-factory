@@ -5,9 +5,10 @@ import type { OperationAcceptedDto } from '../../../shared/slices/repositories/s
 import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
+import { isWorkMode } from './constants.js';
 import { workModeLabel } from './labels.js';
 
-export type { RunLaunch };
+export { isWorkMode, type RunLaunch };
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
@@ -72,8 +73,6 @@ export function confirmedRunId(receipt: RunAcceptedDto): string {
 }
 
 type WorkMode = keyof RunOptionsDto['workModes'];
-export const isWorkMode = (mode: string | undefined): mode is WorkMode =>
-  mode === 'github_managed' || mode === 'factory_managed';
 
 /** Computes the one-click default {@link RunLaunch} configuration from `options`, or `undefined` when unavailable. */
 export function defaultRunLaunch(options: RunOptionsDto): RunLaunch | undefined {

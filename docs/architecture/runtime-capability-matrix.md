@@ -42,8 +42,11 @@ Copilot account, installation permissions, push access, model choices and runtim
 preconditions. A saved available mode is preferred, then GitHub-managed if available,
 then factory-managed. With neither available, the picker leaves both unselected.
 At start the server rechecks the **requested** mode without reusing a cached
-offer. It re-reads the issue and verifies push access and the immutable
-repository ID. An unavailable option is not a fallback authorization.
+offer or, for factory-managed execution, a cached Git version check. It
+re-reads the issue and verifies push access and the immutable repository ID.
+If a prerequisite fails, the server discards the offer and returns the reason
+in the `workMode` problem field. **Retry loading options** is read-only. The
+owner must select a runtime again before starting.
 
 | Requirement | Factory-managed | GitHub-managed |
 |---|---|---|

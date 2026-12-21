@@ -17,7 +17,7 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createActivityEventBus, type ActivityEventBus } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import { createSdkEventNormalizer, type RawSdkEvent, type SdkEventNormalizer } from './activity/normalize.js';
-import { createRunCapabilities, type CatalogModel } from './capabilities.js';
+import { createRunCapabilities, type CapabilityDeps, type CatalogModel } from './capabilities.js';
 import {
   createArtifactTakeoverPort,
   createRunCommands,
@@ -44,7 +44,6 @@ export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
-import type { GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import {
   createLocalSessionSupervisor,
   defaultMaxConcurrentLocalSessions,
@@ -124,7 +123,7 @@ export interface CreateRunsDeps {
   access?: RunAccessService;
   workspacesRoot?: string;
   visualUploader?: VisualEvidenceUploader | null;
-  probeGit?: () => Promise<GitProbeResult>;
+  probeGit?: CapabilityDeps['probeGit'];
   localSessionOptions?: {
     createClient?: LocalClientFactory;
     maxConcurrent?: number;

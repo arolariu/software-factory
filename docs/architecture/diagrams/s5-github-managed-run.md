@@ -9,7 +9,11 @@ sequenceDiagram
   participant GitHub
   participant Agent as Copilot cloud agent
   Owner->>Factory: Start GitHub-managed run
-  Factory->>GitHub: Verify access and assign Copilot to the issue
+  Factory->>GitHub: Recheck assignment, issue and repository access
+  break Prerequisite failed
+    Factory-->>Owner: Explain why and require a fresh choice
+  end
+  Factory->>GitHub: Assign Copilot to the issue
   GitHub->>Agent: Plan only
   Agent->>GitHub: Open draft PR with plan and ADR
   Factory->>GitHub: Observe task, discover PR and validate plan at head

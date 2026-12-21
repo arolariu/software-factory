@@ -6,7 +6,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import type { RunDefaults } from './store/store.js';
 import { createRunCapabilities, type ActivePiece, type CatalogModel, type RunConnection } from './capabilities.js';
-import type { GitProbeResult } from './runtimes/factory-managed/git-exec.js';
+import { probeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
 import { marker } from './instructions/shared-instructions.js';
 import { RunAccessLost, type GitHubPort, type IssueInfo, type RunPorts } from './types.js';
 
@@ -31,6 +31,10 @@ const connection: RunConnection = {
   id: 'conn', repoId: 'repo', generation: 2, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, subject: '14', identityId: 'identity',
 };
+const classicGit: RunConnection = {
+  ...connection, grantId: null, provider: 'local_git', targetBranch: 'main',
+  runModes: ['factory_managed'], target: { ...connection.target, host: 'local' },
+};
 const account = { id: 'copilot', host: 'github.com', accountLabel: 'alice', state: 'connected', entitlement: 'verified' } as const;
 const issue: IssueInfo = {
   number: 42, id: 'I_42', url: 'https://github.com/org/repo/issues/42', state: 'open', title: 'Fix pagination on large imports',
@@ -40,7 +44,7 @@ const start = (patch: Partial<StartRunDto> = {}): StartRunDto => ({
   startRequestId: 'start-1', workItemKey: '42', copilotAccountId: 'copilot', workMode: 'github_managed', ...patch,
 });
 
-function world() {
+function world(gitProbe?: typeof probeGit) {
   const state = {
     settings: { mode: 'all' } as TeamRunSettings,
     connection: connection as RunConnection | undefined,
@@ -101,10 +105,10 @@ function world() {
     },
     defaults: () => state.defaults,
     activePieces: (repoId) => repoId === 'repo' ? state.pieces : [],
-    async probeGit() {
+    probeGit: gitProbe ?? (async () => {
       state.calls.push('probeGit');
       return state.git;
-    },
+    }),
     now: () => state.clock,
   });
   return { state, capabilities, github };
@@ -120,11 +124,11 @@ function closed(reasonCode: string, copilotAccountId: string | null) {
 }
 
 const gitUnavailable = { available: false, reasonCode: 'GIT_UNAVAILABLE' };
+const refused = (code: string) => ({ code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code }] });
 
 it('keeps Classic Git factory-only when Copilot, Git or repository writes are unavailable', async () => {
   const { state, capabilities } = world();
-  state.connection = { ...connection, grantId: null, provider: 'local_git', targetBranch: 'main',
-    runModes: ['factory_managed'], target: { ...connection.target, host: 'local' } };
+  state.connection = classicGit;
   const options = () => capabilities.options(requester, 'conn', {});
   state.repository.canPush = false;
   expect(await options()).toMatchObject({ start: { reasonCode: 'WRITE_ACCESS_REQUIRED' },
@@ -195,7 +199,7 @@ it.each<[string, (state: State) => void, string, string | null]>([
   expect(options).toEqual(closed(reasonCode, copilotAccountId));
   expect(Value.Check(RunOptionsResponse, options)).toBe(true);
   expect(state.calls).not.toContain('models');
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused(reasonCode));
 });
 
 it('offers runs to an account whose cloud agent entitlement is unverified', async () => {
@@ -361,7 +365,7 @@ it('lists the models as unavailable when the catalog fails', async () => {
     defaults: null,
   });
   expect(Value.Check(RunOptionsResponse, options)).toBe(true);
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused('MODELS_UNAVAILABLE'));
 
   state.catalog = catalog.map((model) => ({ ...model, enabled: false }));
   expect(await capabilities.options(requester, 'conn', {}))
@@ -472,24 +476,46 @@ it('caches the probe for 60 seconds', async () => {
   expect(probes()).toEqual(['portsFor:conn:copilot', 'portsFor:conn:work', 'portsFor:conn:copilot']);
 });
 
-it('rechecks assignment and local Git at start even inside the offer cache lifetime', async () => {
-  const { state, capabilities } = world();
-  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed.available).toBe(true);
-  state.assignable = false;
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
-
-  state.settings = { mode: 'factory_managed' };
-  expect((await capabilities.options(requester, 'conn', {})).workModes.factory_managed.available).toBe(true);
-  state.git = { available: false, reasonCode: 'GIT_UNAVAILABLE', version: null };
-  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' })))
-    .rejects.toThrow('CAPABILITY_UNAVAILABLE');
+it.each([connection, classicGit])('rechecks host Git for a factory-managed start on $provider despite a warm Git cache', async (target) => {
+  const { state, capabilities } = world(probeGit);
+  state.connection = target;
+  const options = () => capabilities.options(requester, 'conn', {});
+  expect((await options()).workModes.factory_managed.available).toBe(true);
+  try {
+    vi.stubEnv('PATH', '');
+    expect((await options()).workModes.factory_managed.available).toBe(true);
+    await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' })))
+      .rejects.toMatchObject(refused('GIT_UNAVAILABLE'));
+    expect((await options()).workModes.factory_managed).toEqual(gitUnavailable);
+    if (target.provider === 'github') {
+      await expect(capabilities.admit(requester, 'conn', start())).resolves.toMatchObject({ workMode: 'github_managed' });
+    }
+  } finally {
+    vi.unstubAllEnvs();
+    await probeGit({ force: true });
+  }
 });
 
-it('refuses a run if push access disappears before the final repository read', async () => {
+it.each([
+  ['lost', false],
+  ['unverified', new ApiFailure('PROVIDER_ERROR')],
+] as const)('discards a cached offer when assignment is %s at start', async (_, assignment) => {
+  const { state, capabilities } = world();
+  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed.available).toBe(true);
+  state.assignable = assignment;
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused('COPILOT_NOT_ASSIGNABLE'));
+  state.assignable = false;
+  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed)
+    .toEqual({ available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' });
+});
+
+it('refuses a run and discards the cached offer if push access disappears at the final repository read', async () => {
   const { state, capabilities, github } = world();
-  vi.spyOn(github, 'repository').mockResolvedValueOnce(state.repository)
-    .mockResolvedValueOnce({ ...state.repository, canPush: false });
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  expect((await capabilities.options(requester, 'conn', {})).start.available).toBe(true);
+  vi.spyOn(github, 'repository').mockResolvedValueOnce(state.repository);
+  state.repository = { ...state.repository, canPush: false };
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused('WRITE_ACCESS_REQUIRED'));
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('WRITE_ACCESS_REQUIRED', 'copilot'));
 });
 
 it('admits a run bound to the connection, the requester and the issue', async () => {
@@ -627,10 +653,13 @@ it('refuses an unknown work mode with CAPABILITY_UNAVAILABLE', async () => {
 });
 
 it('refuses a start when access is lost after the probe', async () => {
-  const { state, capabilities } = world();
-  await capabilities.options(requester, 'conn', {});
-  state.portsError = new RunAccessLost('REAUTH_REQUIRED');
-  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+  const { state, capabilities, github } = world();
+  vi.spyOn(github, 'repository').mockImplementationOnce(async () => {
+    state.portsError = new RunAccessLost('REAUTH_REQUIRED');
+    return state.repository;
+  });
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toMatchObject(refused('REAUTH_REQUIRED'));
+  expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('REAUTH_REQUIRED', 'copilot'));
 });
 
 it('refuses a closed issue with ISSUE_CHANGED', async () => {

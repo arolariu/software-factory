@@ -1,5 +1,5 @@
 import type { RunDetailDto, RunsDto } from '../../../shared/slices/runs/schemas.js';
-import { WORK_MODE_LABELS } from './constants.js';
+import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
 export const workModeLabel = WORK_MODE_LABELS;
@@ -8,7 +8,7 @@ export const teamRunsSettingsHref = '/settings#runtimes';
 
 export function prerequisiteHref(code: string): string | null {
   switch (code) {
-    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED':
+    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED': case 'REAUTH_REQUIRED':
     case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
     case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
     default: return null;
@@ -26,6 +26,12 @@ const REASONS = new Map(
     COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
+    REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
+    ACCOUNT_CHANGED: 'Connect a Copilot account that matches the repository connection.',
+    ACCESS_LOST: 'Check your access and reconnect this repository.',
+    TARGET_GONE: 'The connected repository is unavailable. Check its location and reconnect it.',
+    CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Settings.',
+    GENERATION_ADVANCED: 'The repository was reconnected. Refresh and check your access.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
     CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
@@ -136,8 +142,8 @@ const counted = (count: number, one: string, many: string) =>
   `${amount.format(count)} ${count === 1 ? one : many}`;
 
 /** Maps an API reason/problem `code` to actionable owner-facing copy. */
-export function reasonText(code: string): string {
-  return REASONS.get(code) ?? 'Unavailable · reason not recognized';
+export function reasonText(code: string, fallback = 'Unavailable · reason not recognized'): string {
+  return REASONS.get(code) ?? fallback;
 }
 
 /** Maps a merge-specific API problem `code` to actionable owner-facing copy. */
@@ -147,9 +153,7 @@ export function mergeReasonText(code: string): string {
 
 /** Formats a run `workMode` into its display label (`'Unknown work mode'` for unrecognized values). */
 export function workModeText(mode: string): string {
-  return mode === 'github_managed' || mode === 'factory_managed'
-    ? WORK_MODE_LABELS[mode]
-    : 'Unknown work mode';
+  return isWorkMode(mode) ? WORK_MODE_LABELS[mode] : 'Unknown work mode';
 }
 
 /** Formats a local SDK turn `failureCategory` into human-readable copy. */

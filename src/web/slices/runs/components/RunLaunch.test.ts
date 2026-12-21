@@ -371,6 +371,78 @@ it.each([
   expect(onStarted).not.toHaveBeenCalled();
 });
 
+it('requires fresh options and an explicit runtime choice after GitHub assignment is refused', async () => {
+  const starts: unknown[] = [];
+  const { fetcher, onStarted } = launch(runOptions(), (init) => {
+    starts.push(JSON.parse(String(init.body)));
+    return starts.length === 1 ? Response.json({
+      code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'COPILOT_NOT_ASSIGNABLE' }],
+    }, { status: 409 }) : Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
+  });
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await configureButton().click();
+  await github.click();
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent("Copilot can't be assigned issues in this repository.");
+  await expect.element(startButton()).not.toBeInTheDocument();
+
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({
+    workModes: { github_managed: unavailable('COPILOT_NOT_ASSIGNABLE'), factory_managed: available },
+  })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(github).toBeDisabled();
+  await expect.element(factory).toBeEnabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(startButton()).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(startButton()).toHaveAccessibleDescription('Choose a runtime in Configure run.');
+  await configureButton().click();
+  await factory.click();
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }]);
+  expect(onStarted).not.toHaveBeenCalled();
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed' }]);
+});
+
+it('removes a quick start when write access is lost, even if the next options read fails', async () => {
+  const { fetcher } = launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'WRITE_ACCESS_REQUIRED' }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('You need write access to this repository.');
+  await expect.element(startButton()).not.toBeInTheDocument();
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 502 }));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  await expect.element(startButton()).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs', '/api/connections/r.1/run-options',
+  ]);
+});
+
+it('points to Settings when the selected account needs authorization at start', async () => {
+  launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'REAUTH_REQUIRED' }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(target.textContent).toContain('Reconnect your GitHub or Copilot authorization');
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
+});
+
+it.each([undefined, 'NEW_BLOCKER'])('offers a safe read-only retry for an unrecognized launch refusal (%s)', async (code) => {
+  launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: code && [{ field: 'workMode', code }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('The selected run options are unavailable. Reload them before starting a run.');
+  await expect.element(page.getByRole('button', { name: 'Retry loading options' })).toBeVisible();
+  expect(target.textContent).not.toMatch(/NEW_BLOCKER|CAPABILITY_UNAVAILABLE|Retry start/);
+});
+
 it.each(['loading run options', 'starting'] as const)('hands an access problem while %s to onAccessLost', async (phase) => {
   const denied = () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
   const { onAccessLost, onStarted } = launch(phase === 'starting' ? runOptions() : denied(), denied, true);

@@ -28,6 +28,10 @@ each runtime. Verify the default Copilot account and [installation permissions](
 GitHub-managed requires **All runtimes**. Factory-managed runs need
 Git 2.38+ on the factory host. A catalog check alone does not grant repository access.
 
+**A start was refused after options loaded.** Resolve the reported prerequisite,
+then choose **Retry loading options**. Select the runtime again and review
+the models before starting. Reloading the options never starts a run.
+
 **A saved agent, skill, plugin or MCP tool does not appear in a run.**
 The [owner libraries](docs/operations.md#customizations) store definitions
 for editing and inspection. Neither runtime loads them.

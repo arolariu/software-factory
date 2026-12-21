@@ -2,7 +2,7 @@
   import { onMount } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import type { RunOptionsDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
-  import { problemCode, requestVersion } from '../../../shell/http/client.js';
+  import { problemCode, problemFields, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
@@ -35,6 +35,7 @@
   let loadFailed = $state(false);
   let reading = false;
   let configuring = $state(false);
+  let requiresChoice = $state(false);
   let gear = $state<HTMLButtonElement>();
   let workMode = $state<WorkMode>();
   let plannerId = $state('');
@@ -87,6 +88,7 @@
     if (reading || panel.signal.aborted || lifetime.aborted) return;
     reading = true;
     loadFailed = false;
+    problem = '';
     const signal = AbortSignal.any([lifetime, panel.signal]);
     const requested = connectionId;
     try {
@@ -94,18 +96,18 @@
       if (signal.aborted || requested !== connectionId) return;
       models = loaded.models.items;
       options = loaded;
+      if (requiresChoice) configure();
     } catch (error) {
       if (!signal.aborted && requested === connectionId && !onAccessLost(error)) loadFailed = true;
     } finally { reading = false; }
   }
 
-  function toggleConfigure() {
-    configuring = !configuring;
-    if (!configuring) return;
+  function configure() {
+    configuring = true;
     const defaults = options?.defaults;
     const availableMode = (mode: string | undefined): mode is WorkMode =>
       isWorkMode(mode) && options?.workModes[mode]?.available === true;
-    workMode = availableMode(defaults?.workMode) ? defaults.workMode
+    workMode = requiresChoice ? undefined : availableMode(defaults?.workMode) ? defaults.workMode
       : supportedModes.find(([mode]) => availableMode(mode))?.[0];
     plannerId = defaults?.planner.model ?? '';
     plannerEffort = defaults?.planner.reasoningEffort ?? '';
@@ -145,7 +147,16 @@
       const code = problemCode(error);
       if (code) {
         attempt = undefined;
-        problem = reasonText(code);
+        problem = code;
+        if (code === 'CAPABILITY_UNAVAILABLE') {
+          const fields = problemFields(error);
+          if (Array.isArray(fields)) problem = fields.find((entry) => entry?.field === 'workMode')?.code || code;
+          options = undefined;
+          models = [];
+          loadFailed = true;
+          // A fresh offer may default to a different host than the owner chose.
+          requiresChoice = true;
+        }
       } else attempt = { input, state: 'retry' };
     }
   }
@@ -163,7 +174,11 @@
 
 <div class="run-launch">
   {#if loadFailed}
-    <p role="alert">Could not check run options.</p>
+    {@const fix = problem && prerequisiteHref(problem)}
+    <p role="alert">{problem
+      ? reasonText(problem, 'The selected run options are unavailable. Reload them before starting a run.')
+      : 'Could not check run options.'}</p>
+    {#if fix}<a href={fix}>Open settings</a>{/if}
     <button type="button" onclick={loadOptions}>Retry loading options</button>
   {:else if !options}
     <p class="muted" role="status">Checking run options...</p>
@@ -174,12 +189,13 @@
     <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
     <button class="primary" type="button" onclick={() => void send(input)}>Retry start</button>
   {:else}
-    {@const defaultLaunch = defaultRunLaunch(options)}
+    {@const defaultLaunch = requiresChoice ? undefined : defaultRunLaunch(options)}
     {@const mode = options.defaults && isWorkMode(options.defaults.workMode) && options.workModes[options.defaults.workMode]}
     {@const blocked = !options.start.available ? options.start.reasonCode : mode && !mode.available ? mode.reasonCode : null}
     {@const fix = blocked && prerequisiteHref(blocked)}
-    {@const startNote = blocked ? reasonText(blocked) : defaultLaunch ? '' : 'Choose models in Configure run.'}
-    {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
+    {@const startNote = blocked ? reasonText(blocked) : defaultLaunch ? ''
+      : requiresChoice ? 'Choose a runtime in Configure run.' : 'Choose models in Configure run.'}
+    {#if problem}<p class="problem" role="alert">{reasonText(problem)}</p>{/if}
     {#if !configuring}
       {#if defaultLaunch}
         <span class="note" id={`${fieldId}-preview`}>{launchFacts(defaultLaunch, options).slice(0, 2)
@@ -188,7 +204,8 @@
       <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : `${fieldId}-preview`}
         onclick={() => defaultLaunch && begin(defaultLaunch)}>Start run</button>
     {/if}
-    <button bind:this={gear} class="gear" type="button" aria-label="Configure run" aria-expanded={configuring} onclick={toggleConfigure}>
+    <button bind:this={gear} class="gear" type="button" aria-label="Configure run" aria-expanded={configuring}
+      onclick={() => configuring ? cancel() : configure()}>
       <svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2.2"/><path stroke-width="2.6" stroke-linecap="butt" d="M12 3.4V6m0 12v2.6M3.4 12H6m12 0h2.6M5.92 5.92l1.84 1.84m8.48 8.48 1.84 1.84M5.92 18.08l1.84-1.84m8.48-8.48 1.84-1.84"/></svg>
     </button>
     {#if startNote && !configuring}<span class="note" id={`${fieldId}-start`}>{startNote}</span>{/if}

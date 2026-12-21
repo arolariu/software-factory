@@ -10,6 +10,11 @@ sequenceDiagram
   participant SDK as Copilot SDK supervisor
   participant Repo as Hosted or Classic Git repository
   Owner->>Engine: Start factory-managed run
+  Engine->>Workspace: Check host Git without using a cached result
+  Engine->>Repo: Verify issue and write access
+  break Prerequisite failed
+    Engine-->>Owner: Explain why and require a fresh choice
+  end
   Engine->>Workspace: Prepare private branch and checkout
   Engine->>SDK: Start planner with bundled planner package
   SDK->>Workspace: Write plan and ADR
