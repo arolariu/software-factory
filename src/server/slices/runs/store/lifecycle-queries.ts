@@ -37,18 +37,15 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
 
   const insertRun = db.prepare(`INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,
       copilot_account_id,repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
-      parent_issue_number,title,issue_url,work_mode,runner_id,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
+      parent_issue_number,title,issue_url,work_mode,custom_instructions,planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,
       reviewer_effort,reviewer_same_family,merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,next_poll_at,created_at,updated_at,
       sync_mode,owner_device_id,owner_device_name,ownership_epoch,snapshot_version,synced_snapshot_version,legacy_free_text_redacted,remote_blob_sha)
     VALUES (@id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,@repoOwner,@repoName,
-      @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@runnerId,
+      @providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,@workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,
       @customInstructions,@plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,@mergerModel,@mergerEffort,
       @conflictMaxAttempts,@conflictStageMs,'planning',@at,@at,@at,
       'owned',@ownerDeviceId,@ownerDeviceName,1,1,0,0,NULL)
     ON CONFLICT DO NOTHING`);
-  const updateRunRunnerIdStmt = db.prepare<[string, number, string]>(
-    "UPDATE runs SET runner_id=?,updated_at=? WHERE id=? AND work_mode='byoc'",
-  );
   const activeForIssue = db.prepare<[string, string], RunRow>(
     `SELECT * FROM runs WHERE repo_id=? AND work_item_key=? AND ${NONTERMINAL_RUN_SQL}
     ORDER BY CASE WHEN sync_mode='owned' AND state<>'stopping' THEN 0 WHEN sync_mode='owned' THEN 1 ELSE 2 END, created_at DESC, id LIMIT 1`,
@@ -70,7 +67,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
         ((state<>'awaiting_approval' OR work_mode='github_managed' OR pull_number IS NOT NULL)
           AND (state<>'needs_attention' OR attention_code IN
             ('PIECES_BLOCKED','PLANNER_WAITING','RUNS_DISABLED','VISUAL_EVIDENCE_INVALID'))
-          AND (state<>'needs_recovery' OR (resume_state='planning' AND (attention_code IS NULL OR attention_code<>'RUNNER_LOST')))
+          AND (state<>'needs_recovery' OR resume_state='planning')
           AND next_poll_at<=?)
         OR id IN (SELECT run_id FROM run_conflict_stages WHERE outcome='running' AND deadline_at<=?)
       )
@@ -90,7 +87,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
     [],
     { id: string; requester_id: string; connection_id: string; snapshot_version: number }
   >(
-    "SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND work_mode<>'byoc' AND (remote_blob_sha IS NULL OR snapshot_version>synced_snapshot_version) ORDER BY created_at ASC,id ASC",
+    "SELECT id,requester_id,connection_id,snapshot_version FROM runs WHERE sync_mode='owned' AND (remote_blob_sha IS NULL OR snapshot_version>synced_snapshot_version) ORDER BY created_at ASC,id ASC",
   );
   const writeRun = db.prepare(
     `UPDATE runs SET state=?,resume_state=?,attention_code=?,attention_note=?,pending_feedback=?,
@@ -284,7 +281,6 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       const inserted = insertRun.run({
         ...run,
         id,
-        runnerId: run.runnerId ?? null,
         customInstructions: run.customInstructions ?? null,
         ownerDeviceId: run.ownerDeviceId ?? null,
         ownerDeviceName: run.ownerDeviceName ?? null,
@@ -303,11 +299,6 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       });
       if (inserted.changes === 0) throw new ApiFailure('RUN_ALREADY_ACTIVE');
       return id;
-    },
-    updateRunnerId(runId: string, runnerId: string): boolean {
-      const changed = updateRunRunnerIdStmt.run(runnerId, now(), runId).changes > 0;
-      if (changed) touchOwnedSnapshotVersion(runId);
-      return changed;
     },
     run: load,
     bumpSnapshotVersion(runId: string): number {

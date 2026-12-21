@@ -3,11 +3,6 @@ import { ApiFailure } from '../../../core/http/problems.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { createEffectsRunner, RunStopping } from '../effects-runner.js';
 import type { PhaseContext } from '../phase.js';
-import { byocConflicts, enterByocConflictStage } from '../runtimes/byoc/conflicts.js';
-import type { ByocPhaseContext } from '../runtimes/byoc/context.js';
-import { byocPieces } from '../runtimes/byoc/pieces.js';
-import { byocPlanning } from '../runtimes/byoc/planning.js';
-import { byocWatch } from '../runtimes/byoc/watch.js';
 import {
   enterFactoryConflictStage,
   factoryConflicts,
@@ -38,9 +33,6 @@ import {
 import { createDispatchHelpers } from './dispatch.js';
 import { createReconcileHelpers, pollCadence } from './reconcile.js';
 import type {
-  ByocEngineDeps,
-  ByocPhase,
-  ByocPhaseName,
   EngineSharedState,
   LocalEngineDeps,
   LocalPhase,
@@ -55,7 +47,6 @@ export {
   LOCAL_WORKSPACE_MAX_RETRIES,
   POLL_MS,
   pollMs,
-  type ByocEngineDeps,
   type LocalEngineDeps,
   type MergeRunInput,
   type MergeRunResult,
@@ -64,8 +55,8 @@ export {
 };
 
 /**
- * Creates the serialized Software Factory run engine advancing `github_managed`, `factory_managed`,
- * and `byoc` runs through planning, implementation, review, conflict resolution, and merge.
+ * Creates the serialized Software Factory run engine advancing `github_managed` and `factory_managed`
+ * runs through planning, implementation, review, conflict resolution, and merge.
  */
 export function createRunEngine(deps: RunEngineDeps): RunEngine {
   const {
@@ -77,7 +68,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     visualEvidenceEnabled = () => true,
     activityIngest,
     local,
-    byoc,
     requestKey = new Uint8Array(32),
     now = Date.now,
     newId = randomUUID,
@@ -92,14 +82,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     recoverFactoryVisual,
     ...deps.localPhases,
   };
-  const byocPhase: Record<ByocPhaseName, ByocPhase> = {
-    byocPlanning,
-    byocWatch,
-    byocPieces: (ctx) => byocPieces(ctx, enterByocConflictStage),
-    byocConflicts,
-    ...deps.byocPhases,
-  };
-
   const runner = createEffectsRunner({ effects, store, now });
   const shared: EngineSharedState = {
     store,
@@ -111,7 +93,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     visualEvidenceEnabled,
     activityIngest,
     local,
-    byoc,
     onRunChanged: deps.onRunChanged,
     verifyOwnershipBeforeWrite: deps.verifyOwnershipBeforeWrite,
     requestKey,
@@ -119,7 +100,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
     newId,
     phases,
     localPhase,
-    byocPhase,
     activeRunControllers: new Map(),
     localWorkspaceFailures: new Map(),
     pendingImmediateFinalize: new Set(),
@@ -134,9 +114,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       }
     }
     if (local) void local.supervisor.abortForRun(runId);
-    if (byoc && store.run(runId)?.workMode === 'byoc') {
-      void byoc.byoc.revokeRunLeases(runId, 'RUN_CANCELLED').catch(() => {});
-    }
   }
 
   function createRunScope(
@@ -228,7 +205,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         if (!opened) return;
         openedPorts = opened.ctx.ports;
         if (active.state === 'needs_auth') {
-          const ok = await dispatcher.reauthorized(opened.ctx, opened.localCtx, opened.byocCtx);
+          const ok = await dispatcher.reauthorized(opened.ctx, opened.localCtx);
           if (scope.isSteppedDown() || !reconcile.isOwnershipCurrent(due.id, expectedEpoch)) {
             steppedDown = true;
             return;
@@ -240,7 +217,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
         const current = (): {
           ctx: PhaseContext;
           localCtx?: LocalPhaseContext;
-          byocCtx?: ByocPhaseContext;
         } => {
           const latestRun = store.run(due.id) as RunRecord;
           const ctx = { ...opened.ctx, run: latestRun };
@@ -248,9 +224,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
             ctx,
             ...(opened.localCtx && {
               localCtx: { ...opened.localCtx, run: latestRun, phaseCtx: ctx },
-            }),
-            ...(opened.byocCtx && {
-              byocCtx: { ...opened.byocCtx, run: latestRun, phaseCtx: ctx },
             }),
           };
         };
@@ -265,7 +238,7 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
           return;
         }
         const next = current();
-        await dispatcher.dispatch(next.ctx, next.localCtx, next.byocCtx);
+        await dispatcher.dispatch(next.ctx, next.localCtx);
         shared.localWorkspaceFailures.delete(due.id);
         if (scope.isSteppedDown() || !reconcile.isOwnershipCurrent(due.id, expectedEpoch)) {
           steppedDown = true;
@@ -288,9 +261,6 @@ export function createRunEngine(deps: RunEngineDeps): RunEngine {
       const shouldFinalizeImmediately = shared.pendingImmediateFinalize.delete(due.id);
       if (steppedDown && due.workMode === 'factory_managed' && local) {
         await local.supervisor.abortForRun(due.id);
-      }
-      if (steppedDown && due.workMode === 'byoc' && byoc) {
-        await byoc.byoc.revokeRunLeases(due.id, 'RUN_STEPPED_DOWN');
       }
       if (!steppedDown) {
         await completion.finalizeAfterTerminalTick(

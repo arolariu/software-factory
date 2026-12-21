@@ -42,7 +42,7 @@ export interface SdkEventNormalizerOptions {
   runId: string;
   sessionRowId: string;
   pieceId: string | null;
-  runtimeSource: 'factory_managed' | 'byoc';
+  runtimeSource: 'factory_managed';
   knownSecrets?: (() => readonly string[]) | undefined;
   now?: (() => number) | undefined;
 }
@@ -56,7 +56,7 @@ export interface SdkEventNormalizer {
   isDuplicateCoalesced(event: RawSdkEvent): boolean;
 }
 
-/** Creates a stateful Copilot SDK event normalizer for a single `factory_managed` or `byoc` session. */
+/** Creates a stateful Copilot SDK event normalizer for a single `factory_managed` session. */
 export function createSdkEventNormalizer(options: SdkEventNormalizerOptions): SdkEventNormalizer {
   const now = options.now ?? (() => Date.now());
   const subagentToolCallIds = new Set<string>();

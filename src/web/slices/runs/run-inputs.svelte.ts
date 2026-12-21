@@ -17,7 +17,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
   const detail = $derived(current());
   const connection = $derived(detail?.meta?.connectionId);
   const store = $derived(connection ? shell.drafts.forConnection(connection) : null);
-  const empty = (): RunDraft['fields'] => ({ feedback: '', answers: {}, pieces: {}, reviews: {}, planning: '', visual: '' });
+  const empty = (): RunDraft['fields'] => ({ feedback: '', pieces: {}, reviews: {}, planning: '', visual: '' });
   let fields = $state(empty());
   let requesting = $state(false);
   let revision = $state<number>();
@@ -58,7 +58,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
       if (isRunTerminal(next.run.state)) { fields = empty(); return; }
       if (!pending.some((item) => item.type === 'retry_planning')) fields.planning = '';
       if (!pending.some((item) => item.id === 'visual-evidence')) fields.visual = '';
-      draft.discardResolvedReplies(pending, next.byocQuestions);
+      draft.discardResolvedReplies(pending);
       const attempt = conflictKey(next);
       if (fields.conflict?.key !== attempt) delete fields.conflict;
       if (next.run.state === 'needs_attention' && next.attention?.code.startsWith('CONFLICT_') &&
@@ -83,7 +83,7 @@ export function createRunInputs(shell: ShellPorts, runId: string, current: () =>
   }
   onMount(() => shell.guardLeave?.(() => dirty && (fields.conflict?.pending
     ? 'An unconfirmed conflict request will be kept for the same attempt.'
-    : fields.conflict?.guidance ? 'unsent conflict instructions' : 'unsent run feedback or question answer'), clear));
+    : fields.conflict?.guidance ? 'unsent conflict instructions' : 'unsent run feedback'), clear));
 
   return {
     get fields() { return fields; },

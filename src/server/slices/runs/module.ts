@@ -17,8 +17,7 @@ import { createRunAccess, type AccessIdentity, type RunAccessService } from './a
 import { createActivityEventBus, type ActivityEventBus } from './activity/bus.js';
 import { createActivityIngest } from './activity/ingest.js';
 import { createSdkEventNormalizer, type RawSdkEvent, type SdkEventNormalizer } from './activity/normalize.js';
-import { createRunsByocBridge, type RunsByocBridge, type RunsByocDeps } from './byoc-bridge.js';
-import { createRunCapabilities, selectOnlineRunner, type CatalogModel } from './capabilities.js';
+import { createRunCapabilities, type CatalogModel } from './capabilities.js';
 import {
   createArtifactTakeoverPort,
   createRunCommands,
@@ -75,8 +74,6 @@ export {
   isSafeRepoRelativePath,
   rescheduleVisualEvidenceHeldRuns,
   type RawSdkEvent,
-  type RunsByocBridge,
-  type RunsByocDeps,
   type SdkEventNormalizer,
 };
 
@@ -84,7 +81,6 @@ export {
 export interface RunsOptions {
   settings(): TeamRunSettings;
   workspacesRoot?: string;
-  byoc?: RunsByocDeps;
 }
 
 /** Artifact-branch metadata sync hooks consumed by {@link createRuns}. */
@@ -149,7 +145,7 @@ export interface CreateRunsDeps {
 }
 
 /**
- * Composes the `runs` vertical slice: HTTP domain port, worker engine loop, BYOC bridge,
+ * Composes the `runs` vertical slice: HTTP domain port, worker engine loop,
  * artifact-branch snapshot serialization/hydration, and clean `insightsSource` projection port.
  */
 export function createRuns(deps: CreateRunsDeps) {
@@ -184,7 +180,6 @@ export function createRuns(deps: CreateRunsDeps) {
         }
       : undefined;
 
-  const byocDeps = options.byoc;
   let cancelInFlightRun = (_runId: string): void => {};
 
   function visibleRun(requester: Requester, runId: string): RunRecord {
@@ -204,9 +199,7 @@ export function createRuns(deps: CreateRunsDeps) {
     if (change.initial) recordRunStarted(run.workMode);
     else if (change.stateChanged && isTerminal(run.state)) {
       recordRunTerminal(run.state, run.workMode);
-      byocDeps?.mcpGateway?.()?.closeForRun(runId);
     }
-    if (run.workMode === 'byoc') return;
     const needsBump =
       !change.initial && (change.versionBumped === false || run.snapshotVersion <= run.syncedSnapshotVersion);
     const version = needsBump ? store.bumpSnapshotVersion(runId) : run.snapshotVersion;
@@ -218,17 +211,6 @@ export function createRuns(deps: CreateRunsDeps) {
       metadataSync?.notifyWorkItemRunChanged(run.connectionId, run.requesterId, run.workItemKey);
     }
   }
-
-  const { byocBridge, byocEngine, answerQuestion } = createRunsByocBridge({
-    store,
-    effects,
-    identity,
-    activityIngest,
-    byocDeps,
-    publishRunChange,
-    visibleRun,
-    now,
-  });
 
   const branchSync = createRunBranchSync({
     db,
@@ -265,10 +247,6 @@ export function createRuns(deps: CreateRunsDeps) {
     defaults: (requester) => store.runDefaults(requester.id),
     activePieces: (repoId) => store.activePiecesIn(repoId),
     ...(deps.probeGit && { probeGit: deps.probeGit }),
-    ...(byocDeps && {
-      byocRunners: (requester) => byocDeps.byoc()?.availableRunnersForRun(requester) ?? [],
-      ...(byocDeps.loadouts && { previewLoadouts: (requester) => byocDeps.loadouts!.preview(requester) }),
-    }),
     now,
   });
 
@@ -280,7 +258,6 @@ export function createRuns(deps: CreateRunsDeps) {
     now,
     activityIngest,
     ...(local && { local }),
-    ...(byocEngine && { byoc: byocEngine }),
     offered: (run) => capabilities.offered({ id: run.requesterId }, run.connectionId, run.workMode),
     visualEvidenceEnabled: () => options.settings().visualEvidenceEnabled === true,
     onRunChanged: publishRunChange,
@@ -304,28 +281,8 @@ export function createRuns(deps: CreateRunsDeps) {
     ...(takeoverPort && { takeover: takeoverPort }),
     ...(recovery && { localTakeover: recovery.takeover }),
     onRunChanged: publishRunChange,
-    ...(byocDeps?.runLoadouts && {
-      pinLoadout: (requester, runId) => {
-        byocDeps.runLoadouts!.pinForRun(requester, runId);
-      },
-    }),
-    ...(byocDeps && {
-      onStopByoc: (runId) => {
-        const mod = byocDeps.byoc();
-        if (mod) void mod.revokeRunLeases(runId, 'RUN_STOPPED').catch(() => {});
-      },
-      selectOnlineRunner: (requester, preferredRunnerId) => {
-        const runners = byocDeps.byoc()?.availableRunnersForRun(requester) ?? [];
-        return selectOnlineRunner(runners, preferredRunnerId);
-      },
-    }),
     onRejected: (runId) => {
       void engine.cleanupWorkspace(runId);
-      const mod = byocDeps?.byoc();
-      if (mod && store.run(runId)?.workMode === 'byoc') {
-        void mod.revokeRunLeases(runId, 'PLAN_REJECTED').catch(() => {});
-      }
-      byocDeps?.mcpGateway?.()?.closeForRun(runId);
     },
     now,
   });
@@ -336,7 +293,6 @@ export function createRuns(deps: CreateRunsDeps) {
     localTarget: (id, owner) => deps.localGit?.resolve(id, owner)?.targetBranch,
     access: identity.readGrant,
     ...(identity.connections && { connections: (requester) => identity.connections!(requester) }),
-    ...(byocDeps && { listByocQuestions: (runId) => byocDeps.byoc()?.listOpenQuestions(runId) ?? [] }),
     activityBus,
     cursorKey,
     now,
@@ -402,7 +358,6 @@ export function createRuns(deps: CreateRunsDeps) {
       await flushCheckpoint(runId);
       return { statusCode: outcome.status === 'merged' ? 200 : 202, detail: reads.detail(requester, runId) };
     },
-    answerQuestion,
     decide: (owner, id, input) => afterCommand(id, commands.decide(owner, id, input)),
     act: (owner, id, input) => afterCommand(id, commands.act(owner, id, input)),
     stop: (owner, id) => afterCommand(id, commands.stop(owner, id)),
@@ -418,7 +373,6 @@ export function createRuns(deps: CreateRunsDeps) {
     insightsSource,
     localCheckpointWriter,
     syncLocal: recovery?.sync,
-    byocBridge,
     runNext: engine.runNext,
     advanceFinalizations: engine.advanceFinalizations,
     cancelRun: engine.cancelRun,
@@ -471,4 +425,3 @@ export function createRuns(deps: CreateRunsDeps) {
     },
   };
 }
-

@@ -1,5 +1,5 @@
 /** Supported execution work modes across Software Factory runs. */
-export const RUN_WORK_MODES = ['github_managed', 'factory_managed', 'byoc'] as const;
+export const RUN_WORK_MODES = ['github_managed', 'factory_managed'] as const;
 
 /** Complete union of non-terminal and terminal Software Factory run states. */
 export const RUN_STATES = [
@@ -89,7 +89,7 @@ export const RUN_SYNC_MODES = ['owned', 'mirrored'] as const;
 /** Supported pull-request merge methods on `POST /api/runs/:id/merge`. */
 export const RUN_MERGE_METHODS = ['squash', 'merge', 'rebase'] as const;
 
-/** Failure categories emitted by factory-managed and BYOC local Copilot SDK turns. */
+/** Failure categories emitted by factory-managed Copilot SDK turns. */
 export const LOCAL_FAILURE_CATEGORIES = [
   'startup',
   'auth',
@@ -103,7 +103,7 @@ export const LOCAL_FAILURE_CATEGORIES = [
   'unknown',
 ] as const;
 
-/** Pass kinds executed by factory-managed and BYOC local Copilot SDK sessions. */
+/** Pass kinds executed by factory-managed Copilot SDK sessions. */
 export const LOCAL_PASS_KINDS = [
   'planner_initial',
   'planner_revise',
@@ -159,7 +159,6 @@ export const RUN_ACTIVITY_STATUSES = [
 /** Runtime origin sources for unified run activity events. */
 export const RUN_ACTIVITY_RUNTIME_SOURCES = [
   'factory_managed',
-  'byoc',
   'github_managed',
   'engine',
 ] as const;
@@ -204,17 +203,11 @@ export const RUN_ACTIVITY_EVENTS_MAX_ITEMS = 500;
 /** Maximum number of status transitions retained per local turn (`64`). */
 export const LOCAL_STATUS_HISTORY_MAX_ITEMS = 64;
 
-/** Maximum number of multiple-choice options permitted on a BYOC question (`64`). */
-export const BYOC_QUESTION_CHOICES_MAX_ITEMS = 64;
-
 /** Lowercase hex validation pattern for 40-to-64-char Git object SHAs. */
 export const GIT_SHA_PATTERN = '^[0-9a-f]{40,64}$';
 
 /** Lowercase hex validation pattern for 64-char SHA-256 pull-file digests. */
 export const PULL_FILE_DIGEST_PATTERN = '^[0-9a-f]{64}$';
-
-/** Lowercase RFC 4122 UUID validation pattern for BYOC runner identifiers. */
-export const UUID_PATTERN = '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$';
 
 /** Query-string validation pattern for `limit` (`1..500`) on `GET /api/runs/:id/activity`. */
 export const ACTIVITY_LIMIT_PATTERN = '^(?:[1-9][0-9]?|[1-4][0-9]{2}|500)$';

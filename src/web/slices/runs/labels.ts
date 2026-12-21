@@ -10,10 +10,7 @@ export function prerequisiteHref(code: string): string | null {
   switch (code) {
     case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED':
     case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
-    case 'BYOC_NO_RUNNER': case 'BYOC_RUNNER_OFFLINE': case 'BYOC_RUNNER_NEEDS_COPILOT':
-    case 'BYOC_ENGINE_UNAVAILABLE': return '/settings/runners';
     case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
-    case 'BYOC_LOADOUT_INVALID': return '/settings#agentic';
     default: return null;
   }
 }
@@ -93,13 +90,6 @@ const REASONS = new Map(
     WORKSPACE_ERROR: 'The local run workspace could not be prepared.',
     WORKSPACE_DIVERGED: 'The run branch diverged from the local workspace.',
     FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
-    BYOC_NO_RUNNER: 'No BYOC runner is paired. Pair a runner in Settings → Runners.',
-    BYOC_RUNNER_OFFLINE: 'No paired BYOC runner is online right now.',
-    BYOC_RUNNER_NEEDS_COPILOT: 'Approve Copilot on a paired BYOC runner in Settings → Runners.',
-    BYOC_ENGINE_UNAVAILABLE: 'The Copilot engine is unavailable on online BYOC runners.',
-    BYOC_LOADOUT_INVALID: 'Fix default loadout problems in Settings before starting a BYOC run.',
-    BYOC_LOCAL_MCP_UNSUPPORTED: 'Local MCP servers in default loadouts are not supported on BYOC.',
-    BYOC_SESSION_INTERRUPTED: 'The BYOC runner session was interrupted.',
   }),
 );
 
@@ -157,7 +147,7 @@ export function mergeReasonText(code: string): string {
 
 /** Formats a run `workMode` into its display label (`'Unknown work mode'` for unrecognized values). */
 export function workModeText(mode: string): string {
-  return mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc'
+  return mode === 'github_managed' || mode === 'factory_managed'
     ? WORK_MODE_LABELS[mode]
     : 'Unknown work mode';
 }

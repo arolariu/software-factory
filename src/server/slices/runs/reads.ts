@@ -1,10 +1,9 @@
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import type { ByocQuestionDto, RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunQueryDto, RunsDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
+import type { RunActivityDto, RunActivityEventDto, RunActivityQueryDto, RunDetailDto, RunQueryDto, RunsDto, RunsOverviewDto, RunsOverviewQueryDto } from '../../../shared/slices/runs/schemas.js';
 import type { ActiveSessionSummary, StatisticsDto } from '../../../shared/slices/tasks/schemas.js';
 import type { Requester } from '../../../shared/core/types.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import type { ByocQuestionRecord } from '../runners/module.js';
 import type { ActivityEventBus, ActivityStreamMessage } from './activity/bus.js';
 import {
   ACTIVITY_CATEGORIES,
@@ -296,21 +295,6 @@ function issueOf(run: RunRecord, piece: PieceRecord | undefined) {
   return { workItemKey: String(piece.issueNumber), title: piece.title, issueUrl: piece.issueUrl };
 }
 
-/** Maps a persisted {@link ByocQuestionRecord} to its wire `byocQuestion` DTO. */
-export function toByocQuestionDto(question: ByocQuestionRecord): ByocQuestionDto {
-  return {
-    id: question.id,
-    leaseId: question.leaseId,
-    sessionRowId: question.sessionRowId,
-    question: question.question,
-    choices: question.choices,
-    state: question.state,
-    answer: question.answer,
-    createdAt: iso(question.createdAt),
-    answeredAt: question.answeredAt === null ? null : iso(question.answeredAt),
-  };
-}
-
 /** Dependencies required to construct {@link createRunReads}. */
 export interface RunReadsDeps {
   localTarget?(connectionId: string, requester: Requester): string | undefined;
@@ -318,7 +302,6 @@ export interface RunReadsDeps {
   effects: RunEffects;
   access(connectionId: string, requester: Requester): 'valid' | 'denied' | 'unverified';
   connections?(requester: Requester): ConnectionsDto;
-  listByocQuestions?: (runId: string) => ByocQuestionRecord[];
   activityBus?: ActivityEventBus;
   cursorKey: Uint8Array;
   now?: () => number;
@@ -472,9 +455,6 @@ export function createRunReads(deps: RunReadsDeps) {
       return {
         run: row(run, pieces, sessions, checkpoints),
         ...(targetRef && { localGit: { targetRef, checkpointPending: run.syncedSnapshotVersion < run.snapshotVersion } }),
-        runnerId: run.runnerId ?? null,
-        byocQuestions:
-          run.workMode === 'byoc' ? (deps.listByocQuestions?.(runId) ?? []).map(toByocQuestionDto) : [],
         ownership: ownershipView(run),
         duplicateCollisionRunId: visibleCollision ? visibleCollision.id : null,
         duplicateCollisionSyncMode: visibleCollision ? visibleCollision.syncMode : null,

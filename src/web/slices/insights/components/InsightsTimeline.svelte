@@ -83,7 +83,7 @@
     }
     const seen = new Set<string>();
     for (const b of buckets) for (const r of b.byRuntime) seen.add(r.workMode);
-    return (['github_managed', 'factory_managed', 'byoc'] as const)
+    return (['github_managed', 'factory_managed'] as const)
       .filter((id) => seen.has(id))
       .map((id) => ({
         id,

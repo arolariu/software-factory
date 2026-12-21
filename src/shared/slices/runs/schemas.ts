@@ -17,7 +17,6 @@ import { WithheldRepositorySchema } from '../tasks/schemas.js';
 import {
   ACTIVITY_LIMIT_PATTERN,
   ACTIVITY_SEQ_PATTERN,
-  BYOC_QUESTION_CHOICES_MAX_ITEMS,
   GIT_SHA_PATTERN,
   LOCAL_FAILURE_CATEGORIES,
   LOCAL_PASS_KINDS,
@@ -49,7 +48,6 @@ import {
   RUN_STATES,
   RUN_SYNC_MODES,
   RUN_WORK_MODES,
-  UUID_PATTERN,
 } from './constants.js';
 
 const object = strictObject;
@@ -61,7 +59,6 @@ const provider = names('github', 'azure_devops', 'local_git');
 const issueLocation = Type.Union([url, localIssueLink]);
 const reviewLocation = Type.Union([url, localReviewLink]);
 const workMode = names(...RUN_WORK_MODES);
-const uuid = Type.String({ pattern: UUID_PATTERN });
 const runState = names(...RUN_STATES);
 const pieceState = names(...PIECE_STATES);
 const pieceBlocker = names(...PIECE_BLOCKERS);
@@ -82,35 +79,6 @@ const pullFileDigest = Type.String({ pattern: PULL_FILE_DIGEST_PATTERN });
 const localFailureCategory = names(...LOCAL_FAILURE_CATEGORIES);
 const localPassKind = names(...LOCAL_PASS_KINDS);
 const localTurnStatus = names(...LOCAL_TURN_STATUSES);
-
-const byocRunnerOption = object({
-  id: uuid,
-  name: Type.String({ minLength: 1, maxLength: RUN_DEVICE_NAME_MAX_LENGTH }),
-  online: Type.Boolean(),
-  linkPath: nullable(names('direct', 'relay')),
-  capacity: count,
-  runningSessions: count,
-  engineAvailable: Type.Boolean(),
-  isDefault: Type.Boolean(),
-});
-
-/** Wire schema for an interactive question raised by a BYOC runner session. */
-export const ByocQuestionSchema = object({
-  id,
-  leaseId: id,
-  sessionRowId: id,
-  question: nonempty,
-  choices: nullable(Type.Array(nonempty, { maxItems: BYOC_QUESTION_CHOICES_MAX_ITEMS })),
-  state: names('open', 'answered', 'expired', 'cancelled'),
-  answer: nullable(text),
-  createdAt: at,
-  answeredAt: nullable(at),
-});
-export type ByocQuestionDto = Static<typeof ByocQuestionSchema>;
-
-/** Route parameter schema for `/api/runs/:id/questions/:questionId`. */
-export const ByRunQuestionParams = object({ id, questionId: id });
-export type ByRunQuestionParamsDto = Static<typeof ByRunQuestionParams>;
 
 const planRevision = object({
   revision: revisionNumber,
@@ -329,9 +297,7 @@ export const RunOptionsResponse = object({
   workModes: object({
     github_managed: availability,
     factory_managed: availability,
-    byoc: Type.Optional(availability),
   }),
-  byocRunners: Type.Optional(Type.Array(byocRunnerOption)),
   models: object({
     availability,
     items: Type.Array(
@@ -370,7 +336,6 @@ export const StartRunRequest = object({
   workItemKey: id,
   copilotAccountId: id,
   workMode,
-  runnerId: Type.Optional(uuid),
   planner: Type.Optional(modelChoice),
   implementer: Type.Optional(modelChoice),
   reviewer: Type.Optional(modelChoice),
@@ -481,8 +446,6 @@ export const RunDetailResponse = object({
   run: RunRowSchema,
   localGit: Type.Optional(object({ targetRef: nonempty, checkpointPending: Type.Boolean() })),
   conflictStage: Type.Optional(nullable(conflictStage)),
-  runnerId: Type.Optional(nullable(uuid)),
-  byocQuestions: Type.Optional(Type.Array(ByocQuestionSchema)),
   ownership: Type.Optional(RunOwnershipSchema),
   duplicateCollisionRunId: Type.Optional(nullable(id)),
   duplicateCollisionSyncMode: Type.Optional(nullable(names(...RUN_SYNC_MODES))),
@@ -629,12 +592,6 @@ export const MergeRunRequest = object({
   expectedEpoch: Type.Optional(Type.Integer({ minimum: 1 })),
 });
 export type MergeRunDto = Static<typeof MergeRunRequest>;
-
-/** Request body schema for `POST /api/runs/:id/questions/:questionId`. */
-export const AnswerRunQuestionRequest = object({
-  answer: Type.String({ minLength: 1, maxLength: RUN_GUIDANCE_MAX_LENGTH, pattern: '\\S' }),
-});
-export type AnswerRunQuestionDto = Static<typeof AnswerRunQuestionRequest>;
 
 /** Activity verbosity level enum schema. */
 export const RunActivityLevelSchema = Type.Enum([...RUN_ACTIVITY_LEVELS]);
@@ -857,7 +814,6 @@ export type RunDefaultsDto = Static<typeof RunDefaultsBody>;
 
 /** Grouped TypeBox schema registry for the `runs` vertical slice. */
 export const RunSchemas = {
-  byRunQuestion: ByRunQuestionParams,
   runOptionsQuery: RunOptionsQuery,
   runOptions: RunOptionsResponse,
   startRun: StartRunRequest,
@@ -871,8 +827,6 @@ export const RunSchemas = {
   planDecision: PlanDecisionRequest,
   runAction: RunActionRequest,
   mergeRun: MergeRunRequest,
-  answerRunQuestion: AnswerRunQuestionRequest,
-  byocQuestion: ByocQuestionSchema,
   runActivityLevel: RunActivityLevelSchema,
   runActivityCategory: RunActivityCategorySchema,
   runActivityStatus: RunActivityStatusSchema,

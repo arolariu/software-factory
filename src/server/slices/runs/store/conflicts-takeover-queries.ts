@@ -47,7 +47,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   const insertHydratedRun = db.prepare(`INSERT INTO runs (
       id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
       repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,
-      work_item_key,parent_issue_number,title,issue_url,work_mode,runner_id,custom_instructions,
+      work_item_key,parent_issue_number,title,issue_url,work_mode,custom_instructions,
       planner_model,planner_effort,implementer_model,implementer_effort,reviewer_model,reviewer_effort,reviewer_same_family,
       merger_model,merger_effort,conflict_max_attempts,conflict_stage_ms,state,resume_state,attention_code,attention_note,
       pending_feedback,plan_correction_used,pull_number,pull_url,pull_head_sha,pull_draft,
@@ -56,7 +56,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     ) VALUES (
       @id,@requesterId,@connectionId,@repoId,@identityId,@connectionGeneration,@copilotAccountId,
       @repoOwner,@repoName,@providerRepoId,@defaultBranch,@requesterLogin,@requesterGithubId,
-      @workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@runnerId,@customInstructions,
+      @workItemKey,@parentIssueNumber,@title,@issueUrl,@workMode,@customInstructions,
       @plannerModel,@plannerEffort,@implementerModel,@implementerEffort,@reviewerModel,@reviewerEffort,@reviewerSameFamily,
       @mergerModel,@mergerEffort,@conflictMaxAttempts,@conflictStageMs,@state,@resumeState,@attentionCode,@attentionNote,
       @pendingFeedback,@planCorrectionUsed,@pullNumber,@pullUrl,@pullHeadSha,@pullDraft,
@@ -69,7 +69,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       repo_owner=@repoOwner,repo_name=@repoName,provider_repo_id=@providerRepoId,default_branch=@defaultBranch,
       requester_login=@requesterLogin,requester_github_id=@requesterGithubId,
       work_item_key=@workItemKey,parent_issue_number=@parentIssueNumber,title=@title,issue_url=@issueUrl,
-      work_mode=@workMode,runner_id=@runnerId,custom_instructions=@customInstructions,
+      work_mode=@workMode,custom_instructions=@customInstructions,
       planner_model=@plannerModel,planner_effort=@plannerEffort,implementer_model=@implementerModel,implementer_effort=@implementerEffort,
       reviewer_model=@reviewerModel,reviewer_effort=@reviewerEffort,reviewer_same_family=@reviewerSameFamily,
       merger_model=@mergerModel,merger_effort=@mergerEffort,conflict_max_attempts=@conflictMaxAttempts,conflict_stage_ms=@conflictStageMs,
@@ -107,7 +107,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`);
   const localSdkCoverageWatermarkStmt = db.prepare<[string, string], { max_at: number | null }>(`
     SELECT MAX(max_at) AS max_at FROM (
-      SELECT MAX(occurred_at) AS max_at FROM run_activity_events WHERE run_id = ? AND runtime_source IN ('factory_managed', 'byoc')
+      SELECT MAX(occurred_at) AS max_at FROM run_activity_events WHERE run_id = ? AND runtime_source = 'factory_managed'
       UNION ALL
       SELECT MAX(updated_at) AS max_at FROM run_local_turns WHERE run_id = ?
     )`);
@@ -244,7 +244,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       pullNumber: run.pull?.number ?? null, pullUrl: run.pull?.url ?? null, pullHeadSha: run.pull?.headSha ?? null,
       pullDraft: run.pull?.draft === undefined ? null : Number(run.pull.draft),
       nextPollAt: run.nextPollAt, createdAt: run.createdAt, updatedAt: run.updatedAt,
-      ownerDeviceId: run.ownerDeviceId, ownerDeviceName: run.ownerDeviceName, runnerId: run.runnerId ?? null,
+      ownerDeviceId: run.ownerDeviceId, ownerDeviceName: run.ownerDeviceName,
       ownershipEpoch: run.ownershipEpoch, snapshotVersion: run.snapshotVersion, remoteBlobSha: run.remoteBlobSha,
     };
     if (existing) {

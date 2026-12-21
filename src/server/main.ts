@@ -10,7 +10,6 @@ import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
-import { parseAdvertiseAddresses } from './slices/runners/module.js';
 import { buildApp, type BuildAppOptions, type BuildMetadata } from './core/app.js';
 import {
   CLI_STOP_DEADLINE_MS,
@@ -18,8 +17,6 @@ import {
   DEFAULT_HTTP_PORT,
   DESKTOP_CHANNEL_TOKEN_PATTERN,
   DESKTOP_ORIGIN,
-  MAX_TCP_PORT,
-  MIN_TCP_PORT,
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
@@ -75,7 +72,6 @@ export interface CliRuntimeOptions {
 const supportedDataFilesystems = new Set<string>(SUPPORTED_CONTAINER_FILESYSTEMS);
 const dataDirErrorCodes = new Set(['ENOENT', 'EACCES', 'EPERM']);
 const invalidPort = 'PORT must be a valid TCP port.';
-const invalidGatewayPort = 'FACTORY_GATEWAY_PORT must be a valid UDP port.';
 const invalidDataDirectory = 'Factory data path must be a directory.';
 const invalidContainerDataMount = 'The container requires a private, writable mount at /data on ext4, XFS, Btrfs, or ZFS.';
 const invalidDatabaseSchema = 'The database is missing required schema objects.';
@@ -83,13 +79,11 @@ const conflictingIdentityMode = 'Configure either management mode or legacy iden
 const claimedLegacyIdentityUnsupported = 'A claimed management instance cannot use legacy identity.';
 const startupFailureCodes: Readonly<Record<string, string>> = {
   [invalidPort]: 'INVALID_PORT',
-  [invalidGatewayPort]: 'INVALID_GATEWAY_PORT',
   [invalidDataDirectory]: 'INVALID_DATA_DIRECTORY',
   [invalidContainerDataMount]: 'INVALID_CONTAINER_DATA_MOUNT',
   [invalidDatabaseSchema]: 'DATABASE_SCHEMA_INVALID',
   [conflictingIdentityMode]: 'CONFLICTING_IDENTITY_MODE',
   [claimedLegacyIdentityUnsupported]: 'CLAIMED_LEGACY_IDENTITY_UNSUPPORTED',
-  'FACTORY_GATEWAY_ADVERTISE_ADDR must contain comma-separated IP:port or [IPv6]:port socket addresses.': 'INVALID_GATEWAY_ADVERTISE_ADDR',
   'Legacy file-configured identity mode is not supported. Software Factory runs in live mode only.': 'LEGACY_IDENTITY_UNSUPPORTED',
   'Management mode requires a canonical HTTPS public origin.': 'INVALID_PUBLIC_ORIGIN',
   'Setup codes require an interactive operator terminal.': 'SETUP_TERMINAL_REQUIRED',
@@ -182,15 +176,6 @@ function parsePort(value: string): number {
   return Number(value);
 }
 
-/** Parses and validates an optional `FACTORY_GATEWAY_PORT` UDP port string (`1..65535`). */
-export function parseGatewayPort(value: string | undefined): number | null {
-  if (value === undefined) return null;
-  if (!/^[0-9]+$/.test(value)) throw new Error(invalidGatewayPort);
-  const port = Number(value);
-  if (!Number.isInteger(port) || port < MIN_TCP_PORT || port > MAX_TCP_PORT) throw new Error(invalidGatewayPort);
-  return port;
-}
-
 function withSpan<T>(
   name: string,
   attributes: Record<string, string>,
@@ -229,7 +214,6 @@ export async function startServer(options: StartupOptions) {
       : undefined;
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
-  parseAdvertiseAddresses(managed?.gatewayAdvertiseAddr);
   verifyDataDirectory(dataDir, options.container);
   if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
@@ -284,8 +268,6 @@ export async function startServer(options: StartupOptions) {
       if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
-        artifactDir: managed.artifactDir ?? artifactDir,
-        container: managed.container ?? Boolean(options.container),
         release: build.revision ?? 'development',
       }, undefined, cloudTrial);
       if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
@@ -375,10 +357,6 @@ export async function runCli(
       return undefined;
     }
     const repositoryAutoSync = parseRepositoryAutoSyncPolicy(env);
-    const gatewayPort = parseGatewayPort(env['FACTORY_GATEWAY_PORT']);
-    const gatewayBin = env['FACTORY_GATEWAY_BIN'];
-    const gatewayAdvertiseAddr = env['FACTORY_GATEWAY_ADVERTISE_ADDR'];
-    parseAdvertiseAddresses(gatewayAdvertiseAddr);
     if (!container && configuredDir === undefined) mkdirSync(dataDir, { recursive: true, mode: 0o700 });
     const activeTelemetry = runtimeOptions?.telemetry ?? backendTelemetry;
     const shouldAttachStdout = runtimeOptions?.stdout !== undefined || !activeTelemetry.config.isTestRuntime;
@@ -402,9 +380,6 @@ export async function runCli(
         githubClientId,
         inspectCopilot: inspectCatalogWithSdk,
         repositoryAutoSync,
-        ...(gatewayBin !== undefined && { gatewayBin }),
-        ...(gatewayPort !== null && { gatewayPort }),
-        ...(gatewayAdvertiseAddr !== undefined && { gatewayAdvertiseAddr }),
       },
     });
     const stop = async () => {

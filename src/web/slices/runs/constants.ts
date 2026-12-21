@@ -71,7 +71,6 @@ export const PIPELINE_STAGES = [
 export const WORK_MODE_LABELS = {
   github_managed: 'GitHub-managed',
   factory_managed: 'Factory-managed',
-  byoc: 'BYOC',
 } as const;
 
 /** Activity verbosity level options with compact badge tags. */

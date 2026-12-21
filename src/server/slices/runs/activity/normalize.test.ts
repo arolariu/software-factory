@@ -43,7 +43,7 @@ function readAllSdkEventTypes(): string[] {
 function makeNormalizer(overrides?: {
   now?: () => number;
   knownSecrets?: () => readonly string[];
-  runtimeSource?: 'factory_managed' | 'byoc';
+  runtimeSource?: 'factory_managed';
   pieceId?: string | null;
 }) {
   return createSdkEventNormalizer({
@@ -139,7 +139,7 @@ describe('SDK_EVENT_CLASSIFICATIONS exhaustiveness (@github/copilot-sdk@1.0.34)'
 describe('5-tier levels, 13 categories, and outcome-dependent elevation', () => {
   it('covers all 5 severity levels and all 13 activity categories', () => {
     const normalizer = makeNormalizer({
-      runtimeSource: 'byoc',
+      runtimeSource: 'factory_managed',
       pieceId: null,
       now: () => 1_700_000_000_000,
     });
@@ -399,7 +399,7 @@ describe('5-tier levels, 13 categories, and outcome-dependent elevation', () => 
       expect(out!.level).toBe(fixture.expectedLevel);
       expect(out!.category).toBe(fixture.expectedCategory);
       expect(out!.status).toBe(fixture.expectedStatus);
-      expect(out!.runtimeSource).toBe('byoc');
+      expect(out!.runtimeSource).toBe('factory_managed');
       expect(out!.pieceId).toBeNull();
       seenLevels.add(out!.level);
       seenCategories.add(out!.category);

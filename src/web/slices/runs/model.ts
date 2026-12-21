@@ -49,7 +49,6 @@ export class RunDraft {
   readonly revision: number | undefined;
   readonly fields: {
     feedback: string;
-    answers: Record<string, string>;
     pieces: Record<string, string>;
     reviews: Record<string, string>;
     planning: string;
@@ -62,11 +61,8 @@ export class RunDraft {
     this.fields = fields;
   }
 
-  discardResolvedReplies(pending: readonly PendingItem[], questions: RunDetail['byocQuestions']) {
-    const { answers, pieces, reviews } = this.fields;
-    for (const id of Object.keys(answers)) {
-      if (!questions?.some((q) => q.id === id && q.state === 'open')) delete answers[id];
-    }
+  discardResolvedReplies(pending: readonly PendingItem[]) {
+    const { pieces, reviews } = this.fields;
     for (const id of Object.keys(pieces)) {
       if (!pending.some((item) => item.type === 'retry_piece' && item.pieceId === id)) delete pieces[id];
     }
@@ -76,8 +72,8 @@ export class RunDraft {
   }
 
   get unsentText() {
-    const { feedback, planning, visual, answers, pieces, reviews, conflict } = this.fields;
-    return [feedback, planning, visual, conflict?.guidance, ...Object.values(answers), ...Object.values(pieces), ...Object.values(reviews)]
+    const { feedback, planning, visual, pieces, reviews, conflict } = this.fields;
+    return [feedback, planning, visual, conflict?.guidance, ...Object.values(pieces), ...Object.values(reviews)]
       .filter(Boolean).join('\n\n');
   }
 }

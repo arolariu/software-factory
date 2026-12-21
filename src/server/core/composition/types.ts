@@ -28,7 +28,6 @@ import type {
   RepositoryAutoSyncPolicy,
 } from '../../slices/repositories/module.js';
 import type { RepositoryRoutesPort } from '../../slices/repositories/routes.js';
-import type { GatewaySpawnFn, RunnersModule } from '../../slices/runners/module.js';
 import type { createRuns } from '../../slices/runs/module.js';
 import type { RunRoutesPort } from '../../slices/runs/routes.js';
 import type { RunRecord } from '../../slices/runs/types.js';
@@ -117,12 +116,6 @@ export interface ManagementOptions {
   /** Native vault-key loader; the runtime zeroes the returned buffer immediately after opening the vault. */
   readonly loadVaultKey?: ((vaultExists: boolean) => Buffer) | undefined;
   readonly inspectCopilot?: CatalogInspection | undefined;
-  readonly artifactDir?: string | undefined;
-  readonly container?: boolean | undefined;
-  readonly gatewayBin?: string | undefined;
-  readonly gatewayPort?: number | null | undefined;
-  readonly gatewayAdvertiseAddr?: string | undefined;
-  readonly gatewaySpawn?: GatewaySpawnFn | undefined;
 }
 
 /** Management HTTP route dependencies wired into `buildApp` and `registerManagementRoutes`. */
@@ -141,7 +134,6 @@ export interface ManagementRoutes {
   readonly initializeArtifactBranch?:
     | ((requester: Requester, connectionId: string) => void)
     | undefined;
-  readonly byoc?: RunnersModule | undefined;
 }
 
 /** Scoped `AbortSignal` and `fetch` wrapper shared across portal background workers. */

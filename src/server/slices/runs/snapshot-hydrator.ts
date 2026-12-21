@@ -1,3 +1,4 @@
+import { workModes } from './types.js';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import {
@@ -229,6 +230,8 @@ function isSqliteConstraintError(error: unknown): boolean {
 
 function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   const { snapshot, blobSha, connection, requesterId } = input;
+  if (!workModes.some((mode) => mode === snapshot.config.workMode) ||
+      snapshot.sessions.some((session) => !workModes.some((mode) => mode === session.workMode))) return null;
   const identityId = connection.identityId ?? input.identityId;
   if (!identityId || identityId.length === 0) return null;
   if (!SHA_PATTERN.test(blobSha)) return null;
@@ -675,13 +678,6 @@ export function hydrateLocalRun(
 function hydrateProjection(input: Projection): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
-  // BYOC runs are bound to a paired local runner (`runs.runner_id REFERENCES runners(id)` and
-  // `CHECK (work_mode <> 'byoc' OR runner_id IS NOT NULL)`), so cross-device snapshots cannot be
-  // mirrored onto another Factory instance.
-  if (bundle.run.workMode === 'byoc') {
-    return 'skipped';
-  }
-
   const local = input.store.run(bundle.run.id);
   if (
     local
@@ -820,7 +816,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
 
   function snapshotInput(runId: string): SerializeRunSnapshotInput | null {
     const run = store.run(runId);
-    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
+    if (!run || run.syncMode !== 'owned') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
     return {
@@ -958,4 +954,3 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     hydrateRemoteRunSnapshot,
   };
 }
-

@@ -1,9 +1,6 @@
 import Value from 'typebox/value';
 import { describe, expect, it } from 'vitest';
 import {
-  AnswerRunQuestionRequest,
-  ByocQuestionSchema,
-  ByRunQuestionParams,
   MergeRunRequest,
   PlanDecisionRequest,
   RunAcceptedResponse,
@@ -29,10 +26,8 @@ import {
 
 describe('runs slice TypeBox schemas', () => {
   it('validates startRun, runOptions, runQuery, runDefaults, and mergeRun contracts strictly', () => {
-    const runnerId = '11111111-2222-4333-8444-555555555555';
     expect(Value.Check(RunOptionsQuery, {})).toBe(true);
     expect(Value.Check(RunOptionsQuery, { copilotAccountId: 'cop-1' })).toBe(true);
-    expect(Value.Check(ByRunQuestionParams, { id: 'run-1', questionId: 'q-1' })).toBe(true);
     expect(Value.Check(RunAcceptedResponse, { runId: 'run-1', state: 'planning' })).toBe(true);
     expect(Value.Check(RunQuery, { state: 'active', limit: '25' })).toBe(true);
     expect(Value.Check(RunsOverviewQuery, { range: '7d', repoId: 'repo-1' })).toBe(true);
@@ -42,8 +37,7 @@ describe('runs slice TypeBox schemas', () => {
         startRequestId: 'req-1',
         workItemKey: '42',
         copilotAccountId: 'cop-1',
-        workMode: 'byoc',
-        runnerId,
+        workMode: 'factory_managed',
         customInstructions: 'Keep commits focused.',
       }),
     ).toBe(true);
@@ -64,7 +58,6 @@ describe('runs slice TypeBox schemas', () => {
         workModes: {
           github_managed: { available: true },
           factory_managed: { available: true },
-          byoc: { available: false, reasonCode: 'RUNNER_OFFLINE' },
         },
         models: {
           availability: { available: true },
@@ -74,7 +67,7 @@ describe('runs slice TypeBox schemas', () => {
               name: 'GPT-5',
               family: 'openai',
               supportedEfforts: ['medium', 'high'],
-              workModes: ['github_managed', 'factory_managed', 'byoc'],
+              workModes: ['github_managed', 'factory_managed'],
             },
           ],
         },
@@ -115,7 +108,7 @@ describe('runs slice TypeBox schemas', () => {
     ).toBe(false);
   });
 
-  it('validates planDecision, runAction, BYOC questions, pull previews, takeover, and activity DTOs', () => {
+  it('validates planDecision, runAction, pull previews, takeover, and activity DTOs', () => {
     expect(Value.Check(PlanDecisionRequest, { requestId: 'r1', revision: 1, decision: 'approve' })).toBe(true);
     expect(
       Value.Check(PlanDecisionRequest, {
@@ -144,22 +137,6 @@ describe('runs slice TypeBox schemas', () => {
       }),
     ).toBe(true);
     expect(Value.Check(RunActionRequest, { requestId: 'a3', action: 'skip_piece', pieceId: 'p2' })).toBe(true);
-
-    expect(
-      Value.Check(ByocQuestionSchema, {
-        id: 'q1',
-        leaseId: 'l1',
-        sessionRowId: 's1',
-        question: 'Proceed?',
-        choices: ['yes', 'no'],
-        state: 'open',
-        answer: null,
-        createdAt: '2026-12-16T00:00:00.000Z',
-        answeredAt: null,
-      }),
-    ).toBe(true);
-    expect(Value.Check(AnswerRunQuestionRequest, { answer: 'yes' })).toBe(true);
-    expect(Value.Check(AnswerRunQuestionRequest, { answer: '   ' })).toBe(false);
 
     const sha = 'a'.repeat(40);
     const digest = 'b'.repeat(64);

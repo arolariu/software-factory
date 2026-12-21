@@ -6,7 +6,7 @@
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { byocRunnerOptionLabel, defaultByocRunnerId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, safeRunId, startRun } from '../api.js';
+  import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, safeRunId, startRun } from '../api.js';
 
   type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
@@ -25,7 +25,6 @@
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
-    ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
   let options = $state<Options>();
   const supportedModes = $derived(modes.filter(([mode]) => {
@@ -38,7 +37,6 @@
   let configuring = $state(false);
   let gear = $state<HTMLButtonElement>();
   let workMode = $state<WorkMode>('factory_managed');
-  let runnerId = $state('');
   let plannerId = $state('');
   let plannerEffort = $state('');
   let implementerId = $state('');
@@ -49,8 +47,6 @@
   let problem = $state('');
 
   const account = $derived(options?.start.available ? options.copilotAccountId : null);
-  const byocRunners = $derived(options?.byocRunners ?? []);
-  const selectedRunner = $derived(byocRunners.find((runner) => runner.id === runnerId && runner.online && runner.engineAvailable));
   const plannerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
   const planner = $derived(plannerModels.find((model) => model.id === plannerId));
   const implementers = $derived(models.filter((model) => model.workModes.includes(workMode)));
@@ -71,20 +67,15 @@
         copilotAccountId: account, workMode: 'github_managed', planner: { model: planner.id },
         ...(mergerId === 'auto' ? { merger: { model: 'auto' } } : merger && { merger: { model: merger.id } }),
       }
-      : implementer && reviewer && (workMode !== 'byoc' || selectedRunner)
+      : implementer && reviewer
         ? {
           copilotAccountId: account, workMode,
-          ...(workMode === 'byoc' && selectedRunner && { runnerId: selectedRunner.id }),
           planner: { model: planner.id, ...(plannerEffort && { reasoningEffort: plannerEffort }) },
           implementer: { model: implementer.id, ...(implementerEffort && { reasoningEffort: implementerEffort }) },
           reviewer: { model: reviewer.id },
           ...(merger && { merger: { model: merger.id } }),
         }
         : undefined);
-
-  function modeAvailability(loaded: Options, mode: WorkMode) {
-    return loaded.workModes[mode] ?? { available: false as const, reasonCode: 'BYOC_NO_RUNNER' };
-  }
 
   onMount(() => {
     void loadOptions();
@@ -118,7 +109,6 @@
       isWorkMode(mode) && options?.workModes[mode]?.available === true;
     workMode = availableMode(defaults?.workMode) ? defaults.workMode
       : supportedModes.find(([mode]) => availableMode(mode))?.[0] ?? supportedModes[0]?.[0] ?? 'github_managed';
-    runnerId = defaultByocRunnerId(options?.byocRunners) ?? '';
     plannerId = defaults?.planner.model ?? '';
     plannerEffort = defaults?.planner.reasoningEffort ?? '';
     implementerId = defaults?.implementer.model ?? '';
@@ -194,7 +184,7 @@
     {#if problem}<p class="problem" role="alert">{problem}</p>{/if}
     {#if !configuring}
       {#if defaultLaunch}
-        <span class="note" id={`${fieldId}-preview`}>{launchFacts(defaultLaunch, options).slice(0, defaultLaunch.runnerId ? 3 : 2)
+        <span class="note" id={`${fieldId}-preview`}>{launchFacts(defaultLaunch, options).slice(0, 2)
           .map(({ label, value }) => `${label}: ${value}`).join(' · ')}</span>
       {/if}
       <button class="primary" type="button" disabled={!defaultLaunch} aria-describedby={startNote ? `${fieldId}-start` : `${fieldId}-preview`}
@@ -213,7 +203,7 @@
           <legend>Work mode</legend>
           <div class="modes">
             {#each supportedModes as [mode, label] (mode)}
-              {@const availability = modeAvailability(options, mode)}
+              {@const availability = options.workModes[mode]}
               <span class="mode">
                 <label>
                   <input type="radio" name={`${fieldId}-mode`} checked={workMode === mode} disabled={!availability.available}
@@ -225,18 +215,6 @@
             {/each}
           </div>
         </fieldset>
-        {#if workMode === 'byoc'}
-          <div class="field">
-            <label for={`${fieldId}-runner`}>BYOC runner</label>
-            <select id={`${fieldId}-runner`} bind:value={runnerId}>
-              {#each byocRunners as runner (runner.id)}
-                <option value={runner.id} disabled={!runner.online || !runner.engineAvailable}>
-                  {byocRunnerOptionLabel(runner)}
-                </option>
-              {/each}
-            </select>
-          </div>
-        {/if}
         {#if !options.models.availability.available}<p class="note">{reasonText(options.models.availability.reasonCode)}</p>{/if}
         <div class="fields">
           <div class="field">

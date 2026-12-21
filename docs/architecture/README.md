@@ -143,14 +143,11 @@ shared schema does not by itself make a capability available.
   its saved files as the comparison baseline even while viewing history. Plugin file Undo
   belongs to one draft and cannot overwrite a reused path.
 - [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
-  phase defaults separately from unsaved loadouts. The role budget counts distinct
-  server/tool pairs; a declared tool that the preview marks missing counts as
-  unresolved. The 25-tool threshold is guidance, not a limit. Filtering a pending MCP listing
+  phase defaults. Filtering a pending MCP listing
   only changes the view. Acceptance still covers the complete listing ID.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
-  skill page or saved loadout preview on demand. Entering a name grants no access.
-  Classic Git registration expires at the server's deadline. Runner readiness
-  describes observed capacity; copying an active runner code grants no access.
+  skill page on demand. Entering a name grants no access.
+  Classic Git registration expires at the server's deadline.
 - [Vite and the static adapter](../../vite.config.ts) write `dist/web/index.html`
   and `dist/web/assets/`. TypeScript builds the server separately. Ship both
   outputs together; neither a Kit server nor a backend-for-frontend starts.
@@ -171,7 +168,7 @@ shared schema does not by itself make a capability available.
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
   GitHub token. Authentication, authorization and provider calls happen on the server.
 - The [portal HTTP client](../../src/web/shell/http/client.ts) handles traced
-  reads and writes for agents, skills, plugins, MCP servers and role loadouts.
+  reads and writes for agents, skills, plugins and MCP servers.
   A mutation and its CSRF read share the action's trace and cancellation signal.
   The slices own their endpoints, validation and error messages.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
@@ -336,8 +333,7 @@ See [states and recovery](diagrams/m3-draft-states.md) and
 ### Plan, implement, review and merge
 
 The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before starting
-an existing issue. A failed options read can be retried without a write. Typed
-runner answers require **Send** after inserting or replacing a suggestion.
+an existing issue. A failed options read can be retried without a write.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -352,34 +348,18 @@ Operational warnings use neutral labels, reserving amber for decisions.
 
 1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
    connection, permissions, Copilot account and selected runtime. GitHub.com
-   supports `github_managed`, `factory_managed` and `byoc`. Classic Git offers
-   only `factory_managed`. For BYOC it also checks Team runs `all`, an online
-   paired runner with an active Copilot grant and working container engine, and valid
-   default loadouts without local stdio MCP tools. The
-   [run store](../../src/server/slices/runs/store/store.ts) records the selection (and
-   bound `runner_id` for BYOC) and starts the run in `planning`.
-2. All three launchable runtimes use one draft pull request in v1. The planner writes
+   supports `github_managed` and `factory_managed`. Classic Git offers only
+   `factory_managed`. The [run store](../../src/server/slices/runs/store/store.ts)
+   records the selection and starts the run in `planning`.
+2. Both runtimes use one draft pull request. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
    check the plan and per-piece review documents.
 3. The [engine](../../src/server/slices/runs/engine/engine.ts) advances due runs through the
-   [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/),
-   [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) or
-   [BYOC](../../src/server/slices/runs/runtimes/byoc/) phases. On BYOC, the factory schedules leases to
-   the bound Rust `factory-runner` over an end-to-end encrypted `iroh 1.5.0` QUIC link
-   (direct, hole-punched or `n0`/self-hosted `iroh-relay` fallback) up to runner
-   capacity and `account_session_limit`. The runner executes hardened session containers
-   (`ghcr.io/github/copilot-cli:1.0.117`, `bollard`, `copilot-sdk 2.0.4`), mounts pinned
-   owner skills and [ADR 0016](../adr/0016-plugins-reach-byoc-sessions-through-pinned-loadouts.md)
-   plugins read-only at `/loadout/plugin` (hooks/LSPs stripped), routes remote HTTPS MCP
-   calls through the [Factory MCP Gateway](../../src/server/slices/mcp-gateway/) while vault
-   secrets stay on the factory, enforces scoped planner/reviewer writes (`WriteScope`)
-   and pushes from an isolated host `push.git` after `push_branch` effect reservation.
-   The factory re-verifies pushed paths via the GitHub compare API with zero local `git`
-   or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
-   visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
-   (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
-   a run for owner action. All runtimes use the same
+   [GitHub-managed](../../src/server/slices/runs/runtimes/github-managed/) or
+   [factory-managed](../../src/server/slices/runs/runtimes/factory-managed/) phases.
+   Reviews can lead to bounded fixes. Checks, visual evidence and conflict
+   resolution can hold a run for owner action. Both runtimes use the same
    [piece order and approved plan](../../src/server/slices/runs/piece-context.ts)
    and [review policy](../../src/server/slices/runs/review-policy.ts);
    implementation and review proceed one piece at a time on the same branch.
@@ -435,7 +415,7 @@ The Runs stage map shows current positions, not proof of completed checks. The
 Pieces, Plan, Files, Sessions, Activity and Cost. The detailed plan comparison
 includes piece dependencies. Polling the same revisions preserves the owner's
 expanded or collapsed view and keyboard focus. Only [plan feedback](diagrams/s10-needs-you.md)
-is tied to the plan revision; unanswered questions and retries keep their own drafts.
+is tied to the plan revision; retries keep their own drafts.
 Live and newly recorded
 [check counts](../../src/server/slices/runs/checks.ts) count only successes as passed.
 Skipped and neutral checks are non-blocking and remain in the total. Older
@@ -468,7 +448,7 @@ Overview, Runs and the work queues. A badge tick does not reload the current pag
 
 The Activity tab (`RunActivityTab`) separately reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
-using server-sent events across all three runtimes. The
+using server-sent events on both runtimes. The
 [activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence.
 [Activity](diagrams/s3-poll-event-log-live-update.md) is a normalized history, not
 a raw SDK transcript or the [telemetry stream](../telemetry.md). There is no
@@ -528,7 +508,6 @@ Factory-managed jobs save reports or issue drafts on that branch. Publishing a
 staged issue is a separate owner action. A [GitHub-managed job](../../src/server/slices/jobs/runtimes/github-managed.ts)
 instead opens a tracking issue with the job instructions and assigns it to Copilot
 to request a draft PR. It does not wait for a separate **Publish** action.
-BYOC is a valid contract value, not an available scheduled-job executor yet.
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
 formats the same three occurrences in job and browser time, including each
 instant's offset. An identical zone appears once.
@@ -576,16 +555,14 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [web/routes](../../src/web/routes/), [web/shell](../../src/web/shell/) and [web/slices](../../src/web/slices/) | SvelteKit page composition and loaders, shared navigation and session state, and feature views and actions respectively ([ADR 0036](../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)) |
 | [server/core/composition](../../src/server/core/composition/) | Managed runtime, portal slice wiring, HTTP route registration and background worker lifecycle |
 | [settings](../../src/server/slices/settings/) | Setup, owner binding, instance settings, device authorization, desktop sidecar and instance identity |
-| [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
+| [identity](../../src/server/slices/identity/) | Sessions, grants, credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
-| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts), [loadout diagram](diagrams/l5-plugin-install-to-session.md)) |
-| [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS tool calls ([sequence](diagrams/s9-mcp-tool-call.md)): 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret resolution and metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
-| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry and grants, worker metadata, durable `byoc_leases` and [lease scheduling](diagrams/m4-runner-and-lease-states.md), token broker, built-in tools and questions, Rust gateway and [runner session manager](../../src-byoc/runner/src/session_manager.rs) (`gitoxide` + `push.git`) |
+| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
 | [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
-| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
+| [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`
 before loading the Node SDK, exporters and HTTP instrumentations. When enabled,
@@ -601,33 +578,13 @@ between callers ([S13](diagrams/s13-artifact-sync.md)).
 | Entry point | Process and storage |
 |---|---|
 | `npm start` | Compiled Node server on loopback. Development only. Defaults to `data/` beside `dist/`. |
-| [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default, bundled Rust gateway. |
+| [Containerfile](../../Containerfile) | Non-root Linux image behind HTTPS ingress. Private `/data` mount, HTTP port 3000 by default. |
 | [Desktop](../../src-tauri/) | Tauri shell and native proxy. The supervisor starts a Node sidecar on an ephemeral loopback port and supplies the channel token and native vault key. |
-
-`factory-gateway` runs as a child process exchanging NDJSON with Node on private
-standard input/output pipes and reaching `factory-runner` over `iroh 1.5.0` QUIC
-(direct, hole-punched, or relay fallback). This **runner link** carries leases,
-loadouts, tokens, events, questions and `tool.call` frames; the separate
-[Factory MCP Gateway](../../src/server/slices/mcp-gateway/) inside Node authorizes and
-executes remote HTTPS MCP calls with vault secrets.
 
 ## Where the design goes further
 
-- [ADR 0010](../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
-  defines three runtimes (`github_managed`, `factory_managed`, `byoc`); all three can
-  now start GitHub.com issue runs. BYOC v1 ships single-branch / single-PR parity
-  ([ADR 0019](../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)
-  2026-12-13 amendment); multi-PR per-piece swarm filing, cross-restart session parking
-  (`parkedSessions: 0`), visual evidence screenshots for BYOC runs, BYOC scheduled jobs,
-  and Azure DevOps BYOC execution remain deferred.
-- Remote HTTPS MCP servers run through [src/server/slices/mcp-gateway/](../../src/server/slices/mcp-gateway/)
-  ([ADR 0017](../adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md)).
-  Local stdio MCP servers return `SANDBOX_UNAVAILABLE` (`LOCAL_MCP_UNSUPPORTED` in
-  loadout previews) until the [ADR 0023](../adr/0023-agents-and-platform-text-are-untrusted-at-every-boundary.md)
-  OS-level process-sandbox proof passes.
 - [ADR 0030](../adr/0030-factory-managed-local-sdk-orchestrator.md) describes the
   multi-phase local implementation, including shell tools and bundled role packages.
-  It is a proposed amendment, not a change to the acceptance status of ADR 0010.
 - The stored Team runs policy and automatic Sync settings exist even though
   [ADR 0011](../adr/0011-one-owner-per-factory-and-every-capability-on.md) directs new
   work away from switches. The single owner grant, persistence for all ordinary drafts,

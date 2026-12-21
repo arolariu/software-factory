@@ -1,7 +1,6 @@
 import Fastify, { type FastifyInstance, type InjectOptions } from 'fastify';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type {
-  ByocQuestionDto,
   RunAcceptedDto,
   RunActivityDto,
   RunActivityEventDto,
@@ -214,6 +213,20 @@ describe('registerRunRoutes', () => {
     expect(detail.json()).toEqual(sampleDetail);
   });
 
+  it.each([
+    { workMode: 'factory_managed', runnerId: '11111111-2222-4333-8444-555555555555' },
+    { workMode: 'unsupported' },
+  ])('refuses stale launch fields without starting a run: %o', async (selection) => {
+    const port = makePort();
+    const app = await buildTestApp(port);
+    const response = await app.inject({
+      method: 'POST', url: '/api/connections/c/runs', headers: writeHeaders,
+      payload: { startRequestId: 'start', workItemKey: '42', copilotAccountId: 'cop-1', ...selection },
+    });
+    expect(response.statusCode).toBe(400);
+    expect(port.start).not.toHaveBeenCalled();
+  });
+
   it('returns 409 CAPABILITY_UNAVAILABLE when runs port or optional capabilities are absent', async () => {
     const unconfigured = await buildTestApp(undefined);
     const bare = await buildTestApp(makePort());
@@ -276,11 +289,6 @@ describe('registerRunRoutes', () => {
         url: '/api/runs/run-1/merge',
         payload: { requestId: 'm-1', method: 'squash', expectedHeadSha: 'abc123' },
       },
-      {
-        method: 'POST',
-        url: '/api/runs/run-1/questions/q-1/answer',
-        payload: { answer: 'Yes' },
-      },
     ];
 
     for (const req of optionalChecks) {
@@ -290,7 +298,7 @@ describe('registerRunRoutes', () => {
     }
   });
 
-  it('serves reads, 202 Location receipts, takeover, questions, defaults, and merge head-binding (409 PULL_HEAD_CHANGED)', async () => {
+  it('serves reads, 202 Location receipts, takeover, defaults, and merge head-binding (409 PULL_HEAD_CHANGED)', async () => {
     const merge = vi.fn(
       (_req, _id: string, input: { expectedHeadSha: string }): { statusCode: 200 | 202; detail: RunDetailDto } => {
         if (input.expectedHeadSha === 'stale-sha') {
@@ -332,19 +340,6 @@ describe('registerRunRoutes', () => {
     );
     const takeover = vi.fn((): RunDetailDto => sampleDetail);
     const refresh = vi.fn((): RunDetailDto => sampleDetail);
-    const answerQuestion = vi.fn(
-      (): ByocQuestionDto => ({
-        id: 'q-1',
-        leaseId: 'lease-1',
-        sessionRowId: 'sess-1',
-        question: 'Proceed?',
-        choices: ['Yes', 'No'],
-        state: 'answered',
-        answer: 'Yes',
-        createdAt: '2026-12-16T10:00:00.000Z',
-        answeredAt: '2026-12-16T10:01:00.000Z',
-      }),
-    );
     const activity = vi.fn(
       (): RunActivityDto => ({
         runId: 'run-1',
@@ -372,7 +367,6 @@ describe('registerRunRoutes', () => {
       takeoverPreview,
       takeover,
       merge,
-      answerQuestion,
     });
     const app = await buildTestApp(port);
 
@@ -448,16 +442,6 @@ describe('registerRunRoutes', () => {
           url: '/api/runs/run-1/takeover',
           headers: writeHeaders,
           payload: { requestId: 't-1', expectedEpoch: 2, copilotAccountId: 'acc-1', intent: 'stop' },
-        })
-      ).statusCode,
-    ).toBe(200);
-    expect(
-      (
-        await app.inject({
-          method: 'POST',
-          url: '/api/runs/run-1/questions/q-1/answer',
-          headers: writeHeaders,
-          payload: { answer: 'Yes' },
         })
       ).statusCode,
     ).toBe(200);

@@ -63,7 +63,7 @@ it('separates local Git access from inference reauthorization and leaves an exis
 it('will not publish work into a different repository, through a changed clone or over an occupied name', async () => {
   const { run, host, connector, connectionId, data, owner, transport, input, workspace, git, initial, root } = await fixture();
   for (const change of [{ identityId: 'other' }, { repoId: 'other' }, { providerRepoId: 'different' },
-    { defaultBranch: 'moved' }, { connectionGeneration: 9 }, { workMode: 'byoc' as const }]) {
+    { defaultBranch: 'moved' }, { connectionGeneration: 9 }, { workMode: 'github_managed' as const }]) {
     await expect(connector.runHost(owner, connectionId, { ...run, ...change })).rejects.toMatchObject({ code: 'ACCESS_DENIED' });
   }
   await expect(transport.head('outside')).rejects.toMatchObject({ code: 'ACCESS_DENIED' });

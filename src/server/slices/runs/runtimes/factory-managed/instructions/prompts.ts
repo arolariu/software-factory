@@ -279,7 +279,7 @@ export const passSchemas = {
   fix_visual_evidence: fixVisualEvidenceSpecSchema,
 } as const;
 
-/** Discriminated TypeBox union validating every factory-managed/BYOC local instruction spec. */
+/** Discriminated TypeBox union validating every factory-managed local instruction spec. */
 export const LocalInstructionSpecSchema = Type.Union([
   plannerInitialSpecSchema,
   plannerReviseSpecSchema,

@@ -14,7 +14,6 @@ import {
 } from '../effects-runner.js';
 import type { PhaseContext } from '../phase.js';
 import { visualEvidenceAttention } from '../pull-checks.js';
-import type { ByocPhaseContext } from '../runtimes/byoc/context.js';
 import {
   workspaceRetentionMs,
   type LocalPhaseContext,
@@ -50,7 +49,7 @@ import type { EngineSharedState, OpenedRunContext, RunChangeFingerprint } from '
 
 const unavailableCall = () => Promise.reject(new ApiFailure('CAPABILITY_UNAVAILABLE'));
 
-/** Stub `AgentTasksPort` used when opening repository-only or local/BYOC contexts. */
+/** Stub `AgentTasksPort` used when opening repository-only or local contexts. */
 export const ABSENT_TASKS: AgentTasksPort = { task: unavailableCall, tasksSince: unavailableCall };
 
 /** Returns `true` when `run` is parked on `PIECES_BLOCKED`. */
@@ -69,9 +68,9 @@ export const isRunPlannerWaiting = ({ state, attentionCode }: RunRecord): boolea
 export const isRunDisabled = ({ state, attentionCode }: RunRecord): boolean =>
   state === 'needs_attention' && attentionCode === 'RUNS_DISABLED';
 
-/** Returns `true` when `run` is in `needs_recovery` while planning (excluding `RUNNER_LOST`). */
-export const isRunPlannerHeld = ({ state, resumeState, attentionCode }: RunRecord): boolean =>
-  state === 'needs_recovery' && resumeState === 'planning' && attentionCode !== 'RUNNER_LOST';
+/** Returns `true` when `run` is in `needs_recovery` while planning. */
+export const isRunPlannerHeld = ({ state, resumeState }: RunRecord): boolean =>
+  state === 'needs_recovery' && resumeState === 'planning';
 
 /** Computes the next poll cadence (`parked` vs `active`) for `run`. */
 export const pollCadence = (run: RunRecord): number =>
@@ -95,7 +94,7 @@ export function createReconcileHelpers(
     scheduleTerminalWorkspaceCleanup: (runId: string) => void;
   },
 ) {
-  const { store, effects, runner, access, offered, visualEvidenceEnabled, activityIngest, local, byoc, now, newId } =
+  const { store, effects, runner, access, offered, visualEvidenceEnabled, activityIngest, local, now, newId } =
     state;
 
   function isOwnershipCurrent(runId: string, expectedEpoch: number): boolean {
@@ -189,35 +188,8 @@ export function createReconcileHelpers(
       newId,
       signal,
       ...(activityIngest && { activityIngest }),
-      visualEvidenceEnabled: run.workMode === 'byoc' ? false : visualEvidenceEnabled(),
+      visualEvidenceEnabled: visualEvidenceEnabled(),
     };
-  }
-
-  function byocContext(
-    run: RunRecord,
-    github: RunPorts['github'],
-    signal: AbortSignal | undefined,
-  ): { ctx: PhaseContext; byocCtx: ByocPhaseContext } {
-    const phaseCtx = context(run, { github, tasks: ABSENT_TASKS }, signal);
-    const byocCtx: ByocPhaseContext = {
-      run,
-      github,
-      byoc: byoc!.byoc,
-      loadoutDigest: byoc!.loadoutDigest,
-      store,
-      effects: runner,
-      phaseCtx,
-      remoteUrl: `https://github.com/${encodeURIComponent(run.repoOwner)}/${encodeURIComponent(run.repoName)}.git`,
-      author: {
-        name: run.requesterLogin,
-        email: `${run.requesterGithubId}+${run.requesterLogin}@users.noreply.github.com`,
-      },
-      now,
-      newId,
-      signal,
-      ...(byoc!.timeoutSecs !== undefined && { timeoutSecs: byoc!.timeoutSecs }),
-    };
-    return { ctx: phaseCtx, byocCtx };
   }
 
   function localContext(
@@ -440,13 +412,7 @@ export function createReconcileHelpers(
       if (!local) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       return localContext(target, localPorts, signal);
     }
-    if (target.workMode === 'byoc') {
-      if (!byoc) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const github = access.openRepository
-        ? await access.openRepository(target, signal)
-        : (await access.open(target, signal)).github;
-      return byocContext(target, github, signal);
-    }
+    if (target.workMode !== 'github_managed') throw new ApiFailure('CAPABILITY_UNAVAILABLE');
     return { ctx: context(target, await access.open(target, signal), signal) };
   }
 
@@ -667,9 +633,6 @@ export function createReconcileHelpers(
     if (!run || stage?.outcome !== 'running' || now() < stage.deadlineAt) return false;
     if (run.workMode === 'factory_managed' && local) {
       await local.supervisor.abortForRun(runId);
-    }
-    if (run.workMode === 'byoc' && byoc) {
-      await byoc.byoc.revokeRunLeases(runId, 'CONFLICT_RESOLUTION_TIMEOUT');
     }
     const expiredAttempt = store.atomic(() => {
       const attempt = store.conflictAttempts(runId).findLast(({ state: s }) => s !== 'completed');

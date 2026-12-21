@@ -685,7 +685,7 @@ it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, 
     ],
     byRuntime: [
       { workMode: 'github_managed' as const, credits: 6, sessions: 2, runs: 1, unmeasuredSessions: 0 },
-      { workMode: 'byoc' as const, credits: 4, sessions: 1, runs: 1, unmeasuredSessions: 0 },
+      { workMode: 'factory_managed' as const, credits: 4, sessions: 1, runs: 1, unmeasuredSessions: 0 },
     ],
   }));
 
@@ -735,7 +735,7 @@ it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, 
       },
       {
         runId: 'run-custom', repoId: 'r1', repoName: 'org/catalog', workItemKey: '100', title: 'Custom stage run',
-        issueUrl: 'https://github.com/org/catalog/issues/100', state: 'completed', workMode: 'byoc',
+        issueUrl: 'https://github.com/org/catalog/issues/100', state: 'completed', workMode: 'factory_managed',
         credits: 10, sessions: 2, unmeasuredSessions: 0, updatedAt: '2026-12-11T12:00:00.000Z',
         stageCredits: [{ stage: 'custom_stage' as never, credits: 10, sessions: 2, unmeasuredSessions: 0 }],
       },
@@ -812,8 +812,8 @@ it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, 
   await expect.element(page.getByText('No attributed model sessions recorded in this period.')).toBeVisible();
 });
 
-it('renders BYOC-only buckets in the "By runtime" timeline series with runs, sessions, and credits', async () => {
-  const byocBucket = {
+it('renders Factory-managed-only buckets in the "By runtime" timeline series with runs, sessions, and credits', async () => {
+  const localBucket = {
     id: '2026-12-12',
     label: 'Dec 12',
     shortLabel: 'Dec 12',
@@ -827,26 +827,26 @@ it('renders BYOC-only buckets in the "By runtime" timeline series with runs, ses
     unmeasuredSessions: 0,
     byStage: [{ stage: 'implementation' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
     byModel: [{ model: 'gpt-5', credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
-    byRuntime: [{ workMode: 'byoc' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
+    byRuntime: [{ workMode: 'factory_managed' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
   };
-  const byocOnlySummary: InsightsSummary = {
+  const localOnlySummary: InsightsSummary = {
     ...summary,
-    runtimes: [{ workMode: 'byoc', runs: 2, measuredRuns: 2, sessions: 3, credits: 9.5, unmeasuredSessions: 0 }],
-    timeline: [byocBucket],
+    runtimes: [{ workMode: 'factory_managed', runs: 2, measuredRuns: 2, sessions: 3, credits: 9.5, unmeasuredSessions: 0 }],
+    timeline: [localBucket],
   };
 
-  render(byocOnlySummary, vi.fn(), null, { metric: 'credits' });
+  render(localOnlySummary, vi.fn(), null, { metric: 'credits' });
   const tl = page.getByRole('region', { name: 'Spend & activity over time' });
   await tl.getByRole('button', { name: 'By runtime' }).click();
-  await expect.element(tl.getByText('BYOC')).toBeVisible();
+  await expect.element(tl.getByText('Factory-managed')).toBeVisible();
   const segments = tl.element().querySelectorAll('rect.bar-seg');
   expect(segments.length).toBeGreaterThan(0);
 
   await unmount(instance!);
   instance = undefined;
-  render(byocOnlySummary, vi.fn(), null, { metric: 'runs' });
+  render(localOnlySummary, vi.fn(), null, { metric: 'runs' });
   const tlRuns = page.getByRole('region', { name: 'Spend & activity over time' });
   await tlRuns.getByRole('button', { name: 'By runtime' }).click();
-  await expect.element(tlRuns.getByText('BYOC')).toBeVisible();
+  await expect.element(tlRuns.getByText('Factory-managed')).toBeVisible();
   expect(tlRuns.element().querySelectorAll('rect.bar-seg').length).toBeGreaterThan(0);
 });

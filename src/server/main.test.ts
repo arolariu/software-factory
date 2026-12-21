@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { createServer } from 'node:net';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { parseGatewayPort, runCli, startServer, verifyContainerData } from './main.js';
+import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
 import { schemaVersion } from './core/persistence/migrations.js';
@@ -483,65 +483,3 @@ it('handles CLI container defaults, rebind-github-app command, and shutdown dead
     vi.useRealTimers();
   }
 });
-
-it('validates FACTORY_GATEWAY_PORT and wires BYOC gateway env vars into CLI startup', async () => {
-  expect(parseGatewayPort(undefined)).toBeNull();
-  expect(parseGatewayPort('1')).toBe(1);
-  expect(parseGatewayPort('41234')).toBe(41234);
-  expect(parseGatewayPort('65535')).toBe(65535);
-  for (const invalid of ['', ' ', '0', '65536', '-1', 'abc', ' 41234 ']) {
-    expect(() => parseGatewayPort(invalid)).toThrow('FACTORY_GATEWAY_PORT');
-  }
-
-  const previous = process.exitCode;
-  try {
-    const portTelemetry = createTestTelemetry();
-    try {
-      expect(await runCli({
-        FACTORY_DATA_DIR: dataDir,
-        PORT: await unusedPort(),
-        FACTORY_GATEWAY_PORT: '70000',
-      }, [], artifactDir, { telemetry: portTelemetry })).toBeUndefined();
-      expect(process.exitCode).toBe(1);
-      const log = portTelemetry.sink.query({ signal: 'log' }).at(-1);
-      expect(log?.signal).toBe('log');
-      if (log?.signal === 'log') {
-        expect(log.attrs['reason.code']).toBe('INVALID_GATEWAY_PORT');
-      }
-    } finally {
-      await portTelemetry.shutdown();
-    }
-
-    process.exitCode = 0;
-    const addrTelemetry = createTestTelemetry();
-    try {
-      expect(await runCli({
-        FACTORY_DATA_DIR: dataDir,
-        PORT: await unusedPort(),
-        FACTORY_GATEWAY_ADVERTISE_ADDR: 'factory.lan:41234',
-      }, [], artifactDir, { telemetry: addrTelemetry })).toBeUndefined();
-      expect(process.exitCode).toBe(1);
-      const log = addrTelemetry.sink.query({ signal: 'log' }).at(-1);
-      expect(log?.signal).toBe('log');
-      if (log?.signal === 'log') {
-        expect(log.attrs['reason.code']).toBe('INVALID_GATEWAY_ADVERTISE_ADDR');
-      }
-    } finally {
-      await addrTelemetry.shutdown();
-    }
-
-    process.exitCode = 0;
-    const server = await runCli({
-      FACTORY_DATA_DIR: dataDir,
-      PORT: await unusedPort(),
-      FACTORY_GATEWAY_PORT: '41234',
-      FACTORY_GATEWAY_BIN: join(root, 'missing-gateway'),
-      FACTORY_GATEWAY_ADVERTISE_ADDR: '127.0.0.1:41234',
-    }, [], artifactDir);
-    expect(server).toBeDefined();
-    await server?.close();
-  } finally {
-    process.exitCode = previous;
-  }
-});
-

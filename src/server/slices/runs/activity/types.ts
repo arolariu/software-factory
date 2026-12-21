@@ -35,7 +35,6 @@ export type ActivityStatus = (typeof ACTIVITY_STATUSES)[number];
 /** Allowed runtime origin sources for unified run activity events. */
 export const RUNTIME_SOURCES = [
   'factory_managed',
-  'byoc',
   'github_managed',
   'engine',
 ] as const;

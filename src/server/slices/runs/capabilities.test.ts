@@ -2,8 +2,6 @@ import Value from 'typebox/value';
 import { expect, it } from 'vitest';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
 import { RunOptionsResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
-import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
-import type { ByocRunOptionRunner } from '../runners/module.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import type { TeamRunSettings } from '../settings/types.js';
 import type { RunDefaults } from './store/store.js';
@@ -19,7 +17,7 @@ const gpt5Mini: CatalogModel = { id: 'gpt-5-mini', name: 'GPT-5 mini', supported
 const sonnet: CatalogModel = { id: 'claude-sonnet-4', name: 'Claude Sonnet 4', supportedEfforts: ['high'], enabled: true };
 const gemini: CatalogModel = { id: 'gemini-2.5-pro', name: 'Gemini 2.5 Pro', supportedEfforts: [], enabled: false };
 const catalog = [gpt5, gpt5Mini, sonnet, gemini];
-const both = ['github_managed', 'factory_managed', 'byoc'];
+const both = ['github_managed', 'factory_managed'];
 const listed = [
   { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: both },
   { id: 'gpt-5-mini', name: 'GPT-5 mini', family: 'openai', supportedEfforts: [], workModes: both },
@@ -116,8 +114,7 @@ type State = ReturnType<typeof world>['state'];
 function closed(reasonCode: string, copilotAccountId: string | null) {
   const reason = { available: false, reasonCode };
   return {
-    copilotAccountId, start: reason, workModes: { github_managed: reason, factory_managed: reason, byoc: reason },
-    byocRunners: [],
+    copilotAccountId, start: reason, workModes: { github_managed: reason, factory_managed: reason },
     models: { availability: reason, items: [] }, defaults: null, limits,
   };
 }
@@ -131,7 +128,7 @@ it('keeps Classic Git factory-only when Copilot, Git or repository writes are un
   const options = () => capabilities.options(requester, 'conn', {});
   state.repository.canPush = false;
   expect(await options()).toMatchObject({ start: { reasonCode: 'WRITE_ACCESS_REQUIRED' },
-    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' }, byoc: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
+    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
   state.repository.canPush = true;
   state.git = { available: false, reasonCode: 'GIT_UNAVAILABLE', version: null };
   expect((await options()).start).toEqual(gitUnavailable);
@@ -139,7 +136,7 @@ it('keeps Classic Git factory-only when Copilot, Git or repository writes are un
   expect((await options()).start).toMatchObject({ available: false });
   state.accounts = { items: [], defaultAccountId: null };
   expect(await options()).toMatchObject({ start: { reasonCode: 'COPILOT_ACCOUNT_REQUIRED' },
-    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' }, byoc: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
+    workModes: { github_managed: { reasonCode: 'PLATFORM_UNSUPPORTED' } } });
   expect(state.calls).not.toContain('installationPermissions');
 });
 
@@ -152,9 +149,7 @@ it('offers both work modes when all preconditions are met', async () => {
     workModes: {
       github_managed: { available: true },
       factory_managed: { available: true },
-      byoc: { available: false, reasonCode: 'BYOC_NO_RUNNER' },
     },
-    byocRunners: [],
     models: { availability: { available: true }, items: listed },
     defaults: {
       workMode: 'github_managed', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' }, reviewer: { model: 'claude-sonnet-4' },
@@ -288,10 +283,13 @@ it('keeps factory_managed available when Copilot is not assignable, and refuses 
   const bothDown = world();
   bothDown.state.assignable = false;
   bothDown.state.git = { available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' };
-  expect(await bothDown.capabilities.options(requester, 'conn', {})).toMatchObject({
+  const offer = await bothDown.capabilities.options(requester, 'conn', {});
+  expect(offer.defaults).toBeNull();
+  expect(offer).toMatchObject({
     start: unassignable,
     workModes: { github_managed: unassignable, factory_managed: gitUnavailable },
   });
+  expect(Object.keys(offer.workModes).sort()).toEqual(['factory_managed', 'github_managed']);
 });
 
 it('keeps factory_managed available when the GitHub copilotAssignable probe throws, without caching the failure', async () => {
@@ -481,7 +479,7 @@ it('admits a run bound to the connection, the requester and the issue', async ()
     copilotAccountId: 'copilot', repoOwner: 'org', repoName: 'repo', providerRepoId: '7', defaultBranch: 'main',
     requesterLogin: 'alice', requesterGithubId: '14', workItemKey: '42', parentIssueNumber: 42,
     title: 'Fix pagination on large imports', issueUrl: 'https://github.com/org/repo/issues/42', workMode: 'github_managed',
-    runnerId: null, customInstructions: null,
+    customInstructions: null,
     planner: { model: 'gpt-5', reasoningEffort: null }, implementer: { model: 'auto', reasoningEffort: null },
     reviewer: { model: 'auto', reasoningEffort: null, sameFamily: false }, merger: { model: 'auto', reasoningEffort: null },
   });
@@ -667,202 +665,9 @@ it('offers runs on any github.com connection while they are on', () => {
 it('offers a work mode only while the owner enables it', () => {
   const { state, capabilities } = world();
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(true);
-  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(true);
   state.settings = { mode: 'factory_managed' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(true);
-  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(false);
   expect(capabilities.offered(requester, 'conn', 'github_managed')).toBe(false);
   state.settings = { mode: 'off' };
   expect(capabilities.offered(requester, 'conn', 'factory_managed')).toBe(false);
-  expect(capabilities.offered(requester, 'conn', 'byoc')).toBe(false);
-});
-
-it('reports exact BYOC precondition codes and admits workMode=byoc using portal Copilot account and bound runnerId', async () => {
-  const runnerA = '11111111-1111-4111-8111-111111111111';
-  const runnerB = '22222222-2222-4222-8222-222222222222';
-  const emptyRolePreview = { ready: true, toolCount: 0, skills: [], plugins: [], tools: [], secrets: [], problems: [], warnings: [] };
-  let runners: ByocRunOptionRunner[] = [];
-  let preview: LoadoutPreview = {
-    roles: {
-      planner: { ...emptyRolePreview, problems: [] },
-      implementer: { ...emptyRolePreview, problems: [] },
-      reviewer: { ...emptyRolePreview, problems: [] },
-    },
-  };
-  const baseGithub = {
-    installationPermissions: async () => ({ ...granted }),
-    repository: async () => ({ id: '7', defaultBranch: 'main', canPush: true }),
-    copilotAssignable: async () => true,
-    viewer: async () => ({ login: 'alice', id: '14' }),
-    issue: async () => issue,
-  };
-  const caps = createRunCapabilities({
-    settings: () => ({ mode: 'all' }),
-    connection: () => connection,
-    access: () => 'valid',
-    copilotAccounts: () => ({ items: [account], defaultAccountId: 'copilot' }),
-    models: async () => catalog,
-    portsFor: async () => ({ github: baseGithub } as unknown as RunPorts),
-    defaults: () => undefined,
-    activePieces: () => [],
-    probeGit: async () => ({ available: false, version: null, reasonCode: 'GIT_UNAVAILABLE' }),
-    byocRunners: () => runners,
-    previewLoadouts: () => preview,
-  });
-
-  // 1. BYOC_NO_RUNNER
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_NO_RUNNER',
-  });
-
-  // 2. BYOC_RUNNER_NEEDS_COPILOT
-  runners = [{
-    id: runnerA, name: 'box-a', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0,
-    engineAvailable: true, isDefault: true, state: 'needs_copilot', copilotGrantState: null,
-  }];
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_RUNNER_NEEDS_COPILOT',
-  });
-
-  // 3. BYOC_RUNNER_OFFLINE
-  runners = [{
-    id: runnerA, name: 'box-a', online: false, linkPath: null, capacity: 2, runningSessions: 0,
-    engineAvailable: true, isDefault: true, state: 'paired', copilotGrantState: 'active',
-  }];
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_RUNNER_OFFLINE',
-  });
-
-  // 4. BYOC_ENGINE_UNAVAILABLE
-  runners = [{
-    id: runnerA, name: 'box-a', online: true, linkPath: 'relay', capacity: 2, runningSessions: 0,
-    engineAvailable: false, isDefault: true, state: 'paired', copilotGrantState: 'active',
-  }];
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_ENGINE_UNAVAILABLE',
-  });
-
-  // 5. BYOC_LOCAL_MCP_UNSUPPORTED
-  runners = [
-    {
-      id: runnerA, name: 'box-a', online: true, linkPath: 'direct', capacity: 2, runningSessions: 1,
-      engineAvailable: true, isDefault: true, state: 'paired', copilotGrantState: 'active',
-    },
-    {
-      id: runnerB, name: 'box-b', online: true, linkPath: 'relay', capacity: 4, runningSessions: 0,
-      engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active',
-    },
-  ];
-  preview = {
-    roles: {
-      planner: { ...emptyRolePreview, problems: [{ code: 'LOCAL_MCP_UNSUPPORTED', subject: 'stdio-srv' }] },
-      implementer: { ...emptyRolePreview, problems: [] },
-      reviewer: { ...emptyRolePreview, problems: [] },
-    },
-  };
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_LOCAL_MCP_UNSUPPORTED',
-  });
-
-  // 6. BYOC_LOADOUT_INVALID
-  preview = {
-    roles: {
-      planner: { ...emptyRolePreview, problems: [{ code: 'SECRET_UNSET', subject: 'srv.TOKEN' }] },
-      implementer: { ...emptyRolePreview, problems: [] },
-      reviewer: { ...emptyRolePreview, problems: [] },
-    },
-  };
-  expect((await caps.options(requester, 'conn', {})).workModes.byoc).toEqual({
-    available: false,
-    reasonCode: 'BYOC_LOADOUT_INVALID',
-  });
-
-  // 7. Available even when local git is unavailable, and admits with default & explicit runnerId.
-  preview = {
-    roles: {
-      planner: { ...emptyRolePreview, problems: [] },
-      implementer: { ...emptyRolePreview, problems: [] },
-      reviewer: { ...emptyRolePreview, problems: [] },
-    },
-  };
-  const opts = await caps.options(requester, 'conn', {});
-  expect(Value.Check(RunOptionsResponse, opts)).toBe(true);
-  expect(opts.workModes.byoc).toEqual({ available: true });
-  expect(opts.byocRunners).toHaveLength(2);
-
-  const admittedDefault = await caps.admit(requester, 'conn', start({
-    workMode: 'byoc',
-    planner: { model: 'gpt-5' },
-    implementer: { model: 'gpt-5' },
-    reviewer: { model: 'claude-sonnet-4' },
-  }));
-  expect(admittedDefault).toMatchObject({
-    workMode: 'byoc',
-    copilotAccountId: 'copilot',
-    runnerId: runnerA,
-  });
-
-  const admittedExplicit = await caps.admit(requester, 'conn', start({
-    workMode: 'byoc',
-    runnerId: runnerB,
-    planner: { model: 'gpt-5' },
-    implementer: { model: 'gpt-5' },
-    reviewer: { model: 'claude-sonnet-4' },
-  }));
-  expect(admittedExplicit.runnerId).toBe(runnerB);
-
-  await expect(
-    caps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: '33333333-3333-4333-8333-333333333333' })),
-  ).rejects.toThrow('INVALID_REQUEST');
-
-  // 8. Excludes pairing/grant-ineligible runners from launch options even when another runner enables BYOC.
-  const runnerPending = '44444444-4444-4444-8444-444444444444';
-  const runnerReauth = '55555555-5555-4555-8555-555555555555';
-  runners = [
-    {
-      id: runnerPending, name: 'pending-default', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0,
-      engineAvailable: true, isDefault: true, state: 'needs_copilot', copilotGrantState: null,
-    },
-    {
-      id: runnerReauth, name: 'reauth-box', online: true, linkPath: 'direct', capacity: 2, runningSessions: 0,
-      engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'needs_reauth',
-    },
-    {
-      id: runnerB, name: 'box-b', online: true, linkPath: 'relay', capacity: 4, runningSessions: 0,
-      engineAvailable: true, isDefault: false, state: 'paired', copilotGrantState: 'active',
-    },
-  ];
-  const filteredOpts = await caps.options(requester, 'conn', {});
-  expect(filteredOpts.workModes.byoc).toEqual({ available: true });
-  expect(filteredOpts.byocRunners?.map((r) => r.id)).toEqual([runnerB]);
-  await expect(caps.admit(requester, 'conn', start({ workMode: 'byoc' }))).resolves.toMatchObject({ runnerId: runnerB });
-  await expect(
-    caps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: runnerPending })),
-  ).rejects.toThrow('CAPABILITY_UNAVAILABLE');
-
-  // 9. Disables BYOC under Team runs mode = 'factory_managed' (sessions on this host only).
-  const hostOnlyCaps = createRunCapabilities({
-    settings: () => ({ mode: 'factory_managed' }),
-    connection: () => connection,
-    access: () => 'valid',
-    copilotAccounts: () => ({ items: [account], defaultAccountId: 'copilot' }),
-    models: async () => catalog,
-    portsFor: async () => ({ github: baseGithub } as unknown as RunPorts),
-    defaults: () => undefined,
-    activePieces: () => [],
-    probeGit: async () => ({ available: true, version: '2.45.0', reasonCode: null }),
-    byocRunners: () => runners,
-    previewLoadouts: () => preview,
-  });
-  const hostOnlyOpts = await hostOnlyCaps.options(requester, 'conn', {});
-  expect(hostOnlyOpts.workModes.byoc).toEqual({ available: false, reasonCode: 'MODE_DISABLED' });
-  expect(hostOnlyOpts.byocRunners).toEqual([]);
-  await expect(
-    hostOnlyCaps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: runnerB })),
-  ).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });

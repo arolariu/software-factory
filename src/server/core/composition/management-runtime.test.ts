@@ -1,12 +1,9 @@
-import { EventEmitter } from 'node:events';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ChildProcessLike } from '../../slices/runners/module.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
@@ -160,60 +157,6 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
       attributes: expect.objectContaining({ 'error.code': 'AUTHORIZATION_WORKER_FAILED' }),
     }));
   } finally {
-    logs.disable();
-    await runtime.close();
-  }
-});
-
-it('routes BYOC gateway diagnostics through structured OTel logEvent without console output', async () => {
-  const { root, db } = workspace();
-  const emitter = new EventEmitter();
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const child: ChildProcessLike = {
-    stdin,
-    stdout,
-    stderr,
-    exitCode: null,
-    kill: () => true,
-    on(event, listener) {
-      emitter.on(event, listener);
-      return this;
-    },
-  };
-  stdin.on('data', (chunk: Buffer | string) => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-    if (text.includes('"shutdown"')) {
-      queueMicrotask(() => {
-        emitter.emit('exit', 0, null);
-        emitter.emit('close', 0, null);
-      });
-    }
-  });
-
-  const exporter = new InMemoryLogRecordExporter();
-  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
-  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const runtime = openManagementRuntime(db, root, {
-    publicOrigin: 'https://factory.example',
-    githubClientId: 'client-1',
-    gatewayBin: process.execPath,
-    gatewaySpawn: () => child,
-  });
-  try {
-    runtime.start();
-    stdout.write('{malformed-json\n');
-    expect(consoleWarn).not.toHaveBeenCalled();
-    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
-      severityText: 'WARN',
-      body: 'BYOC_GATEWAY_MALFORMED_STDOUT',
-      attributes: expect.objectContaining({ 'byoc.event': 'malformed_json' }),
-    }));
-    expect(runtime.portal?.slices.runs?.answerQuestion).toBeDefined();
-    expect(runtime.stores?.runLoadouts).toBeDefined();
-  } finally {
-    consoleWarn.mockRestore();
     logs.disable();
     await runtime.close();
   }

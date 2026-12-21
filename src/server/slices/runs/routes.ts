@@ -7,9 +7,6 @@ import {
   type OperationAcceptedDto,
 } from '../../../shared/slices/repositories/schemas.js';
 import {
-  AnswerRunQuestionRequest,
-  ByocQuestionSchema,
-  ByRunQuestionParams,
   MergeRunRequest,
   PlanDecisionRequest,
   RunAcceptedResponse,
@@ -31,8 +28,6 @@ import {
   StartRunRequest,
   TakeoverPreviewResponse,
   TakeoverRunRequest,
-  type AnswerRunQuestionDto,
-  type ByocQuestionDto,
   type MergeRunDto,
   type PlanDecisionDto,
   type RunAcceptedDto,
@@ -75,7 +70,6 @@ import {
   RUN_PULL_FILE_ROUTE_PATH,
   RUN_PULL_ROUTE_PATH,
   RUN_PULSE_ROUTE_PATH,
-  RUN_QUESTION_ANSWER_ROUTE_PATH,
   RUN_REFRESH_ROUTE_PATH,
   RUN_STOP_ROUTE_PATH,
   RUN_TAKEOVER_PREVIEW_ROUTE_PATH,
@@ -122,14 +116,6 @@ export interface RunRoutesPort {
         runId: string,
         input: MergeRunDto,
       ) => MaybePromise<{ statusCode: 200 | 202; detail: RunDetailDto }>)
-    | undefined;
-  answerQuestion?:
-    | ((
-        requester: Requester,
-        runId: string,
-        questionId: string,
-        input: AnswerRunQuestionDto,
-      ) => MaybePromise<ByocQuestionDto>)
     | undefined;
   decide(requester: Requester, runId: string, input: PlanDecisionDto): MaybePromise<OperationAcceptedDto>;
   act(requester: Requester, runId: string, input: RunActionDto): MaybePromise<OperationAcceptedDto>;
@@ -385,23 +371,6 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
       if (!merge) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const result = await merge(requester, request.params.id, request.body);
       return registrar.sendJson(reply, result.statusCode, RunDetailResponse, result.detail);
-    },
-  );
-
-  registrar.route(
-    'POST',
-    RUN_QUESTION_ANSWER_ROUTE_PATH,
-    { params: ByRunQuestionParams, body: AnswerRunQuestionRequest },
-    async (request, reply) => {
-      const { requester } = await guards.requireWrite(request);
-      const answerQuestion = requireRuns().answerQuestion;
-      if (!answerQuestion) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      return registrar.sendJson(
-        reply,
-        200,
-        ByocQuestionSchema,
-        await answerQuestion(requester, request.params.id, request.params.questionId, request.body),
-      );
     },
   );
 

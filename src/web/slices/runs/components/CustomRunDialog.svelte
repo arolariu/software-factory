@@ -5,7 +5,7 @@
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
+  import { customRunLaunch, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
 
   type WorkMode = keyof RunOptionsDto['workModes'];
 
@@ -17,17 +17,14 @@
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
-    ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
   const capabilities = {
-    github_managed: 'Cloud compute on GitHub. No owner loadouts.',
-    factory_managed: 'Local workspace on the factory host. No owner loadouts.',
-    byoc: 'Pinned skills, plugins and HTTPS MCP tools on your paired compute.',
+    github_managed: 'Cloud compute on GitHub.',
+    factory_managed: 'Local workspace on the factory host.',
   };
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<RunOptionsDto>();
   let workMode = $state<WorkMode>('github_managed');
-  let runnerId = $state('');
   let model = $state('');
   let instructions = $state('');
   let loading = $state(false);
@@ -38,12 +35,11 @@
   const availableModes = $derived(
     modes.filter(([mode]) => options?.workModes[mode]?.available === true),
   );
-  const byocRunners = $derived(options?.byocRunners ?? []);
   const models = $derived.by(() =>
     options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
   );
   const launch = $derived(options
-    ? customRunLaunch(options, model, instructions, workMode, workMode === 'byoc' ? runnerId : undefined)
+    ? customRunLaunch(options, model, instructions, workMode)
     : undefined);
 
   function pickModel(loaded: RunOptionsDto, mode: WorkMode): string {
@@ -89,7 +85,6 @@
         ? defaultMode
         : modes.find(([mode]) => availableMode(loaded, mode))?.[0] ?? 'github_managed';
       workMode = initialMode;
-      runnerId = defaultByocRunnerId(loaded.byocRunners) ?? '';
       model = pickModel(loaded, initialMode);
     } catch {
       if (serial === loadSerial && open && !signal.aborted) error = 'Could not load run options. Try again.';
@@ -151,17 +146,6 @@
             <p class="runtime-note muted">{`${workModeLabel[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
           {/if}
         {/each}
-        {#if workMode === 'byoc'}
-          <span class="muted" data-numeric>Online runners: {byocRunners.filter((runner) => runner.online).length}</span>
-          <label for={`${fieldId}-runner`}>BYOC runner</label>
-          <select id={`${fieldId}-runner`} bind:value={runnerId}>
-            {#each byocRunners as runner (runner.id)}
-              <option value={runner.id} disabled={!runner.online || !runner.engineAvailable}>
-                {byocRunnerOptionLabel(runner)}
-              </option>
-            {/each}
-          </select>
-        {/if}
         {#if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}
@@ -189,7 +173,7 @@
     <kbd>{submitKeyLabel}</kbd>
     <button type="button" onclick={close}>Cancel</button>
     <button type="button" class="primary" disabled={loading}
-      {@attach disabledReason(() => !launch ? 'Choose an available runtime, model and, if required, an online runner.' : null)}
+      {@attach disabledReason(() => !launch ? 'Choose an available runtime and model.' : null)}
       onclick={confirm}>Create work item and start run</button>
   {/snippet}
 </DialogShell>

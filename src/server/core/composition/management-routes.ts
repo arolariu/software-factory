@@ -4,7 +4,6 @@ import type { IdentityPort } from '../../slices/identity/types.js';
 import { registerLoadoutRoutes } from '../../slices/loadouts/routes.js';
 import { registerMcpServerRoutes } from '../../slices/mcp-servers/routes.js';
 import { registerPluginRoutes } from '../../slices/plugins/routes.js';
-import { registerRunnersRoutes } from '../../slices/runners/routes.js';
 import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
@@ -15,7 +14,7 @@ export type { ManagementRoutes };
 
 /**
  * Registers managed setup, device-authorization, instance settings, customization store
- * (`skills`, `agents`, `mcp-servers`, `plugins`, `loadouts`), and `runners` HTTP routes on `app`.
+ * (`skills`, `agents`, `mcp-servers`, `plugins`, `loadouts`) HTTP routes on `app`.
  */
 export function registerManagementRoutes(
   app: FastifyInstance,
@@ -87,8 +86,5 @@ export function registerManagementRoutes(
       loadouts,
       guards,
     });
-  }
-  if (management.byoc) {
-    registerRunnersRoutes(app, { runners: management.byoc, guards });
   }
 }

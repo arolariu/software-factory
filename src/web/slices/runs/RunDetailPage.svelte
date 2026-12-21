@@ -199,7 +199,6 @@
     clearPieceGuidance: (id) => { delete inputs.fields.pieces[id]; },
     getReviewGuidance: (id) => inputs.fields.reviews[id] ?? '',
     clearReviewGuidance: (id) => { delete inputs.fields.reviews[id]; },
-    clearQuestionAnswer: (id) => { delete inputs.fields.answers[id]; },
     getConflictPending: () => inputs.fields.conflict?.pending ?? null,
     setConflictPending: (next) => { if (inputs.fields.conflict) inputs.fields.conflict.pending = next; },
     setConflictSnapshot: (snapshot) => { conflictRetrySnapshot = snapshot; },
@@ -345,7 +344,6 @@
       bind:retryReviewGuidanceByPiece={inputs.fields.reviews}
       bind:retryPlanningGuidance={inputs.fields.planning}
       bind:retryVisualGuidance={inputs.fields.visual}
-      bind:questionAnswers={inputs.fields.answers}
       bind:confirmingSkipPieceId
       bind:confirming
       bind:confirmMergeSha
@@ -355,7 +353,6 @@
       onSubmitChanges={actions.submitChanges}
       onRunCommand={actions.runCommand}
       onPieceCommand={actions.pieceCommand}
-      onSubmitQuestionAnswer={actions.submitQuestionAnswer}
       retiredFeedback={inputs.retiredFeedback}
       onReviewRevision={(revision) => { comparison = revision; selectTab('plan'); }}
       onSelectPiece={(id) => {

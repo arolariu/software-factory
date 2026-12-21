@@ -92,8 +92,7 @@ const configureButton = () => page.getByRole('button', { name: 'Configure run' }
 
 it('shows only eligible work modes for Classic Git and submits the factory-managed choice', async () => {
   const bodies: unknown[] = [];
-  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED'),
-    byoc: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
+  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
     return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
   });
@@ -146,21 +145,15 @@ it('disables Start run with the reason runs cannot start', async () => {
   await expect.element(startButton()).toBeDisabled();
 });
 
-it.each([
-  ['BYOC_NO_RUNNER', '/settings/runners'], ['BYOC_RUNNER_OFFLINE', '/settings/runners'],
-  ['BYOC_RUNNER_NEEDS_COPILOT', '/settings/runners'], ['BYOC_ENGINE_UNAVAILABLE', '/settings/runners'],
-  ['MODE_DISABLED', '/settings#runtimes'], ['BYOC_LOADOUT_INVALID', '/settings#agentic'],
-] as const)(
-  'links to the blocked default mode prerequisite without switching mode: %s', async (reasonCode, href) => {
-    const { fetcher } = launch(runOptions({
-      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(reasonCode) },
-      defaults: { ...runOptions().defaults!, workMode: 'byoc' },
-    }));
-    await expect.element(startButton()).toBeDisabled();
-    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
-    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
-  },
-);
+it('links to a disabled saved runtime without starting on the other host', async () => {
+  const { fetcher } = launch(runOptions({
+    workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: available },
+    defaults: { ...runOptions().defaults!, workMode: 'github_managed' },
+  }));
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
 
 it('asks for models in Configure run when there are no defaults', async () => {
   launch(runOptions({ models: { availability: unavailable('MODELS_UNAVAILABLE'), items: [] }, defaults: null }));
@@ -546,82 +539,4 @@ it('quick-launches and configures Factory-managed (local SDK) when GitHub-manage
   const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(factory).toBeDisabled();
   await expect.element(factory).toHaveAccessibleDescription('Git (2.38 or newer) is not available on the factory host.');
-});
-
-it('selects BYOC mode, defaults to the default online ready runner showing linkPath and capacity, posts runnerId, and explains BYOC preconditions', async () => {
-  const runnerDefault = '11111111-1111-4111-8111-111111111111';
-  const runnerRelay = '22222222-2222-4222-8222-222222222222';
-  const runnerOffline = '33333333-3333-4333-8333-333333333333';
-  const byocModels: Options['models']['items'] = [
-    { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed', 'byoc'] },
-    { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed', 'byoc'] },
-  ];
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: available, byoc: available },
-    byocRunners: [
-      { id: runnerOffline, name: 'sleep-box', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false },
-      { id: runnerRelay, name: 'mac-relay', online: true, linkPath: 'relay', capacity: 4, runningSessions: 1, engineAvailable: true, isDefault: false },
-      { id: runnerDefault, name: 'dev-box', online: true, linkPath: 'direct', capacity: 3, runningSessions: 2, engineAvailable: true, isDefault: true },
-    ],
-    models: { availability: available, items: byocModels },
-    defaults: {
-      workMode: 'byoc', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
-      reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
-    },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-byoc-1', state: 'planning' }, { status: 202 });
-  });
-
-  await expect.element(startButton()).toHaveAccessibleDescription(/Runner: dev-box/);
-  await configureButton().click();
-  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
-  const byocRadio = page.getByRole('radio', { name: 'BYOC (paired runner)' });
-  await expect.element(byocRadio).toBeEnabled();
-  await byocRadio.click();
-
-  const runnerSelect = page.getByLabelText('BYOC runner');
-  await expect.element(runnerSelect).toHaveValue(runnerDefault);
-  const labels = optionNames(runnerSelect.element());
-  expect(labels.some((text) => text?.includes('dev-box') && text.includes('direct') && text.includes('2/3'))).toBe(true);
-  expect(labels.some((text) => text?.includes('mac-relay') && text.includes('relay') && text.includes('1/4'))).toBe(true);
-  const offlineOpt = [...runnerSelect.element().querySelectorAll('option')].find((o) => o.value === runnerOffline);
-  expect(offlineOpt?.disabled).toBe(true);
-
-  await runnerSelect.selectOptions(runnerRelay);
-  await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-byoc-1'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String),
-    workItemKey: '42',
-    copilotAccountId: 'copilot-1',
-    workMode: 'byoc',
-    runnerId: runnerRelay,
-    planner: { model: 'gpt-5' },
-    implementer: { model: 'gpt-5' },
-    reviewer: { model: 'claude-sonnet-4.5' },
-    merger: { model: 'claude-sonnet-4.5' },
-  }]);
-  await unmount(app!);
-  app = undefined;
-
-  for (const [code, expected] of [
-    ['BYOC_NO_RUNNER', 'No BYOC runner is paired. Pair a runner in Settings → Runners.'],
-    ['BYOC_RUNNER_OFFLINE', 'No paired BYOC runner is online right now.'],
-    ['BYOC_RUNNER_NEEDS_COPILOT', 'Approve Copilot on a paired BYOC runner in Settings → Runners.'],
-    ['BYOC_ENGINE_UNAVAILABLE', 'The Copilot engine is unavailable on online BYOC runners.'],
-    ['BYOC_LOADOUT_INVALID', 'Fix default loadout problems in Settings before starting a BYOC run.'],
-    ['BYOC_LOCAL_MCP_UNSUPPORTED', 'Local MCP servers in default loadouts are not supported on BYOC.'],
-  ] as const) {
-    launch(runOptions({
-      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(code) },
-    }));
-    await configureButton().click();
-    const disabledByoc = page.getByRole('radio', { name: 'BYOC (paired runner)' });
-    await expect.element(disabledByoc).toBeDisabled();
-    await expect.element(disabledByoc).toHaveAccessibleDescription(expected);
-    await unmount(app!);
-    app = undefined;
-  }
 });

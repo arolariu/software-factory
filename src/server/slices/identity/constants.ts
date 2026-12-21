@@ -99,9 +99,6 @@ export const DEVICE_FLOW_SLOW_DOWN_INCREMENT_MS = 5_000;
 /** Anchored regex matching user-to-server (`ghu_`) or OAuth (`gho_`) tokens eligible for the Copilot SDK. */
 export const COPILOT_USER_TOKEN_PATTERN = /^(?:ghu|gho)_[A-Za-z0-9_]+$/;
 
-/** Vault AAD purpose discriminator for BYOC runner-scoped Copilot grants. */
-export const RUNNER_COPILOT_GRANT_PURPOSE = 'runner_copilot';
-
 /** Maximum concurrent in-flight Copilot SDK catalog inspections across accounts before returning `429 RATE_LIMITED`. */
 export const MAX_CONCURRENT_CATALOG_INSPECTIONS = 4;
 

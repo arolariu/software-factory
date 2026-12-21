@@ -10,7 +10,6 @@ export interface StartRunCommandDeps {
   readonly store: RunStore;
   readonly capabilities: RunCapabilities;
   fingerprint(kind: RequestKind, target: string, input: unknown): string;
-  readonly pinLoadout?: ((requester: Requester, runId: string) => void) | undefined;
   readonly instance?: { get(): FactoryInstanceIdentity } | undefined;
   readonly onRunChanged?:
     | ((
@@ -23,8 +22,8 @@ export interface StartRunCommandDeps {
 const accepted = ({ runId }: Receipt): RunAcceptedDto => ({ runId, state: 'planning' });
 
 /**
- * Builds the idempotent `start` command handler admitting a new run on `connectionId`,
- * pinning BYOC loadouts when applicable, and recording the request receipt atomically.
+ * Builds the idempotent `start` command handler admitting a new run on `connectionId`
+ * and recording the request receipt atomically.
  */
 export function createStartRunCommand(deps: StartRunCommandDeps) {
   const { store, capabilities, fingerprint } = deps;
@@ -53,7 +52,6 @@ export function createStartRunCommand(deps: StartRunCommandDeps) {
           ownerDeviceName: localInstance.deviceLabel,
         }),
       });
-      if (run.workMode === 'byoc') deps.pinLoadout?.(requester, runId);
       createdRunId = runId;
       return store.recordRequest(requester.id, input.startRequestId, 'start', signed, runId);
     });

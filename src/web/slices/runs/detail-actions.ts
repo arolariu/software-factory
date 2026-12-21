@@ -1,7 +1,6 @@
 import { PortalReadError } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import {
-  answerRunQuestion,
   decidePlan,
   mergeRun,
   refreshRun,
@@ -14,7 +13,6 @@ import { mergeReasonText, reasonText } from './labels.js';
 import type { Piece } from './model.js';
 import type { CollisionGuard } from './stop-review.js';
 import type { MergeRunDto } from '../../../shared/slices/runs/schemas.js';
-import { RUN_GUIDANCE_MAX_LENGTH } from '../../../shared/slices/runs/constants.js';
 
 const RUN_COMMAND_NOTICE = {
   retry_planning: 'Retrying planning.',
@@ -88,7 +86,6 @@ export interface RunDetailActionsHost {
   clearPieceGuidance(pieceId: string): void;
   getReviewGuidance(pieceId: string): string;
   clearReviewGuidance(pieceId: string): void;
-  clearQuestionAnswer(questionId: string): void;
   getConflictPending(): ConflictRetryPending | null;
   setConflictPending(next: ConflictRetryPending | null): void;
   setConflictSnapshot(snapshot: RunDetail | null): void;
@@ -373,36 +370,6 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     );
   }
 
-  let answering = false;
-  function submitQuestionAnswer(questionId: string, rawAnswer: string): void {
-    const trimmed = rawAnswer.trim();
-    const current = () => {
-      const detail = host.getCurrentDetail();
-      if (host.signal.aborted || detail?.run.runId !== runId || (detail.ownership ?? detail.run.ownership)?.syncMode === 'mirrored') return;
-      return detail.byocQuestions?.find((q) => q.id === questionId && q.state === 'open');
-    };
-    const question = current();
-    if (answering || !question || !trimmed || rawAnswer.length > RUN_GUIDANCE_MAX_LENGTH) return;
-    answering = true;
-    void host.send(
-      () =>
-        trackAction(
-          'ui.action.run.answer_question',
-          { 'ui.component': 'RunDetailPage', 'run.id': runId, 'question.id': questionId },
-          (ctx) => answerRunQuestion(runId, questionId, trimmed, host.signal, ctx, () => {
-            const latest = current();
-            if (!latest || latest.leaseId !== question.leaseId || latest.sessionRowId !== question.sessionRowId) {
-              throw new DOMException('Question changed', 'AbortError');
-            }
-          }),
-        ),
-      () => {
-        host.clearQuestionAnswer(questionId);
-        return 'Answer sent to BYOC runner.';
-      },
-    ).finally(() => { answering = false; });
-  }
-
   function stopCollisionLocal(localRunId: string, beforeDispatch: CollisionGuard) {
     return host.send(
       () =>
@@ -481,7 +448,6 @@ export function createRunDetailActions(host: RunDetailActionsHost) {
     retryConflicts,
     pieceCommand,
     confirmStop,
-    submitQuestionAnswer,
     stopCollisionLocal,
     stopCollisionRemote,
     checkGitHubNow,

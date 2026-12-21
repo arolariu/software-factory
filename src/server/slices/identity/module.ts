@@ -75,12 +75,6 @@ export {
 } from './oauth.js';
 export { purposeOf, type Intent } from './records.js';
 export {
-  createRunnerCopilotGrantStore,
-  type ActiveRunnerGrant,
-  type RunnerCopilotGrantState,
-  type RunnerCopilotGrantStore,
-} from './runner-grants.js';
-export {
   createIdentitySessionPort,
   type IdentityProvider,
   type IdentitySessionPort,

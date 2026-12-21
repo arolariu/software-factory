@@ -609,7 +609,6 @@ export function createConfiguredPortal(
     metadataSync,
     artifactBranches,
     artifactGitHub,
-    byocBridge: teamRuns?.byocBridge,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },

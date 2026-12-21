@@ -1,26 +1,19 @@
 import { createHmac } from 'node:crypto';
 import { existsSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { join } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
 import { createAgentGenerator, createAgentsModule } from '../../slices/agents/module.js';
 import {
   createGitHubDeviceFlow,
   createRegistry,
-  createRunnerCopilotGrantStore,
   openCredentialVault,
 } from '../../slices/identity/module.js';
 import { createLoadoutsModule } from '../../slices/loadouts/module.js';
-import { createMcpGateway, type McpGateway } from '../../slices/mcp-gateway/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
 import { defaultRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
 import { createGitHubAuthorizationProfileSource, createLocalSelections } from '../../slices/repo-connectors/module.js';
-import {
-  createRunnersModule,
-  parseAdvertiseAddresses,
-  type RunnersModule,
-} from '../../slices/runners/module.js';
 import { rescheduleVisualEvidenceHeldRuns } from '../../slices/runs/module.js';
 import {
   assertInstanceOwner,
@@ -64,7 +57,7 @@ export {
 /**
  * Opens the managed Factory runtime: validates the canonical public origin and owner GitHub App,
  * opens the credential vault, composes customization stores (`skills`, `agents`, `mcp-servers`,
- * `plugins`, `loadouts`), `mcp-gateway`, `runners`, `settings`, and `createConfiguredPortal`, and
+ * `plugins`, `loadouts`), `settings`, and `createConfiguredPortal`, and
  * supervises the device-authorization poller and graceful shutdown.
  */
 export function openManagementRuntime(
@@ -75,7 +68,6 @@ export function openManagementRuntime(
   trialTarget?: TrialTarget,
 ) {
   const origin = managementOrigin(options.publicOrigin);
-  const advertiseDirectAddresses = parseAdvertiseAddresses(options.gatewayAdvertiseAddr);
   const setup = assertManagementData(db);
   const vaultPath = join(dataDir, CREDENTIAL_VAULT_FILENAME);
   const { githubClientId, inspectCopilot } = options;
@@ -164,21 +156,11 @@ export function openManagementRuntime(
           return { assertOwner, skills, agents, servers, plugins, loadouts, runLoadouts, listTools };
         })()
       : undefined;
-    let byocRef: RunnersModule | undefined;
-    let mcpGatewayRef: McpGateway | undefined;
     const teamRuns =
       settings && !trialTarget
         ? {
             settings: settings.teamRuns,
             workspacesRoot: join(dataDir, WORKSPACES_DIRNAME),
-            ...(stores && {
-              byoc: {
-                byoc: () => byocRef,
-                mcpGateway: () => mcpGatewayRef,
-                loadouts: stores.loadouts,
-                runLoadouts: stores.runLoadouts,
-              },
-            }),
           }
         : undefined;
     const configured = githubClientId
@@ -210,71 +192,6 @@ export function openManagementRuntime(
             copilotEnabled,
           })
         : undefined;
-    const byocBridge = configured?.byocBridge;
-    const mcpGateway: McpGateway | undefined =
-      configured && stores && settings && !trialTarget
-        ? createMcpGateway({
-            runLoadouts: stores.runLoadouts,
-            servers: stores.servers,
-            isRunActive: (runId) => byocBridge?.isRunActive(runId) ?? false,
-            auditSink: { record: (entry) => byocRef?.toolAuditSink.record(entry) },
-            onToolChanged: (runId, serverName, diff) =>
-              byocBridge?.onToolChanged(runId, serverName, diff),
-            onToolActivity: (entry) => byocBridge?.onToolActivity(entry),
-          })
-        : undefined;
-    mcpGatewayRef = mcpGateway;
-    const byoc: RunnersModule | undefined =
-      configured && settings && githubClientId && !trialTarget
-        ? (() => {
-            const portalRegistration = registry.registration('github.com', 'portal');
-            const resolveIdentity = db.prepare<
-              [string, string, string, string, string],
-              { id: string }
-            >(
-              `SELECT id FROM identities
-               WHERE user_id = ? AND provider = 'github' AND issuer IN (?, ?) AND subject = ?
-               ORDER BY CASE WHEN issuer = ? THEN 0 ELSE 1 END
-               LIMIT 1`,
-            );
-            const runnerGrants = createRunnerCopilotGrantStore(db, vault);
-            return createRunnersModule({
-              db,
-              vault,
-              runnerGrants,
-              setup,
-              artifactDir: options.artifactDir ?? dataDir,
-              ...(!options.container && options.artifactDir
-                ? { repoRoot: resolve(options.artifactDir, '..') }
-                : {}),
-              ...(options.gatewayBin !== undefined ? { envBin: options.gatewayBin } : {}),
-              ...(options.container !== undefined ? { container: options.container } : {}),
-              ...(options.gatewayPort !== undefined ? { pinnedPort: options.gatewayPort } : {}),
-              ...(advertiseDirectAddresses.length > 0 ? { advertiseDirectAddresses } : {}),
-              githubClientId,
-              registrationBinding: portalRegistration.binding,
-              device,
-              verifyIdentity: (tokens) =>
-                configured.transport.verifyIdentity(portalRegistration, tokens, null),
-              resolveIdentityId: (userId, host, subject) =>
-                resolveIdentity.get(userId, host, `portal:${host}`, subject, host)?.id ?? null,
-              branches: configured.artifactBranches,
-              artifacts: configured.artifactGitHub,
-              ...(stores ? { runLoadouts: stores.runLoadouts } : {}),
-              ...(mcpGateway ? { mcpGateway } : {}),
-              ...(byocBridge
-                ? {
-                    verifyRepositoryAccess: byocBridge.verifyRepositoryAccess,
-                    reservePushBranch: byocBridge.reservePushBranch,
-                    runPorts: byocBridge.runPorts,
-                  }
-                : {}),
-              ...(options.gatewaySpawn !== undefined ? { spawn: options.gatewaySpawn } : {}),
-              fetcher: fetchWhileOpen,
-            });
-          })()
-        : undefined;
-    byocRef = byoc;
     const generateSkill = configured
       ? createSkillGenerator({
           async token(requester) {
@@ -298,7 +215,6 @@ export function openManagementRuntime(
     const stop = () => {
       clearInterval(timer);
       lifecycle.abort();
-      byoc?.stop();
       configured?.stop();
     };
     const syncConnection = configured
@@ -318,13 +234,11 @@ export function openManagementRuntime(
       stores,
       generateSkill,
       generateAgent,
-      byoc,
       disconnectRepository: configured?.disconnectRepository,
       syncConnection,
       initializeArtifactBranch: configured?.initializeArtifactBranch,
       start() {
         configured?.start();
-        byoc?.start();
         if (authorization) {
           timer = setInterval(() => {
             if (pending) return;
@@ -343,8 +257,6 @@ export function openManagementRuntime(
       async close() {
         stop();
         await pending;
-        await byoc?.close();
-        mcpGateway?.closeAll();
         if (configured) await configured.close();
         else {
           cursorKey.fill(0);

@@ -1416,7 +1416,7 @@ it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRu
   expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
 });
 
-it('skips hydrating remote BYOC run snapshots without violating runner_id CHECK or FK constraints', () => {
+it('rejects unsupported remote snapshots before creating a mirror', () => {
   const { store } = fixture();
   const base = makeSnapshot();
   const byocSnap: RunBranchSnapshot = {
@@ -1438,7 +1438,7 @@ it('skips hydrating remote BYOC run snapshots without violating runner_id CHECK 
     requesterId: 'alice',
     localInstanceId: 'device-local-a',
     store,
-  })).toBe('skipped');
+  })).toBe('invalid');
 
   expect(store.run('run-remote-byoc-1')).toBeUndefined();
 });
@@ -1633,4 +1633,3 @@ it('does not duplicate lifecycle activity when a local owned run steps down to m
   const freshEvents = fresh.store.activityEvents('run-fresh-mirror-coarse', { minLevel: 'trace', limit: 50 });
   expect(freshEvents.map((e) => e.sdkType)).toEqual(['engine.state_changed', 'engine.tool']);
 });
-

@@ -33,9 +33,6 @@ export interface RunCommandsDeps {
   requestKey: Uint8Array;
   activityIngest?: ActivityIngestPort;
   onRejected?: (runId: string) => void;
-  pinLoadout?: (requester: Requester, runId: string) => void;
-  onStopByoc?: (runId: string) => void;
-  selectOnlineRunner?: (requester: Requester, preferredRunnerId: string | null) => string | null;
   instance?: { get(): FactoryInstanceIdentity };
   takeover?: RunTakeoverPort;
   localTakeover?: (owner: Requester, run: RunRecord) => RunTakeoverPort | undefined;
@@ -69,7 +66,6 @@ export function createRunCommands(deps: RunCommandsDeps) {
     store,
     capabilities: deps.capabilities,
     fingerprint,
-    pinLoadout: deps.pinLoadout,
     instance: deps.instance,
     onRunChanged: deps.onRunChanged,
   });
@@ -81,8 +77,6 @@ export function createRunCommands(deps: RunCommandsDeps) {
     fingerprint,
     activityIngest: deps.activityIngest,
     onRejected: deps.onRejected,
-    onStopByoc: deps.onStopByoc,
-    selectOnlineRunner: deps.selectOnlineRunner,
     onRunChanged: deps.onRunChanged,
     newId,
     now,
