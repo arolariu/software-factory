@@ -438,6 +438,8 @@ describe('jobs-model', () => {
         models: [{ id: 'm1', policy: 'enabled' }, { id: 'm2', policy: 'disabled' }],
       }), ac.signal);
       expect(loaded).toEqual({ models: ['m1'] });
+      const noCatalog = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);
+      expect(noCatalog).toEqual({ models: [] });
 
       globalThis.fetch = async () => Response.json({ items: [{ id: 'a1', state: 'needs_auth' }] });
       const needsAuth = await jobsModel.loadFactoryCatalogs(async () => ({ models: null }), ac.signal);

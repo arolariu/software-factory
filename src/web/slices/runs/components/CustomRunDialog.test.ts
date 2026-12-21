@@ -122,9 +122,18 @@ it('shows loading state, falls back to first supported model, and closes on back
 
 it('shows notices when run options fail, runs are unavailable, defaults are missing, or no models match', async () => {
   const onConfirm = vi.fn();
+  const disabled = { available: false, reasonCode: 'RUNS_DISABLED' };
   const cases = [
     { response: () => new Response(null, { status: 500 }), notice: 'Could not load run options. Try again.' },
     { response: () => Response.json({ ...options, start: { available: false, reasonCode: 'RUN_DISABLED' } }), notice: 'Runs are not available for this repository right now.' },
+    {
+      response: () => Response.json({
+        ...options, start: disabled, defaults: null,
+        workModes: { github_managed: disabled, factory_managed: disabled },
+        models: { availability: disabled, items: [] },
+      }),
+      notice: 'Runs are not available for this repository right now.', href: '/settings#runtimes',
+    },
     { response: () => Response.json({ ...options, defaults: null }), notice: 'Runs are not available for this repository right now.', href: '/settings#agentic' },
     { response: () => Response.json({ ...options, models: { availability: { available: true }, items: [{ id: 'm1', name: 'M1', family: 'openai', supportedEfforts: [], workModes: ['factory_managed'] }] } }), notice: 'No models are available for this run.' },
   ];

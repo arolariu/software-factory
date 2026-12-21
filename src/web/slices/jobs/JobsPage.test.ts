@@ -2677,6 +2677,28 @@ it('surfaces older runs with pending drafts beyond the latest 10 tiles and opens
   await expect.element(page.getByRole('button', { name: 'Discard' })).toBeVisible();
 });
 
+it('keeps the chosen runtime while job models load without reading owner libraries', async () => {
+  const csrf = Promise.withResolvers<void>();
+  const { calls } = installMockApi({ jobs: [], repositories: [makeRepo()], pendingCsrf: csrf.promise });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('button', { name: 'Create blank job' }).click();
+  const model = page.getByLabelText('Model & reasoning effort');
+  await expect.element(model).toBeDisabled();
+  await page.getByLabelText('Job name').fill('weekly-fix');
+  await page.getByRole('button', { name: 'GitHub-managed' }).click();
+  await page.getByRole('button', { name: 'Draft PR' }).click();
+  csrf.resolve();
+  await expect.element(model).toHaveValue('claude-sonnet-4.6');
+  await page.getByRole('button', { name: 'Create job' }).click();
+  await expect.element(page.getByRole('heading', { name: 'weekly-fix', level: 2 })).toBeVisible();
+  expect(calls.filter(({ url }) => /^\/api\/settings\/(skills|mcp-servers)\b/.test(url))).toEqual([]);
+  expect(calls.find(({ url }) => url === '/api/connections/conn-1/jobs')?.body).toMatchObject({
+    contract: {
+      runtime: 'github_managed', outputPolicy: 'draft_pr', model: 'claude-sonnet-4.6', skills: [], mcpServers: [],
+    },
+  });
+});
+
 it('explains unsupported outputs without replacing a saved or new job choice', async () => {
   const { calls } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
   app = mount(JobsPage, { target, props });

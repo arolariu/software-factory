@@ -691,6 +691,29 @@ it('keeps one draft per path and publishes the whole inspected bundle once', asy
   await expect.element(page.getByText('Saved repo-conventions v3.')).toBeVisible();
 });
 
+it('opens only stored companions from an owner skill with unresolved local references', async () => {
+  const body = '[Icon](assets/icon.bin) [Old](../old.md) [Draft](draft%2.md) [Index](docs%3Aindex.md)';
+  const files = [
+    { path: 'SKILL.md', text: conventionsMd(body) },
+    { path: 'assets/icon.bin', base64: 'AAAB' },
+  ];
+  const wire = serve({
+    'GET /api/settings/skills?archived=false': () => listing(conventions),
+    'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
+    'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, files, body)),
+  });
+  const root = mountSkills();
+  await open(root, 'repo-conventions');
+  await page.getByRole('tab', { name: 'References' }).click();
+  const panel = page.getByRole('tabpanel', { name: 'References' });
+  await expect.element(panel).toMatchTextContent(/Not found: \.\.\/old\.md.*Not found: draft%2\.md.*Not found: docs%3Aindex\.md/);
+  const reads = wire.mock.calls.length;
+  await panel.getByRole('button', { name: 'assets/icon.bin' }).click();
+  await expect.element(page.getByRole('tab', { name: /Bundle files/ })).toHaveAttribute('aria-selected', 'true');
+  expect(root.querySelector('.file-preview')?.textContent).toContain('This binary file is saved with the skill.');
+  expect(wire).toHaveBeenCalledTimes(reads);
+});
+
 it('switches playbook layers by keyboard, inspects companion files and diffs history', async () => {
   const v2Files: SkillFile[] = [
     { path: 'SKILL.md', text: tabs },

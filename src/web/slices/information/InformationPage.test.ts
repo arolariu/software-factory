@@ -1,7 +1,7 @@
 import { flushSync, mount, unmount } from 'svelte';
 import { SvelteURL } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
-import { page } from 'vitest/browser';
+import { page, userEvent } from 'vitest/browser';
 import { shellContext } from '../../shell/context.js';
 import InformationPage from './InformationPage.svelte';
 import '../../portal.css';
@@ -263,6 +263,10 @@ it('clears outgoing content when reduced motion starts during a reveal', async (
   reducedMotion = true;
   flushSync(() => query.dispatchEvent(new Event('change')));
   expect(target.querySelectorAll('.record-outgoing')).toHaveLength(0);
+  await page.getByRole('button', { name: 'Open GitHub-managed runtime information' }).click();
+  await userEvent.keyboard('{ArrowDown}{ArrowDown}');
+  await expect.element(page.getByRole('button', { name: 'Open Factory-managed runtime information' })).toHaveFocus();
+  await expect.element(page.getByRole('heading', { name: 'Factory-managed runs on your host.' })).toBeVisible();
   expect(target.querySelectorAll('.report-record')).toHaveLength(1);
 });
 
