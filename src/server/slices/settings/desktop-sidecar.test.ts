@@ -11,7 +11,7 @@ import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar
 import * as main from '../../main.js';
 import * as bootstrap from '../../core/bootstrap.js';
 import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
-import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { openMigratedFileTestDb, prepareUpgradeFailure } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 
@@ -244,12 +244,13 @@ it('rejects invalid automatic repository Sync policy before desktop startup open
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it.each(['locked', 'owner', 'vault', 'startup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
+it.each(['locked', 'owner', 'vault', 'startup', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
   if (code === 'locked') release = lockDataDirectory(dataDir);
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
+  else if (code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
   else {
     const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {

@@ -1,9 +1,8 @@
 import type { Readable, Writable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import { shutdownBackendTelemetry } from '../../core/bootstrap.js';
-import { InstanceLockError } from '../../core/persistence/instance-lock.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
-import { defaultGitHubClientId, desktopOrigin, startServer, StartupAssetsError } from '../../main.js';
+import { classifyStartupFailureCode, defaultGitHubClientId, desktopOrigin, startServer } from '../../main.js';
 import { parseRepositoryAutoSyncPolicy } from '../repositories/sync.js';
 import { inspectCatalogWithSdk } from '../identity/copilot-catalog.js';
 import {
@@ -13,20 +12,21 @@ import {
   INVALID_DESKTOP_CONTROL_STREAM_MESSAGE,
   INVALID_DESKTOP_STARTUP_FRAME_MESSAGE,
 } from './constants.js';
-import { ManagementVaultError, OwnerAppError, type DesktopSidecarOptions } from './types.js';
+import type { DesktopSidecarOptions } from './types.js';
 
 export type { DesktopSidecarOptions };
 
-const startupCode = (error: unknown) =>
-  error instanceof StartupAssetsError
-    ? 'assets'
-    : error instanceof InstanceLockError
-      ? 'locked'
-      : error instanceof OwnerAppError
-        ? 'owner'
-        : error instanceof ManagementVaultError
-          ? 'vault'
-          : 'startup';
+function startupCode(error: unknown) {
+  switch (classifyStartupFailureCode(error)) {
+    case 'STARTUP_ASSETS_INVALID': return 'assets';
+    case 'INSTANCE_LOCKED': return 'locked';
+    case 'OWNER_APP_INVALID': return 'owner';
+    case 'VAULT_ERROR': return 'vault';
+    case 'UPGRADE_BLOCKED': return 'upgrade';
+    case 'CREDENTIAL_CLEANUP_FAILED': return 'cleanup';
+    default: return 'startup';
+  }
+}
 
 /**
  * Signals `SIGTERM` to the owned Unix process group (`-pid`) during sidecar shutdown.

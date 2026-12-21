@@ -10,6 +10,7 @@ import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, star
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
 import { ManagementVaultError, OwnerAppError } from './slices/settings/types.js';
 import { openDatabase } from './core/persistence/open.js';
+import { prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 let root: string;
@@ -79,6 +80,29 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
     if (span?.signal === 'trace') {
       expect(span.error?.code).toBe('INVALID_PORT');
     }
+  } finally {
+    process.exitCode = previous;
+    await telemetry.shutdown();
+  }
+});
+
+it.each([
+  ['upgrade', 'UPGRADE_BLOCKED', 'previous version'],
+  ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'both databases'],
+] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
+  prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
+  const previous = process.exitCode;
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+  let message = '';
+  try {
+    const server = await runCli({ FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() }, ['node', 'factory'], artifactDir, {
+      telemetry, stderr: { write: (chunk) => { message += String(chunk); return true; } },
+    });
+    await server?.close();
+    expect(process.exitCode).toBe(1);
+    expect(message).toContain(`Factory startup failed: ${code}\n`);
+    expect(message).toContain(remedy);
+    expect(message).not.toMatch(/private cleanup failure|pending-ref|SQLITE|job_pending/);
   } finally {
     process.exitCode = previous;
     await telemetry.shutdown();

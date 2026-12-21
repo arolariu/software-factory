@@ -59,7 +59,7 @@ export {
   inspectCatalogWithSdk,
   type CatalogInspection,
 } from './copilot-catalog.js';
-export { openApplicationVault, openCredentialVault, type CredentialVault } from './credentials.js';
+export { CredentialCleanupError, openApplicationVault, openCredentialVault, type CredentialVault } from './credentials.js';
 export { createLocalConnectionRecords } from './local-connections.js';
 export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
 export {

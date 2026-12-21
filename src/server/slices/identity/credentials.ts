@@ -32,6 +32,8 @@ export function openCredentialVault(path: string, material: Uint8Array) {
   const key = Buffer.from(material);
   const db = openDatabase(path);
   try {
+    // Vault changes must survive power loss before the separate application DB can acknowledge them.
+    db.pragma('synchronous = FULL');
     db.exec(`CREATE TABLE IF NOT EXISTS credential_entries (
       id TEXT PRIMARY KEY NOT NULL, nonce BLOB NOT NULL, tag BLOB NOT NULL, ciphertext BLOB NOT NULL
     )`);
@@ -114,6 +116,8 @@ export function drainRetiredCredentials(db: SQLite.Database, vault: Pick<Credent
   }
 }
 
+export class CredentialCleanupError extends Error {}
+
 export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
   const vault = openCredentialVault(path, material);
   try {
@@ -121,7 +125,7 @@ export function openApplicationVault(db: SQLite.Database, path: string, material
     return vault;
   } catch (cause) {
     vault.close();
-    throw new Error('Credential cleanup failed. Check that both databases are writable and restart.', { cause });
+    throw new CredentialCleanupError('Credential cleanup failed. Check that both databases are writable and restart.', { cause });
   }
 }
 

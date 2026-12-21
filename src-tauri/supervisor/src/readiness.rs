@@ -17,6 +17,8 @@ pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
             Some("Packaged portal files are missing or invalid. Reinstall the desktop runtime.")
         }
         b"error locked\n" => Some("Another Factory process owns this data directory."),
+        b"error upgrade\n" => Some("Database upgrade blocked."),
+        b"error cleanup\n" => Some("Credential cleanup failed."),
         b"error startup\n" => Some(
             "The Factory sidecar could not start. Check the data directory and runtime configuration.",
         ),

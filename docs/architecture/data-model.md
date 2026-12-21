@@ -209,8 +209,9 @@ restricts execution to the [two supported runtimes](runtime-capability-matrix.md
 It clears an unsupported default without changing model selections. Incompatible
 work or unresolved writes block the transaction, leaving the prior version intact.
 Only obsolete credential references are queued in the application database.
-On opening the vault, Identity deletes each entry before acknowledging its
-reference. An interrupted cleanup retries on the next start.
+On opening the vault, Identity deletes each entry with `synchronous = FULL`
+before acknowledging its reference in the separate application database.
+An interrupted cleanup retries on the next start.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

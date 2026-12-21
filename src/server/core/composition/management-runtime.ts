@@ -7,6 +7,7 @@ import { createAgentGenerator, createAgentsModule } from '../../slices/agents/mo
 import {
   createGitHubDeviceFlow,
   createRegistry,
+  CredentialCleanupError,
   openApplicationVault,
 } from '../../slices/identity/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
@@ -105,7 +106,7 @@ export function openManagementRuntime(
       try {
         return openApplicationVault(db, vaultPath, key);
       } catch (error) {
-        if (!options.loadVaultKey) throw error;
+        if (!options.loadVaultKey || error instanceof CredentialCleanupError) throw error;
         throw new ManagementVaultError(NATIVE_VAULT_OPEN_ERROR_MESSAGE);
       }
     })();

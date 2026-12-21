@@ -28,6 +28,8 @@ enum StartupIssue {
     DataDirectory,
     Owner,
     Vault,
+    UpgradeBlocked,
+    CredentialCleanup,
     Runtime,
     RuntimeExited,
     Unknown,
@@ -58,6 +60,12 @@ impl StartupIssue {
             }
             if text.contains("GitHub App does not match the Factory owner") {
                 return Self::Owner;
+            }
+            if text.contains("Database upgrade blocked") {
+                return Self::UpgradeBlocked;
+            }
+            if text.contains("Credential cleanup failed") {
+                return Self::CredentialCleanup;
             }
             if text.contains("Desktop vault key")
                 || text.contains("credential vault")
@@ -93,6 +101,12 @@ impl StartupIssue {
             }
             Self::Vault => {
                 "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."
+            }
+            Self::UpgradeBlocked => {
+                "Database upgrade blocked. Use the previous version to inspect unsupported work and reconcile pending writes."
+            }
+            Self::CredentialCleanup => {
+                "Credential cleanup failed. Check that both databases are writable and restart this version of Software Factory."
             }
             Self::Runtime => {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."

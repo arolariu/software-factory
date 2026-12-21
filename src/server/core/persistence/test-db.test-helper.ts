@@ -1,7 +1,7 @@
 import { writeFileSync } from 'node:fs';
 import SQLite from 'better-sqlite3';
 import { instrumentDatabase, type DbInstance } from '../telemetry/sqlite.js';
-import { migrate } from './migrations.js';
+import { migrate, migrations } from './migrations.js';
 import { openDatabase } from './open.js';
 
 let migratedSnapshot: Buffer | null = null;
@@ -43,4 +43,28 @@ export function openMigratedTestDb(options?: {
 export function openMigratedFileTestDb(path: string, instance?: DbInstance): SQLite.Database {
   writeFileSync(path, getMigratedSnapshot());
   return openDatabase(path, instance);
+}
+
+export function prepareUpgradeFailure(path: string, failure: 'upgrade' | 'cleanup') {
+  const db = openDatabase(path);
+  try {
+    if (failure === 'upgrade') {
+      migrate(db, migrations.slice(0, 53));
+      db.exec(`
+        INSERT INTO users VALUES ('u');
+        INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','github.com','42');
+        INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+          VALUES ('r','github','github.com','1','2','https://github.com/org/repo');
+        INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c','r','u','i',1);
+        INSERT INTO job_pending_completions VALUES ('c','u','daily','manual','{"runtime":"retired"}',0,1,1);
+      `);
+    } else {
+      migrate(db);
+      db.exec(`
+        INSERT INTO identity_retired_credentials VALUES ('pending-ref');
+        CREATE TRIGGER interrupt BEFORE DELETE ON identity_retired_credentials
+          BEGIN SELECT RAISE(ABORT, 'private cleanup failure'); END;
+      `);
+    }
+  } finally { db.close(); }
 }

@@ -42,6 +42,8 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
+        (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
         (
             b"error startup\n".as_slice(),
             "Factory sidecar could not start",

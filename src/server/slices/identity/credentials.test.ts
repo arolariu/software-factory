@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { drainRetiredCredentials, openCredentialVault, withVaultCompensation } from './credentials.js';
 
 describe('openCredentialVault and withVaultCompensation', () => {
@@ -12,13 +13,18 @@ describe('openCredentialVault and withVaultCompensation', () => {
     const path = join(directory, 'credentials.sqlite');
     const appPath = join(directory, 'factory.sqlite');
     const key = randomBytes(32);
-    let db = openDatabase(appPath);
+    let db = openMigratedFileTestDb(appPath);
     let vault = openCredentialVault(path, key);
     const pending = () => db.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all();
     try {
-      db.exec('CREATE TABLE identity_retired_credentials (credential_ref TEXT PRIMARY KEY) STRICT');
       const ownerRef = vault.put('owner', { fixture: 1 });
       const retiredRef = vault.put('retired', { fixture: 2 });
+      const guard = openDatabase(path);
+      try {
+        guard.exec(`CREATE TRIGGER require_durable_delete BEFORE DELETE ON credential_entries
+          WHEN (SELECT synchronous FROM pragma_synchronous) < 2
+          BEGIN SELECT RAISE(ABORT, 'vault deletion is not durable'); END`);
+      } finally { guard.close(); }
       db.prepare('INSERT INTO identity_retired_credentials VALUES (?)').run(retiredRef);
       expect(() => drainRetiredCredentials(db, {
         delete(ref) {

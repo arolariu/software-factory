@@ -20,12 +20,12 @@ import {
   SUPPORTED_CONTAINER_FILESYSTEMS,
 } from './core/constants.js';
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
-import { hasCurrentSchema, migrate, schemaVersion } from './core/persistence/migrations.js';
+import { hasCurrentSchema, isBlockedUpgrade, migrate, schemaVersion } from './core/persistence/migrations.js';
 import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
-import { inspectCatalogWithSdk } from './slices/identity/module.js';
+import { CredentialCleanupError, inspectCatalogWithSdk } from './slices/identity/module.js';
 import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
   openManagementRuntime,
@@ -109,6 +109,8 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (error instanceof ApiFailure) return error.code;
   if (error instanceof StartupAssetsError) return 'STARTUP_ASSETS_INVALID';
   if (error instanceof InstanceLockError) return 'INSTANCE_LOCKED';
+  if (isBlockedUpgrade(error)) return 'UPGRADE_BLOCKED';
+  if (error instanceof CredentialCleanupError) return 'CREDENTIAL_CLEANUP_FAILED';
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
   if (error instanceof ManagementVaultError) return 'VAULT_ERROR';
   if (error instanceof DataDirectoryUnavailableError) return 'DATA_DIRECTORY_UNAVAILABLE';
@@ -413,6 +415,11 @@ export async function runCli(
     const stderrStream = runtimeOptions?.stderr ?? process.stderr;
     try {
       stderrStream.write(`Factory startup failed: ${failureCode}\n`);
+      if (failureCode === 'UPGRADE_BLOCKED') {
+        stderrStream.write('Use the previous version to inspect unsupported work and reconcile pending writes.\n');
+      } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
+        stderrStream.write('Check that both databases are writable and restart this version of Software Factory.\n');
+      }
     } catch {
       // Never fail CLI error reporting if stderr is closed or unwritable.
     }

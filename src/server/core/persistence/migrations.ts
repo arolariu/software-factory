@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs';
-import type SQLite from 'better-sqlite3';
+import SQLite from 'better-sqlite3';
 import {
   fitActivityPayload,
   lifecycleActivitySourceVersion,
@@ -163,6 +163,12 @@ export const SCHEMA_VERSION = migrations.length;
 
 /** Backward-compatible camelCase alias for {@link SCHEMA_VERSION}. */
 export const schemaVersion = SCHEMA_VERSION;
+
+/** Distinguish the named upgrade guards from unrelated SQLite constraint failures. */
+export function isBlockedUpgrade(error: unknown): boolean {
+  return error instanceof SQLite.SqliteError && error.code === 'SQLITE_CONSTRAINT_CHECK'
+    && error.message.startsWith('CHECK constraint failed: Upgrade blocked: ');
+}
 
 /** Returns `true` when `db` is open at {@link SCHEMA_VERSION} and contains all required tables and indexes. */
 export function hasCurrentSchema(db: SQLite.Database): boolean {

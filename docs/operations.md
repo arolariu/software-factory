@@ -386,11 +386,11 @@ Listing a server's tools does not authorize any session to invoke them.
   for automatic backups, desktop keys and other data to retain.
 - **When upgrading to schema v54**, upgrade installations sharing an artifact
   branch together. Older builds may reject the new run schema. If the upgrade
-  reports incompatible work or a pending write, use the previous version to
+  reports `UPGRADE_BLOCKED`, use the previous version to
   inspect the unchanged database and reconcile the work. Do not force a
   version change. If [vault cleanup](architecture/data-model.md#migrations)
-  fails after migration, check write access to both databases and restart
-  the new build.
+  fails after migration (`CREDENTIAL_CLEANUP_FAILED`), check write access to
+  both databases and restart the new build.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

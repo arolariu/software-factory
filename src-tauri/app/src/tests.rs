@@ -201,6 +201,14 @@ fn startup_errors_select_actionable_sanitized_messages() {
             "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again.",
         ),
         (
+            io::Error::other("Desktop readiness failed: Database upgrade blocked."),
+            "Database upgrade blocked. Use the previous version to inspect unsupported work and reconcile pending writes.",
+        ),
+        (
+            io::Error::other("Desktop readiness failed: Credential cleanup failed."),
+            "Credential cleanup failed. Check that both databases are writable and restart this version of Software Factory.",
+        ),
+        (
             io::Error::other("unclassified private failure C:\\private\\token"),
             "Software Factory could not start. Verify the installation and data directory, then try again.",
         ),

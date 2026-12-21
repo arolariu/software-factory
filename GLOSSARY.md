@@ -49,7 +49,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Publish** | An explicit action to create a work item on the platform, including from a staged job result. |
 | **Visual evidence** | Labeled before and after images showing a frontend change. A capture placeholder in a draft is not completion evidence. |
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
-| **Artifact store** | The factory operations for the branch manifest, attachments, metadata and jobs. |
+| **Artifact store** | The factory operations for the branch manifest, attachments, metadata and jobs. The manifest reserves `workers` but the factory does not publish there. |
 | **Branch drift** | A difference from the expected artifact-branch history that the factory cannot accept automatically. |
 | **Owner-verified fast-forward** | Advancing to a descendant branch head after verifying its provenance, without rewriting history. |
 | **Scheduled job** | A recurring or on-demand Copilot workflow attached to a repository. It is distinct from an issue run. |
