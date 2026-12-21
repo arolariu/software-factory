@@ -143,8 +143,10 @@ shared schema does not by itself make a capability available.
   its saved files as the comparison baseline even while viewing history. Plugin file Undo
   belongs to one draft and cannot overwrite a reused path.
 - [Settings](../../src/web/slices/settings/SettingsPage.svelte) compares runtime and
-  phase defaults. Filtering a pending MCP listing
-  only changes the view. Acceptance still covers the complete listing ID.
+  phase defaults. The MCP server register shows counts only after a successful
+  read and directs edits of plugin-owned definitions to **Plugins**. Both
+  inspectors show [pending tool changes](diagrams/m5-customization-versions.md).
+  Filtering only changes the view. Acceptance still covers the complete listing ID.
   [Agent suggestions](../../src/web/slices/agents/NameCompletion.svelte) use the first
   skill page on demand. Entering a name grants no access.
   Classic Git registration expires at the server's deadline.
@@ -334,6 +336,8 @@ See [states and recovery](diagrams/m3-draft-states.md) and
 
 The portal [previews launch inputs](../../src/web/slices/runs/api.ts) before starting
 an existing issue. A failed options read can be retried without a write.
+If a start fails its availability check, the portal explains why and withdraws
+the stale offer. Reloading the options requires a new runtime selection.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -347,7 +351,8 @@ requires the same pull, head and exact listed path with signed preview inputs.
 Operational warnings use neutral labels, reserving amber for decisions.
 
 1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
-   connection, permissions, Copilot account and selected runtime. GitHub.com
+   connection, permissions, Copilot account and selected runtime, including
+   a fresh host Git check for factory-managed starts. GitHub.com
    supports `github_managed` and `factory_managed`. Classic Git offers only
    `factory_managed`. The [run store](../../src/server/slices/runs/store/store.ts)
    records the selection and starts the run in `planning`.
@@ -511,6 +516,10 @@ Factory-managed jobs save reports or issue drafts on that branch. Publishing a
 staged issue is a separate owner action. A [GitHub-managed job](../../src/server/slices/jobs/runtimes/github-managed.ts)
 instead opens a tracking issue with the job instructions and assigns it to Copilot
 to request a draft PR. It does not wait for a separate **Publish** action.
+In **New job**, a recipe fills the editable form without creating a job. The
+owner can review the schedule, runtime and output before **Create job** writes
+the definition and activates the schedule. **Stale Issue Hygiene** reports
+only on timestamped open issues in the supplied repository snapshot.
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
 formats the same three occurrences in job and browser time, including each
 instant's offset. An identical zone appears once.

@@ -362,6 +362,9 @@ Saving changed content creates a version. The factory's [bundled role packages](
 are separate from owner customizations. Neither runtime loads saved owner content.
 Listing a server's tools does not authorize any session to invoke them.
 
+- For a plugin-owned server, edit the definition in **Plugins**, not **MCP servers**.
+  Both views let you inspect a proposed HTTPS listing against the accepted
+  definitions. **Changes only** filters the view, not what you accept.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
@@ -386,9 +389,11 @@ Listing a server's tools does not authorize any session to invoke them.
   for automatic backups, desktop keys and other data to retain.
 - **When upgrading to schema v54**, upgrade installations sharing an artifact
   branch together. Older builds may reject the new run schema. If the upgrade
-  reports `UPGRADE_BLOCKED`, use the previous version to
-  inspect the unchanged database and reconcile the work. Do not force a
-  version change. If [vault cleanup](architecture/data-model.md#migrations)
+  reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
+  previous version if there is unsupported run or job history. Stopping runs
+  or deleting jobs does not remove that history. If only pending writes block
+  the upgrade, reconcile them in the previous version and retry. Do not force
+  a version change. If [vault cleanup](architecture/data-model.md#migrations)
   fails after migration (`CREDENTIAL_CLEANUP_FAILED`), check write access to
   both databases and restart the new build.
 - **After an interrupted write**, inspect the linked issue, pull request or
