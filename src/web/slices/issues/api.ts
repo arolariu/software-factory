@@ -2,10 +2,12 @@ import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { CreateIssueDto, DraftIssueDto, DraftIssueFieldDto, DraftedIssueDto, DraftedIssueFieldDto, IssueCreateOptionsDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { RunOptionsDto } from '../../../shared/slices/runs/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import {
   confirmedRunId,
   defaultRunLaunch,
+  isWorkMode,
   readRunOptions,
   startRun,
   stopRemoteRun,
@@ -317,6 +319,34 @@ export function runTracedFieldDraft(input: {
   );
 }
 
+/** An offer was read successfully, but no start request could be sent. */
+export class UnavailableRunOffer extends Error {
+  readonly reason: string;
+
+  constructor(reason: string) {
+    super('Run options unavailable');
+    this.reason = reason;
+  }
+}
+
+function defaultIssueLaunch(options: RunOptionsDto): RunLaunchInput {
+  const { start, defaults, models } = options;
+  const mode = defaults && isWorkMode(defaults.workMode) ? options.workModes[defaults.workMode] : undefined;
+  if (!start.available) throw new UnavailableRunOffer(start.reasonCode);
+  if (!options.copilotAccountId) throw new UnavailableRunOffer('COPILOT_ACCOUNT_REQUIRED');
+  if (mode && !mode.available) throw new UnavailableRunOffer(mode.reasonCode);
+  if (!models.availability.available) throw new UnavailableRunOffer(models.availability.reasonCode);
+
+  const launch = defaultRunLaunch(options);
+  if (!launch) throw new UnavailableRunOffer('MODEL_UNAVAILABLE');
+  const choices = [launch.planner, launch.implementer, launch.reviewer];
+  if (launch.merger?.model !== 'auto') choices.push(launch.merger);
+  if (choices.some((choice) => choice && !models.items.some(
+    (model) => model.id === choice.model && model.workModes.includes(launch.workMode),
+  ))) throw new UnavailableRunOffer('MODEL_UNAVAILABLE');
+  return launch;
+}
+
 /** Resolves default or custom run options and starts a run for a newly created work item. */
 export async function launchPendingIssueRun(
   pending: PendingRunStart,
@@ -326,10 +356,9 @@ export async function launchPendingIssueRun(
 ): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
-  const options = pending.launch ? undefined : await readRunOptions(id, pending.error ? { refresh: '1' } : {}, signal, parentCtx);
-  const launch: RunLaunchInput | undefined =
-    pending.launch ?? (options && defaultRunLaunch(options));
-  if (!launch) throw new Error('Run options unavailable');
+  const launch = pending.launch ?? defaultIssueLaunch(
+    await readRunOptions(id, pending.error ? { refresh: '1' } : {}, signal, parentCtx),
+  );
   if (isCancelled()) return null;
   // Bind the request ID to its exact payload before either the response or its receipt can be lost.
   pending.launch = launch;

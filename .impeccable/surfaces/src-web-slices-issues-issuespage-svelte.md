@@ -52,11 +52,16 @@ editing, publication and launch separate.
 Retain the full composer, previews, undo, attachment visibility warnings,
 draft cancellation and recovery. Preserve create-only and explicitly
 combined create-and-start choices. Retry an unconfirmed launch with the
-same inputs and request ID. On a definite refusal keep the created issue,
-explain the failed check and let the owner reload and choose a runtime again.
-Keep reload available even when neither runtime is ready. Recheck expired
-repository access separately from starting work. Show recovery and publication notices only
-in the checked repository's scope. Before leaving an unsaved issue edit,
+same inputs and request ID. If no default can start or the server refuses
+the launch, keep the published issue and leave New work item available.
+Explain the failed check in the expanded row. If the row is collapsed or
+filtered out, show the reason once above the queue and offer to reveal
+and focus the issue. Clear filters only on request. Reloading options
+never starts work. Require a fresh runtime choice and keep reload available
+even when neither runtime is ready. Remove the notice after a successful start.
+Recheck expired repository access separately from starting work. Keep notices
+within the checked repository's scope and retire them on sign-out, an owner
+change or a reconnect. Before leaving an unsaved issue edit,
 let the owner stay and keep editing. Keep runtime preconditions actionable.
 Only show model choices the runtime honors. Preserve access, sync,
 partial-result and failure states. Keep editing inputs out of row shortcuts.

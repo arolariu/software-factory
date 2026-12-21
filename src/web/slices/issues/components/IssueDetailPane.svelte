@@ -2,7 +2,7 @@
   import { onDestroy, tick } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { ISSUE_BODY_MAX_LENGTH } from '../../../../shared/slices/issues/constants.js';
-  import { problemCode } from '../../../shell/http/client.js';
+  import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { changeLocalIssue } from '../api.js';
   import { reasonText } from '../../runs/labels.js';
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
@@ -29,6 +29,7 @@
     startRefusal: string | undefined;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
+    onSignedOut: () => void;
     onRunStarted: (runId: string) => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
   }
@@ -47,6 +48,7 @@
     startRefusal,
     lifetime,
     remember,
+    onSignedOut,
     onRunStarted,
     onLocalChange,
   }: Props = $props();
@@ -131,7 +133,11 @@
         {issue}
         {lifetime}
         onStarted={(runId) => { onRunStarted(runId); shell.refreshSummary?.(); }}
-        onAccessLost={() => false}
+        onAccessLost={(error) => {
+          if (accessProblem(error) !== 'AUTH_REQUIRED') return false;
+          onSignedOut();
+          return true;
+        }}
       />
     {:else if !issue.launch.available}
       <span class="muted">{reasonText(issue.launch.reasonCode)}</span>

@@ -12,7 +12,7 @@ import { BROWSER_TRACER_NAME, getBrowserTelemetry, initBrowserTelemetry } from '
 import type { ControlRoomRun } from '../runs/control-room-client.js';
 import { launchPendingIssueRun } from './api.js';
 import IssuesPage from './IssuesPage.svelte';
-import { connections, labelChoices, sampleIssue, runOptions } from './work-pages.test-helper.js';
+import { connections, labelChoices, reactiveComposerState, sampleIssue, runOptions } from './work-pages.test-helper.js';
 import '../../portal.css';
 
 let target: HTMLDivElement;
@@ -664,8 +664,9 @@ it('rechecks an expired grant on the existing issue even when the shell still th
   } finally { history.replaceState(null, '', previous); }
 });
 
-it.each(['default', 'custom'])('releases a refused %s start for a fresh choice without republishing the issue', async (kind) => {
+it.each(['default', 'custom', 'filtered', 'collapsed'])('releases a refused %s start for a fresh choice without republishing the issue', async (kind) => {
   const starts: { startRequestId: string; workMode: string; workItemKey: string }[] = [];
+  const admission = Promise.withResolvers<Response>();
   let creates = 0;
   const reads: string[] = [];
   const row = { ...sampleIssue, run: null, launch: { available: true } };
@@ -688,13 +689,14 @@ it.each(['default', 'custom'])('releases a refused %s start for a fresh choice w
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(JSON.parse(String(init.body)));
-      return starts.length === 1 ? Response.json({
-        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'COPILOT_NOT_ASSIGNABLE' }],
-      }, { status: 409 }) : Response.json({ runId: 'new-run', state: 'planning' }, { status: 202 });
+      return starts.length === 1 ? admission.promise : Response.json({ runId: 'new-run', state: 'planning' }, { status: 202 });
     }
     return new Response(null, { status: 404 });
   });
   instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const active = page.getByRole('button', { name: /Has active run/ });
+  const title = page.getByRole('button', { name: row.title });
+  if (kind === 'filtered') await active.click();
   const create = page.getByRole('button', { name: 'New work item' });
   await create.click();
   await page.getByLabelText('Title').fill(row.title);
@@ -703,7 +705,25 @@ it.each(['default', 'custom'])('releases a refused %s start for a fresh choice w
     await page.getByLabelText('Custom instructions (optional)').fill('Original selection only');
     await page.getByRole('button', { name: 'Create work item and start run', exact: true }).click();
   } else await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
-  await expect.element(page.getByRole('alert')).toMatchTextContent(/Copilot can't be assigned/);
+  await vi.waitFor(() => expect(starts).toHaveLength(1));
+  if (kind === 'collapsed') await title.click();
+  const hidden = kind === 'filtered' || kind === 'collapsed';
+  const reason = hidden ? /The GitHub App needs more permissions/ : /Copilot can't be assigned/;
+  admission.resolve(Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: hidden ? 'PERMISSIONS_MISSING' : 'COPILOT_NOT_ASSIGNABLE' }],
+  }, { status: 409 }));
+  const reveal = page.getByRole('button', { name: /show work item #42/i });
+  if (hidden) {
+    await expect.element(page.getByRole('alert')).toMatchTextContent(reason);
+    if (kind === 'filtered') await expect.element(active).toHaveAttribute('aria-pressed', 'true');
+    else await expect.element(title).toHaveAttribute('aria-expanded', 'false');
+    await reveal.click();
+    await expect.element(title).toHaveAttribute('aria-expanded', 'true');
+    await expect.element(title).toHaveFocus();
+    expect(reads).toHaveLength(1);
+  }
+  await expect.element(reveal).not.toBeInTheDocument();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(reason);
   await expect.element(page.getByRole('button', { name: 'Retry starting run' })).not.toBeInTheDocument();
   await expect.element(create).toBeEnabled();
   await page.getByRole('button', { name: 'Retry loading options' }).click();
@@ -720,8 +740,53 @@ it.each(['default', 'custom'])('releases a refused %s start for a fresh choice w
   expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed', workItemKey: '42' }]);
   expect(starts[1]!.startRequestId).not.toBe(starts[0]!.startRequestId);
   expect(starts[1]).not.toHaveProperty('customInstructions');
-  await page.getByRole('button', { name: row.title }).click();
+  await title.click();
   await expect.element(page.getByRole('link', { name: 'Run in flight' })).toHaveAttribute('href', '/runs/new-run');
+  await expect.element(reveal).not.toBeInTheDocument();
+  await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
+});
+
+const missingPermissions = { available: false, reasonCode: 'PERMISSIONS_MISSING' };
+const deniedOffer = {
+  ...runOptions, start: missingPermissions, defaults: null,
+  workModes: { github_managed: missingPermissions, factory_managed: missingPermissions },
+  models: { availability: missingPermissions, items: [] },
+};
+
+it.each([
+  { missing: 'model list', offer: {
+    defaults: null, models: { availability: { available: false, reasonCode: 'MODELS_UNAVAILABLE' }, items: [] },
+  }, reason: /Copilot models couldn't be loaded/ },
+  { missing: 'default', offer: { defaults: null, models: { ...runOptions.models, items: [] } },
+    reason: /configured Copilot model is not available/ },
+  { missing: 'planner', offer: { models: { ...runOptions.models, items: runOptions.models.items.slice(1) } },
+    reason: /configured Copilot model is not available/ },
+  { missing: 'runtime', offer: { defaults: { ...runOptions.defaults, workMode: 'factory_managed' } },
+    reason: /hasn't enabled this work mode/ },
+  { missing: 'account', offer: { copilotAccountId: null }, reason: /Connect a Copilot account/ },
+])('keeps publication separate from a missing $missing in the default offer', async ({ offer, reason }) => {
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues')) return Response.json({
+      issue: { ...sampleIssue, run: null, launch: { available: true } }, description: { format: 'text', content: '' },
+    }, { status: 201 });
+    if (url.endsWith('/run-options')) return Response.json({ ...runOptions, ...offer });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  await create.click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(reason);
+  await expect.element(create).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: 'Retry loading options' })).toBeVisible();
+  expect(writes).toEqual(['/api/connections/c1/issues']);
 });
 
 it('does not start after creation failure and retries only the run start after it fails', async () => {
@@ -777,7 +842,7 @@ it('does not start after creation failure and retries only the run start after i
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
 });
 
-it.each(['options', 'receipt'])('retires a published issue when sign-out interrupts the launch %s', async (phase) => {
+it.each(['options', 'receipt', 'options with a 401'])('retires a published issue when sign-out interrupts the launch %s', async (phase) => {
   const pending = Promise.withResolvers<Response>();
   let signedOut = false;
   let waiting = false;
@@ -808,10 +873,13 @@ it.each(['options', 'receipt'])('retires a published issue when sign-out interru
   await page.getByLabelText('Title').fill(sampleIssue.title);
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await vi.waitFor(() => expect(waiting).toBe(true));
-  signedOut = true;
-  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  if (phase === 'options with a 401') pending.resolve(new Response(null, { status: 401 }));
+  else {
+    signedOut = true;
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  }
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
-  pending.resolve(Response.json(phase === 'options' ? runOptions : { runId: 'run-42', state: 'planning' }));
+  if (signedOut) pending.resolve(Response.json(phase === 'options' ? runOptions : { runId: 'run-42', state: 'planning' }));
   await new Promise(requestAnimationFrame);
   expect(starts).toBe(phase === 'receipt' ? 1 : 0);
   expect(refreshSummary).not.toHaveBeenCalled();
@@ -865,6 +933,65 @@ it('only offers a failed launch in its checked repository and retires its notice
   await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
   expect(target.textContent).not.toContain('#93');
   await expect.element(retry).not.toBeInTheDocument();
+});
+
+it.each(['connection', 'owner', 'session', 'connection during publication'])('keeps launch recovery private on a change of %s', async (change) => {
+  const session = reactiveComposerState({ repo: 'r1', version: 0, owner: createDrafts() });
+  const context = shellContext({
+    get scope() { return session.repo; },
+    get accessVersion() { return session.version; },
+    get drafts() { return session.owner; },
+  });
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'contoso/other' };
+  const issue = { ...sampleIssue, key: '93', title: 'Private launch', run: null, launch: { available: true } };
+  const publication = Promise.withResolvers<Response>();
+  const options = vi.fn(() => Response.json(deniedOffer));
+  vi.stubGlobal('fetch', async (url: string) => {
+    const generation = change.startsWith('connection') ? 1 + session.version : 1;
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation }, other] });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', items: session.version || url.includes('/c2/') ? [sampleIssue] : [], nextCursor: null,
+    });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues')) return publication.promise;
+    if (url.endsWith('/run-options?refresh=1')) return new Response(null, { status: 401 });
+    if (url.endsWith('/run-options')) return options();
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(issue.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  const created = Response.json({ issue, description: { format: 'text', content: '' } }, { status: 201 });
+  if (change === 'connection during publication') {
+    session.version++;
+    await expect.element(page.getByText(sampleIssue.title)).toBeVisible();
+    publication.resolve(created);
+    await new Promise(requestAnimationFrame);
+    expect(options).not.toHaveBeenCalled();
+    expect(target.textContent).not.toMatch(/#93|Private launch|needs more permissions/);
+    return;
+  }
+  publication.resolve(created);
+  await page.getByRole('button', { name: issue.title }).click();
+  const reveal = page.getByRole('button', { name: /show work item #93/i });
+  await expect.element(reveal).toBeVisible();
+  session.repo = 'r2';
+  await expect.element(page.getByText(sampleIssue.title)).toBeVisible();
+  expect(target.textContent).not.toMatch(/#93|Private launch|needs more permissions/);
+  session.repo = 'r1';
+  await expect.element(reveal).toBeVisible();
+  if (change === 'session') {
+    await reveal.click();
+    await page.getByRole('button', { name: 'Retry loading options' }).click();
+    await expect.element(page.getByText('Sign in to browse issues and start runs')).toBeVisible();
+  } else {
+    if (change === 'owner') session.owner = createDrafts();
+    session.version++;
+    await expect.element(page.getByText(sampleIssue.title)).toBeVisible();
+  }
+  expect(target.textContent).not.toMatch(/#93|Private launch|needs more permissions/);
 });
 
 it('keeps an unconfirmed start receipt retryable without changing its request', async () => {
@@ -939,9 +1066,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
     }
     if (url.includes('/run-options')) {
       optionReads.push(url);
-      return Response.json(runOptionsMode === 'unavailable'
-        ? { ...runOptions, start: { available: false, reasonCode: 'MODE_DISABLED' } }
-        : runOptions);
+      return Response.json(runOptionsMode === 'unavailable' ? deniedOffer : runOptions);
     }
     if (url.endsWith('/runs') && init?.method === 'POST') {
       return Response.json({ runId: `run-${++createdCount}`, state: 'planning' }, { status: 202 });
@@ -982,7 +1107,7 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toBeVisible();
   expect(refreshSummary).toHaveBeenCalled();
 
-  // Create one work item first (selecting second repo), then create a second work item with start failing on unavailable run options and retrying
+  // Publish to the second repository, then recover a blocked default launch on the next issue.
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Repository').selectOptions('c2');
   // Whitespace-only title submit guard
@@ -996,12 +1121,23 @@ it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage ref
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Second created');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
-  await expect.element(page.getByRole('button', { name: 'Retry starting run' })).toBeVisible();
+  await expect.element(page.getByText(/The GitHub App needs more permissions/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'Retry starting run' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'New work item' })).toBeEnabled();
+  expect(createdCount).toBe(3);
 
   runOptionsMode = 'ok';
-  await page.getByRole('button', { name: 'Retry starting run' }).click();
-  await expect.element(page.getByText(/and started a run\./)).toBeVisible();
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await expect.element(github).not.toBeChecked();
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  await expect.element(start).toBeDisabled();
   expect(optionReads.at(-1)).toMatch(/\/run-options\?refresh=1$/);
+  expect(createdCount).toBe(3);
+  await github.click();
+  await start.click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-4');
+  expect(createdCount).toBe(4);
   await unmount(instance);
 
   // Stale issue detail responses (resolve & reject) + re-entrant syncScope and startPendingRun guards

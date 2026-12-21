@@ -88,6 +88,11 @@ export interface PendingRunStart {
   error: string;
 }
 
+/** Publication succeeded, but a new runtime choice is required before starting. */
+export interface RefusedRunStart extends ScopedIssue {
+  reason: string;
+}
+
 /** Individual composer field names supporting single-field AI generation. */
 export type ComposerDraftField = 'title' | 'description' | 'labels';
 

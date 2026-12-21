@@ -128,11 +128,20 @@ sequenceDiagram
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
-      Portal->>Factory: Start with a separate request ID
-      alt Prerequisite refused
-        Factory-->>Portal: Explain why the run did not start
-        Portal-->>Owner: Keep the issue and offer a fresh runtime choice
-      else Start unconfirmed
+      opt Default launch
+        Portal->>Factory: Read available runtimes and models
+      end
+      opt An actionable launch is available
+        Portal->>Factory: Start with a separate request ID
+      end
+      alt No usable offer or a definite refusal
+        Portal-->>Owner: Keep the issue, explain why and allow new work items
+        opt Issue hidden by filters or collapsed
+          Owner->>Portal: Reveal issue in the checked repository
+        end
+        Owner->>Portal: Reload options without starting work
+        Portal-->>Owner: Require a fresh runtime choice
+      else Start sent but unconfirmed
         Portal-->>Owner: Offer to retry the same run request only
       else Run confirmed
         Factory-->>Portal: Link the run to the published issue

@@ -25,6 +25,7 @@
     IssueStateFilter,
     IssueSortKey,
     PendingRunStart,
+    RefusedRunStart,
     ScopedIssue,
   } from '../types.js';
   import IssueDetailPane from './IssueDetailPane.svelte';
@@ -47,7 +48,7 @@
     currentAccess,
     startedRunId,
     pendingStarts,
-    startRefusal,
+    refusedStarts,
     automaticSyncError,
     automaticSyncFailures,
     automaticSyncProgressLabel,
@@ -86,7 +87,7 @@
     currentAccess: boolean;
     startedRunId: string | null;
     pendingStarts: ReadonlyMap<string, PendingRunStart>;
-    startRefusal: string | undefined;
+    refusedStarts: ReadonlyMap<string, RefusedRunStart>;
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
     automaticSyncProgressLabel: string | null;
@@ -100,7 +101,7 @@
     onSignedOut: () => void;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
-    onToggleIssue: (entry: ScopedIssue) => void;
+    onToggleIssue: (entry: ScopedIssue, action?: 'created') => void;
     onEditIssue: (entry: ScopedIssue) => void;
     onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
@@ -122,6 +123,14 @@
   let pending = $state.raw<ReturnType<typeof collisionReview>>();
   $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
   onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function revealIssue(key: string, entry: RefusedRunStart, clear: boolean) {
+    if (refusedStarts.get(key) !== entry) return;
+    if (clear) onClearFilters();
+    onToggleIssue(entry, 'created');
+    await tick();
+    if (!lifetime.aborted && expandedKey === key) document.getElementById(`${uid}-row-${key}`)?.focus();
+  }
 
   async function reviewCollision(key: string, stopId: string) {
     if (pending || collisionBusy) return;
@@ -148,6 +157,20 @@
     }
   }
 </script>
+
+{#each refusedStarts as [key, entry] (key)}
+  {@const listed = filtered.some((row) => issueRowId(row.connection.id, row.item.key) === key)}
+  {#if !listed || expandedKey !== key}
+    {@const clear = !listed && Boolean(query || factoryOnly || hasRunOnly || unassignedOnly)}
+    <div class="sheet notice sync-banner" role="alert">
+      <strong>{entry.connection.name}</strong>
+      <span>Run for work item #{entry.item.key} did not start. {reasonText(entry.reason, 'Reload run options and choose a runtime.')}</span>
+      <button type="button" class="quiet-action" onclick={() => void revealIssue(key, entry, clear)}>
+        {clear ? 'Clear filters and show' : 'Show'} work item #{entry.item.key}
+      </button>
+    </div>
+  {/if}
+{/each}
 
 {#if automaticSyncError}
   {#if automaticSyncFailures.some((failure) => failure.loadFailed)}
@@ -263,7 +286,7 @@
             <tr class:open-row={isOpen}>
               <td class="mono"><HighlightText text={`#${issue.key}`} {query} /></td>
               <td class="title-cell">
-                <button type="button" data-row-primary class="row-toggle" aria-expanded={isOpen}
+                <button type="button" id={`${uid}-row-${rowKey}`} data-row-primary class="row-toggle" aria-expanded={isOpen}
                   aria-controls={isOpen ? `${uid}-detail-${rowKey}` : undefined} onclick={() => onToggleIssue(entry)}>
                   <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
                   <HighlightText text={issue.title} {query} />
@@ -308,10 +331,11 @@
                     pageFailed={discussion.pageFailed}
                     onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
-                    {startRefusal}
+                    startRefusal={refusedStarts.get(rowKey)?.reason}
                     hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
                     {lifetime}
                     {remember}
+                    {onSignedOut}
                     onRunStarted={(runId) => onRunStarted(entry, runId)}
                     {onLocalChange}
                   />
