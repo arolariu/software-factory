@@ -87,7 +87,7 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
 });
 
 it.each([
-  ['upgrade', 'UPGRADE_BLOCKED', 'previous version'],
+  ['upgrade', 'UPGRADE_BLOCKED', 'Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.'],
   ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'both databases'],
 ] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
   prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);

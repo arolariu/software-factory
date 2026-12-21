@@ -28,6 +28,9 @@ sequenceDiagram
     else Head changed
       Store->>Repo: Read changes and verify provenance and contents
       Store->>Store: Validate metadata records and any committed schemas
+      opt Historical workers metadata
+        Store->>Store: Allow owner-verified additions only, never import or publish
+      end
       alt Verified fast-forward
         Store->>DB: Apply remote changes
         Store-->>Outbox: Re-evaluate pending local updates
@@ -46,6 +49,10 @@ The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
 checks size and UTF-8 on every read. Only an exact match with a previously
 verified local schema reuses its validator. Reordered object keys still pass
 full verification; array order matters.
+
+The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
+can advance past an added `workers/<id>/meta-<revision>.json` from a previous
+release. An edit, deletion or unverified addition still causes drift.
 
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued

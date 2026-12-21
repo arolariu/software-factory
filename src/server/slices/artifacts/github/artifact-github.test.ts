@@ -5349,6 +5349,38 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       });
     });
 
+    it('syncs an owner-verified legacy metadata addition without making it writable', async () => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+      const path = 'workers/11111111-1111-4111-8111-111111111111/meta-2.json';
+      const verified = { verified: true, authorId: 1001 };
+      const head = f.pushCommit(branchName, { [path]: '{}' }, verified);
+      expect(await f.service.syncBranch(alice, 'conn-1')).toMatchObject({ state: 'ready', lastFactoryCommitSha: head });
+      expect(f.refs.get(branchName)).toBe(head);
+      const result = await f.service.putArtifact(alice, 'conn-1', {
+        scopeId: 'batch', namespace: 'attachments', requestId: 'after-upgrade',
+        repositoryPath: 'attachments/aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa.png',
+        displayName: 'example.png', mimeType: 'image/png', bytes: samplePng, commitMessage: 'Upload',
+      });
+      expect(result.effect.state).toBe('confirmed');
+      f.pushCommit(branchName, { [path]: '{"changed":true}' }, verified);
+      expect(await f.service.syncBranch(alice, 'conn-1')).toMatchObject({ state: 'drifted' });
+    });
+
+    it.each(['unverified', 'wrong owner', 'deletion', 'invalid path'])('rejects a legacy metadata %s change', async (kind) => {
+      const f = createFixture({ subject: '1001' });
+      await f.service.ensureBranch(alice, 'conn-1');
+      const path = kind === 'invalid path' ? 'workers/../meta-1.json' : 'workers/11111111-1111-4111-8111-111111111111/meta-1.json';
+      if (kind === 'deletion') {
+        f.pushCommit(branchName, { [path]: '{}' }, { verified: true, authorId: 1001 });
+        expect((await f.service.syncBranch(alice, 'conn-1')).state).toBe('ready');
+      }
+      f.pushCommit(branchName, { [path]: kind === 'deletion' ? null : '{}' }, {
+        verified: kind !== 'unverified', authorId: kind === 'wrong owner' ? 1002 : 1001,
+      });
+      expect((await f.service.syncBranch(alice, 'conn-1')).state).toBe('drifted');
+    });
+
     it('fails closed (drifted) on unverified commits, wrong author, merge commits, >50 commits, >=300 files, immutability violations, or invalid YAML', async () => {
       // 1. verified: false
       const f1 = createFixture({ subject: '1001' });
@@ -5740,7 +5772,7 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect(raceUploaded.effect.state).toBe('confirmed');
       expect(f.branches.get('conn-1')?.state).toBe('ready');
 
-      // A reserved namespace does not authorize new writes, even by a verified owner.
+      // Only historical metadata paths are recognized, not arbitrary files in the reserved namespace.
       f.pushCommit(branchName, { 'workers/entry.json': '{}' }, { verified: true, authorId: 1001 });
       expect(await f.service.syncBranch(alice, 'conn-1')).toMatchObject({ state: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED' });
 

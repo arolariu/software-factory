@@ -141,7 +141,7 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
 | `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
 | `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
-| `workers/` | Reserved by both manifest versions. The factory does not publish here. |
+| `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
 
 The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the exact
 previously published run schema for reads. The current validator checks both
@@ -208,6 +208,8 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
 It clears an unsupported default without changing model selections. Incompatible
 work or unresolved writes block the transaction, leaving the prior version intact.
+Only a pending write can be reconciled and retried. Unsupported run or job
+history requires the [previous build](../operations.md#recovery-and-backups).
 Only obsolete credential references are queued in the application database.
 On opening the vault, Identity deletes each entry with `synchronous = FULL`
 before acknowledging its reference in the separate application database.

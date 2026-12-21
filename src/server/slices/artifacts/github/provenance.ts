@@ -23,6 +23,7 @@ import {
 import { ApiFailure } from '../../../core/http/problems.js';
 import type { ArtifactBranchStore, ArtifactRepositoryAccess } from '../types.js';
 import {
+  LEGACY_WORKER_METADATA_PATH,
   MANIFEST_MAX_BYTES,
   MAX_COMPARE_COMMITS,
   MAX_FAST_FORWARD_COMMITS,
@@ -301,6 +302,10 @@ export async function tryFastForward(
         } catch {
           return { kind: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT', etag: params.etag };
         }
+        changedPaths.push(filename);
+        continue;
+      }
+      if (fileStatus === 'added' && LEGACY_WORKER_METADATA_PATH.test(filename)) {
         changedPaths.push(filename);
         continue;
       }

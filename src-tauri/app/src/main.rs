@@ -103,7 +103,7 @@ impl StartupIssue {
                 "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."
             }
             Self::UpgradeBlocked => {
-                "Database upgrade blocked. Use the previous version to inspect unsupported work and reconcile pending writes."
+                "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry."
             }
             Self::CredentialCleanup => {
                 "Credential cleanup failed. Check that both databases are writable and restart this version of Software Factory."

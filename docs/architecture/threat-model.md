@@ -104,7 +104,9 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   explicit validated non-secret payloads (`manifest.json` v1/v2, validated
   image bytes under `attachments/`, allow-listed schema-checked metadata under
   `work-items/` and `runs/`, and schema-checked `jobs/` YAML).
-  The `workers/` manifest entry is reserved, not a write target. Because run snapshots include
+  The `workers/` manifest entry is reserved, not a write target. Owner-verified
+  fast-forward permits only [historical additions](diagrams/s13-artifact-sync.md)
+  here; these files are not used as input. Because run snapshots include
   owner-authored `customInstructions`, `pendingFeedback`, piece
   `retryGuidance` and conflict guidance so runs survive reinstalls and
   cross-device takeover, the UI warns on public repositories that those

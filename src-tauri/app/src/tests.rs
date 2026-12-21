@@ -202,7 +202,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop readiness failed: Database upgrade blocked."),
-            "Database upgrade blocked. Use the previous version to inspect unsupported work and reconcile pending writes.",
+            "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.",
         ),
         (
             io::Error::other("Desktop readiness failed: Credential cleanup failed."),
