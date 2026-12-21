@@ -1,5 +1,5 @@
 import Value from 'typebox/value';
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
 import { RunOptionsResponse, type StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
@@ -107,7 +107,7 @@ function world() {
     },
     now: () => state.clock,
   });
-  return { state, capabilities };
+  return { state, capabilities, github };
 }
 type State = ReturnType<typeof world>['state'];
 
@@ -470,6 +470,26 @@ it('caches the probe for 60 seconds', async () => {
   expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed)
     .toEqual({ available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' });
   expect(probes()).toEqual(['portsFor:conn:copilot', 'portsFor:conn:work', 'portsFor:conn:copilot']);
+});
+
+it('rechecks assignment and local Git at start even inside the offer cache lifetime', async () => {
+  const { state, capabilities } = world();
+  expect((await capabilities.options(requester, 'conn', {})).workModes.github_managed.available).toBe(true);
+  state.assignable = false;
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
+
+  state.settings = { mode: 'factory_managed' };
+  expect((await capabilities.options(requester, 'conn', {})).workModes.factory_managed.available).toBe(true);
+  state.git = { available: false, reasonCode: 'GIT_UNAVAILABLE', version: null };
+  await expect(capabilities.admit(requester, 'conn', start({ workMode: 'factory_managed' })))
+    .rejects.toThrow('CAPABILITY_UNAVAILABLE');
+});
+
+it('refuses a run if push access disappears before the final repository read', async () => {
+  const { state, capabilities, github } = world();
+  vi.spyOn(github, 'repository').mockResolvedValueOnce(state.repository)
+    .mockResolvedValueOnce({ ...state.repository, canPush: false });
+  await expect(capabilities.admit(requester, 'conn', start())).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 });
 
 it('admits a run bound to the connection, the requester and the issue', async () => {

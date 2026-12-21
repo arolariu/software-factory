@@ -141,7 +141,10 @@ it('disables Start run with the reason runs cannot start', async () => {
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
   await configureButton().click();
-  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeDisabled();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeDisabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(page.getByLabelText('Planner model')).not.toBeInTheDocument();
   await expect.element(startButton()).toBeDisabled();
 });
 

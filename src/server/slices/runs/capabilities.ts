@@ -157,7 +157,9 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     }
   }
 
-  async function probe(requester: Requester, connection: RunConnection, accountId: string, githubManaged: boolean): Promise<Probe> {
+  async function probe(
+    requester: Requester, connection: RunConnection, accountId: string, allowGitHub: boolean, requestedMode?: WorkMode,
+  ): Promise<Probe> {
     if (connection.grantId === null) {
       const ports = await open(requester, connection.id, accountId);
       const start = typeof ports === 'string' ? ports :
@@ -165,9 +167,11 @@ export function createRunCapabilities(deps: CapabilityDeps) {
           (await probeGit()).available ? null : 'GIT_UNAVAILABLE';
       return { start, githubManaged: 'PLATFORM_UNSUPPORTED', factoryManaged: start };
     }
+    const githubManaged = allowGitHub && (requestedMode === undefined || requestedMode === 'github_managed');
     const key = JSON.stringify([requester.id, connection.id, connection.generation, accountId, githubManaged]);
     const at = now();
-    const cached = probes.get(key);
+    // A cached offer describes the picker, not permission to start a run.
+    const cached = requestedMode === undefined ? probes.get(key) : undefined;
     if (cached && at < cached.expiresAt) return cached.probe;
     const ports = await open(requester, connection.id, accountId);
     if (typeof ports === 'string') return { start: ports, githubManaged: ports, factoryManaged: ports };
@@ -190,7 +194,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     requester: Requester,
     connectionId: string,
     query: RunOptionsQueryDto,
-    probeGithubManaged = true,
+    requestedMode?: WorkMode,
   ): Promise<Offer | Refusal> {
     const { mode } = deps.settings();
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
@@ -206,7 +210,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED', supported };
     if (account.state === 'needs_auth') return { accountId: account.id, reason: 'COPILOT_REAUTH_REQUIRED', supported };
     if (account.entitlement === 'unavailable') return { accountId: account.id, reason: 'CLOUD_AGENT_UNAVAILABLE', supported };
-    const found = await probe(requester, connection, account.id, mode === 'all' && probeGithubManaged);
+    const found = await probe(requester, connection, account.id, mode === 'all', requestedMode);
     if (found.start !== null) return { accountId: account.id, reason: found.start, supported };
     return {
       connection, accountId: account.id, githubManaged: found.githubManaged, factoryManaged: found.factoryManaged,
@@ -248,16 +252,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       return 'reason' in offer ? closed(offer) : present(offer);
     },
     async admit(requester: Requester, connectionId: string, input: StartRunDto): Promise<NewRun> {
-      const offer = await check(
-        requester,
-        connectionId,
-        { copilotAccountId: input.copilotAccountId },
-        input.workMode === 'github_managed',
-      );
+      const workMode = workModes.find((mode) => mode === input.workMode);
+      if (!workMode) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      const offer = await check(requester, connectionId, { copilotAccountId: input.copilotAccountId }, workMode);
       if ('reason' in offer) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       const options = present(offer);
-      const workMode = workModes.find((mode) => mode === input.workMode && options.workModes[mode]?.available);
-      if (!workMode || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
+      if (!options.workModes[workMode].available || !options.models.availability.available) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
 
       let planner: ModelChoice;
       let implementer: ModelChoice;
@@ -308,6 +308,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       const { connection } = offer;
       // The repository is found by name, so it must still be the connected one by its immutable ID.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
+      if (!repository.canPush) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
       // An issue that already has a nonterminal run is refused as the run is created, by the one active run per issue.
       if (pieceOfActiveRun(deps.activePieces(connection.repoId), issue.number, issue.body)) throw new ApiFailure('PIECE_OF_ACTIVE_RUN');
       return {

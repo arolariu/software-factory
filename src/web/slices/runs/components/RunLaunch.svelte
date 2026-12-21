@@ -36,7 +36,7 @@
   let reading = false;
   let configuring = $state(false);
   let gear = $state<HTMLButtonElement>();
-  let workMode = $state<WorkMode>('factory_managed');
+  let workMode = $state<WorkMode>();
   let plannerId = $state('');
   let plannerEffort = $state('');
   let implementerId = $state('');
@@ -47,20 +47,18 @@
   let problem = $state('');
 
   const account = $derived(options?.start.available ? options.copilotAccountId : null);
-  const plannerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
-  const planner = $derived(plannerModels.find((model) => model.id === plannerId));
-  const implementers = $derived(models.filter((model) => model.workModes.includes(workMode)));
-  const implementer = $derived(implementers.find((model) => model.id === implementerId));
+  const modeModels = $derived(models.filter((model) => workMode && model.workModes.includes(workMode)));
+  const planner = $derived(modeModels.find((model) => model.id === plannerId));
+  const implementer = $derived(modeModels.find((model) => model.id === implementerId));
   // A reviewer from another family is offered first.
   const reviewers = $derived([
-    ...implementers.filter((model) => model.family !== implementer?.family),
-    ...implementers.filter((model) => model.family === implementer?.family),
+    ...modeModels.filter((model) => model.family !== implementer?.family),
+    ...modeModels.filter((model) => model.family === implementer?.family),
   ]);
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
-  const mergerModels = $derived(models.filter((model) => model.workModes.includes(workMode)));
-  const merger = $derived(mergerModels.find((model) => model.id === mergerId));
+  const merger = $derived(modeModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const configuredLaunch = $derived<Launch | undefined>(!account || !planner || !options?.workModes[workMode]?.available
+  const configuredLaunch = $derived<Launch | undefined>(!account || !workMode || !planner || !options?.workModes[workMode]?.available
     ? undefined
     : workMode === 'github_managed'
       ? {
@@ -108,7 +106,7 @@
     const availableMode = (mode: string | undefined): mode is WorkMode =>
       isWorkMode(mode) && options?.workModes[mode]?.available === true;
     workMode = availableMode(defaults?.workMode) ? defaults.workMode
-      : supportedModes.find(([mode]) => availableMode(mode))?.[0] ?? supportedModes[0]?.[0] ?? 'github_managed';
+      : supportedModes.find(([mode]) => availableMode(mode))?.[0];
     plannerId = defaults?.planner.model ?? '';
     plannerEffort = defaults?.planner.reasoningEffort ?? '';
     implementerId = defaults?.implementer.model ?? '';
@@ -216,50 +214,52 @@
           </div>
         </fieldset>
         {#if !options.models.availability.available}<p class="note">{reasonText(options.models.availability.reasonCode)}</p>{/if}
-        <div class="fields">
-          <div class="field">
-            <label for={`${fieldId}-planner`}>Planner model</label>
-            <select id={`${fieldId}-planner`} bind:value={plannerId} onchange={() => { plannerEffort = ''; }}>
-              {@render modelOptions(plannerModels)}
-            </select>
+        {#if workMode}
+          <div class="fields">
+            <div class="field">
+              <label for={`${fieldId}-planner`}>Planner model</label>
+              <select id={`${fieldId}-planner`} bind:value={plannerId} onchange={() => { plannerEffort = ''; }}>
+                {@render modelOptions(modeModels)}
+              </select>
+            </div>
+            <div class="field">
+              <label for={`${fieldId}-merger`}>Merger model</label>
+              <select id={`${fieldId}-merger`} bind:value={mergerId}>
+                {#if workMode === 'github_managed'}<option value="auto">Auto (implementer fallback)</option>{/if}
+                {@render modelOptions(modeModels)}
+              </select>
+            </div>
+            {#if workMode === 'github_managed'}
+              <span class="note">Copilot's work in the pull request uses GitHub's Auto model.</span>
+            {:else}
+              <div class="field">
+                <label for={`${fieldId}-planner-effort`}>Planner effort</label>
+                <select id={`${fieldId}-planner-effort`} bind:value={plannerEffort}>
+                  {@render effortOptions(planner)}
+                </select>
+              </div>
+              <div class="field">
+                <label for={`${fieldId}-implementer`}>Implementer model</label>
+                <select id={`${fieldId}-implementer`} bind:value={implementerId} onchange={() => { implementerEffort = ''; }}>
+                  {@render modelOptions(modeModels)}
+                </select>
+              </div>
+              <div class="field">
+                <label for={`${fieldId}-implementer-effort`}>Implementer effort</label>
+                <select id={`${fieldId}-implementer-effort`} bind:value={implementerEffort}>
+                  {@render effortOptions(implementer)}
+                </select>
+              </div>
+              <div class="field">
+                <label for={`${fieldId}-reviewer`}>Reviewer model</label>
+                <select id={`${fieldId}-reviewer`} bind:value={reviewerId} aria-describedby={sameFamily ? `${fieldId}-family` : undefined}>
+                  {@render modelOptions(reviewers)}
+                </select>
+              </div>
+              {#if sameFamily}<span class="note" id={`${fieldId}-family`}>Same family as the implementer.</span>{/if}
+            {/if}
           </div>
-          <div class="field">
-            <label for={`${fieldId}-merger`}>Merger model</label>
-            <select id={`${fieldId}-merger`} bind:value={mergerId}>
-              {#if workMode === 'github_managed'}<option value="auto">Auto (implementer fallback)</option>{/if}
-              {@render modelOptions(mergerModels)}
-            </select>
-          </div>
-          {#if workMode === 'github_managed'}
-            <span class="note">Copilot's work in the pull request uses GitHub's Auto model.</span>
-          {:else}
-            <div class="field">
-              <label for={`${fieldId}-planner-effort`}>Planner effort</label>
-              <select id={`${fieldId}-planner-effort`} bind:value={plannerEffort}>
-                {@render effortOptions(planner)}
-              </select>
-            </div>
-            <div class="field">
-              <label for={`${fieldId}-implementer`}>Implementer model</label>
-              <select id={`${fieldId}-implementer`} bind:value={implementerId} onchange={() => { implementerEffort = ''; }}>
-                {@render modelOptions(implementers)}
-              </select>
-            </div>
-            <div class="field">
-              <label for={`${fieldId}-implementer-effort`}>Implementer effort</label>
-              <select id={`${fieldId}-implementer-effort`} bind:value={implementerEffort}>
-                {@render effortOptions(implementer)}
-              </select>
-            </div>
-            <div class="field">
-              <label for={`${fieldId}-reviewer`}>Reviewer model</label>
-              <select id={`${fieldId}-reviewer`} bind:value={reviewerId} aria-describedby={sameFamily ? `${fieldId}-family` : undefined}>
-                {@render modelOptions(reviewers)}
-              </select>
-            </div>
-            {#if sameFamily}<span class="note" id={`${fieldId}-family`}>Same family as the implementer.</span>{/if}
-          {/if}
-        </div>
+        {/if}
         <div class="actions">
           <button type="button" onclick={cancel}>Cancel</button>
           <button class="primary" type="button" disabled={!configuredLaunch}

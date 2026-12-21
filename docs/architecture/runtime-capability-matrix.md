@@ -40,8 +40,9 @@ Review documents live beside the plan in
 [Run capabilities](../../src/server/slices/runs/capabilities.ts) checks the connection, access,
 Copilot account, installation permissions, push access, model choices and runtime-specific
 preconditions. A saved available mode is preferred, then GitHub-managed if available,
-then factory-managed. At start the server validates the **requested** mode,
-re-reads the issue and verifies the immutable
+then factory-managed. With neither available, the picker leaves both unselected.
+At start the server rechecks the **requested** mode without reusing a cached
+offer. It re-reads the issue and verifies push access and the immutable
 repository ID. An unavailable option is not a fallback authorization.
 
 | Requirement | Factory-managed | GitHub-managed |
