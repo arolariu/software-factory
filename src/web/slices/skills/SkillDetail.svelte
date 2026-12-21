@@ -22,7 +22,6 @@
 
   const problems: Record<string, string> = {
     INVALID_SKILL: "The skill wasn't saved. Fix these problems, then try again.",
-    SKILL_IN_USE: 'Remove it from your default loadouts first.',
     SKILL_NAME_TAKEN: 'A skill with this name already exists. Choose another name.',
   };
   const drafts = useShell().drafts;
@@ -334,10 +333,8 @@
             {:else}
               <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
             {/if}
-            {#if detail.references.defaultLoadouts === 0}
-              <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
-                onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
-            {/if}
+            <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
+              onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
           {/if}
         </div>
       {/if}
@@ -381,18 +378,14 @@
       {:else}
         {#if !editing}
           <div class="group toolbar">
-            <div class="action-cluster">
-              {#if skill.origin === 'owner'}
-                <p class="toolbar-note">{detail.references.defaultLoadouts > 0 ? "It's in a default loadout. Remove it there before deleting." : 'Not referenced by a default loadout.'}</p>
-              {:else}
-                <p class="toolbar-note">Built-in skills are read-only. Duplicate one to change it.</p>
-              {/if}
-            </div>
+            {#if skill.origin === 'builtin'}
+              <p class="toolbar-note">Built-in skills are read-only. Duplicate one to change it.</p>
+            {/if}
             <form class="duplicate-form" onsubmit={duplicate}>
               <label><span>Name for the copy</span><input bind:value={copyName} required maxlength="64" autocomplete="off" spellcheck="false" /></label>
               <button type="submit" disabled={busy}>Duplicate</button>
             </form>
-            {#if skill.origin === 'owner' && detail.references.defaultLoadouts === 0 && confirmingDelete}
+            {#if skill.origin === 'owner' && confirmingDelete}
               <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
                 <p id={`${uid}-delete`}>{`Delete ${skill.name} and all its versions? This can't be undone.`}</p>
                 <button class="danger-action confirm-delete" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
@@ -472,7 +465,6 @@
   h3 { margin: 0; font-size: var(--text-section); font-weight: 700; }
   .toolbar { position: relative; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2) var(--space-4); border-block-end: 0; background: var(--surface); }
   .toolbar::after { content: ''; position: absolute; inset-block-end: 0; inset-inline: var(--space-5); block-size: 1px; background: var(--line); }
-  .action-cluster { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
   .toolbar-note { margin: 0; color: var(--muted); font-size: var(--text-label); }
   .duplicate-form { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-inline-start: auto; }
   .duplicate-form label { display: inline-flex; align-items: center; gap: var(--space-2); color: var(--muted); font-size: var(--text-label); font-weight: 600; }

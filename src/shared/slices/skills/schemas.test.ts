@@ -36,7 +36,7 @@ const summary = {
   hiddenCharacters: 0,
   files: [file],
 };
-const saved = { detail: { skill: row, versions: [summary], references: { defaultLoadouts: 0 } }, version: 1, created: true };
+const saved = { detail: { skill: row, versions: [summary] }, version: 1, created: true };
 const withDetail = (detail: object) => ({ ...saved, detail: { ...saved.detail, ...detail } });
 
 describe('skills shared schemas', () => {
@@ -56,7 +56,6 @@ describe('skills shared schemas', () => {
     expect(Value.Check(SkillSaved, withDetail({ skill: { ...row, extra: true } }))).toBe(false);
     expect(Value.Check(SkillSaved, withDetail({ versions: [{ ...summary, extra: true }] }))).toBe(false);
     expect(Value.Check(SkillSaved, withDetail({ versions: [{ ...summary, files: [{ ...file, extra: true }] }] }))).toBe(false);
-    expect(Value.Check(SkillSaved, withDetail({ references: { defaultLoadouts: 0, extra: true } }))).toBe(false);
     expect(Value.Check(SkillSaved, withDetail({ versions: [{ ...summary, files: [{ ...file, bytes: 1.5 }] }] }))).toBe(false);
   });
 

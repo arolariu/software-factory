@@ -255,7 +255,6 @@ describe('registerPluginRoutes', () => {
       },
       setOwnedServersArchivedInTx() {},
       listOwnedServerDetails: () => [],
-      ownedServerLoadoutCount: () => 0,
       collectOwnedServerVaultRefs: () => [],
     };
 

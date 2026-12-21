@@ -782,7 +782,7 @@ test('generates and edits a skill before explicitly saving it', async ({ page })
     if (path === '/api/settings/skills' && request.method() === 'POST') {
       writes.push({ path, body: request.postDataJSON() });
       return route.fulfill({ status: 201, json: {
-        detail: { skill: row, versions: [], references: { defaultLoadouts: 0 } }, version: 1, created: true,
+        detail: { skill: row, versions: [] }, version: 1, created: true,
       } });
     }
     return route.fulfill({ status: 401 });

@@ -1,7 +1,6 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { onMount } from 'svelte';
-  import { TOOL_WARNING_THRESHOLD } from '../../../shared/slices/loadouts/constants.js';
   import type {
     CreateServer,
     ImportResult,
@@ -69,13 +68,13 @@
   let alert = $state('');
   let fields = $state<string[]>([]);
 
-  const activeServer = $derived(servers.find((server) => server.id === selected));
   const visible = $derived(
     servers.filter((server) =>
       `${server.name} ${server.transport} ${server.target}`.toLowerCase().includes(search.toLowerCase().trim()),
     ),
   );
-  const lifecycleStep = $derived(activeLifecycleStep(summarizeMcpFleet(servers)));
+  const summary = $derived(summarizeMcpFleet(servers));
+  const lifecycleStep = $derived(activeLifecycleStep(summary));
 
   async function openImport() {
     if (inspector && !await inspector.allowClose()) return;
@@ -227,7 +226,7 @@
 </script>
 
 <div class="mcp-page">
-  <PageHeader title={pageTitles['mcp-servers']} context="Manage MCP servers for BYOC runs. Remote HTTPS tools execute through the Factory MCP gateway with write-only vault secrets; local stdio servers await OS-sandbox proof.">
+  <PageHeader title={pageTitles['mcp-servers']} context="Manage versioned server definitions, secrets and tool listings. Runs do not invoke these servers.">
     {#snippet actions()}
       {#if !panel}
         {#if selected}
@@ -239,7 +238,7 @@
     {/snippet}
   </PageHeader>
 
-  <McpTelemetryRibbon {servers} {activeServer} {archived} />
+  <McpTelemetryRibbon {summary} {archived} />
 
   {#if !selected && (status || alert)}
     <div class="sheet page-notices">
@@ -334,7 +333,7 @@
         <div class="guide-body">
           <div class="guide-block">
             <strong>Write-only secret placeholders</strong>
-            <p>{'Reference vault secrets as ${NAME} in headers, arguments, or env. Values stay inside the Factory vault and never travel to a BYOC runner.'}</p>
+            <p>{'Reference vault secrets as ${NAME} in headers, arguments, or env. The factory stores values in the vault and uses confirmed headers for tool listings.'}</p>
           </div>
           <div class="guide-block">
             <strong>Target-pinned confirmation</strong>
@@ -343,8 +342,8 @@
           <div class="guide-block">
             <strong>Supported transports</strong>
             <div class="spec-rows">
-              <div class="spec-row"><code>http</code><span>Public HTTPS · live BYOC gateway, tool listing &amp; SHA-256 hash pin</span></div>
-              <div class="spec-row"><code>local</code><span>Stdio definition · SANDBOX_UNAVAILABLE pending OS-sandbox proof</span></div>
+              <div class="spec-row"><code>http</code><span>Public HTTPS · tool listing and schema review</span></div>
+              <div class="spec-row"><code>local</code><span>Stdio definition · declared tools only</span></div>
               <div class="spec-row"><code>sse</code><span>Remote event stream · declared tools</span></div>
             </div>
           </div>
@@ -380,18 +379,10 @@
                   aria-pressed={selected === server.id}
                   onclick={async () => { if (server.id !== selected && (!inspector || await inspector.allowClose())) selected = server.id; }}
                 >{server.name}</button>
-                {#if server.transport === 'builtin'}
-                  <span class="chip">built-in</span>
-                {:else}
-                  <span class="chip">{server.transport}</span>
-                {/if}
+                <span class="chip">{server.transport}</span>
               </div>
               <p class="row-target">
-                {#if server.transport === 'builtin'}
-                  <span class="muted">served by the runner</span>
-                {:else}
-                  <code class="target">{server.target}</code>
-                {/if}
+                <code class="target">{server.target}</code>
               </p>
               <p class="facts" data-numeric>
                 <span>{toolCount(server.tools)}</span>
@@ -443,9 +434,7 @@
                   {#each servers as server (server.id)}
                     <div class="deck-row" class:deck-review={server.reviewPending || server.listingNeeded}>
                       <div class="deck-icon" data-transport={server.transport} aria-hidden="true">
-                        {#if server.transport === 'builtin'}
-                          <svg viewBox="0 0 20 20"><rect x="3" y="3" width="14" height="14" rx="3" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M7 10h6M10 7v6" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" /></svg>
-                        {:else if server.transport === 'local'}
+                        {#if server.transport === 'local'}
                           <svg viewBox="0 0 20 20"><rect x="3" y="4" width="14" height="12" rx="2" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M6.5 8.5L9 10.5l-2.5 2M10.5 12.5h3" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" /></svg>
                         {:else}
                           <svg viewBox="0 0 20 20"><circle cx="10" cy="10" r="6.5" fill="none" stroke="currentColor" stroke-width="1.6" /><path d="M3.5 10h13M10 3.5c2 2 2 11 0 13M10 3.5c-2 2-2 11 0 13" fill="none" stroke="currentColor" stroke-width="1.4" /></svg>
@@ -454,7 +443,7 @@
                       <div class="deck-info">
                         <div class="deck-top">
                           <code>{server.name}</code>
-                          <span class="meta-tag">{server.transport === 'builtin' ? 'built-in' : server.transport}</span>
+                          <span class="meta-tag">{server.transport}</span>
                           <span class="meta-tag" data-numeric>v{server.latestVersion}</span>
                           {#if server.reviewPending || server.listingNeeded}
                             <span class="meta-tag meta-decision">review owed</span>
@@ -468,8 +457,6 @@
                           {toolCount(server.tools)}
                           {#if server.secrets.total > 0}
                             {` · ${server.secrets.ready} of ${server.secrets.total} secrets set`}
-                          {:else if server.transport === 'builtin'}
-                            {' · included in the initial role loadouts'}
                           {/if}
                         </p>
                       </div>
@@ -516,7 +503,7 @@
                   </svg>
                   <div class="path-copy">
                     <strong>Declare a local stdio server</strong>
-                    <p>Save a command, arguments, environment references, and declared tools. Blocked on BYOC runs (<code>SANDBOX_UNAVAILABLE</code>) until OS-sandbox proof lands.</p>
+                    <p>Save a command, arguments, environment references, and declared tools. The factory does not run the command.</p>
                   </div>
                   <button type="button" disabled={busy} onclick={() => openCreate('local')}>Add local server</button>
                 </li>
@@ -525,15 +512,14 @@
           </div>
         </section>
 
-        <aside class="sheet envelope-pane" aria-label="Gateway envelope and lifecycle">
+        <aside class="sheet envelope-pane" aria-label="Server setup and review">
           <div class="pane-head">
-            <span class="pane-title">Gateway envelope</span>
-            <span class="badge-ready">BYOC live</span>
+            <span class="pane-title">Server setup</span>
           </div>
 
           <div class="guide-body">
             <div class="guide-block">
-              <strong>How a server reaches a BYOC run</strong>
+              <strong>Review a server definition</strong>
               <ol class="lifecycle-spine">
                 <li class="spine-step" class:spine-active={lifecycleStep === 1}>
                   <strong>Define or import</strong>
@@ -545,22 +531,17 @@
                 </li>
                 <li class="spine-step" class:spine-active={lifecycleStep === 3}>
                   <strong>Verify &amp; accept tools</strong>
-                  <span>Review new or changed schemas before BYOC runs pin them.</span>
-                </li>
-                <li class="spine-step" class:spine-active={lifecycleStep === 4}>
-                  <strong>Assign to role loadouts</strong>
-                  <span>Settings warns above {TOOL_WARNING_THRESHOLD} tools per role, including required tools.</span>
+                  <span>Check new or changed schemas before accepting a listing.</span>
                 </li>
               </ol>
             </div>
 
             <div class="guide-block">
-              <strong>Runtime guardrails</strong>
+              <strong>Tool listing limits</strong>
               <div class="spec-rows" data-numeric>
-                <div class="spec-row"><span>Secrets</span><strong>Host Vault only</strong></div>
-                <div class="spec-row"><span>Call budget</span><strong>60 s · 1 MiB max</strong></div>
-                <div class="spec-row"><span>Concurrency</span><strong>4 / session</strong></div>
-                <div class="spec-row"><span>Audit trail</span><strong>Metadata only</strong></div>
+                <div class="spec-row"><span>Timeout</span><strong>Up to 15 s</strong></div>
+                <div class="spec-row"><span>Reply size</span><strong>1 MiB</strong></div>
+                <div class="spec-row"><span>Tools</span><strong>500 across 10 pages</strong></div>
               </div>
             </div>
           </div>
@@ -733,11 +714,6 @@
     border-radius: var(--radius);
     background: var(--quiet);
     color: var(--ink);
-  }
-  .deck-icon[data-transport='builtin'] {
-    border-color: color-mix(in srgb, var(--action) 30%, transparent);
-    background: var(--selection);
-    color: var(--action);
   }
   .deck-icon[data-transport='http'],
   .deck-icon[data-transport='sse'] {

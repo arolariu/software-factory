@@ -25,7 +25,6 @@ import { readZipArchive, writeZipArchive, ZipArchiveError } from '../../core/sec
 import { createCustomizationAuditSink } from '../settings/module.js';
 import { DEFAULT_PLUGIN_PAGE_LIMIT, MAX_PLUGIN_PAGE_LIMIT } from './constants.js';
 import {
-  buildLoadoutPreview,
   parsePlugin,
   PluginInvalid,
   pluginLimits,
@@ -71,16 +70,6 @@ interface FileRecord {
   part_kind: PluginPartKind;
 }
 
-/** Snapshot of a plugin's latest version consumed by default/run loadout resolution. */
-export interface LatestPluginVersion {
-  id: string;
-  name: string;
-  archived: boolean;
-  version: number;
-  treeHash: string;
-  hiddenCharacters: number;
-}
-
 /** Narrow structural credential vault port required by {@link createPluginStore}. */
 export interface PluginVaultPort {
   put(key: string, value: unknown): string;
@@ -106,7 +95,6 @@ export interface PluginMcpServerPort {
     activeNames?: ReadonlySet<string>,
   ): void;
   listOwnedServerDetails(pluginId: string, activeNames?: ReadonlySet<string>): McpServerDetail[];
-  ownedServerLoadoutCount(pluginId: string): number;
   collectOwnedServerVaultRefs(pluginId: string): string[];
 }
 
@@ -165,12 +153,6 @@ function summarizeSecrets(servers: readonly McpServerDetail[]): {
   return { total, ready, needsSecret: ready < total };
 }
 
-function serverToolNames(detail: McpServerDetail): string[] {
-  if (detail.acceptedListing) return detail.acceptedListing.tools.map((t) => t.name);
-  const latest = detail.versions[0];
-  return latest ? latest.declaredTools.map((t) => t.name) : [];
-}
-
 /**
  * Creates the SQLite-backed store managing Agent Plugins 1.0 bundles, `.zip` archive import/export,
  * and vault-compensated synchronization of plugin-owned MCP servers.
@@ -184,12 +166,8 @@ export function createPluginStore(
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
 
-  const all = db.prepare<[], PluginRecord>(latestQuery);
   const byId = db.prepare<[string], PluginRecord>(`${latestQuery} WHERE p.id = ?`);
   const byName = db.prepare<[string], PluginRecord>(`${latestQuery} WHERE lower(p.name) = lower(?)`);
-  const directLoadoutCount = db.prepare<[string], { count: number }>(
-    'SELECT count(*) AS count FROM default_loadout_plugins WHERE plugin_id = ?',
-  );
   const pageAfter = db.prepare<[number, string, number], PluginRecord>(
     `${latestQuery} WHERE (p.archived_at IS NOT NULL) = ? AND p.name > ? ORDER BY p.name LIMIT ?`,
   );
@@ -324,23 +302,10 @@ export function createPluginStore(
   function detailOf(record: PluginRecord): PluginDetail {
     const ownedServers = servers.listOwnedServerDetails(record.id, activeOwnedServerNames(record));
     const versions = versionsOf.all(record.id).map((v) => toVersionSummary(record.id, v));
-    const latestFiles = versions[0]?.files ?? [];
-    const loadoutPreview = buildLoadoutPreview(
-      record.name,
-      record.version,
-      record.tree_hash,
-      latestFiles,
-      ownedServers.map((s) => ({ name: s.server.name, tools: serverToolNames(s) })),
-    );
     return {
       plugin: toRow(record, ownedServers),
       versions,
       mcpServers: ownedServers,
-      loadoutPreview,
-      references: {
-        defaultLoadouts:
-          servers.ownedServerLoadoutCount(record.id) + (directLoadoutCount.get(record.id)?.count ?? 0),
-      },
     };
   }
 
@@ -753,10 +718,6 @@ export function createPluginStore(
             .transaction(() => {
               assertOwner(requester);
               find(id);
-              const directRefs = directLoadoutCount.get(id)?.count ?? 0;
-              if (servers.ownedServerLoadoutCount(id) > 0 || directRefs > 0) {
-                throw new ApiFailure('PLUGIN_IN_USE');
-              }
               const vaultRefs = servers.collectOwnedServerVaultRefs(id);
               deletePlugin.run(id);
               audit(
@@ -769,22 +730,6 @@ export function createPluginStore(
           for (const ref of refs) vault.delete(ref);
         },
         id,
-      );
-    },
-
-    latestVersions(): Map<string, LatestPluginVersion> {
-      return new Map(
-        all.all().map((plugin) => [
-          plugin.id,
-          {
-            id: plugin.id,
-            name: plugin.name,
-            archived: plugin.archived_at !== null,
-            version: plugin.version,
-            treeHash: plugin.tree_hash,
-            hiddenCharacters: plugin.hidden_characters,
-          },
-        ]),
       );
     },
   };

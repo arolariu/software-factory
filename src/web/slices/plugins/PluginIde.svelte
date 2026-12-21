@@ -11,7 +11,7 @@
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { estimateFileBytes, formatByteCount, starterFileStub } from './api.js';
 
-  export type IdeTab = 'edit' | 'preview' | 'diff' | 'mcp' | 'loadout';
+  export type IdeTab = 'edit' | 'preview' | 'diff' | 'mcp';
   export type BlueprintFilter = 'agent' | 'skill' | 'mcp' | 'doc' | null;
   export type PluginRevision = Pick<PluginVersionFiles, 'version' | 'treeHash'>;
 
@@ -64,7 +64,7 @@
   const uid = $props.id();
   let width = $state(0);
   let treeWidth = $state(198);
-  const tabs: IdeTab[] = ['edit', 'preview', 'diff', 'mcp', 'loadout'];
+  const tabs: IdeTab[] = ['edit', 'preview', 'diff', 'mcp'];
   let addingFile = $state(false);
   let newFilePath = $state('');
   let addFileError = $state('');
@@ -130,7 +130,7 @@
 
   function openFile(path: string) {
     selectedPath = path;
-    if (activeTab === 'mcp' || activeTab === 'loadout') onSelectTab('edit');
+    if (activeTab === 'mcp') onSelectTab('edit');
   }
 
   const selectedFile = $derived(sortedFiles.find((f) => f.path === selectedPath));
@@ -167,18 +167,6 @@
     return Array.from({ length: count }, (_, i) => i + 1).join('\n');
   });
 
-  const deliveryHint = $derived.by(() => {
-    if (!selectedFile) return '';
-    const preview = detail.loadoutPreview;
-    const match = preview.deliveredFiles.find((d) => d.sourcePath === selectedFile.path);
-    const excluded = preview.excludedFiles.find((e) => e.sourcePath === selectedFile.path);
-    return match
-      ? `Delivered on BYOC v${preview.version}: ${match.deliveredPath}`
-      : excluded
-        ? `Excluded from BYOC v${preview.version}: ${excluded.reason}`
-        : `v${preview.version}: Not materialized in /loadout/plugin`;
-  });
-
   interface FileChange { path: string; kind: 'Added' | 'Removed' | 'Modified'; lines: DiffLine[] | null | 'binary' }
 
   const diffSummary = $derived.by<{ beforeLabel: string; afterLabel: string; changes: FileChange[] } | null>(() => {
@@ -211,30 +199,6 @@
       changes,
     };
   });
-
-  const loadoutTreeText = $derived.by(() => {
-    const lp = detail.loadoutPreview;
-    const lines = [
-      '/loadout/  (read-only BYOC mount, SHA-256 verified)',
-      ...lp.deliveredFiles.map((f) => `  ${f.deliveredPath.replace(/^\/loadout\//, '')}`),
-      '',
-      '# Excluded from BYOC session container:',
-      ...(lp.excludedFiles.length > 0
-        ? lp.excludedFiles.map((e) => `#   ${e.sourcePath} — ${e.reason}`)
-        : ['#   (none)']),
-    ];
-    return lines.join('\n');
-  });
-
-  const loadoutManifestJson = $derived(JSON.stringify({
-    manifestVersion: detail.loadoutPreview.manifestVersion,
-    plugin: detail.loadoutPreview.plugin,
-    version: detail.loadoutPreview.version,
-    treeHash: `sha256:${detail.loadoutPreview.treeHash}`,
-    targets: detail.loadoutPreview.targets,
-    deliveredFiles: detail.loadoutPreview.deliveredFiles.length,
-    gatewayTools: detail.loadoutPreview.gatewayTools,
-  }, null, 2));
 
   function updateSelectedText(nextText: string) {
     if (readonly || !selectedFile) return;
@@ -419,7 +383,7 @@
     {#if unsetSecrets.length > 0 && activeTab !== 'mcp'}
       {@const first = unsetSecrets[0]!}
       <div class="amber-banner" role="status">
-        <span>{`! ${first.serverName} MCP server needs secret ${first.name} before its tools can join a loadout.`}</span>
+        <span>{`! ${first.serverName} MCP server needs secret ${first.name}.`}</span>
         <button type="button" class="compact-btn" onclick={() => onSelectTab('mcp')}>Configure secret →</button>
       </div>
     {/if}
@@ -497,7 +461,7 @@
         <div class="subview wide">
           <div>
             <h3 tabindex="-1" bind:this={mcpHeading}>Plugin-owned MCP servers</h3>
-            <p class="muted">Remote HTTPS servers run through the Software Factory MCP gateway on BYOC runs with write-only vault secrets. Local stdio servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.</p>
+            <p class="muted">Manage server definitions in the plugin. You can store secrets and inspect public HTTPS tool listings here.</p>
           </div>
           {#if detail.mcpServers.length === 0}
             <p class="muted">This plugin has no MCP servers declared in <code>mcp.json</code>.</p>
@@ -511,10 +475,6 @@
                   <span class="mono muted">{mcp.server.target}</span>
                   {#if needsSec}
                     <span class="chip amber-chip">! Secret required</span>
-                  {:else if mcp.server.transport === 'local'}
-                    <span class="chip amber-chip">Sandbox pending</span>
-                  {:else}
-                    <span class="chip green-chip">Gateway ready</span>
                   {/if}
                   {#if mcp.server.transport === 'http'}
                     <button type="button" class="compact-btn mcp-action" disabled={busy || needsSec} onclick={() => onListTools(mcp.server.id)}>
@@ -535,11 +495,11 @@
                     <div class="tool-chips">
                       {#if mcp.acceptedListing}
                         {#each mcp.acceptedListing.tools as tool (tool.name)}
-                          <span class="chip mono">{`${mcp.server.name}__${tool.name}`}</span>
+                          <span class="chip mono">{tool.name}</span>
                         {/each}
                       {:else if mcp.versions[0]?.declaredTools.length}
                         {#each mcp.versions[0].declaredTools as tool (tool.name)}
-                          <span class="chip mono">{`${mcp.server.name}__${tool.name}`}</span>
+                          <span class="chip mono">{tool.name}</span>
                         {/each}
                       {:else}
                         <span class="muted">None listed yet</span>
@@ -581,23 +541,6 @@
             {/each}
           {/if}
         </div>
-      {:else if activeTab === 'loadout'}
-        <div class="subview wide">
-          <div>
-            <h3>BYOC container loadout delivery</h3>
-            <p class="muted">{`When a BYOC run pins ${detail.plugin.name} v${detail.loadoutPreview.version}, Software Factory materializes skills/, agents/, and rules/ read-only under /loadout/plugin (stripping hooks and LSP configs) and serves remote HTTPS MCP tools through the factory gateway.`}</p>
-          </div>
-          <div class="loadout-grid">
-            <div class="loadout-box">
-              <div class="loadout-box-hd"><span>Mounted /loadout tree</span><span class="chip blue-chip">Read-only</span></div>
-              <pre class="code-preview">{loadoutTreeText}</pre>
-            </div>
-            <div class="loadout-box">
-              <div class="loadout-box-hd"><span>Pinned Loadout Manifest</span><span class="chip mono">{detail.loadoutPreview.treeHash.slice(0, 12)}</span></div>
-              <pre class="code-preview">{loadoutManifestJson}</pre>
-            </div>
-          </div>
-        </div>
       {/if}
     </div>
 
@@ -613,7 +556,6 @@
     {/if}
     {#if activeTab === 'edit'}
       <div class="ed-footer">
-        <span class="norm-path" title={deliveryHint}>{deliveryHint}</span>
         <input
           type="text"
           bind:value={versionNote}
@@ -794,10 +736,6 @@
   .secret-name { font-weight: 650; font-size: var(--text-label); }
   .mono { font-family: var(--mono); }
 
-  .loadout-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
-  .loadout-box { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
-  .loadout-box-hd { padding: 7px 10px; background: var(--quiet); border-block-end: 1px solid var(--line); font-size: var(--text-label); font-weight: 700; display: flex; justify-content: space-between; align-items: center; }
-
   .recovery { overflow-wrap: anywhere; }
   .ed-footer {
     padding: 7px 10px;
@@ -807,18 +745,14 @@
     align-items: center;
     gap: 6px;
   }
-  .norm-path { font: var(--text-label)/1.4 var(--mono); color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-inline-size: 240px; }
   .ed-footer input { flex: 1; min-inline-size: 130px; min-block-size: 26px; padding: 2px 8px; font-size: var(--text-label); }
 
   .compact-btn { min-block-size: 24px; padding: 0 8px; font-size: var(--text-label); }
   .amber-chip { background: var(--surface); border-color: var(--stroke); color: var(--ink); }
   .green-chip { background: var(--green-fill); border-color: var(--green-mark); color: var(--green-ink); }
-  .blue-chip { background: var(--blue-fill); border-color: var(--blue-mark); color: var(--blue-ink); }
 
   @media (max-width: 1180px) {
     .ide { grid-template-columns: 184px minmax(0, 1fr); }
-    .norm-path { display: none; }
-    .loadout-grid { grid-template-columns: 1fr; }
   }
   @media (max-width: 767.98px) {
     .ide { grid-template-columns: 1fr; }

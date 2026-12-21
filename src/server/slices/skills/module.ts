@@ -35,7 +35,6 @@ export {
 } from './generation.js';
 export {
   createSkillStore,
-  type LatestSkillVersion,
   type SkillStore,
   type SkillStoreDeps,
 } from './store.js';

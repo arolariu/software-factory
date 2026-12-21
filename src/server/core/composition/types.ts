@@ -19,7 +19,6 @@ import type { BrainstormWorkerFactory, IssuesModule } from '../../slices/issues/
 import type { createJobsModule } from '../../slices/jobs/module.js';
 import type { JobRoutesPort } from '../../slices/jobs/routes.js';
 import type { LocalGitConnector } from '../../slices/repo-connectors/module.js';
-import type { LoadoutStore, RunLoadoutStore } from '../../slices/loadouts/module.js';
 import type { McpServerStore } from '../../slices/mcp-servers/module.js';
 import type { PluginStore } from '../../slices/plugins/module.js';
 import type { PullRequestRoutesPort } from '../../slices/pull-requests/routes.js';
@@ -100,8 +99,6 @@ export interface ManagementCapabilityStores {
   readonly agents: AgentStore;
   readonly servers: McpServerStore;
   readonly plugins: PluginStore;
-  readonly loadouts: LoadoutStore;
-  readonly runLoadouts: RunLoadoutStore;
   readonly listTools: (requester: Requester, serverId: string) => Promise<ToolListing>;
 }
 

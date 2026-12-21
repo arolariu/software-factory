@@ -70,7 +70,7 @@ const settings = page('settings', 'settings');
 export type SettingsTab = 'connections' | 'agentic' | 'runtimes';
 
 const settingsLinks = new Map<string, SettingsTab | 'shortcuts'>([
-  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'], ['loadouts', 'agentic'],
+  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'],
   ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'],
   ['preferences', 'shortcuts'], ['keyboard-shortcuts', 'shortcuts'],
 ]);

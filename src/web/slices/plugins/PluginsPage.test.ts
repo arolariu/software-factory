@@ -120,7 +120,6 @@ function makeServer(state: 'unset' | 'set' | 'unconfirmed' = 'unset', pending = 
       tools: [{ name: 'list_milestones', description: 'List milestones', inputSchema: {}, readOnly: true, definitionHash: hash1, hiddenCharacters: 0 }],
       changes: { added: ['list_milestones'], removed: [], changed: [] },
     } : null,
-    references: { defaultLoadouts: 0 },
   };
 }
 
@@ -171,21 +170,6 @@ function makeDetail(secretState: 'unset' | 'set' | 'unconfirmed' = 'unset', pend
       },
     ],
     mcpServers: [makeServer(secretState, pending)],
-    loadoutPreview: {
-      manifestVersion: 1,
-      plugin: row.name,
-      version: row.latestVersion,
-      treeHash: row.treeHash,
-      targets: ['byoc', 'factory-managed'],
-      deliveredFiles: [
-        { sourcePath: 'com.github.copilot/agents/planner.md', deliveredPath: '/loadout/plugin/agents/acme-kit-planner.md', partKind: 'agent' },
-      ],
-      excludedFiles: [
-        { sourcePath: 'mcp.json', reason: 'MCP server definitions are stored separately from the loadout tree' },
-      ],
-      gatewayTools: ['acme-kit-tracker__list_milestones'],
-    },
-    references: { defaultLoadouts: 0 },
   };
 }
 
@@ -248,7 +232,7 @@ it('renders empty state and scaffolds a new plugin from scratch into the IDE', a
   await expect.element(page.getByRole('heading', { name: 'api-kit' })).toBeVisible();
 });
 
-it('keeps the selected file when collapsing the register and shows only saved loadout evidence', async () => {
+it('keeps the selected file when collapsing the register', async () => {
   const wire = serve({
     'GET /api/settings/plugins?archived=false': () => json({ items: [makePluginRow()], nextCursor: null }),
     'GET /api/settings/plugins/p1': () => json(makeDetail('unset')),
@@ -261,9 +245,6 @@ it('keeps the selected file when collapsing the register and shows only saved lo
   const editor = page.getByLabelText('Edit scripts/check.sh');
   await editor.fill('Unpublished script text');
   await page.getByRole('button', { name: 'Hide list' }).click();
-  await page.getByRole('tab', { name: 'Loadout' }).click();
-  await expect.element(page.getByText(/When a BYOC run pins acme-kit v2/)).toBeVisible();
-  await expect.element(page.getByText(/MCP server definitions are stored separately/)).toBeVisible();
   await page.getByRole('button', { name: 'Show list' }).click();
   await page.getByRole('tab', { name: 'Edit' }).click();
   await expect.element(editor).toHaveValue('Unpublished script text');
@@ -486,7 +467,7 @@ it('recovers a plugin draft on a hash-only refresh without mixing it with a hist
   expect(wire.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
 });
 
-it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Diff/Loadout tabs, historical read-only, and conflict errors', async () => {
+it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Diff tabs, historical read-only, and conflict errors', async () => {
   let detail = makeDetail('unset');
   let failConflict = false;
 
@@ -520,16 +501,11 @@ it('supports Blueprint filtering, IDE editing, adding/removing files, Preview/Di
   await userEvent.click(page.getByRole('button', { name: /^Agents/i }));
   await expect.element(page.getByText('Package files (5)')).toBeVisible();
 
-  // Preview, Diff, and Loadout tabs
   await userEvent.click(page.getByRole('tab', { name: 'Preview' }));
   await expect.element(page.getByRole('heading', { name: 'Planner v2' })).toBeVisible();
 
   await userEvent.click(page.getByRole('tab', { name: 'Diff' }));
   await expect.element(page.getByText(/Changes: v1 → v2/)).toBeVisible();
-
-  await userEvent.click(page.getByRole('button', { name: 'Inspect →' }));
-  await expect.element(page.getByRole('heading', { name: 'BYOC container loadout delivery' })).toBeVisible();
-  await expect.element(page.getByText(/materializes skills\/, agents\/, and rules\/ read-only under \/loadout\/plugin/)).toBeVisible();
 
   // Switch back to Edit, add a new file via + File template, edit content, test conflict, then save v3
   await userEvent.click(page.getByRole('tab', { name: 'Edit' }));
@@ -912,7 +888,6 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
   cleanup = undefined;
 
   const p1Detail = makeDetail('set');
-  p1Detail.references.defaultLoadouts = 1;
   p1Detail.plugin.parts = { agents: 2, skills: 2, mcpServers: 1, docs: 1, scripts: 0, unsupported: 0 };
   p1Detail.mcpServers[0]!.acceptedListing = {
     id: 'acc-1',
@@ -952,17 +927,6 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
       ],
     }],
     mcpServers: [],
-    loadoutPreview: {
-      manifestVersion: 1,
-      plugin: p2Row.name,
-      version: 1,
-      treeHash: hash2,
-      targets: ['byoc', 'factory-managed'],
-      deliveredFiles: [],
-      excludedFiles: [{ sourcePath: 'hooks/pre.sh', reason: 'Hooks are excluded from BYOC delivery.' }],
-      gatewayTools: [],
-    },
-    references: { defaultLoadouts: 0 },
   };
   const p2Files: PluginVersionFiles = {
     version: 1,
@@ -1045,13 +1009,11 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
   const root = mountPlugins();
   await expect.element(page.getByRole('heading', { name: 'acme-kit' })).toBeVisible();
 
-  // Blueprint filter pills (Skills, Docs), direct MCP/Loadout tab clicks, acceptedListing tool chip, and tree click returning to Edit
   await userEvent.click(page.getByRole('tab', { name: /MCP/i }));
-  await expect.element(page.getByText('acme-kit-tracker__list_milestones')).toBeVisible();
+  await expect.element(page.getByText('list_milestones')).toBeVisible();
   await userEvent.click(page.getByRole('region', { name: 'Package blueprint anatomy' }).getByRole('button', { name: /^Skills/i }));
   await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i }));
   await userEvent.click(page.getByRole('button', { name: /^Docs & Scripts/i })); // toggle off
-  await userEvent.click(page.getByRole('tab', { name: 'Loadout' }));
   await userEvent.click(page.getByRole('button', { name: /planner\.md/i }));
   // Diff tab with Added, Removed, Modified, and Binary changes
   await userEvent.click(page.getByRole('tab', { name: 'Diff' }));
@@ -1081,10 +1043,7 @@ it('covers empty catalog intake cancel/back, upload target switch, conflict comm
   await expect.element(page.getByText(/Only one version exists so far/i)).toBeVisible();
   await userEvent.click(page.getByRole('tab', { name: /MCP/i }));
   await expect.element(page.getByText(/This plugin has no MCP servers declared/i)).toBeVisible();
-  await userEvent.click(page.getByRole('tab', { name: 'Loadout' }));
-  await expect.element(page.getByText(/Hooks are excluded from BYOC delivery/i)).toBeVisible();
   await userEvent.click(page.getByRole('button', { name: /hooks\/pre\.sh/i }));
-  expect(root.querySelector('.norm-path')?.getAttribute('title')).toContain('Hooks are excluded');
 
   // New plugin validation error with fields, then create without description
   await userEvent.click(page.getByRole('button', { name: '+ New plugin' }));

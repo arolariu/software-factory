@@ -227,7 +227,7 @@ it('says when two versions differ only in line endings', async () => {
   expect(root.querySelector('.comparison .diff')).toBeNull();
 });
 
-it('keeps built-ins read-only and explains why a skill in use cannot be deleted', async () => {
+it('keeps built-ins read-only and lets the owner duplicate one', async () => {
   const copy = skill('my-planner');
   const plannerMd = '---\nname: factory-planner\ndescription: Plans one piece of work\n---\nPlan.\n';
   const plannerScript = '#!/usr/bin/env node\nconsole.log(JSON.stringify({ ok: true }));\n';
@@ -258,7 +258,6 @@ it('keeps built-ins read-only and explains why a skill in use cannot be deleted'
     'GET /api/settings/skills/my-planner-id/versions/1': () => json({ ...plannerVersion, version: 1 }),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
     'GET /api/settings/skills/repo-conventions-id/versions/2': () => json(versionOf(2, [{ path: 'SKILL.md', text: tabs }], 'Use tabs.\n')),
-    'DELETE /api/settings/skills/repo-conventions-id': () => problem(409, 'SKILL_IN_USE'),
   });
   const root = mountSkills();
   await open(root, 'factory-planner');
@@ -272,15 +271,7 @@ it('keeps built-ins read-only and explains why a skill in use cannot be deleted'
   await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('my-planner'));
   expect(duplicates).toEqual([{ name: 'my-planner' }]);
   await expect.element(page.getByRole('button', { name: 'Edit' })).toBeVisible();
-  expect(root.textContent).not.toContain('Built-in skills are read-only.');
-
-  await page.getByRole('button', { name: 'Back to skills' }).click();
-  await open(root, 'repo-conventions');
-  // A default loadout can pick the skill up after the page read it, so the server can still refuse the delete.
-  await page.getByRole('button', { name: 'Delete', exact: true }).click();
-  await page.getByRole('button', { name: 'Delete permanently' }).click();
-  await vi.waitFor(() => expect(alertText(root)).toBe('Remove it from your default loadouts first.'));
-  expect(root.querySelector('h2')?.textContent).toBe('repo-conventions');
+  await expect.element(page.getByText('Built-in skills are read-only. Duplicate one to change it.')).not.toBeInTheDocument();
 });
 
 it('archives, restores and deletes an owner skill', async () => {
@@ -319,14 +310,14 @@ it('archives, restores and deletes an owner skill', async () => {
   expect(writes).toEqual([['archive', undefined], ['restore', undefined], ['delete', undefined]]);
 });
 
-it('offers delete only for a skill no default loadout uses, and only after a confirmation', async () => {
+it('deletes an owner skill only after confirmation', async () => {
   const notes = skill('team-notes');
   const notesMd = '---\nname: team-notes\ndescription: About team-notes\n---\nNotes.\n';
   const deletes: string[] = [];
   let listed = [conventions, notes];
   serve({
     'GET /api/settings/skills?archived=false': () => listing(...listed),
-    'GET /api/settings/skills/team-notes-id': () => json({ ...detailOf(notes, [summary(1)]), references: { defaultLoadouts: 2 } }),
+    'GET /api/settings/skills/team-notes-id': () => json(detailOf(notes, [summary(1)])),
     'GET /api/settings/skills/team-notes-id/versions/1': () => json(versionOf(1, [{ path: 'SKILL.md', text: notesMd }], 'Notes.\n',
       { name: 'team-notes', description: 'About team-notes' })),
     'GET /api/settings/skills/repo-conventions-id': () => json(detailOf(conventions)),
@@ -339,15 +330,12 @@ it('offers delete only for a skill no default loadout uses, and only after a con
   });
   const root = mountSkills();
   await open(root, 'team-notes');
-  await expect.element(page.getByText('It\'s in a default loadout. Remove it there before deleting.')).toBeVisible();
-  expect([...root.querySelectorAll('main button')].map((button) => button.textContent)).not.toContain('Delete');
   await page.getByRole('tab', { name: /History & Diffs/ }).click();
   await expect.element(page.getByText(/Only v1 exists/)).toBeVisible();
   await expect.element(page.getByRole('button', { name: /Diff v/ })).not.toBeInTheDocument();
 
   await page.getByRole('button', { name: 'Back to skills' }).click();
   await open(root, 'repo-conventions');
-  expect(root.textContent).not.toContain('It\'s in a default loadout.');
   const prompt = 'Delete repo-conventions and all its versions? This can\'t be undone.';
   await page.getByRole('button', { name: 'Delete', exact: true }).click();
   await expect.element(page.getByText(prompt)).toBeVisible();
@@ -729,7 +717,7 @@ it('switches playbook layers by keyboard, inspects companion files and diffs his
   const root = mountSkills();
   await open(root, 'repo-conventions');
   await vi.waitFor(() => expect(root.querySelector('.skill .qc-stamp')?.textContent).toBe('INSPECT'));
-  expect(root.querySelector('.callouts')?.textContent).toContain('2 side-files mounted');
+  expect(root.querySelector('.callouts')?.textContent).toContain('2 companion files');
 
   const plateTab = page.getByRole('tab', { name: 'Playbook' });
   await plateTab.click();
@@ -753,7 +741,7 @@ it('switches playbook layers by keyboard, inspects companion files and diffs his
   await page.getByRole('button', { name: /scripts\/check\.sh/ }).click();
   await expect.element(page.getByLabelText('Edit scripts/check.sh')).toHaveValue('echo ok\n');
   await page.getByRole('button', { name: /assets\/logo\.png/ }).click();
-  expect(root.querySelector('.file-preview')?.textContent).toContain('Binary companion asset');
+  expect(root.querySelector('.file-preview')?.textContent).toContain('This binary file is saved with the skill.');
 
   await page.getByRole('tab', { name: /Bundle files/ }).click();
   await userEvent.keyboard('{Home}');

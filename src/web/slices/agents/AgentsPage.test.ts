@@ -406,10 +406,6 @@ it('completes only the active reference token and never grants or invokes a tool
   const wire = serve({
     'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
     'GET /api/settings/skills': () => json({ items: [{ name: 'first' }, { name: 'second' }, { name: 'second' }], nextCursor: 'more' }),
-    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {
-      planner: { tools: [{ name: 'get_issue', source: 'listed' }] },
-      reviewer: { tools: [{ name: 'get_issue', source: 'listed' }, { name: 'get_old', source: 'missing' }] },
-    } }),
   });
   const root = await mountAgents();
   await page.getByRole('button', { name: 'New agent' }).last().click();
@@ -430,13 +426,7 @@ it('completes only the active reference token and never grants or invokes a tool
   await expect.element(skills).toHaveValue('first, second, third');
   expect(input.selectionStart).toBe(13);
   expect(root.textContent).toMatch(/Unverified: third/);
-  await tools.fill('get');
-  await expect.element(page.getByRole('option', { name: 'get_issue' })).toBeVisible();
-  await expect.element(page.getByRole('option', { name: 'get_old' })).not.toBeInTheDocument();
-  await userEvent.keyboard('{ArrowUp}');
-  (tools.element() as HTMLInputElement).dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, isComposing: true }));
-  await expect.element(tools).toHaveValue('get');
-  await page.getByRole('option', { name: 'get_issue' }).click();
+  await tools.fill('get_issue');
   await expect.element(tools).toHaveValue('get_issue');
   await skills.click();
   expect(wire.mock.calls.filter(([url]) => url === '/api/settings/skills')).toHaveLength(1);
@@ -455,7 +445,6 @@ it('inspects invisible characters in structured fields without rewriting comma s
   serve({
     'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
     'GET /api/settings/skills': () => json({ items: [], nextCursor: null }),
-    'GET /api/copilot/default-loadouts/preview': () => json({ roles: {} }),
   });
   await mountAgents();
   await page.getByRole('button', { name: 'New agent' }).last().click();
@@ -478,13 +467,10 @@ it('inspects invisible characters in structured fields without rewriting comma s
   await expect.element(tools).toHaveValue('check\u202E');
 });
 
-it('supports manual references through failed reads and cancels an outstanding lookup on editor retirement', async () => {
-  let signal: AbortSignal | null | undefined;
-  const held = Promise.withResolvers<Response>();
+it('supports manual skill names through failed reads', async () => {
   serve({
     'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
     'GET /api/settings/skills': () => problem(503, 'UNAVAILABLE'),
-    'GET /api/copilot/default-loadouts/preview': (_, init) => { signal = init?.signal; return held.promise; },
   });
   await mountAgents();
   await page.getByRole('button', { name: 'New agent' }).last().click();
@@ -492,12 +478,23 @@ it('supports manual references through failed reads and cancels an outstanding l
   await skills.fill('manual');
   await expect.element(page.getByText(/Suggestions unavailable/)).toBeVisible();
   await expect.element(skills).toHaveValue('manual');
-  await page.getByLabelText('Tools (comma-separated)').click();
+});
+
+it('cancels an outstanding skill lookup when the editor closes', async () => {
+  let signal: AbortSignal | null | undefined;
+  const held = Promise.withResolvers<Response>();
+  serve({
+    'GET /api/settings/agents': () => json({ items: [], nextCursor: null }),
+    'GET /api/settings/skills': (_, init) => { signal = init?.signal; return held.promise; },
+  });
+  await mountAgents();
+  await page.getByRole('button', { name: 'New agent' }).last().click();
+  await page.getByLabelText('Attached skills (comma-separated)').click();
   await vi.waitFor(() => expect(signal?.aborted).toBe(false));
   await cleanup!();
   cleanup = undefined;
   expect(signal?.aborted).toBe(true);
-  held.resolve(json({ roles: {} }));
+  held.resolve(json({ items: [], nextCursor: null }));
 });
 
 it('shows empty custom agents guidance, supports dual-mode structured/raw editor, AI generation with undo, and saving', async () => {
@@ -513,7 +510,7 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
     body: '# A11y Reviewer\n\nVerify contrast.',
   });
 
-  serve({
+  const wire = serve({
     'GET /api/settings/agents': () => json({ items, nextCursor: null }),
     'GET /api/settings/agents/planner-id/versions/1': () => json(contentOf(planner)),
     'GET /api/settings/agents/a11y-reviewer-id/versions/1': () => json(contentOf(createdRow)),
@@ -521,6 +518,7 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
     'POST /api/settings/agents': (body) => {
       const payload = body as { agentMd: string; note?: string };
       expect(payload.agentMd).toContain('name: a11y-reviewer');
+      expect(payload.agentMd).toContain('manual_tool');
       expect(payload.note).toBe('Initial AI agent');
       items = [...items, createdRow];
       return json({ detail: detailOf(createdRow), version: 1, created: true }, 201);
@@ -561,8 +559,11 @@ it('shows empty custom agents guidance, supports dual-mode structured/raw editor
   await expect.element(page.getByRole('button', { name: 'Undo removal' })).not.toBeInTheDocument();
 
   // Preview Markdown and save.
+  const readsBeforeEditing = wire.mock.calls.length;
+  await page.getByLabelText('Tools (comma-separated)').fill('manual_tool');
   await page.getByRole('button', { name: 'Preview Markdown' }).click();
   await expect.element(page.getByRole('region', { name: 'Markdown preview' })).toBeVisible();
+  expect(wire.mock.calls).toHaveLength(readsBeforeEditing);
   await userEvent.fill(page.getByLabelText('Commit note (git history)'), 'Initial AI agent');
   page.getByLabelText('Commit note (git history)').element().dispatchEvent(
     new KeyboardEvent('keydown', { key: 's', code: 'KeyS', bubbles: true, metaKey: true }),

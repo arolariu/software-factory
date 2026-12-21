@@ -9,7 +9,6 @@ import {
   createRegistry,
   openCredentialVault,
 } from '../../slices/identity/module.js';
-import { createLoadoutsModule } from '../../slices/loadouts/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
 import { defaultRepositoryAutoSyncPolicy } from '../../slices/repositories/module.js';
@@ -57,7 +56,7 @@ export {
 /**
  * Opens the managed Factory runtime: validates the canonical public origin and owner GitHub App,
  * opens the credential vault, composes customization stores (`skills`, `agents`, `mcp-servers`,
- * `plugins`, `loadouts`), `settings`, and `createConfiguredPortal`, and
+ * `plugins`), `settings`, and `createConfiguredPortal`, and
  * supervises the device-authorization poller and graceful shutdown.
  */
 export function openManagementRuntime(
@@ -142,18 +141,10 @@ export function openManagementRuntime(
             db,
             vault,
             assertOwner,
-            release,
             audit,
           });
           const { plugins } = createPluginsModule({ db, vault, servers, assertOwner, audit });
-          const { loadouts, runLoadouts } = createLoadoutsModule({
-            db,
-            skills,
-            plugins,
-            servers,
-            audit,
-          });
-          return { assertOwner, skills, agents, servers, plugins, loadouts, runLoadouts, listTools };
+          return { assertOwner, skills, agents, servers, plugins, listTools };
         })()
       : undefined;
     const teamRuns =

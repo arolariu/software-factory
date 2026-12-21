@@ -2,7 +2,6 @@ import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../sha
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { FlowStatus, InstanceSettings } from '../../../shared/slices/settings/schemas.js';
-import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
 import type {
   PhaseTab,
   RunModelsState,
@@ -174,16 +173,15 @@ export function agenticTabSummary(
   dirty: boolean,
   defaults: 'hidden' | 'failed' | 'ready',
   planner: string,
-  summary: LoadoutsSummary | null | undefined,
 ) {
-  const model = defaults === 'ready' ? planner || 'No default model' : 'BYOC loadouts';
+  const model = defaults === 'ready' ? planner || 'No default model' : 'Run defaults';
   function badge(): StatusBadge {
-    if (dirty || summary?.unsaved) return { text: 'Unsaved', family: 'action' };
-    if (summary === null || defaults === 'failed') return { text: 'Unavailable', family: 'action' };
-    if (summary && !summary.ready) return { text: `${summary.blockedCount} blocked`, family: 'action' };
-    return summary ? { text: 'Ready', family: 'ready' } : { text: 'Loading', family: 'waiting' };
+    if (dirty) return { text: 'Unsaved', family: 'action' };
+    if (defaults === 'failed') return { text: 'Unavailable', family: 'action' };
+    if (defaults === 'hidden') return { text: 'Not configured', family: 'waiting' };
+    return { text: 'Ready', family: 'ready' };
   }
-  return { badge: badge(), meta: `${model} · ${summary ? plural(summary.totalTools, 'tool') : '4 phases'}` };
+  return { badge: badge(), meta: model };
 }
 
 export function runtimesTabSummary(mode: InstanceSettings['teamRuns'], device: string | undefined) {

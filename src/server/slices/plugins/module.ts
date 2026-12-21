@@ -9,22 +9,18 @@ import {
 } from './store.js';
 
 export {
-  buildLoadoutPreview,
   classifyPluginPart,
   computePluginTreeHash,
-  mapPluginLoadoutFile,
   parsePlugin,
   PluginInvalid,
   pluginLimits,
   type ImportedServer,
   type ParsedPlugin,
-  type PluginLoadoutFileMapping,
   type StoredPluginFile,
   type StrippedSecret,
 } from './format.js';
 export {
   createPluginStore,
-  type LatestPluginVersion,
   type PluginMcpServerPort,
   type PluginStore,
   type PluginStoreDeps,

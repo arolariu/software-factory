@@ -5,7 +5,6 @@ import { afterEach, expect, it } from 'vitest';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { readZipArchive, writeZipArchive } from '../../core/security/zip-archive.js';
 import { openCredentialVault } from '../identity/credentials.js';
-import { createLoadoutsModule } from '../loadouts/module.js';
 import { createMcpServersModule } from '../mcp-servers/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { createSkillsModule } from '../skills/module.js';
@@ -34,10 +33,9 @@ function setup() {
   const clock = () => (now += 1000);
   const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
   const { skills } = createSkillsModule({ db, assertOwner, release: '1.0.0', clock });
-  const { servers } = createMcpServersModule({ db, vault, assertOwner, release: '1.0.0', clock });
+  const { servers } = createMcpServersModule({ db, vault, assertOwner, clock });
   const { plugins } = createPluginsModule({ db, vault, servers, assertOwner, clock });
-  const { loadouts } = createLoadoutsModule({ db, skills, plugins, servers, clock });
-  const stores = { skills, servers, plugins, loadouts };
+  const stores = { skills, servers, plugins };
   cleanups.push(() => {
     db.close();
     vault.close();
@@ -81,7 +79,7 @@ it('creates, lists, inspects, reads versions, adds versions, diffs idempotently,
   expect(created.detail.plugin.secrets).toEqual({ total: 1, ready: 0 });
   expect(created.detail.mcpServers).toHaveLength(1);
   expect(created.detail.mcpServers[0]!.server.name).toBe('acme-release-kit-tracker');
-  expect(created.detail.loadoutPreview.gatewayTools).toEqual(['acme-release-kit-tracker__list_milestones']);
+  expect(created.detail).not.toHaveProperty('loadoutPreview');
 
   const listed = stores.plugins.list(owner, {});
   expect(listed.items.map((p) => p.name)).toEqual(['acme-release-kit']);
@@ -191,8 +189,8 @@ it('imports .zip archives (dryRun + install + update), strips literal secrets to
   expect(countVault).toBeNull();
 });
 
-it('refuses plugin delete when an owned MCP server is in default loadouts and compensates vault on collision', () => {
-  const { stores, db } = setup();
+it('removes obsolete plugin-owned servers and compensates the vault on collision', () => {
+  const { stores } = setup();
   stores.servers.create(owner, {
     name: 'collision-kit-api',
     transport: 'http',
@@ -224,28 +222,18 @@ it('refuses plugin delete when an owned MCP server is in default loadouts and co
     }],
   });
   const ownedServerId = created.detail.mcpServers[0]!.server.id;
-  db.exec(`
-    INSERT INTO default_loadout_settings (user_id, version) VALUES ('u1', 1);
-    INSERT INTO default_loadout_tools (user_id, role, server_id, tool) VALUES ('u1', 'implementer', '${ownedServerId}', 'status');
-  `);
-
-  expect(() => stores.plugins.remove(owner, created.detail.plugin.id))
-    .toThrowError(expect.objectContaining({ code: 'PLUGIN_IN_USE' }));
-  expect(stores.plugins.detail(owner, created.detail.plugin.id).references.defaultLoadouts).toBe(1);
-
   const v2 = stores.plugins.addVersion(owner, created.detail.plugin.id, {
     baseVersion: 1,
     files: [{ path: 'docs/only.md', text: '# Only docs\n' }],
   });
   expect(v2.version).toBe(2);
-  expect(stores.servers.detail(owner, ownedServerId).server.archived).toBe(true);
+  expect(() => stores.servers.detail(owner, ownedServerId)).toThrow('NOT_FOUND');
   expect(v2.detail.mcpServers).toEqual([]);
-  expect(v2.detail.loadoutPreview.gatewayTools).toEqual([]);
 
   stores.plugins.archive(owner, created.detail.plugin.id);
   const restoredAfterDrop = stores.plugins.restore(owner, created.detail.plugin.id);
   expect(restoredAfterDrop.mcpServers).toEqual([]);
-  expect(stores.servers.detail(owner, ownedServerId).server.archived).toBe(true);
+  expect(() => stores.servers.detail(owner, ownedServerId)).toThrow('NOT_FOUND');
 
   const secretKit = stores.plugins.create(owner, {
     name: 'secret-sync-kit',

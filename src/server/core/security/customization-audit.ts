@@ -28,14 +28,13 @@ export type AuditAction =
   | 'SECRET_CONFIRMED'
   | 'SECRET_DELETED'
   | 'LISTING_RECORDED'
-  | 'LISTING_ACCEPTED'
-  | 'DEFAULT_LOADOUTS_UPDATED';
+  | 'LISTING_ACCEPTED';
 
 /** Customization entity category stored in `management_audit.object_type`. */
-export type AuditObjectType = 'skill' | 'agent' | 'mcp_server' | 'plugin' | 'default_loadouts';
+export type AuditObjectType = 'skill' | 'agent' | 'mcp_server' | 'plugin';
 
 /** Telemetry capability kind emitted on `capability.operation` spans and counters. */
-export type CapabilityOperationKind = 'skill' | 'agent' | 'mcp' | 'plugin' | 'loadout';
+export type CapabilityOperationKind = 'skill' | 'agent' | 'mcp' | 'plugin';
 
 /** Secret-free metadata row appended to `management_audit` inside customization store transactions. */
 export interface AuditEntry {
@@ -65,9 +64,7 @@ export function runCapabilityOp<T>(
           ? { 'skill.id': id }
           : kind === 'plugin'
             ? { 'plugin.id': id }
-            : kind === 'mcp'
-              ? { 'mcp.id': id }
-              : {};
+            : { 'mcp.id': id };
   try {
     const result = domainSyncOperation(
       'capability.operation',

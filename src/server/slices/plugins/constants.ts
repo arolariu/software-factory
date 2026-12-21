@@ -15,12 +15,3 @@ export const MAX_PLUGIN_PAGE_LIMIT = 100;
 
 /** Default MCP server timeout in milliseconds omitted from normalized `mcp.json` output when unchanged. */
 export const DEFAULT_PLUGIN_MCP_TIMEOUT_MS = 60_000;
-
-/** Canonical mapping from plugin source directory prefixes to BYOC `/loadout/` target prefixes. */
-export const PLUGIN_LOADOUT_PREFIX_MAP = [
-  ['skills/', 'plugin/skills/'],
-  ['com.github.copilot/agents/', 'plugin/agents/'],
-  ['agents/', 'plugin/agents/'],
-  ['com.github.copilot/rules/', 'plugin/rules/'],
-  ['rules/', 'plugin/rules/'],
-] as const;

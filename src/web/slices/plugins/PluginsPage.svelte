@@ -21,7 +21,6 @@
   } from '../../../shared/slices/plugins/schemas.js';
   import { skillNamePattern } from '../../../shared/slices/skills/skill-name.js';
   import { confirmSecretRemoval, REVIEW_SERVER, secretRemovalGuard } from '../mcp-servers/secret-removal.js';
-  import { workModeLabel } from '../runs/labels.js';
   import { useShell } from '../../shell/context.js';
   import { problemCode, problemFields } from '../../shell/http/client.js';
   import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
@@ -43,7 +42,6 @@
   type IntakeMode = 'upload' | 'new' | null;
 
   const validName = new RegExp(skillNamePattern);
-  const previewTargetLabels = { byoc: 'BYOC', 'factory-managed': workModeLabel.factory_managed };
   const { read }: { read: RegisterRead<PluginPage> } = $props();
   const uid = $props.id();
   const shell = useShell();
@@ -421,11 +419,11 @@
   function toggleBlueprint(kind: Exclude<BlueprintFilter, null>) {
     blueprintFilter = blueprintFilter === kind ? null : kind;
     if (kind === 'mcp' && blueprintFilter === 'mcp') activeTab = 'mcp';
-    else if (activeTab === 'mcp' || activeTab === 'loadout') activeTab = 'edit';
+    else if (activeTab === 'mcp') activeTab = 'edit';
   }
 </script>
 
-<PageHeader title={pageTitles.plugins} context="Package agents, skills, rules, MCP servers, docs, and scripts into immutable SHA-256 versions materialized read-only at /loadout/plugin on BYOC runs.">
+<PageHeader title={pageTitles.plugins} context="Package agents, skills, rules, MCP servers, docs, and scripts into versioned bundles for export.">
   {#snippet actions()}
     {#if intakeMode === null}
       <button type="button" onclick={() => (registerCollapsed = !registerCollapsed)}>
@@ -656,8 +654,7 @@
             <button
               type="button"
               class="compact-btn danger-action"
-              disabled={busy || detail.references.defaultLoadouts > 0}
-              title={detail.references.defaultLoadouts > 0 ? 'Remove owned MCP server from default loadouts first' : undefined}
+              disabled={busy}
               aria-expanded={confirmingDelete}
               bind:this={deleteButton}
               onclick={() => (confirmingDelete = !confirmingDelete)}
@@ -678,11 +675,11 @@
         <div class="blueprint-strip" role="region" aria-label="Package blueprint anatomy">
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'agent'} onclick={() => toggleBlueprint('agent')}>
             <span class="bp-label">Agents</span>
-            <span class="bp-count" data-numeric>{plugin.parts.agents} <span class="chip blue-chip">Delivered</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.agents}</span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'skill'} onclick={() => toggleBlueprint('skill')}>
             <span class="bp-label">Skills</span>
-            <span class="bp-count" data-numeric>{plugin.parts.skills} <span class="chip blue-chip">Delivered</span></span>
+            <span class="bp-count" data-numeric>{plugin.parts.skills}</span>
           </button>
           <button type="button" class="bp-seg" class:active={blueprintFilter === 'mcp'} onclick={() => toggleBlueprint('mcp')}>
             <span class="bp-label">MCP Servers</span>
@@ -691,7 +688,7 @@
               {#if plugin.needsSecret}
                 <span class="chip amber-chip">! Secret</span>
               {:else if plugin.parts.mcpServers > 0}
-                <span class="chip green-chip">Gateway</span>
+                <span class="chip green-chip">Configured</span>
               {:else}
                 <span class="chip">None</span>
               {/if}
@@ -701,17 +698,6 @@
             <span class="bp-label">Docs &amp; Scripts</span>
             <span class="bp-count" data-numeric>{plugin.parts.docs + plugin.parts.scripts} <span class="chip">Files</span></span>
           </button>
-          <div class="bp-runtime">
-            <div class="bp-runtime-head">
-              <span class="bp-label">BYOC delivery</span>
-              <button type="button" class="quiet-action inspect-btn" onclick={() => (activeTab = 'loadout')}>Inspect →</button>
-            </div>
-            <div class="bp-targets">
-              {#each detail.loadoutPreview.targets as target}
-                <span class="chip blue-chip">{previewTargetLabels[target]}</span>
-              {/each}
-            </div>
-          </div>
         </div>
 
         {#key plugin.id}
@@ -846,7 +832,7 @@
 
   .blueprint-strip {
     display: grid;
-    grid-template-columns: repeat(4, minmax(0, 1fr)) 190px;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
     border-block-end: 1px solid var(--line);
   }
   .bp-seg {
@@ -866,10 +852,6 @@
   .bp-seg.active { background: var(--selection); box-shadow: inset 0 -2px 0 var(--action); }
   .bp-label { font-size: var(--text-label); font-weight: 650; color: var(--muted); }
   .bp-count { font-size: var(--text-section); font-weight: 700; display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .bp-runtime { padding: 8px 10px; background: var(--canvas); display: grid; gap: 4px; align-content: start; }
-  .bp-runtime-head { display: flex; align-items: center; justify-content: space-between; gap: 4px; }
-  .inspect-btn { min-block-size: 20px; padding: 0 4px; font-size: var(--text-label); }
-  .bp-targets { display: flex; flex-wrap: wrap; gap: 4px; }
 
   .intake { max-inline-size: 56rem; }
   .intake-head { padding: 10px 14px; background: var(--quiet); border-block-end: 1px solid var(--line); display: flex; align-items: center; gap: 10px; }
@@ -901,14 +883,11 @@
   .mono { font-family: var(--mono); }
   .amber-chip { background: var(--surface); border-color: var(--stroke); color: var(--ink); }
   .green-chip { background: var(--green-fill); border-color: var(--green-mark); color: var(--green-ink); }
-  .blue-chip { background: var(--blue-fill); border-color: var(--blue-mark); color: var(--blue-ink); }
 
   @container (max-width: 880px) {
-    .blueprint-strip { grid-template-columns: repeat(4, minmax(0, 1fr)) 156px; }
     .plugin-hash { display: none; }
   }
   @container (max-width: 680px) {
     .blueprint-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-    .bp-runtime { grid-column: 1 / -1; border-block-start: 1px solid var(--line); }
   }
 </style>

@@ -67,16 +67,6 @@ function mountSetup() {
 const json = (value: unknown) => Response.json(value);
 const ownerResponse = (displayName = 'Owner') => json({ user: { id: 'owner', displayName, avatarUrl: null }, accounts: [] });
 const noContent = () => new Response(null, { status: 204 });
-// The default loadouts section loads with the instance settings: the initial defaults, with nothing to choose from yet.
-const emptyRole = { skills: [], tools: [] };
-const readyRole = { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] };
-const loadoutReads: Record<string, unknown> = {
-  '/api/copilot/default-loadouts': { version: 0, roles: { planner: emptyRole, implementer: emptyRole, reviewer: emptyRole } },
-  '/api/copilot/default-loadouts/preview': { roles: { planner: readyRole, implementer: readyRole, reviewer: readyRole } },
-  '/api/settings/skills': { items: [], nextCursor: null },
-  '/api/settings/plugins': { items: [], nextCursor: null },
-  '/api/settings/mcp-servers': { items: [], nextCursor: null },
-};
 const openTab = (name: string) => page.getByRole('tab', { name, exact: true }).click();
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
 const copilotAccount = (id: string, state: Accounts['items'][number]['state'] = 'connected') =>
@@ -122,7 +112,6 @@ function signedInOwner(runDefaults?: (init?: RequestInit) => Response | Promise<
       settings = { ...settings, ...update, version: version + 1 };
     }
     if (path === '/api/settings/instance') return json(settings);
-    if (path in loadoutReads) return json(loadoutReads[path]);
     return json({ revision: null, builtAt: null, runUrl: null });
   });
   vi.stubGlobal('fetch', wire);
@@ -485,7 +474,6 @@ it('links Copilot separately and shows models and account quota in their reporte
         ],
       });
     }
-    if (path in loadoutReads) return json(loadoutReads[path]);
     throw new Error('Unexpected management request');
   });
   vi.stubGlobal('fetch', wire);
@@ -798,7 +786,6 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
       state: connection, access: connection === 'connected' ? 'checked' : 'denied' }] });
     if (path === '/api/connections/connection/authorization') { connection = 'needs_auth'; return noContent(); }
     if (path === '/api/auth/logout') { signed = false; return noContent(); }
-    if (path in loadoutReads) return json(loadoutReads[path]);
     throw new Error('Unexpected management request');
   });
   vi.stubGlobal('fetch', wire);
@@ -828,7 +815,7 @@ it('pairs, completes GitHub sign-in, toggles settings and manages repository aut
   expect(pair?.[1]?.headers).toMatchObject({ 'X-CSRF-Token': 'fixture' });
 });
 
-it('links the owner to the skill and MCP server stores', async () => {
+it('links the owner to all four libraries', async () => {
   vi.stubGlobal('fetch', vi.fn(async (path: string) => {
     if (path === '/api/setup/status') return json({ state: 'claimed', pairingAvailable: false, signInAvailable: false });
     if (path === '/api/me') return ownerResponse();
@@ -837,7 +824,6 @@ it('links the owner to the skill and MCP server stores', async () => {
       visualEvidenceEnabled: false, instanceId: '11111111-1111-4111-8111-111111111111', deviceLabel: 'Test-Workstation',
     });
     if (path === '/api/connections') return json({ items: [] });
-    if (path in loadoutReads) return json(loadoutReads[path]);
     return json({ revision: null, builtAt: null, runUrl: null });
   }));
   const root = mountSetup();
@@ -846,6 +832,8 @@ it('links the owner to the skill and MCP server stores', async () => {
   const section = [...root.querySelectorAll('h2')].find((heading) => heading.textContent === 'Agent capabilities')?.closest('.band');
   expect(section?.querySelector('a[href="/settings/skills"]')?.textContent).toContain('Skills');
   expect(section?.querySelector('a[href="/settings/mcp-servers"]')?.textContent).toContain('MCP servers');
+  expect(section?.querySelector('a[href="/settings/plugins"]')?.textContent).toContain('Plugins');
+  expect(section?.querySelector('a[href="/settings/agents"]')?.textContent).toContain('Agents');
   await openTab('Managed Runtimes');
   expect(page.getByRole('tablist', { name: 'Runtime' }).getByRole('tab').elements()).toHaveLength(2);
 });
@@ -1051,7 +1039,7 @@ it('saves the team runs mode and visual evidence toggle without a repository lis
   await vi.waitFor(() => expect(root.querySelector('.toast[role="status"]')?.textContent).toContain('Settings saved.'));
 });
 
-it('reviews only the changed phase defaults, resets, then saves a runtime without saving loadouts', async () => {
+it('reviews only the changed phase defaults, resets, then saves a runtime', async () => {
   const saved = { workMode: 'github_managed', plannerModel: 'gpt-5', implementerModel: 'gpt-5', reviewerModel: null, mergerModel: 'unavailable' };
   const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : saved), {
     accounts: { items: [copilotAccount('work')], defaultAccountId: 'work' },
@@ -1073,28 +1061,19 @@ it('reviews only the changed phase defaults, resets, then saves a runtime withou
   expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
 });
 
-it('saves a previously unset runtime without resetting or sending the staged loadout', async () => {
+it('resets and saves a previously unset runtime', async () => {
   const wire = signedInOwner((init) => json(init?.method === 'PUT' ? JSON.parse(String(init.body)) : {
     workMode: null, plannerModel: null, implementerModel: null, reviewerModel: null, mergerModel: null,
   }));
-  const other = wire.getMockImplementation()!;
-  wire.mockImplementation(async (url, init) => url === '/api/settings/skills'
-    ? json({ items: [{ id: 's', name: 'check-style', origin: 'owner', latestVersion: 1, hiddenCharacters: 0 }], nextCursor: null })
-    : other(url, init));
   mountSetup();
   await openTab('Agentic Runs');
-  const skill = page.getByRole('checkbox', { name: /check-style/ });
-  await skill.click();
   const mode = page.getByRole('combobox', { name: 'Work mode' });
   await mode.selectOptions('factory_managed');
-  await expect.element(page.getByText('Save loadout changes separately.')).toBeVisible();
   await expect.element(page.getByRole('list', { name: 'Changes to run defaults' })).toMatchTextContent(/No default.*Factory-managed/);
   await page.getByRole('button', { name: 'Reset', exact: true }).click();
-  await expect.element(skill).toBeChecked();
   await mode.selectOptions('factory_managed');
   await page.getByRole('button', { name: 'Save defaults' }).click();
   await expect.element(page.getByRole('button', { name: 'Save defaults' })).not.toBeInTheDocument();
-  await expect.element(skill).toBeChecked();
   expect(wire.mock.calls.filter(([, init]) => init?.method === 'PUT').map(([url]) => url)).toEqual(['/api/copilot/run-defaults']);
 });
 
@@ -1925,7 +1904,6 @@ it('preserves independent phase and runtime drafts while switching by keyboard a
   await expect.element(page.getByRole('tab', { name: 'Reviewer' })).toHaveAttribute('aria-selected', 'true');
   await page.getByLabelText('Reviewer model').selectOptions('GPT-5');
   await openTab('Merger');
-  await expect.element(page.getByRole('region', { name: 'Default loadouts' })).not.toBeInTheDocument();
   await expect.element(page.getByLabelText('Merger model')).toHaveValue('claude-sonnet-5');
   expect(root.textContent).not.toContain('Match all to Planner');
 

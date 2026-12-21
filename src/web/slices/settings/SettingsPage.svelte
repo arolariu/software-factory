@@ -4,7 +4,6 @@
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
   import type { FlowStatus, InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
-  import type { LoadoutsSummary } from '../loadouts/DefaultLoadouts.svelte';
   import { useShell } from '../../shell/context.js';
   import { readCopilotCatalog, requestVersion } from '../../shell/http/client.js';
   import type { Pending } from '../../shell/http/pending.js';
@@ -45,7 +44,6 @@
   let phaseWidth = $state(DEFAULT_PHASE_PANE_WIDTH_PX);
   let runtime = $state<RuntimeTab>('github');
   let width = $state(0);
-  let loadoutsSummary = $state<LoadoutsSummary | null>();
 
   let setup = $state<SetupStatus>();
   let settings = $state<InstanceSettings>();
@@ -108,7 +106,7 @@
     { id: 'connections' as const, label: 'Connections', icon: icons['pull-requests'],
       ...connectionsTabSummary(connections, copilotAccounts, settings?.copilotEnabled) },
     { id: 'agentic' as const, label: 'Agentic Runs', icon: icons.skills,
-      ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName, loadoutsSummary) },
+      ...agenticTabSummary(runDefaultsDirty, runDefaultsStatus, plannerName) },
     { id: 'runtimes' as const, label: 'Managed Runtimes', icon: icons.host,
       ...runtimesTabSummary(teamRunsMode, settings?.deviceLabel) },
   ]);
@@ -221,7 +219,7 @@
     followHash(initialHash);
     const onHash = () => followHash(location.hash);
     const release = shell.guardLeave?.(() => {
-      if (runDefaultsDirty || loadoutsSummary?.unsaved) return 'unsaved Agentic Runs settings';
+      if (runDefaultsDirty) return 'unsaved Agentic Runs settings';
       return hostDirty;
     });
     window.addEventListener('hashchange', onHash);
@@ -422,11 +420,10 @@
           onAssignCatalogModelToPhases={assignCatalogModelToPhases} />
         <AgenticSettingsTab active={activeTab === 'agentic'} {width} settings={currentSettings} {busy} {runDefaultsStatus}
           {runDefaultsDirty} {savedRunDefaults} bind:phase bind:phaseWidth bind:runWorkMode bind:plannerModel bind:implementerModel
-          bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState} {loadoutsSummary}
-          onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }}
-          onLoadoutsSummary={(summary) => { loadoutsSummary = summary; }} />
+          bind:reviewerModel bind:mergerModel {stagedModelNote} {runModels} {runModelsState}
+          onSaveRunDefaults={saveRunDefaults} onResetRunDefaults={() => { if (savedRunDefaults) showRunDefaults(savedRunDefaults); }} />
         <RuntimesSettingsTab active={activeTab === 'runtimes'} bind:runtime bind:teamRunsMode bind:visualEvidenceEnabled
-          bind:factoryManagedMaxConcurrent bind:deviceLabel {busy} {loadoutsSummary}
+          bind:factoryManagedMaxConcurrent bind:deviceLabel {busy}
           onSelectConnectionsTab={() => selectTab('connections')} onSaveTeamRuns={() => saveTeamRuns(currentSettings)} />
       </div>
     {/if}

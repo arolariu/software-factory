@@ -3,7 +3,6 @@ import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas
 import type { RunDefaultsDto } from '../../../shared/slices/runs/schemas.js';
 import type { InstanceSettings, SetupStatus } from '../../../shared/slices/settings/schemas.js';
 import type { Outcome } from '../../shell/http/pending.js';
-import type { LoadoutRole } from '../loadouts/DefaultLoadouts.svelte';
 
 export type SettingsSnapshot = {
   setup: SetupStatus | undefined;
@@ -18,7 +17,7 @@ export type SettingsSnapshot = {
 });
 
 /** Selectable role tab inside the Agentic Runs phase workspace. */
-export type PhaseTab = LoadoutRole | 'merger';
+export type PhaseTab = 'planner' | 'implementer' | 'reviewer' | 'merger';
 
 /** Selectable managed-runtime tab inside the Managed Runtimes panel. */
 export type RuntimeTab = 'github' | 'factory';

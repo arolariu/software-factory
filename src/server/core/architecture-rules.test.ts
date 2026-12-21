@@ -335,7 +335,6 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/mcp-servers/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/mcp-servers/schemas.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/builtins.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/module.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/mcp-servers/routes.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/mcp-servers/constants.ts'))).toBe(true);
@@ -346,16 +345,6 @@ describe('scanArchitectureViolations', () => {
     expect(
       readFileSync(resolve(repoRoot, 'src/web/slices/mcp-servers/McpServerDetail.svelte'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(650);
-    expect(existsSync(resolve(repoRoot, 'src/shared/slices/loadouts/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/shared/slices/loadouts/schemas.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/default-store.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/run-store.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/module.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/loadouts/routes.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/api.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/loadouts/DefaultLoadouts.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/artifacts/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/artifacts/manifest.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/artifacts/branch-metadata.ts'))).toBe(true);
@@ -667,7 +656,6 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/shared/api/plugin-schemas.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/api/skill-name.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/agent-format.ts'))).toBe(false);
-    expect(existsSync(resolve(repoRoot, 'src/shared/loadout-limits.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/setup.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/management/desktop-sidecar.ts'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/server/capabilities'))).toBe(false);

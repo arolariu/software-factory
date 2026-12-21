@@ -126,7 +126,6 @@ it('describes each version, newest first, with its note, hash and file sizes', (
         ],
       },
     ],
-    references: { defaultLoadouts: 0 },
   });
   expect(() => store.detail(owner, 'missing')).toThrow('NOT_FOUND');
 });
@@ -201,14 +200,14 @@ it('seeds all built-ins in one transaction, skipping a name an owner skill holds
     const store = makeStore({ clock: () => 1, newId: ids() });
     const broken = { name: 'broken', files: [{ path: 'SKILL.md', text: 'No frontmatter.' }] };
     expect(() => store.seedBuiltIns([...builtInSkills, broken], 'rev-1')).toThrow(SkillInvalid);
-    expect(store.latestVersions().size).toBe(0);
+    expect(store.list(owner, {}).items.length).toBe(0);
     const id = store.create(owner, { files: md('pdf-tools', 'Mine.') }).detail.skill.id;
     store.seedBuiltIns([{ name: 'pdf-tools', files: md('pdf-tools', 'Built in.') }, ...builtInSkills], 'rev-1');
     const warns = exporter.getFinishedLogRecords().filter((r) => r.body === 'BUILT_IN_SKILL_NAME_IN_USE');
     expect(warns).toHaveLength(1);
     expect(warns[0]?.severityText).toBe('WARN');
     expect(store.detail(owner, id).skill).toMatchObject({ origin: 'owner', latestVersion: 1, description: 'Mine.' });
-    expect(store.latestVersions().size).toBe(6);
+    expect(store.list(owner, {}).items.length).toBe(6);
   } finally {
     logs.disable();
   }
@@ -232,7 +231,7 @@ it('validates a duplicate\'s name before writing it into SKILL.md', () => {
   ]);
 });
 
-it('archives, restores and deletes only unreferenced skills', () => {
+it('archives, restores and deletes owner skills', () => {
   const store = makeStore({ clock: () => 5, newId: ids() });
   const id = store.create(owner, { files: md('pdf-tools', 'Work with PDFs.') }).detail.skill.id;
   expect(store.archive(owner, id).skill.archived).toBe(true);
@@ -243,11 +242,6 @@ it('archives, restores and deletes only unreferenced skills', () => {
   expect(store.list(owner, { archived: false }).items.map((skill) => skill.id)).toEqual([id]);
   expect(store.list(owner, { archived: true }).items).toEqual([]);
   expect(() => store.archive(owner, 'missing')).toThrow('NOT_FOUND');
-  db.exec(`INSERT INTO default_loadout_settings VALUES ('owner', 1);
-    INSERT INTO default_loadout_skills VALUES ('owner', 'planner', '${id}'), ('owner', 'reviewer', '${id}');`);
-  expect(store.detail(owner, id).references).toEqual({ defaultLoadouts: 2 });
-  expect(() => store.remove(owner, id)).toThrow('SKILL_IN_USE');
-  db.exec('DELETE FROM default_loadout_skills');
   store.remove(owner, id);
   expect(() => store.detail(owner, id)).toThrow('NOT_FOUND');
   expect(() => store.remove(owner, id)).toThrow('NOT_FOUND');
@@ -280,22 +274,6 @@ it('defaults to 50 skills a page and never returns more than 100', () => {
   const capped = store.list(owner, { limit: 500 });
   expect(capped.items).toHaveLength(100);
   expect(store.list(owner, { limit: 500, cursor: capped.nextCursor! }).items.map((skill) => skill.name)).toEqual(['skill-100']);
-});
-
-it('reports the latest version of every skill, archived ones included', () => {
-  const store = makeStore({ clock: () => 1, newId: ids() });
-  store.seedBuiltIns(builtInSkills, 'rev-1');
-  const id = store.create(owner, { files: md('pdf-tools', 'Work with PDFs.') }).detail.skill.id;
-  const edited = md('pdf-tools', 'Work\u200Bwith PDFs.');
-  store.addVersion(owner, id, { baseVersion: 1, files: edited });
-  store.archive(owner, id);
-  const latest = store.latestVersions();
-  expect([...latest.values()].map((skill) => skill.name).sort())
-    .toEqual(['factory-implementer', 'factory-merger', 'factory-planner', 'factory-reviewer', 'factory-visual-evidence', 'pdf-tools']);
-  expect(latest.get(id)).toEqual({
-    id, name: 'pdf-tools', origin: 'owner', archived: true, version: 2, contentHash: parseSkill(edited).contentHash, hiddenCharacters: 1,
-  });
-  expect(latest.get('id-1')).toMatchObject({ name: 'factory-planner', origin: 'builtin', archived: false, version: 1 });
 });
 
 it('rolls a write back when its audit row fails', () => {

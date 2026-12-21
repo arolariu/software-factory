@@ -2,7 +2,6 @@
   import { flushSync } from 'svelte';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import { tabKeys } from '../../../shell/ui/keys.js';
-  import type { LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
   import {
     RUNTIME_LANES,
     RUNTIME_TAB_TITLES,
@@ -18,7 +17,6 @@
     factoryManagedMaxConcurrent = $bindable(),
     deviceLabel = $bindable(),
     busy,
-    loadoutsSummary,
     onSelectConnectionsTab,
     onSaveTeamRuns,
   }: {
@@ -29,11 +27,9 @@
     factoryManagedMaxConcurrent: number;
     deviceLabel: string;
     busy: boolean;
-    loadoutsSummary: LoadoutsSummary | null | undefined;
     onSelectConnectionsTab: () => void;
     onSaveTeamRuns: () => void;
   } = $props();
-
 
   function revealInvalidHost() {
     flushSync(() => {
@@ -150,8 +146,10 @@
     <div class="band-head">
       <span class="muted dir-label">Factory libraries</span>
       <div class="controls">
-        <a class="control-link" href="/settings/skills">Skills{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.skillCount}</span>{/if}</a>
-        <a class="control-link" href="/settings/mcp-servers">MCP servers{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.serverCount}</span>{/if}</a>
+        <a class="control-link" href="/settings/agents">Agents</a>
+        <a class="control-link" href="/settings/skills">Skills</a>
+        <a class="control-link" href="/settings/plugins">Plugins</a>
+        <a class="control-link" href="/settings/mcp-servers">MCP servers</a>
       </div>
     </div>
   </div>
@@ -207,7 +205,6 @@
   .arrow-icon { inline-size: 14px; block-size: 14px; fill: none; stroke: var(--muted); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
   .directory-band { background: var(--canvas); }
   .dir-label { font-size: var(--text-label); font-weight: 600; }
-  .count-tag { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--radius); background: var(--quiet); color: var(--muted); font-family: var(--mono); font-size: var(--text-label); }
   @media (max-width: 860px) { .lanes { grid-template-columns: 1fr; } }
   @media (max-width: 560px) {
     .field-pair { flex: 1 1 100%; }

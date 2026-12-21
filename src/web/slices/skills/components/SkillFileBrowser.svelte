@@ -202,7 +202,7 @@
           <!-- svelte-ignore a11y_no_noninteractive_tabindex (keyboard-scrollable source) -->
           <pre class="code-frame" role="region" aria-label={file.path} tabindex="0">{file.text}</pre>
         {:else}
-          <p class="muted">Binary companion asset mounted read-only inside the BYOC runner container.</p>
+          <p class="muted">This binary file is saved with the skill.</p>
         {/if}
       </div>
     {/if}

@@ -138,7 +138,7 @@
         {#each Object.entries(version.frontmatter.metadata ?? {}) as [key, value] (key)}<dt>{`Metadata: ${key}`}</dt><dd>{value}</dd>{/each}
         {#if version.frontmatter.allowedTools !== undefined}
           <dt>Allowed tools</dt>
-          <dd class="mono-val">{version.frontmatter.allowedTools}<span class="muted advisory-note">Advisory: only a role's BYOC loadout grants tools.</span></dd>
+          <dd class="mono-val">{version.frontmatter.allowedTools}<span class="muted advisory-note">Advisory only. Listing a tool here does not grant access.</span></dd>
         {/if}
       </dl>
     </div>
@@ -183,7 +183,7 @@
         <div class="qc-scan">
           {#if hiddenCount > 0}
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.2L14 13H2L8 2.2zM8 6.4v3M8 11.2h.01" /></svg>
-            <span>{`${hiddenCharactersLabel(hiddenCount)} found — inspect before pinning.`}</span>
+            <span>{`${hiddenCharactersLabel(hiddenCount)} found — inspect before use.`}</span>
           {:else}
             <svg aria-hidden="true" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M3 8.5l3.2 3.2L13 4.8" /></svg>
             <span>0 hidden Unicode characters detected.</span>
@@ -220,24 +220,6 @@
     </div>
 
     <div class="spec-ledger">
-      <section class="ledger-section">
-        <h3>BYOC Delivery Path</h3>
-        <div class="mini-pipe" aria-label="Skill version to loadout pin to BYOC container">
-          <span class="pipe-node">{`SQLite v${version.version}`}</span>
-          <svg class="pipe-arrow" aria-hidden="true" viewBox="0 0 12 12"><path d="M3 6h6M6.5 3.2L9.3 6L6.5 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          <span class="pipe-node">Loadout pin</span>
-          <svg class="pipe-arrow" aria-hidden="true" viewBox="0 0 12 12"><path d="M3 6h6M6.5 3.2L9.3 6L6.5 8.8" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" /></svg>
-          <span class="pipe-node pipe-container">Container</span>
-        </div>
-        <p class="rail-note">
-          {#if detail.references.defaultLoadouts > 0}
-            {`Pinned in ${detail.references.defaultLoadouts} default ${detail.references.defaultLoadouts === 1 ? 'loadout' : 'loadouts'}. Mounted read-only at /loadout/skills on BYOC runs; never committed to git.`}
-          {:else}
-            Not yet pinned in a default loadout. Assign it to a role in Settings to mount it on BYOC runs.
-          {/if}
-        </p>
-      </section>
-
       <section class="ledger-section">
         <div class="section-line">
           <h3>Files</h3>
@@ -414,11 +396,6 @@
   .spec-ledger { border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
   .ledger-section { display: grid; gap: var(--space-3); padding: var(--space-4); border-block-start: 1px solid var(--line); }
   .ledger-section:first-child { border-block-start: 0; }
-  .mini-pipe { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1); font-family: var(--mono); font-size: var(--text-label); font-weight: 700; }
-  .pipe-node { padding: 3px 7px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--quiet); color: var(--ink); }
-  .pipe-node.pipe-container { border-color: var(--action); background: var(--action); color: var(--surface); }
-  .pipe-arrow { inline-size: 12px; block-size: 12px; color: var(--action); }
-  .rail-note { margin: 0; color: var(--muted); font-size: var(--text-label); line-height: 1.4; }
   .files-columns { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 0 var(--space-3); }
   .files, .file-sizes, .history { margin: 0; padding: 0; list-style: none; }
   .files li, .file-sizes li {

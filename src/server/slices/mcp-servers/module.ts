@@ -12,7 +12,6 @@ import {
 import { listRemoteTools } from './listing.js';
 import { createMcpServerStore, type McpServerStore, type McpVaultPort } from './store.js';
 
-export { builtInServer, requiredTools } from './builtins.js';
 export {
   headerValuePattern,
   isStorableText,
@@ -29,7 +28,6 @@ export {
   type ImportedServer,
   type LocalSettings,
   type RemoteSettings,
-  type Role,
   type ServerDefinition,
   type Transport,
 } from './format.js';
@@ -44,12 +42,9 @@ export {
 } from './listing.js';
 export {
   createMcpServerStore,
-  type GatewayListingResult,
-  type GatewayServerVersion,
   type McpServerStore,
   type McpServerStoreDeps,
   type McpVaultPort,
-  type ServerSnapshot,
 } from './store.js';
 export {
   canonicalJson,
@@ -74,8 +69,6 @@ export interface McpServersModuleOptions {
   readonly vault: McpVaultPort;
   /** Owner authorization check invoked before reads and writes. */
   readonly assertOwner: (requester: Requester) => void;
-  /** Optional release tag used to seed the built-in `software-factory` MCP server on construction. */
-  readonly release?: string | undefined;
   /** Optional SSRF-guarded HTTP transport override for remote tool listings. */
   readonly transport?: HttpTransport | undefined;
   /** Optional clock override (ms). */
@@ -103,9 +96,6 @@ export function createMcpServersModule(options: McpServersModuleOptions): McpSer
     newId: options.newId,
     audit: options.audit,
   });
-  if (options.release !== undefined) {
-    servers.seedBuiltIn(options.release);
-  }
   return {
     servers,
     async listTools(requester, serverId) {
@@ -113,7 +103,7 @@ export function createMcpServersModule(options: McpServersModuleOptions): McpSer
       const tools = await listRemoteTools(endpoint, transport, { serverId }).catch((error: unknown) => {
         throw error instanceof ListingFailure ? listingProblem(error.reason) : error;
       });
-      return servers.recordListing(requester, serverId, tools, 'listed', endpoint.version);
+      return servers.recordListing(requester, serverId, tools, endpoint.version);
     },
   };
 }

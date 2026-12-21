@@ -68,6 +68,3 @@ export const MAX_MCP_SERVER_PAGE_LIMIT = 100;
 
 /** Fastify body byte ceiling for `POST /api/settings/mcp-servers/import` (`1.5 MiB` to fit escaped `1 MiB` JSON). */
 export const MAX_MCP_IMPORT_BODY_BYTES = 1.5 * 1024 * 1024;
-
-/** Reserved slug for the built-in runner-hosted `software-factory` MCP server. */
-export const BUILT_IN_MCP_SERVER_NAME = 'software-factory';

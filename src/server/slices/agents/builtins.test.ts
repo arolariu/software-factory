@@ -16,7 +16,6 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseAgentMd } from '../../../shared/slices/agents/format.js';
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { builtInServer, requiredTools } from '../mcp-servers/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
 import { builtInSkills, createSkillStore, parseSkill } from '../skills/module.js';
 import {
@@ -130,14 +129,6 @@ describe('builtins disk-backed package loader', () => {
         expect(file.text).not.toContain('\r\n');
       }
     }
-
-    expect(builtInServer.name).toBe('software-factory');
-    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('ask_owner');
-    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('submit_plan');
-    expect(builtInServer.declaredTools.map((tool) => tool.name)).toContain('submit_review');
-    expect(requiredTools.planner).toContain('get_run_context');
-    expect(requiredTools.implementer).toContain('get_run_context');
-    expect(requiredTools.reviewer).toContain('get_run_context');
   });
 
   it('resolves explicit rootDir, compiled dist/agents layout, and repo agents fallback', () => {

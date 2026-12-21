@@ -7,8 +7,6 @@
     ToolListing,
   } from '../../../../shared/slices/mcp-servers/schemas.js';
   import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
-  import { MCP_DECLARED_ROLES } from '../constants.js';
-  import { rolePips } from '../infographic.js';
 
   const {
     panelId,
@@ -34,7 +32,6 @@
     onaccept: (listingId: string) => void;
   } = $props();
 
-  let role = $state<(typeof MCP_DECLARED_ROLES)[number] | null>(null);
   let changesFor = $state<string>();
   const filtered = $derived(!!pendingListing && changesFor === pendingListing.id);
   const kinds = ['added', 'removed', 'changed'] as const;
@@ -173,33 +170,14 @@
   {#if declaredTools.length > 0}
     <div class="listing">
       <h4>Declared tools</h4>
-      {#if declaredTools.some((tool) => tool.roles?.length)}
-        <div class="role-filter" role="group" aria-label="Declared tool role">
-          <button type="button" aria-pressed={role === null} onclick={() => { role = null; }}>All roles</button>
-          {#each MCP_DECLARED_ROLES as name}
-            <button type="button" aria-pressed={role === name} onclick={() => { role = name; }}>{rolePips([name])[0]!.label}</button>
-          {/each}
-        </div>
-      {/if}
       <ul class="declared">
-        {#each declaredTools.filter((item) => !role || item.roles === undefined || item.roles.includes(role)) as tool (tool.name)}
-          {@const pips = rolePips(tool.roles)}
+        {#each declaredTools as tool (tool.name)}
           <li class="declared-specimen">
             <div class="specimen-top">
               <code>{tool.name}</code>
-              {#if pips.length > 0}
-                <span class="role-pips" aria-hidden="true">
-                  {#each pips as pip (pip.code)}
-                    <span class="role-pip" title={pip.label}>{pip.code}</span>
-                  {/each}
-                </span>
-              {/if}
             </div>
             {#if tool.description}<p class="specimen-desc">{tool.description}</p>{/if}
-            {#if tool.roles}<span class="muted specimen-roles">{`for ${tool.roles.join(', ')}`}</span>{/if}
           </li>
-        {:else}
-          <li class="muted">No tools declared for this role.</li>
         {/each}
       </ul>
     </div>
@@ -283,10 +261,6 @@
   .diff ins { background: var(--selection); text-decoration: none; color: var(--action); font-weight: 600; }
   .diff del { background: var(--danger-surface); color: var(--danger); text-decoration: none; }
 
-  .role-filter { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-3); }
-  .role-filter button { min-height: var(--target); font-size: var(--text-label); border-color: var(--line); }
-  .role-filter [aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
-
   .declared {
     margin: 0;
     padding: 0;
@@ -315,20 +289,7 @@
     color: var(--action);
     font-size: var(--text-body);
   }
-  .role-pips { display: inline-flex; gap: 3px; }
-  .role-pip {
-    display: grid;
-    place-items: center;
-    inline-size: 18px;
-    block-size: 18px;
-    border-radius: var(--radius);
-    background: var(--selection);
-    color: var(--action);
-    font-size: var(--text-label);
-    font-weight: 700;
-  }
   .specimen-desc { margin: 0; font-size: var(--text-label); color: var(--ink); line-height: 1.4; }
-  .specimen-roles { font-size: var(--text-label); }
 
   @media (max-width: 720px) {
     .tools, .tools tbody { display: block; inline-size: 100%; }

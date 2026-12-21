@@ -42,7 +42,6 @@ interface SkillRecord {
   hidden_characters: number;
   source_release: string | null;
   updated_at: number;
-  loadouts: number;
 }
 
 interface VersionRecord {
@@ -68,17 +67,6 @@ interface Provenance {
   at: number;
 }
 
-/** Snapshot of a skill's latest version consumed by default/run loadout resolution. */
-export interface LatestSkillVersion {
-  id: string;
-  name: string;
-  origin: Origin;
-  archived: boolean;
-  version: number;
-  contentHash: string;
-  hiddenCharacters: number;
-}
-
 /** Dependencies for {@link createSkillStore}. */
 export interface SkillStoreDeps {
   /** Asserts that `requester` is the singleton instance owner, throwing `ApiFailure('ACCESS_DENIED')` otherwise. */
@@ -92,8 +80,7 @@ export interface SkillStoreDeps {
 }
 
 const latest = `SELECT s.id, s.name, s.origin, s.archived_at, v.version, v.content_hash, v.description, v.hidden_characters,
-    v.source_release, v.created_at AS updated_at,
-    (SELECT count(*) FROM default_loadout_skills d WHERE d.skill_id = s.id) AS loadouts
+    v.source_release, v.created_at AS updated_at
   FROM skills s JOIN skill_versions v ON v.skill_id = s.id
     AND v.version = (SELECT max(version) FROM skill_versions WHERE skill_id = s.id)`;
 
@@ -125,7 +112,6 @@ function parse(files: readonly SkillFileInput[]): ParsedSkill {
 export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
-  const all = db.prepare<[], SkillRecord>(latest);
   const byId = db.prepare<[string], SkillRecord>(`${latest} WHERE s.id = ?`);
   const byName = db.prepare<[string], SkillRecord>(`${latest} WHERE lower(s.name) = lower(?)`);
   const pageAfter = db.prepare<[number, string, number], SkillRecord>(
@@ -192,7 +178,6 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
         hiddenCharacters: version.hidden_characters,
         files: fileSizes.all(skill.id, version.version),
       })),
-      references: { defaultLoadouts: skill.loadouts },
     };
   }
 
@@ -348,8 +333,7 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
         () => {
           db.transaction(() => {
             assertOwner(requester);
-            const skill = editable(id);
-            if (skill.loadouts > 0) throw new ApiFailure('SKILL_IN_USE');
+            editable(id);
             deleteSkill.run(id);
             audit(
               { actor: requester.id, action: 'SKILL_DELETED', objectType: 'skill', objectId: id },
@@ -382,23 +366,6 @@ export function createSkillStore(db: SQLite.Database, deps: SkillStoreDeps) {
           );
         }
       }).immediate();
-    },
-
-    latestVersions(): Map<string, LatestSkillVersion> {
-      return new Map(
-        all.all().map((skill) => [
-          skill.id,
-          {
-            id: skill.id,
-            name: skill.name,
-            origin: skill.origin,
-            archived: skill.archived_at !== null,
-            version: skill.version,
-            contentHash: skill.content_hash,
-            hiddenCharacters: skill.hidden_characters,
-          },
-        ]),
-      );
     },
   };
 }

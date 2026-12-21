@@ -1781,9 +1781,6 @@ it('loads credits for the default account and refreshes them after Settings sele
         : { models: [], quota: [], credits: { unit: 'ai_credits', used: 7, limit: 20, unlimited: false, resetsAt: null } });
     }
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -1821,9 +1818,6 @@ it('ignores an old account balance and shows an unavailable fallback for catalog
     if (url === '/api/copilot/accounts/work/catalog' && init?.method === 'POST') return old.promise;
     if (url === '/api/copilot/accounts/personal/catalog' && init?.method === 'POST') return new Response(null, { status: 503 });
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -1887,9 +1881,6 @@ it('does not let an older account-list refresh replace a newer default selection
       } });
     }
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -2286,8 +2277,6 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/connections') return Response.json({ items: [catalog] });
     if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
     if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
-    if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
-    if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
     if (/^\/api\/settings\/(skills|plugins|mcp-servers)\?archived=false$/.test(url)) return Response.json({ items: [], nextCursor: null });
     if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
     if (url === '/api/access-checks') return Response.json({ items: [catalog] });

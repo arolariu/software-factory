@@ -31,11 +31,5 @@ export const MIN_MCP_SECRET_VALUE_LENGTH = 1;
 /** Maximum character length of a write-only MCP server secret value (16 Ki chars). */
 export const MAX_MCP_SECRET_VALUE_LENGTH = 16_384;
 
-/** Canonical BYOC agent roles that built-in MCP server declared tools may scope to. */
-export const MCP_ROLES = ['planner', 'implementer', 'reviewer'] as const;
-
-/** All MCP server transport kinds stored by the factory (`builtin` included). */
-export const MCP_TRANSPORTS = ['local', 'http', 'sse', 'builtin'] as const;
-
-/** Owner-configurable MCP server transport kinds (`builtin` excluded). */
-export const MCP_OWN_TRANSPORTS = ['local', 'http', 'sse'] as const;
+/** MCP server transport kinds. */
+export const MCP_TRANSPORTS = ['local', 'http', 'sse'] as const;

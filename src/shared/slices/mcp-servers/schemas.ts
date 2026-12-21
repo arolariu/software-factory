@@ -8,8 +8,6 @@ import {
   MAX_MCP_SERVER_NAME_LENGTH,
   MAX_MCP_SERVER_NOTE_LENGTH,
   MAX_MCP_TIMEOUT_MS,
-  MCP_OWN_TRANSPORTS,
-  MCP_ROLES,
   MCP_SECRET_NAME_PATTERN,
   MCP_SERVER_NOTE_PATTERN,
   MCP_SERVER_SHA256_PATTERN,
@@ -24,27 +22,23 @@ const sha256 = Type.String({ pattern: MCP_SERVER_SHA256_PATTERN });
 const serverName = Type.String({ pattern: SKILL_NAME_PATTERN, maxLength: MAX_MCP_SERVER_NAME_LENGTH });
 const note = Type.String({ maxLength: MAX_MCP_SERVER_NOTE_LENGTH, pattern: MCP_SERVER_NOTE_PATTERN });
 const transport = Type.Enum(MCP_TRANSPORTS);
-const ownTransport = Type.Enum(MCP_OWN_TRANSPORTS);
-const role = Type.Enum(MCP_ROLES);
 const secretName = Type.String({ pattern: MCP_SECRET_NAME_PATTERN });
 const secretKind = Type.Enum(['env', 'header']);
 const strings = Type.Record(Type.String(), Type.String());
 const toolNames = Type.Array(Type.String());
 const timeoutMs = Type.Optional(Type.Integer());
 
-/** Transport-specific MCP server settings (`local` stdio, remote `http`/`sse`, or `{}` for `builtin`). */
+/** Transport-specific MCP server settings (`local` stdio or remote `http`/`sse`). */
 export const McpSettings = Type.Union([
   strictObject({ command: Type.String(), args: Type.Array(Type.String()), env: strings }),
   strictObject({ url: Type.String(), headers: strings }),
-  strictObject({}),
 ]);
 export type McpSettings = Static<typeof McpSettings>;
 
-/** Unverified tool entry declared statically on an MCP server version (`roles` allowed on built-ins only). */
+/** Unverified tool entry declared statically on an MCP server version. */
 export const DeclaredToolDto = strictObject({
   name: Type.String(),
   description: Type.Optional(Type.String()),
-  roles: Type.Optional(Type.Array(role)),
 });
 export type DeclaredToolDto = Static<typeof DeclaredToolDto>;
 
@@ -52,7 +46,7 @@ export type DeclaredToolDto = Static<typeof DeclaredToolDto>;
 export const McpServerRow = strictObject({
   id,
   name: serverName,
-  origin: Type.Enum(['builtin', 'owner']),
+  origin: Type.Literal('owner'),
   archived: Type.Boolean(),
   latestVersion: version,
   transport,
@@ -116,7 +110,7 @@ export const ToolListing = strictObject({
   listedAt: at,
   acceptedAt: nullable(at),
   target: Type.String(),
-  source: Type.Enum(['listed', 'runner']),
+  source: Type.Literal('listed'),
   tools: Type.Array(ToolDto),
   changes: strictObject({ added: toolNames, removed: toolNames, changed: toolNames }),
 });
@@ -129,7 +123,6 @@ export const McpServerDetail = strictObject({
   secrets: Type.Array(SecretStatus),
   acceptedListing: nullable(ToolListing),
   pendingListing: nullable(ToolListing),
-  references: strictObject({ defaultLoadouts: count }),
 });
 export type McpServerDetail = Static<typeof McpServerDetail>;
 
@@ -144,7 +137,7 @@ export type McpServerSaved = Static<typeof McpServerSaved>;
 /** Request body for `POST /api/settings/mcp-servers` (semantic validation reports field codes). */
 export const CreateServer = strictObject({
   name: Type.String(),
-  transport: ownTransport,
+  transport,
   settings: McpSettings,
   timeoutMs,
   declaredTools: Type.Optional(Type.Array(DeclaredToolDto)),
@@ -155,7 +148,7 @@ export type CreateServer = Static<typeof CreateServer>;
 /** Request body for `POST /api/settings/mcp-servers/:id/versions`. */
 export const AddServerVersion = strictObject({
   baseVersion: version,
-  transport: ownTransport,
+  transport,
   settings: McpSettings,
   timeoutMs,
   declaredTools: Type.Optional(Type.Array(DeclaredToolDto)),
@@ -178,7 +171,7 @@ export const ImportResult = strictObject({
   servers: Type.Array(
     strictObject({
       name: serverName,
-      transport: ownTransport,
+      transport,
       target: Type.String(),
       references: Type.Array(secretName),
       literalSecrets: Type.Array(strictObject({ kind: secretKind, key: Type.String(), secretName })),

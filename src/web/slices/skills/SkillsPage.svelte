@@ -220,7 +220,7 @@
 </script>
 
 <div class="skills-page">
-  <PageHeader title={pageTitles.skills} context="Versioned playbooks mounted read-only at /loadout/skills on BYOC runs. Every save adds a version, and built-in skills are read-only.">
+  <PageHeader title={pageTitles.skills} context="Edit and compare versioned playbooks. Built-in skills are read-only. Saved skills do not change how runs execute.">
     {#snippet actions()}
       {#if !creating}
         <div class="controls intake" {@attach fileDrop({
@@ -417,7 +417,7 @@
                 </div>
               </div>
 
-              <aside class="guide-side" aria-label="Store quality control and BYOC boundary">
+              <aside class="guide-side" aria-label="Store quality control">
                 <div class="qc-ticket" class:flagged={store.flagged > 0}>
                   <div class="qc-banner">
                     <h3>Store QC status</h3>
@@ -426,7 +426,7 @@
                   <div class="qc-body">
                     <p class="qc-copy">
                       {#if store.flagged > 0}
-                        {`${store.flagged} ${store.flagged === 1 ? 'skill carries' : 'skills carry'} hidden Unicode characters. Open flagged tabs before pinning.`}
+                        {`${store.flagged} ${store.flagged === 1 ? 'skill carries' : 'skills carry'} hidden Unicode characters. Inspect the flagged files before using them.`}
                       {:else}
                         All loaded skills pass hidden-character inspection. Every new version is hashed and scanned on save.
                       {/if}
@@ -436,20 +436,6 @@
                       <dt>Bundle max</dt><dd class="mono-val" data-numeric>100 files · 5 MiB</dd>
                       <dt>History</dt><dd>Immutable per save</dd>
                     </dl>
-                  </div>
-                </div>
-
-                <div class="byoc-box">
-                  <h3>Runtime delivery boundary</h3>
-                  <div class="byoc-lanes">
-                    <div class="lane lane-on">
-                      <strong>BYOC Runner</strong>
-                      <span>Mounts pinned skill folders read-only at <code>/loadout/skills</code> inside each runner container.</span>
-                    </div>
-                    <div class="lane lane-off">
-                      <strong>GitHub &amp; Factory runtimes</strong>
-                      <span>Neither runtime loads your saved skills into issue runs; no skill files are committed to target repos.</span>
-                    </div>
                   </div>
                 </div>
               </aside>
@@ -637,7 +623,7 @@
   .open-link { min-height: var(--target); padding: 0 var(--space-2); font-size: var(--text-label); }
   .mono-val { font-family: var(--mono); font-size: var(--text-label); }
 
-  /* Field Guide QC Ticket & BYOC Boundary */
+  /* Field Guide QC Ticket */
   .qc-ticket { border: 1.5px solid var(--green-mark); border-radius: var(--radius); background: var(--surface); overflow: hidden; }
   .qc-ticket.flagged { border-color: var(--amber-mark); }
   .qc-banner {
@@ -671,12 +657,6 @@
   .limits-dl { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: var(--space-1) var(--space-3); margin: 0; font-size: var(--text-label); }
   .limits-dl dt { color: var(--muted); font-weight: 600; }
   .limits-dl dd { margin: 0; color: var(--ink); font-weight: 600; }
-  .byoc-box { display: grid; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--line); border-radius: var(--radius); background: var(--surface); }
-  .byoc-box h3 { margin: 0; font-size: var(--text-section); }
-  .byoc-lanes { display: grid; gap: var(--space-2); }
-  .lane { display: grid; gap: 2px; padding: var(--space-3); border-radius: var(--radius); font-size: var(--text-label); }
-  .lane-on { border: 1px solid color-mix(in srgb, var(--action) 40%, var(--line)); background: var(--selection); color: var(--action-hover); }
-  .lane-off { border: 1px dashed var(--stroke); background: var(--quiet); color: var(--muted); }
 
   @media (max-width: 1120px) {
     .guide-body { grid-template-columns: 1fr; }
@@ -699,4 +679,3 @@
     .qc-stamp { transform: none; }
   }
 </style>
-
