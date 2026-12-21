@@ -2,9 +2,9 @@
 
 **Date:** 2026-12-18
 
-**Status:** Approved for [implementation](../plans/2026-12-18-work-item-brainstorming.md),
-2026-12-18. [Issues MVP](../../operations.md#brainstorm-a-work-item) implemented;
+**Status:** [Issues MVP](../../operations.md#brainstorm-a-work-item) implemented (PR #169);
 [live verification](../../live-proofs.md#work-item-brainstorming) outstanding.
+[Archived implementation plan](https://github.com/arolariu/software-factory/blob/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers/plans/2026-12-18-work-item-brainstorming.md).
 
 **Scope:** Issues, new work items, GitHub.com and Classic Git. See
 [proposed ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md).

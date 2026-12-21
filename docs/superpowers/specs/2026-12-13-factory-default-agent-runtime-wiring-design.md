@@ -6,7 +6,7 @@ belong to Software Factory. They are distinct from the owner's
 
 ## Implemented boundary
 
-The [build](../../../scripts/build-artifacts.sh) copies the four packages to
+The [build](../../../scripts/build-artifacts.mjs) copies the four packages to
 `dist/agents/`. The [local binding](../../../src/server/slices/runs/runtimes/factory-managed/agent-binding.ts)
 maps each pass to one package: planning to planner, implementation and fixes to
 implementer, review to reviewer and conflicts to merger. The SDK session uses

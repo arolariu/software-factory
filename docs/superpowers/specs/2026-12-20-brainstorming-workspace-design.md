@@ -1,8 +1,9 @@
 # A workspace for brainstorming, reviewing an idea and recovering a draft
 
-**Status:** Approved for [implementation planning](../plans/2026-12-20-brainstorming-workspace.md), 2026-12-20. This describes a follow-up
-to the [shipped work-item brainstorm](2026-12-18-work-item-brainstorming-design.md),
-not current behavior.
+**Status:** Implemented (PR #176); follow-up to the
+[work-item brainstorm design](2026-12-18-work-item-brainstorming-design.md).
+See [Brainstorming operations](../../operations.md#brainstorm-a-work-item) and the
+[archived implementation plan](https://github.com/arolariu/software-factory/blob/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers/plans/2026-12-20-brainstorming-workspace.md).
 
 ## Why
 

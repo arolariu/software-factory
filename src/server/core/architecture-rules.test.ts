@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, relative, resolve } from 'node:path';
@@ -787,6 +788,14 @@ describe('scanArchitectureViolations', () => {
     }
   });
 
+  const trackedFiles = existsSync(resolve(repoRoot, '.git'))
+    ? new Set(
+      execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8' })
+        .split('\0')
+        .filter((entry) => entry.length > 0),
+    )
+    : null;
+
   const documents = [
     'AGENTS.md',
     'CODE_OF_CONDUCT.md',
@@ -807,7 +816,8 @@ describe('scanArchitectureViolations', () => {
       '.impeccable/surfaces/*.md',
       'agents/**/*.md',
     ], { cwd: repoRoot })
-      .map((file) => file.replaceAll('\\', '/')),
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => trackedFiles === null || trackedFiles.has(file)),
   ];
 
   it('resolves links between documents and to source files in the build context', () => {

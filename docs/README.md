@@ -73,5 +73,6 @@ Retire the checklist, not the decision number. Keep executable agent packages
 in [agents/](../agents/); they are build inputs, not project documentation.
 
 For the original deployment research, UI studies, completed plans and detailed
-designs, browse the [earlier design tree](https://github.com/arolariu/software-factory/tree/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers)
+designs, browse the [earlier design tree](https://github.com/arolariu/software-factory/tree/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers)
+(and the pre-vertical-slice archive at [`e228187c`](https://github.com/arolariu/software-factory/tree/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers))
 or use `git log -- docs/superpowers/` in a full clone.
