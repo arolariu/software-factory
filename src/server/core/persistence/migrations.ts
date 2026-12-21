@@ -97,7 +97,7 @@ function sanitizeBackfilledActivityEvents(db: SQLite.Database): void {
 
 const readMigration = (file: string) => readFileSync(new URL(`./migrations/${file}`, import.meta.url), 'utf8');
 
-const migrations: readonly Migration[] = [
+export const migrations: readonly Migration[] = [
   { version: 1, sql: readMigration('001-foundation.sql') },
   { version: 2, sql: readMigration('002-identity.sql') },
   { version: 3, sql: readMigration('003-repository-sync.sql') },
@@ -155,6 +155,7 @@ const migrations: readonly Migration[] = [
   { version: 51, sql: readMigration('20261218200000-issues-brainstorms.sql') },
   { version: 52, sql: readMigration('20261218223046-issues-brainstorm-rosters.sql') },
   { version: 53, sql: readMigration('20261220120000-issues-brainstorm-rounds.sql') },
+  { version: 54, sql: readMigration('20261221093000-core-two-runtimes.sql') },
 ];
 
 /** Current SQLite `user_version` schema revision. */

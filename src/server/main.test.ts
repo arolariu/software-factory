@@ -7,7 +7,8 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { runCli, startServer, verifyContainerData } from './main.js';
 import { context, logs, metrics, propagation, trace } from '@opentelemetry/api';
 import { openDatabase } from './core/persistence/open.js';
-import { schemaVersion } from './core/persistence/migrations.js';
+import { migrate, migrations, schemaVersion } from './core/persistence/migrations.js';
+import { openCredentialVault } from './slices/identity/credentials.js';
 import { createSetupStore } from './slices/settings/setup.js';
 import * as ownerRebind from './slices/settings/owner-rebind.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
@@ -92,6 +93,41 @@ it('refuses overlapping server listeners without disturbing the original', async
 const nativeKey = () => Buffer.alloc(32, 7);
 const desktopOrigin = 'https://factory.localhost';
 const desktop = { channelToken: 'ab'.repeat(32) };
+
+it('fails startup on interrupted v53 vault cleanup and retries before serving even without a configured App', async () => {
+  const vaultPath = join(dataDir, 'credentials.sqlite');
+  const appPath = join(dataDir, 'factory.sqlite');
+  const vault = openCredentialVault(vaultPath, nativeKey());
+  const retired = vault.put('retired', { fixture: 1 });
+  const owner = vault.put('owner', { fixture: 2 });
+  vault.close();
+  const db = openDatabase(appPath);
+  migrate(db, migrations.slice(0, 53));
+  db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
+  db.close();
+  const blocked = openDatabase(vaultPath);
+  blocked.exec(`CREATE TRIGGER interrupt BEFORE DELETE ON credential_entries
+    BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+  blocked.close();
+  const options = { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
+  await expect(startServer(options).then((server) => server.close())).rejects.toThrow(/vault|credential/i);
+  const upgraded = openDatabase(appPath);
+  try {
+    expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+    expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
+  } finally { upgraded.close(); }
+  const recovered = openDatabase(vaultPath);
+  recovered.exec('DROP TRIGGER interrupt');
+  recovered.close();
+  const server = await startServer(options);
+  try {
+    const reader = openCredentialVault(vaultPath, nativeKey());
+    try {
+      expect(reader.get(retired, 'retired')).toBeNull();
+      expect(reader.get(owner, 'owner')).toEqual({ fixture: 2 });
+    } finally { reader.close(); }
+  } finally { await server.close(); }
+});
 
 it('serves desktop setup only on ephemeral IPv4 loopback and through the native channel', async () => {
   const server = await startServer({
@@ -379,16 +415,9 @@ it('rejects legacy file-configured mode, non-loopback HTTP origins, and non-inte
 });
 
 it('backs up both factory.sqlite and credentials.sqlite before applying pending migrations', async () => {
-  const { existsSync, readdirSync, readFileSync } = await import('node:fs');
-  const { migrate } = await import('./core/persistence/migrations.js');
+  const { readdirSync } = await import('node:fs');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-    '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-    '011-team-runs', '012-capability-stores'];
-  migrate(db, files.map((name, index) => ({
-    version: index + 1,
-    sql: readFileSync(new URL(`./core/persistence/migrations/${name}.sql`, import.meta.url), 'utf8'),
-  })));
+  migrate(db, migrations.slice(0, 12));
   db.close();
   const vault = openDatabase(join(dataDir, 'credentials.sqlite'));
   vault.exec('CREATE TABLE t (x INTEGER); INSERT INTO t VALUES (7);');
@@ -424,13 +453,9 @@ it('rejects non-file index.html assets, container port 0 / mount verification, a
   await expect(startServer({ dataDir, artifactDir, port: 3000, container: true })).rejects.toThrow();
 
   // Pre-migration backup succeeds when credentials.sqlite does not exist
-  const { readdirSync, readFileSync } = await import('node:fs');
-  const { migrate } = await import('./core/persistence/migrations.js');
+  const { readdirSync } = await import('node:fs');
   const db = openDatabase(join(dataDir, 'factory.sqlite'));
-  migrate(db, [{
-    version: 1,
-    sql: readFileSync(new URL('./core/persistence/migrations/001-foundation.sql', import.meta.url), 'utf8'),
-  }]);
+  migrate(db, migrations.slice(0, 1));
   db.close();
   const server = await startServer({ dataDir, artifactDir, port: 0 });
   await server.close();

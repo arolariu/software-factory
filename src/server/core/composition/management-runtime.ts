@@ -7,7 +7,7 @@ import { createAgentGenerator, createAgentsModule } from '../../slices/agents/mo
 import {
   createGitHubDeviceFlow,
   createRegistry,
-  openCredentialVault,
+  openApplicationVault,
 } from '../../slices/identity/module.js';
 import { createMcpServersModule } from '../../slices/mcp-servers/module.js';
 import { createPluginsModule } from '../../slices/plugins/module.js';
@@ -103,7 +103,7 @@ export function openManagementRuntime(
   try {
     const vault = (() => {
       try {
-        return openCredentialVault(vaultPath, key);
+        return openApplicationVault(db, vaultPath, key);
       } catch (error) {
         if (!options.loadVaultKey) throw error;
         throw new ManagementVaultError(NATIVE_VAULT_OPEN_ERROR_MESSAGE);

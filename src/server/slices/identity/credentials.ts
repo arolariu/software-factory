@@ -6,6 +6,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
+import type SQLite from 'better-sqlite3';
 import { openDatabase } from '../../core/persistence/open.js';
 import {
   VAULT_CIPHER_ALGORITHM,
@@ -102,6 +103,27 @@ export function openCredentialVault(path: string, material: Uint8Array) {
 
 /** Encrypted credential vault instance returned by {@link openCredentialVault}. */
 export type CredentialVault = ReturnType<typeof openCredentialVault>;
+
+export function drainRetiredCredentials(db: SQLite.Database, vault: Pick<CredentialVault, 'delete'>): void {
+  const pending = db.prepare<[], { credential_ref: string }>('SELECT credential_ref FROM identity_retired_credentials');
+  const acknowledge = db.prepare('DELETE FROM identity_retired_credentials WHERE credential_ref = ?');
+  for (const { credential_ref: ref } of pending.all()) {
+    // A crash before acknowledgement repeats an idempotent delete, never a lost cleanup.
+    vault.delete(ref);
+    acknowledge.run(ref);
+  }
+}
+
+export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
+  const vault = openCredentialVault(path, material);
+  try {
+    drainRetiredCredentials(db, vault);
+    return vault;
+  } catch (cause) {
+    vault.close();
+    throw new Error('Credential cleanup failed. Check that both databases are writable and restart.', { cause });
+  }
+}
 
 /** Transaction staging handle passed to {@link withVaultCompensation} callbacks. */
 export interface StagedVaultScope {

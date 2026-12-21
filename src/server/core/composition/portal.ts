@@ -13,7 +13,7 @@ import {
   createCopilotCatalog,
   createIdentity,
   createOAuthTransport,
-  openCredentialVault,
+  openApplicationVault,
   parseIdentityConfig,
   type CatalogInspection,
   type CredentialVault,
@@ -95,7 +95,7 @@ export function openIdentityPortal(
   const cursorKey = createHmac('sha256', key).update(REPOSITORY_CURSORS_HMAC_DOMAIN).digest();
   const vault = (() => {
     try {
-      return openCredentialVault(join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
+      return openApplicationVault(db, join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
     } finally {
       key.fill(0);
     }
