@@ -267,6 +267,20 @@ export function isRepoReadyForJobs(repo: JobRepositoryStatus): boolean {
   return repo.provider === 'github' && repo.artifactBranch?.state === 'ready';
 }
 
+/** A refresh may suggest a default, but must not move reviewed work to another repository. */
+export function refreshedJobTarget(
+  connectionId: string,
+  previous: readonly JobRepositoryStatus[],
+  ready: readonly JobRepositoryStatus[],
+  edited: boolean,
+): string {
+  const selected = previous.find((repo) => repo.connectionId === connectionId);
+  if (selected && ready.some((repo) => repo.connectionId === connectionId && repo.repositoryId === selected.repositoryId)) {
+    return connectionId;
+  }
+  return edited ? '' : ready[0]?.connectionId ?? '';
+}
+
 /** Returns `true` when `repo` can initialize (or re-initialize after deletion) its artifact branch. */
 export function canInitializeRepoBranch(repo: JobRepositoryStatus): boolean {
   if (repo.provider !== 'github') return false;

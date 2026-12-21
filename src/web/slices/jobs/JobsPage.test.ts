@@ -272,6 +272,7 @@ function installMockApi(state: MockServerState) {
       });
     }
 
+    if (state.pendingSave && method === 'POST' && url.endsWith('/jobs')) await state.pendingSave;
     if (state.nextError && url.includes(state.nextError.pathMatch) && (!state.nextError.method || state.nextError.method === method)) {
       const err = state.nextError;
       state.nextError = undefined;
@@ -1967,6 +1968,204 @@ it('handles duplicate job IDs across repositories independently without crashing
   await expect.element(page.getByLabelText('Version change note')).toHaveValue('Repo A only');
 });
 
+it('requires a new target when a running-job poll finds drift on the repository reviewed for a recipe', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const jobs = makeSeededJobs();
+  jobs[1]!.executions.push(makeExecution({ outcome: 'running', finishedAt: null }));
+  const repo = makeRepo();
+  const other = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
+  const { calls, writes } = installMockApi({ jobs, repositories: [repo, other] });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
+  const destination = page.getByLabelText('Target repository & branch');
+  const create = page.getByRole('button', { name: 'Create job', exact: true });
+  await expect.element(destination).toHaveValue('conn-1');
+  repo.artifactBranch!.state = 'drifted';
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.element(page.getByText('Branch drifted')).toBeVisible();
+  expect(destination.element()).toHaveValue('');
+  await expect.element(destination).toHaveAccessibleDescription(/choose a ready repository/i);
+  await expect.element(create).toBeDisabled();
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('daily-pr-digest');
+  await expect.element(page.getByLabelText(/Session instructions \(Markdown/)).toHaveDisplayValue(/^# Daily PR & Review Digest/);
+
+  repo.artifactBranch!.state = 'ready';
+  await vi.advanceTimersByTimeAsync(5_000);
+  await expect.element(page.getByText('Branch drifted')).not.toBeInTheDocument();
+  await expect.element(destination).toHaveValue('');
+  target.querySelector('form')!.requestSubmit();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  await destination.selectOptions('conn-b');
+  await create.click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  expect(writes).toEqual(['POST /api/connections/conn-b/jobs']);
+  expect(calls.find(({ url }) => url === '/api/connections/conn-b/jobs')?.body).toMatchObject({ name: 'daily-pr-digest' });
+});
+
+it.each(['target', 'recipe'])('keeps Starter Templates from switching repositories after a %s choice and Sync', async (choice) => {
+  const repo = makeRepo();
+  const other = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
+  const state = { jobs: makeSeededJobs(), repositories: choice === 'target' ? [other, repo] : [repo, other] };
+  const { writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  const destination = page.getByLabelText('Template target repository');
+  if (choice === 'target') await destination.selectOptions('conn-1');
+  else await page.getByRole('button', { name: /Daily PR & Review Digest/ }).click();
+  await expect.element(destination).toHaveValue('conn-1');
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  state.repositories = [];
+  await sync.click();
+  await expect.element(destination).not.toBeInTheDocument();
+  state.repositories = [other];
+  await sync.click();
+  await expect.element(destination).toBeVisible();
+  expect(destination.element()).toHaveValue('');
+  await expect.element(destination).toHaveAccessibleDescription(/choose a ready repository/i);
+  await expect.element(page.getByRole('button', { name: 'Use this template' })).toBeDisabled();
+  const create = page.getByRole('button', { name: 'Create job from template' });
+  await expect.element(create).toBeDisabled();
+  await destination.selectOptions('conn-b');
+  await create.click();
+  await expect.element(page.getByTestId('readonly-target-repo')).toHaveTextContent('org/repo-b');
+  expect(writes).toEqual(['POST /api/jobs/sync', 'POST /api/jobs/sync', 'POST /api/connections/conn-b/jobs']);
+});
+
+it('locks the submitted job through CSRF and POST, then restores editing after a failed create', async () => {
+  const csrf = Promise.withResolvers<void>(), post = Promise.withResolvers<void>();
+  const state: MockServerState = { jobs: makeSeededJobs(), repositories: [makeRepo()], pendingSave: post.promise };
+  const { calls, writes } = installMockApi(state);
+  const confirm = vi.fn().mockResolvedValue(true);
+  let unsafe: () => boolean | string = () => false;
+  const context = shellContext({ confirm, guardLeave: (check) => { unsafe = check; return () => {}; } });
+  app = mount(JobsPage, { target, props, context });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
+  const name = page.getByLabelText('Job name');
+  const create = page.getByRole('button', { name: 'Create job', exact: true });
+  const cancel = page.getByRole('button', { name: 'Cancel' });
+  const templates = page.getByRole('tab', { name: /Starter Templates/ });
+  const row = page.getByRole('button', { name: /ci-triage/ });
+  state.pendingCsrf = csrf.promise;
+  state.nextError = { pathMatch: '/conn-1/jobs', method: 'POST', status: 409, code: 'JOB_NAME_TAKEN', title: 'Taken' };
+  const baseline = calls.length;
+  await create.click();
+  target.querySelector('form')!.requestSubmit();
+  expect(calls.slice(baseline).filter(({ url }) => url === '/api/auth/csrf')).toHaveLength(1);
+  for (const control of [name, create, cancel, templates, row, page.getByLabelText(/Session instructions \(Markdown/),
+    page.getByLabelText('Target repository & branch'), page.getByRole('button', { name: 'Hourly' })]) {
+    await expect.element(control).toBeDisabled();
+  }
+  await userEvent.keyboard('{Escape}');
+  expect(confirm).not.toHaveBeenCalled();
+  expect(writes).toEqual([]);
+  csrf.resolve();
+  await expect.poll(() => writes).toEqual(['POST /api/connections/conn-1/jobs']);
+  expect(unsafe()).toMatch(/won.t cancel|cannot cancel/i);
+  await expect.element(page.getByText(/Creating job/)).toBeVisible();
+  await expect.element(cancel).toBeDisabled();
+  await expect.element(name).toBeDisabled();
+  await expect.element(templates).toBeDisabled();
+  post.resolve();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/already exists/i);
+  await expect.element(name).toHaveValue('daily-pr-digest');
+  await expect.element(cancel).toBeEnabled();
+  await expect.element(row).toBeEnabled();
+  await name.fill('review-digest');
+  await create.click();
+  await expect.element(page.getByRole('heading', { name: 'review-digest' })).toBeVisible();
+  expect(unsafe()).toBe(false);
+  expect(writes).toHaveLength(2);
+});
+
+it('never sends a job creation when the owner leaves before CSRF arrives', async () => {
+  const csrf = Promise.withResolvers<void>();
+  const state: MockServerState = { jobs: [], repositories: [makeRepo()] };
+  const { calls, writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByLabelText('Job name').fill('before-leaving');
+  state.pendingCsrf = csrf.promise;
+  const baseline = calls.length;
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
+  expect(calls.slice(baseline).some(({ url }) => url === '/api/auth/csrf')).toBe(true);
+  await unmount(app);
+  app = undefined;
+  csrf.resolve();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+});
+
+it('rechecks the selected repository after CSRF rather than sending a job to a changed target', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const jobs = makeSeededJobs();
+  jobs[1]!.executions.push(makeExecution({ outcome: 'running', finishedAt: null }));
+  const repo = makeRepo();
+  const state: MockServerState = { jobs, repositories: [repo] };
+  const { writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByLabelText('Job name').fill('reviewed-for-a');
+  const csrf = Promise.withResolvers<void>();
+  state.pendingCsrf = csrf.promise;
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
+  state.repositories = [makeRepo({ repositoryId: 'repo-b', name: 'org/repo-b' })];
+  await vi.advanceTimersByTimeAsync(5_000);
+  csrf.resolve();
+  await new Promise(requestAnimationFrame);
+  expect(writes).toEqual([]);
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('reviewed-for-a');
+  await expect.element(page.getByLabelText('Target repository & branch')).toHaveValue('');
+  await expect.element(page.getByRole('button', { name: 'Cancel' })).toBeEnabled();
+});
+
+it('does not let a pending template creation close a newer blank job', async () => {
+  const post = Promise.withResolvers<void>();
+  const { writes } = installMockApi({ jobs: [], repositories: [makeRepo()], pendingSave: post.promise });
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: 'Use this template' }).click();
+  await expect.poll(() => writes).toEqual(['POST /api/connections/conn-1/jobs']);
+  const open = page.getByRole('button', { name: 'New job', exact: true });
+  expect(open.element()).toBeDisabled();
+  await expect.element(page.getByLabelText('Template target repository')).toBeDisabled();
+  await expect.element(page.getByRole('tab', { name: /My Jobs/ })).toBeDisabled();
+  post.resolve();
+  await expect.element(page.getByRole('heading', { name: 'nightly-ci-triage' })).toBeVisible();
+  await open.click();
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('');
+  expect(writes).toHaveLength(1);
+});
+
+it.each(['runtime', 'output policy', 'reasoning effort'])('asks before a recipe replaces an edit to just the %s', async (field) => {
+  const { writes } = installMockApi({ jobs: [], repositories: [makeRepo()] });
+  const confirm = vi.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm }) });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByRole('button', { name: 'Nightly CI Failure Triage' }).click();
+  const effort = page.getByLabelText('New job reasoning effort');
+  const runtime = page.getByRole('button', { name: 'GitHub-managed' });
+  const policy = page.getByRole('button', { name: 'Draft PR' });
+  if (field === 'reasoning effort') await effort.selectOptions('high');
+  else await (field === 'runtime' ? runtime : policy).click();
+
+  const recipe = page.getByRole('button', { name: 'Daily PR & Review Digest' });
+  await recipe.click();
+  expect(confirm).toHaveBeenCalledWith(expect.objectContaining({ cancelLabel: 'Keep editing', confirmLabel: 'Replace edits' }));
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('nightly-ci-triage');
+  if (field === 'reasoning effort') await expect.element(effort).toHaveValue('high');
+  else await expect.element(field === 'runtime' ? runtime : policy).toHaveAttribute('aria-pressed', 'true');
+
+  await recipe.click();
+  await expect.element(page.getByLabelText('Job name')).toHaveValue('daily-pr-digest');
+  await expect.element(effort).toHaveValue('low');
+  await expect.element(page.getByRole('button', { name: 'Factory-managed' })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByRole('button', { name: 'Report only' })).toHaveAttribute('aria-pressed', 'true');
+  expect(writes).toEqual([]);
+});
+
 it('keeps a GitHub-managed recipe editable until Create job activates the reviewed contract', async () => {
   const repo = makeRepo({ connectionId: 'conn-b', repositoryId: 'repo-b', name: 'org/repo-b' });
   const existing = {
@@ -1974,7 +2173,7 @@ it('keeps a GitHub-managed recipe editable until Create job activates the review
     targetRepo: repo.name, id: 'weekly-dep-audit', name: 'weekly-dep-audit',
   };
   const { calls, writes } = installMockApi({ jobs: [existing], repositories: [makeRepo(), repo] });
-  app = mount(JobsPage, { target, props });
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: async () => true }) });
   await page.getByRole('button', { name: 'New job', exact: true }).click();
   const model = page.getByLabelText('Model & reasoning effort');
   await model.selectOptions('claude-haiku-4.5');
@@ -2004,6 +2203,7 @@ it('keeps a GitHub-managed recipe editable until Create job activates the review
   expect(writes).toEqual(['POST /api/connections/conn-b/jobs']);
   expect(calls.find(({ url }) => url === '/api/connections/conn-b/jobs')?.body).toMatchObject({
     name: 'weekly-dep-audit-2',
+    versionNote: 'Initial version',
     instructions: 'Review the lockfile on the release branch.',
     contract: {
       runtime: 'github_managed', outputPolicy: 'draft_pr', targetBranch: 'release/v2', cron: '0 9 * * 1',
@@ -2060,6 +2260,7 @@ it('keeps the New Job repository and branch when filling factory-managed recipes
   await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
   await page.getByLabelText('New job target branch').fill('   ');
   await page.getByRole('button', { name: 'Daily PR & Review Digest' }).click();
+  await expect.element(page.getByLabelText('New job target branch')).toHaveValue('   ');
   expect(writes).toHaveLength(1);
   await expect.element(page.getByText(/saves the report on the artifact branch/)).toBeVisible();
   await page.getByRole('button', { name: 'Create job', exact: true }).click();

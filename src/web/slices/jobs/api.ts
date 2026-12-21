@@ -123,6 +123,7 @@ export function createJob(
   input: CreateJobInput,
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${connPath(connectionId)}/jobs`,
@@ -130,6 +131,7 @@ export function createJob(
     { ...input, requestId: newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
   );
 }
 
@@ -446,7 +448,9 @@ export function runDeleteJobAction(job: JobDto): Promise<DeleteJobResponse> {
 /** Runs `ui.action.job.create` to create a blank or template-cloned job. */
 export function runCreateJobAction(
   connectionId: string,
-  input: Omit<CreateJobRequest, 'requestId'>,
+  input: CreateJobInput,
+  signal: AbortSignal,
+  beforeDispatch: () => void,
   operationName?: string,
 ): Promise<JobDto> {
   return trackAction(
@@ -457,7 +461,7 @@ export function runCreateJobAction(
       'job.runtime': input.contract.runtime,
       ...(operationName ? { 'operation.name': operationName } : {}),
     },
-    (ctx) => createJob(connectionId, input, undefined, ctx),
+    (ctx) => createJob(connectionId, input, signal, ctx, beforeDispatch),
   );
 }
 

@@ -5,21 +5,22 @@
   import { studioSave } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import CronSchedulePresets from './CronSchedulePresets.svelte';
+  import type { CreateJobInput } from '../api.js';
   import { jobGuidance, scheduleProblem } from '../contract-guidance.js';
   import {
-    DEFAULT_NEW_JOB_BRANCH,
     JOB_EFFORTS_LIST,
     JOB_POLICIES_LIST,
     JOB_RUNTIMES_LIST,
   } from '../constants.js';
   import {
+    buildBlankJobCreateInput,
+    buildTemplateCreateInput,
     createInitialNewJobForm,
     describeCron,
     formatShortDate,
     hasRunningExecution,
     healthMetaText,
     isRepoReadyForJobs,
-    nextAvailableJobSlug,
     outputPolicyHints,
     outputPolicyLabels,
     repoBranchLabel,
@@ -56,10 +57,10 @@
     onKeepContract,
     onRevertContract,
     onSaveContract,
-    onCloneTemplate,
-    existingNames = [],
+    submitting = false,
+    jobs = [],
     onInitializeBranch,
-    onSubmitNewJob,
+    onCreateJob,
     onCancelNewJob,
     onMarkNewJobEdited,
     onRunNow,
@@ -88,10 +89,10 @@
     onKeepContract?: () => void;
     onRevertContract?: () => void;
     onSaveContract?: () => void;
-    onCloneTemplate?: (template: JobTemplate) => void;
-    existingNames?: readonly string[];
+    submitting?: boolean;
+    jobs?: readonly ScheduledJob[];
     onInitializeBranch?: (repo: JobRepositoryStatus) => void;
-    onSubmitNewJob?: (event: SubmitEvent) => void;
+    onCreateJob?: (input: CreateJobInput, template?: JobTemplate) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;
     onRunNow?: () => Promise<void>;
@@ -102,28 +103,43 @@
   } = $props();
 
   const shell = useShell();
-  let recipeBaseline = createInitialNewJobForm();
+  const targetId = $derived(mode === 'template' ? templateConnectionId : newJob?.connectionId);
+  const existingNames = $derived(jobs.filter((item) => item.connectionId === targetId).map((item) => item.name));
+  const templateInput = (template: JobTemplate) =>
+    buildTemplateCreateInput(template, existingNames, newJob?.model ?? modelCatalog.models[0], newJob?.branch);
+  const recipeFields = ['name', 'description', 'cron', 'timezone', 'instructions', 'effort', 'runtime', 'policy'] as const;
+  let recipeBaseline: Pick<NewJobFormState, typeof recipeFields[number]> = createInitialNewJobForm();
 
   async function fillFromRecipe(template: JobTemplate, trigger: HTMLButtonElement) {
     const draft = newJob;
-    if (!draft) return;
-    const fields = ['name', 'description', 'cron', 'timezone', 'instructions'] as const;
-    if (fields.some((field) => draft[field] !== recipeBaseline[field])) {
+    if (!draft || busy) return;
+    if (recipeFields.some((field) => draft[field] !== recipeBaseline[field])) {
       const replace = await shell.confirm?.({
         title: 'Replace your edits?',
         message: `${template.name} replaces the name, description, schedule, instructions, reasoning effort, runtime and output policy.`,
         tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Replace edits',
       });
-      if (!replace || !trigger.isConnected || draft !== newJob) return;
+      if (!replace || busy || !trigger.isConnected || draft !== newJob) return;
     }
+    const { name, description, contract, instructions } = templateInput(template);
     recipeBaseline = {
-      ...draft, name: nextAvailableJobSlug(template.slug, existingNames),
-      description: template.description, cron: template.cron, timezone: template.timezone,
-      branch: draft.branch.trim() || DEFAULT_NEW_JOB_BRANCH, effort: template.reasoningEffort,
-      runtime: template.runtime, policy: template.outputPolicy, instructions: template.instructions, error: '',
+      name, description, instructions, cron: contract.cron, timezone: contract.timezone,
+      effort: contract.reasoningEffort, runtime: contract.runtime, policy: contract.outputPolicy,
     };
-    Object.assign(draft, recipeBaseline);
+    Object.assign(draft, recipeBaseline, { error: '' });
     onMarkNewJobEdited?.();
+  }
+
+  function cloneTemplate() {
+    if (selectedTemplate) onCreateJob?.(templateInput(selectedTemplate), selectedTemplate);
+  }
+
+  function submitNewJob(event: SubmitEvent) {
+    event.preventDefault();
+    if (busy || !newJob?.connectionId) return;
+    const built = buildBlankJobCreateInput(newJob, jobs);
+    if (!built.ok) { newJob.error = built.error; return; }
+    onCreateJob?.(built.input);
   }
 
   let jobHeading = $state<HTMLHeadingElement>();
@@ -137,6 +153,7 @@
 
   const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
   const creationNotice = 'Creating this job writes job.yaml and versions/v1.yaml to the selected repository’s artifact branch and activates the schedule.';
+  const targetHint = $derived(readyRepos.length && !targetId ? `${uid}-target-hint` : undefined);
   const modelFallback = $derived(modelCatalog.state === 'loading' ? 'Loading models…' : 'Runtime default');
   const modelOptions = $derived.by(() => {
     const set = new Set(modelCatalog.models);
@@ -144,6 +161,16 @@
     return [...set];
   });
 </script>
+
+{#snippet creationStatus()}
+  <div class="branch-guidance">
+    {#if targetHint}
+      <p id={targetHint} role="status">The target repository changed or became unavailable. Choose a ready repository to create this job.</p>
+    {:else}
+      <p role="status">Creating job… Wait for confirmation before leaving.</p>
+    {/if}
+  </div>
+{/snippet}
 
 {#snippet modelHelp()}
   {#if modelCatalog.state !== 'loading' && modelCatalog.state !== 'ready'}
@@ -214,7 +241,8 @@
     <div class="head-actions">
       {#if readyRepos.length > 0}
         <label class="sr-only" for={`${uid}-tpl-repo`}>Template target repository</label>
-        <select id={`${uid}-tpl-repo`} bind:value={templateConnectionId}>
+        <select id={`${uid}-tpl-repo`} bind:value={templateConnectionId} aria-describedby={targetHint} disabled={submitting}>
+          {#if targetHint}<option value="" disabled>Choose a repository</option>{/if}
           {#each readyRepos as repo (repo.connectionId)}
             <option value={repo.connectionId}>{repo.name}</option>
           {/each}
@@ -224,7 +252,7 @@
         type="button"
         class="primary"
         disabled={!templateConnectionId || busy}
-        onclick={() => onCloneTemplate?.(selectedTemplate)}
+        onclick={cloneTemplate}
       >
         Use this template
       </button>
@@ -238,7 +266,7 @@
         {#if initializableRepos.length > 0}
           Initialize an artifact branch to store this job's YAML and run history.
         {:else}
-          Connect a GitHub repository in <a href="/setup">Settings</a> first.
+          Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
         {/if}
       </p>
       {#if initializableRepos.length > 0}
@@ -247,6 +275,8 @@
         </button>
       {/if}
     </div>
+  {:else if targetHint || submitting}
+    {@render creationStatus()}
   {/if}
 
   <div class="template-meta-strip">
@@ -284,14 +314,14 @@
         type="button"
         class="primary"
         disabled={!templateConnectionId || busy}
-        onclick={() => onCloneTemplate?.(selectedTemplate)}
+        onclick={cloneTemplate}
       >
         Create job from template
       </button>
     </div>
   </div>
 {:else if mode === 'create' && newJob}
-  <form class="create-form" onsubmit={onSubmitNewJob} oninput={() => onMarkNewJobEdited?.()}>
+  <form class="create-form" onsubmit={submitNewJob} oninput={() => onMarkNewJobEdited?.()}>
     <div class="inspector-head">
       <div class="title-block">
         <h2>New scheduled job</h2>
@@ -299,7 +329,7 @@
         <p class="field-hint" role="status">{outputPolicyHints[newJob.policy]}</p>
       </div>
       <div class="head-actions">
-        <button type="button" onclick={onCancelNewJob}>Cancel</button>
+        <button type="button" disabled={submitting} onclick={onCancelNewJob}>Cancel</button>
         <button type="submit" class="primary" disabled={!newJob.connectionId || busy}>Create job</button>
       </div>
     </div>
@@ -311,7 +341,7 @@
           {#if initializableRepos.length > 0}
             Initialize the artifact branch for <span class="mono">{initializableRepos[0]!.name}</span> to persist scheduled jobs.
           {:else}
-            Connect a GitHub repository in <a href="/setup">Settings</a> to create scheduled jobs.
+            Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
           {/if}
         </p>
         {#if initializableRepos.length > 0}
@@ -320,13 +350,15 @@
           </button>
         {/if}
       </div>
+    {:else if targetHint || submitting}
+      {@render creationStatus()}
     {/if}
 
     {#if newJob.error}
       <p class="notice" role="alert">{newJob.error}</p>
     {/if}
 
-    <div class="create-body">
+    <fieldset class="create-body" disabled={submitting} aria-label="New job details">
       <div class="create-col">
         <div class="field">
           <label for={`${uid}-new-name`}>Job name</label>
@@ -368,10 +400,11 @@
         <div class="field">
           <label for={`${uid}-new-repo`}>Target repository &amp; branch</label>
           <div class="field-pair">
-            <select id={`${uid}-new-repo`} bind:value={newJob.connectionId} disabled={readyRepos.length === 0}>
+            <select id={`${uid}-new-repo`} bind:value={newJob.connectionId} disabled={readyRepos.length === 0} aria-describedby={targetHint}>
               {#if readyRepos.length === 0}
                 <option value="">No ready GitHub repositories</option>
               {:else}
+                {#if targetHint}<option value="" disabled>Choose a repository</option>{/if}
                 {#each readyRepos as repo (repo.connectionId)}
                   <option value={repo.connectionId}>{repo.name}</option>
                 {/each}
@@ -412,7 +445,7 @@
           </div>
         {/if}
       </div>
-    </div>
+    </fieldset>
   </form>
 {:else if job && contract}
   <div class="contract-panel" class:split aria-label="Execution contract" use:studioSave>
@@ -689,6 +722,9 @@
   }
   .create-form { display: flex; flex-direction: column; flex: 1; }
   .create-body {
+    min-inline-size: 0;
+    border: 0;
+    margin: 0;
     padding: var(--space-4) var(--space-5);
     display: grid;
     grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);

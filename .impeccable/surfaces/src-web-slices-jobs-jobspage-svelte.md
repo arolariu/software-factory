@@ -2,7 +2,7 @@
 version: 1
 slug: "src-web-slices-jobs-jobspage-svelte"
 primary_target: "src/web/slices/jobs/JobsPage.svelte"
-related_targets: ["src/web/slices/jobs/model.ts","src/web/slices/jobs/components/JobRunEvidence.svelte"]
+related_targets: ["src/web/slices/jobs/model.ts","src/web/slices/jobs/components/JobContractPane.svelte","src/web/slices/jobs/components/JobsRailPane.svelte","src/web/slices/jobs/components/JobRunEvidence.svelte"]
 ---
 
 # Scheduled Copilot jobs
@@ -46,7 +46,14 @@ Stack on narrow screens without hiding the selected result.
   contract, saving instructions and running the job. Preview the artifact
   branch write before using a starter template.
 - A recipe in New job fills the form without writing. Keep the repository,
-  branch and model. Show what **Create job** activates and where the output goes.
+  branch and model. Ask before replacing edits, even to just the runtime,
+  output policy or reasoning effort. Show what **Create job** activates and where the output goes.
   Distinguish a missing account from a failed catalog read or no eligible models.
+- Default the repository only on untouched forms. If a refresh invalidates
+  a reviewed target in New job or Starter Templates, keep the draft and ask
+  the owner to choose a ready repository. Never substitute another target.
+- While creating a job, show progress and lock edits, dismissal and register
+  changes. Leaving cannot cancel a request already sent. On failure, keep
+  the submitted draft editable.
 - Use keyboard-operable resizers and restore focus on return. Empty, skipped,
   failed, unmeasured and partially read results are distinct.

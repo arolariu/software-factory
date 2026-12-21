@@ -10,8 +10,16 @@ sequenceDiagram
   participant SDK as Local Copilot session
   actor Owner
   Owner->>A: Fill New job from a recipe
-  A-->>Owner: Preview the editable schedule, runtime and output
+  A-->>Owner: Preview the repository, schedule, runtime and output
+  opt Refresh invalidates the reviewed target
+    A-->>Owner: Keep the draft and block creation
+    Owner->>A: Select a ready repository
+  end
   Owner->>A: Create job
+  A->>A: Lock the form and recheck the selected target after CSRF
+  break Draft retired or target changed before dispatch
+    A-->>Owner: No job sent
+  end
   A->>Branch: Save the active definition and first instruction version
   par Same scheduled slot
     A->>Branch: Claim run key at expected head

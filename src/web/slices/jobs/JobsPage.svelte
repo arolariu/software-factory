@@ -13,7 +13,7 @@
     formatJobsError, loadDriftPages, JobsApiError,
     runAcknowledgeDriftAction, runBranchMutationAction, runCreateJobAction, runDeleteJobAction,
     runResolveDraftAction, runReviewDriftAction, runSaveVersionAction,
-    runToggleJobAction, runUpdateContractAction,
+    runToggleJobAction, runUpdateContractAction, type CreateJobInput,
   } from './api.js';
   import BranchDriftDialog from './components/BranchDriftDialog.svelte';
   import JobContractPane from './components/JobContractPane.svelte';
@@ -28,12 +28,11 @@
   } from './constants.js';
   import { discardNewJobPrompt, includeJobRun, REVIEW_JOB, reviewJobRun, savedJobForReview, STALE_JOB, syncJobsForReview, UNKNOWN_RUN } from './job-confirmations.js';
   import {
-    buildBlankJobCreateInput, buildTemplateCreateInput, canInitializeRepoBranch, cloneContract,
-    computeTotalMeasuredCredits, contractChanges, contractsEqual,
+    canInitializeRepoBranch, cloneContract, computeTotalMeasuredCredits, contractChanges, contractsEqual,
     createInitialNewJobForm, filterJobsList, hasRunningExecution,
     isRepoReadyForJobs, jobInstructionDraftKey, jobKey, jobRevisionKey,
     loadFactoryCatalogs, nextScheduledRuns, parkInstructionDraft, parkJobDrafts,
-    pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, restoreJobDrafts,
+    pendingDraftCount, readSavedInstructionDraft, reconcileParkedContract, refreshedJobTarget, restoreJobDrafts,
     starterTemplates, type DriftReviewState, type FactoryCatalogs, type FilterMode, type JobContract, type JobDraftStore,
     type JobExecution, type JobRepositoryStatus, type JobTemplate, type LedgerFilter,
     type NewJobFormState, type RailMode, type ScheduledJob, type StudioTab,
@@ -51,14 +50,15 @@
   let railMode = $state<RailMode>('jobs'), filterText = $state(''), filterStatus = $state<FilterMode>('all');
   let filterRepository = $state(''), ledgerFilter = $state<LedgerFilter>('All');
   let selectedJobKey = $state<string | null>(null), selectedTemplateId = $state(starterTemplates[0]!.id);
-  let templateConnectionId = $state(''), creating = $state(false), newJobEdited = $state(false);
+  let templateConnectionId = $state(''), templateEdited = $state(false);
+  let creating = $state(false), newJobEdited = $state(false);
   let studioTab = $state<StudioTab>('instructions'), editorExpanded = $state(false);
   const contractSplit = $derived(!editorExpanded && split && width - register - 10 >= CONTRACT_SPLIT_MIN_REMAINING_WIDTH);
   let selectedRunNumber = $state<number | null>(null), inspectedVersion = $state<number | null>(null);
   let diffBaseVersion = $state<number | null>(null), confirmingDelete = $state(false);
   let statusNotice = $state(''), errorNotice = $state(''), syncing = $state(false), syncFailed = $state(false);
-  let operation = $state<'write' | 'guarded' | null>(null);
-  const busy = $derived(operation !== null);
+  let operation = $state<'write' | 'guarded' | null>(null), submitting = $state(false);
+  const busy = $derived(operation !== null || submitting);
   let driftReview = $state<DriftReviewState | null>(null);
   let listError = $state(''), listed = $state(false);
   const staleJobs = new Set<string>();
@@ -142,12 +142,6 @@
     if (jobRevisionKey(selectedJob) !== syncedJobKey) syncDraftFromJob(selectedJob, syncedBaseKey === jobKey(selectedJob));
   });
 
-  $effect(() => {
-    if (readyRepos.length === 0) { newJob.connectionId = ''; templateConnectionId = ''; return; }
-    if (!readyRepos.some((repo) => repo.connectionId === newJob.connectionId)) newJob.connectionId = readyRepos[0]!.connectionId;
-    if (!readyRepos.some((repo) => repo.connectionId === templateConnectionId)) templateConnectionId = readyRepos[0]!.connectionId;
-  });
-
   const list = bindRouteRead('factory:jobs', () => read, (result) => {
     if (result.ok) return applySnapshot(result.value);
     selectionVersion++;
@@ -156,6 +150,7 @@
       for (const repo of repositories) ownerDrafts.retireConnection(repo.connectionId);
       driftReview = null;
       listed = false; jobs = []; repositories = []; selectedJobKey = null;
+      templateConnectionId = ''; templateEdited = false;
       creating = false; newJob = createInitialNewJobForm(); statusNotice = ''; errorNotice = '';
       listError = 'Check your sign-in and repository access to load scheduled jobs.';
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
@@ -172,8 +167,11 @@
   });
 
   function applySnapshot({ items: nextJobs, repositories: nextRepos }: JobsListResponse) {
+    const previous = readyRepos;
     listError = ''; listed = true;
     jobs = nextJobs; repositories = nextRepos;
+    newJob.connectionId = refreshedJobTarget(newJob.connectionId, previous, readyRepos, creating && newJobEdited);
+    templateConnectionId = refreshedJobTarget(templateConnectionId, previous, readyRepos, templateEdited);
     if (!nextJobs.some((job) => jobKey(job) === selectedJobKey)) selectedJobKey = nextJobs[0] ? jobKey(nextJobs[0]) : null;
   }
   const replaceJob = (updated: ScheduledJob) => {
@@ -190,7 +188,10 @@
   }
 
   async function leaveNewJob() {
-    if (creating && newJobEdited && !await shell.confirm?.(discardNewJobPrompt(newJob.name))) return false;
+    if (submitting) return false;
+    const draft = newJob;
+    if (creating && newJobEdited && !await shell.confirm?.(discardNewJobPrompt(draft.name))) return false;
+    if (submitting || draft !== newJob) return false;
     creating = false; return true;
   }
   const chooseRegister = async (next: RailMode) => { if (next !== railMode && await leaveNewJob()) railMode = next; };
@@ -289,35 +290,35 @@
     });
   }
 
-  const repoJobNames = (connectionId: string) => jobs.filter((job) => job.connectionId === connectionId).map((job) => job.name);
-  function cloneTemplate(template: JobTemplate) {
-    return runAction(`Could not create job from ${template.name}.`, async () => {
-      const input = buildTemplateCreateInput(template, repoJobNames(templateConnectionId), modelCatalog.models[0]);
-      const created = await runCreateJobAction(templateConnectionId, input, 'clone_template');
-      jobs = [created, ...jobs]; railMode = 'jobs'; creating = false;
-      selectedJobKey = jobKey(created); studioTab = 'instructions';
-      statusNotice = `Created ${created.name} from ${template.name} on ${created.targetRepo}.`;
-    });
-  }
-
   function openNewJobForm() {
-    if (creating) return;
+    if (creating || submitting) return;
     creating = true; railMode = 'jobs'; newJobEdited = false;
-    newJob = { ...createInitialNewJobForm(newJob.model || modelCatalog.models[0], newJob.connectionId), branch: newJob.branch };
+    newJob = { ...createInitialNewJobForm(newJob.model || modelCatalog.models[0], newJob.connectionId || readyRepos[0]?.connectionId), branch: newJob.branch };
     statusNotice = ''; errorNotice = '';
   }
 
-  async function submitNewJob(event: SubmitEvent) {
-    event.preventDefault();
-    const built = buildBlankJobCreateInput(newJob, jobs);
-    if (!built.ok) { newJob.error = built.error; return; }
-    operation = 'write'; newJob.error = '';
+  async function createJob(input: CreateJobInput, template?: JobTemplate) {
+    const draft = newJob, id = template ? templateConnectionId : draft.connectionId;
+    if (busy || syncing || !id) return;
+    const current = () => !signal.aborted && draft === newJob && (template
+      ? railMode === 'templates' && selectedTemplate === template && templateConnectionId === id
+      : creating && draft.connectionId === id);
+    if (template) templateEdited = true;
+    submitting = true; draft.error = ''; errorNotice = '';
     try {
-      const created = await runCreateJobAction(newJob.connectionId, built.input);
-      list.cancel();
-      jobs = [created, ...jobs]; creating = false; selectedJobKey = jobKey(created);
-      studioTab = 'instructions'; statusNotice = `Created scheduled job ${created.name} (v1).`;
-    } catch (error) { newJob.error = formatJobsError(error, 'Could not create scheduled job.'); } finally { operation = null; }
+      const created = await runCreateJobAction(id, input, signal, () => {
+        if (!current()) throw new DOMException('Job target changed', 'AbortError');
+        list.cancel(); operation = 'write';
+      }, template && 'clone_template');
+      if (!current()) return;
+      jobs = [created, ...jobs]; railMode = 'jobs'; creating = false;
+      selectedJobKey = jobKey(created); studioTab = 'instructions';
+      statusNotice = template ? `Created ${created.name} from ${template.name} on ${created.targetRepo}.` : `Created scheduled job ${created.name} (v1).`;
+    } catch (error) {
+      if (!current()) return;
+      if (template) errorNotice = formatJobsError(error, `Could not create job from ${template.name}.`);
+      else draft.error = formatJobsError(error, 'Could not create scheduled job.');
+    } finally { submitting = false; operation = null; }
   }
 
   function handleBranchMutation(repo: JobRepositoryStatus, action: 'initialize' | 'recheck') {
@@ -365,7 +366,8 @@
     }, () => {
       if (!signal.aborted) modelCatalog = { state: 'unavailable', models: [] };
     });
-    const release = shell.guardLeave?.(() => creating && newJobEdited);
+    const release = shell.guardLeave?.(() => submitting
+      ? 'Leaving won’t cancel a job creation request already sent. Check Jobs before trying again.' : creating && newJobEdited);
     return () => { release?.(); preserveJob(); };
   });
 </script>
@@ -381,7 +383,7 @@
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.refresh} vector-effect="non-scaling-stroke" /></svg>
         {syncing ? 'Syncing…' : 'Sync'}
       </button>
-      <button type="button" class="primary" data-primary-action disabled={!listed || creating} onclick={openNewJobForm}>
+      <button type="button" class="primary" data-primary-action disabled={!listed || creating || submitting} onclick={openNewJobForm}>
         <svg class="btn-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.plus} vector-effect="non-scaling-stroke" /></svg>
         New job
       </button>
@@ -408,11 +410,11 @@
     onCloseDrift={() => { driftReview = null; }} />
 
   <div class="workbench" bind:clientWidth={width} style:grid-template-columns={split ? `${register}px 8px minmax(0, 1fr)` : undefined}>
-    <JobsRailPane {uid} {docked} {railMode} {creating} {jobs} {filteredJobs} {repositories}
+    <JobsRailPane {uid} {docked} {railMode} {creating} {submitting} {jobs} {filteredJobs} {repositories}
       {selectedJobKey} {selectedTemplateId} bind:filterText bind:filterStatus bind:filterRepository
       {activeCount} {pausedCount} {decisionCount} {totalMeasuredCredits}
       onChooseRegister={chooseRegister} onSelectJob={selectJob}
-      onSelectTemplate={(id) => { selectedTemplateId = id; }} onOpenNewJobForm={openNewJobForm} />
+      onSelectTemplate={(id) => { selectedTemplateId = id; templateEdited = true; }} onOpenNewJobForm={openNewJobForm} />
 
     {#if split}
       <PaneDivider storageKey="jobs.register" label="Job register width" axis="x" min={MIN_REGISTER_WIDTH} max={Math.min(MAX_REGISTER_WIDTH, width - 540)}
@@ -421,15 +423,14 @@
 
     <section class="sheet inspector" aria-label="Job inspector" bind:clientHeight={inspectorHeight}>
       {#if railMode === 'templates'}
-        <JobContractPane mode="template" {uid} {busy} {modelCatalog} {readyRepos} {initializableRepos}
-          {selectedTemplate} bind:templateConnectionId
-          onCloneTemplate={cloneTemplate}
+        <JobContractPane mode="template" {uid} busy={busy || syncing} {submitting} {jobs} {modelCatalog} {readyRepos} {initializableRepos}
+          {selectedTemplate} bind:templateConnectionId={() => templateConnectionId, (id: string) => { templateConnectionId = id; templateEdited = true; }}
+          onCreateJob={createJob}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
       {:else if creating}
-        <JobContractPane mode="create" {uid} {busy} {modelCatalog} {readyRepos} {initializableRepos}
-          bind:newJob onSubmitNewJob={submitNewJob} onCancelNewJob={leaveNewJob}
+        <JobContractPane mode="create" {uid} busy={busy || syncing} {submitting} {jobs} {modelCatalog} {readyRepos} {initializableRepos}
+          bind:newJob onCreateJob={createJob} onCancelNewJob={leaveNewJob}
           onMarkNewJobEdited={() => { newJobEdited = true; }}
-          existingNames={repoJobNames(newJob.connectionId)}
           onInitializeBranch={(repo) => void handleBranchMutation(repo, 'initialize')} />
       {:else if selectedJob && draftContract}
         {@const job = selectedJob}
