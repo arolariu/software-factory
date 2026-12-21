@@ -16,26 +16,22 @@
     AgentVersionContent,
   } from '../../../shared/slices/agents/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { type PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { type PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { hiddenCharactersLabel } from '../../shell/ui/units.js';
   import OpenFileTabs from '../../shell/ui/OpenFileTabs.svelte';
   import AgentDetail from './AgentDetail.svelte';
   import AgentEditor from './AgentEditor.svelte';
   import AgentSource from './AgentSource.svelte';
-  import {
-    downloadTextFile,
-    fieldMessage,
-    hiddenCharactersLabel,
-    readStore,
-    sendStore,
-  } from './api.js';
+  import { downloadTextFile, fieldMessage } from './api.js';
   import {
     AGENT_PHASE_CHIP_LABELS,
     AGENT_PHASE_FILTER_LABELS,
+    AGENTS_API_PATH,
   } from './constants.js';
 
   interface UploadConflict {
@@ -133,7 +129,7 @@
     const signal = AbortSignal.any([lifetime.signal, briefRead.signal]);
     try {
       const content = await readStore<AgentVersionContent>(
-        `/api/settings/agents/${encodeURIComponent(agent.id)}/versions/${agent.latestVersion}`,
+        `${AGENTS_API_PATH}/${encodeURIComponent(agent.id)}/versions/${agent.latestVersion}`,
         signal,
       );
       if (!signal.aborted) briefContent = content;
@@ -180,10 +176,10 @@
   async function offerUploadVersion(existingId: string | undefined, uploadedMd: string, note: string) {
     const holder = existingId === undefined
       ? undefined
-      : await readStore<AgentDetailDto>(`/api/settings/agents/${encodeURIComponent(existingId)}`, lifetime.signal);
+      : await readStore<AgentDetailDto>(`${AGENTS_API_PATH}/${encodeURIComponent(existingId)}`, lifetime.signal);
     if (holder?.agent.origin === 'owner') {
       const existingContent = await readStore<AgentVersionContent>(
-        `/api/settings/agents/${encodeURIComponent(holder.agent.id)}/versions/${holder.agent.latestVersion}`,
+        `${AGENTS_API_PATH}/${encodeURIComponent(holder.agent.id)}/versions/${holder.agent.latestVersion}`,
         lifetime.signal,
       );
       conflict = { existing: holder.agent, existingContent, uploadedMd, note, showDiff: false };
@@ -198,7 +194,7 @@
     try {
       saved = (await trackAction('ui.action.capability.agent_create', {
         'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'create',
-      }, () => sendStore<AgentSaved>('/api/settings/agents', 'POST', {
+      }, () => sendStore<AgentSaved>(AGENTS_API_PATH, 'POST', {
         agentMd,
         ...(note ? { note } : {}),
       }, lifetime.signal)))!;
@@ -216,7 +212,7 @@
       'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'edit', 'agent.id': current.existing.id,
     }, async (ctx) => {
       const saved = (await sendStore<AgentSaved>(
-        `/api/settings/agents/${encodeURIComponent(current.existing.id)}/versions`,
+        `${AGENTS_API_PATH}/${encodeURIComponent(current.existing.id)}/versions`,
         'POST',
         {
           baseVersion: current.existing.latestVersion,
@@ -251,7 +247,7 @@
         return;
       }
       const saved = (await sendStore<AgentSaved>(
-        `/api/settings/agents/${encodeURIComponent(source.id)}/duplicate`,
+        `${AGENTS_API_PATH}/${encodeURIComponent(source.id)}/duplicate`,
         'POST',
         { name: targetName },
         lifetime.signal,
@@ -267,7 +263,7 @@
     void perform(() => trackAction('ui.action.capability.agent_delete', {
       'ui.component': 'AgentsPage', 'capability.kind': 'agent', 'capability.action': 'delete', 'agent.id': agent.id,
     }, async (ctx) => {
-      await sendStore(`/api/settings/agents/${encodeURIComponent(agent.id)}`, 'DELETE', undefined, lifetime.signal, ctx);
+      await sendStore(`${AGENTS_API_PATH}/${encodeURIComponent(agent.id)}`, 'DELETE', undefined, lifetime.signal, ctx);
       status = `Deleted ${agent.name} from ${agent.gitBranch}.`;
       selectedId = undefined;
       await load(undefined, ctx);

@@ -6,7 +6,7 @@ import {
   fitActivityPayload,
   lifecycleActivitySdkType,
   lifecycleActivitySourceVersion,
-  maxConsoleInlineChars,
+  MAX_CONSOLE_INLINE_CHARS,
   redactAndTruncate,
   redactSecrets,
   redactUrlQuerySecrets,
@@ -98,6 +98,13 @@ describe('activity redactSecrets and redactUrlQuerySecrets', () => {
     expect(output).toContain('safe: normal output line');
   });
 
+  it('redacts Basic headers embedded in ordinary and escaped JSON console text', () => {
+    const header = JSON.stringify({ Authorization: 'Basic syntheticValue' });
+    const output = redactSecrets(`plain: ${header}\nescaped: ${JSON.stringify(header)}`);
+    expect(output).not.toContain('syntheticValue');
+    expect(output.match(/\[REDACTED\]/g)).toHaveLength(2);
+  });
+
   it('redacts all 12 sensitive URL query params while preserving non-sensitive params and punctuation', () => {
     const sensitiveParams = [
       'token',
@@ -133,11 +140,11 @@ describe('activity redactSecrets and redactUrlQuerySecrets', () => {
   it('truncates console text and redacts before truncating in redactAndTruncate', () => {
     expect(truncateConsoleText('hello', 10)).toEqual({ text: 'hello', truncated: false });
 
-    const longInput = 'a'.repeat(maxConsoleInlineChars + 50);
+    const longInput = 'a'.repeat(MAX_CONSOLE_INLINE_CHARS + 50);
     const clipped = truncateConsoleText(longInput);
     expect(clipped.truncated).toBe(true);
-    expect(clipped.originalChars).toBe(maxConsoleInlineChars + 50);
-    expect(clipped.text.length).toBeLessThanOrEqual(maxConsoleInlineChars);
+    expect(clipped.originalChars).toBe(MAX_CONSOLE_INLINE_CHARS + 50);
+    expect(clipped.text.length).toBeLessThanOrEqual(MAX_CONSOLE_INLINE_CHARS);
 
     const res = redactAndTruncate(
       `https://api.example.com/v1?access_token=tok_secret&ok=1 ${'x'.repeat(200)}`,

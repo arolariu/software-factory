@@ -1,7 +1,7 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { McpServerPage } from '../../../shared/slices/mcp-servers/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import { PortalReadError, readStore } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import {
   MCP_LISTING_REASON_MESSAGES,
@@ -17,11 +17,6 @@ export function listMcpServers(archived: boolean, cursor: string | undefined, si
   return readStore(`${MCP_SERVERS_API_PATH}?${query}`, signal, traceContext);
 }
 
-/** Performs a traced JSON GET against an MCP servers store endpoint. */
-export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
-  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
-}
-
 async function dispatchStore(
   url: string,
   method: 'POST' | 'PUT' | 'DELETE',
@@ -31,7 +26,7 @@ async function dispatchStore(
   isCurrent?: () => boolean,
 ): Promise<Response | undefined> {
   const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
+  const { csrfToken } = await readStore<CsrfDto>('/api/auth/csrf', signal, parentCtx);
   if (isCurrent && (signal.aborted || !isCurrent())) return;
   const response = await tracedFetch(
     url,
@@ -45,18 +40,6 @@ async function dispatchStore(
   );
   if (!response.ok) throw await PortalReadError.from(response);
   return response;
-}
-
-/** Performs a CSRF-protected JSON mutation against an MCP servers endpoint, returning `undefined` on `204`. */
-export async function sendStore<T>(
-  url: string,
-  method: 'POST' | 'PUT' | 'DELETE',
-  body: object | undefined,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<T | undefined> {
-  const response = await dispatchStore(url, method, body, signal, traceContext);
-  return !response || response.status === 204 ? undefined : ((await response.json()) as T);
 }
 
 /** Returns false only if the reviewed removal was cancelled before dispatch. */
@@ -84,9 +67,4 @@ export function fieldMessage(problem: { field: string; code: string }): string {
 /** Translates a failed remote MCP tool-listing reason code into an actionable owner message. */
 export function listingMessage(reason: string): string {
   return MCP_LISTING_REASON_MESSAGES[reason] ?? `The server's tools couldn't be listed (${reason}).`;
-}
-
-/** Formats a singular/plural hidden Unicode character count badge label. */
-export function hiddenCharactersLabel(count: number): string {
-  return count === 1 ? '1 hidden character' : `${count} hidden characters`;
 }

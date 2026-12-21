@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../shared/core/schemas.js';
+import { MAX_JSON_BLOCK_BYTES } from './constants.js';
 import { lastJsonBlock } from './instructions/primitives.js';
 import { runLimits, type Plan, type PlanPiece } from './types.js';
 
@@ -11,7 +12,6 @@ export type PlanProblem = 'NO_PLAN_BLOCK' | 'PLAN_TOO_LARGE' | 'PLAN_JSON_INVALI
   | 'PLAN_DEPENDENCY_INVALID' | 'PLAN_CYCLE' | 'SUMMARY_MISSING' | 'SUMMARY_TOO_LONG';
 type PlanResult = { ok: true; plan: Plan } | { ok: false; reason: PlanProblem; summary: string };
 
-const maxBlockBytes = 32_768;
 const bounded = (maxLength: number) => Type.String({ minLength: 1, maxLength });
 const summaryText = bounded(4_000);
 const pieceList = Type.Array(strictObject({
@@ -35,7 +35,7 @@ function hasCycle(pieces: readonly PlanPiece[]) {
 // A plan block's JSON within the size limit, matching its schema, with pieces that fit together.
 function readBlock(json: string): { ok: true; block: Static<typeof replyBlock> } | { ok: false; reason: PlanProblem } {
   const fail = (reason: PlanProblem) => ({ ok: false, reason }) as const;
-  if (Buffer.byteLength(json) > maxBlockBytes) return fail('PLAN_TOO_LARGE');
+  if (Buffer.byteLength(json) > MAX_JSON_BLOCK_BYTES) return fail('PLAN_TOO_LARGE');
   let value: unknown;
   try {
     value = JSON.parse(json);

@@ -1,13 +1,13 @@
 ---
 version: 1
-slug: "src-web-jobs-jobspage-svelte"
-primary_target: "src/web/jobs/JobsPage.svelte"
-related_targets: ["src/web/jobs/jobs-model.ts","src/web/jobs/JobRunEvidence.svelte"]
+slug: "src-web-slices-jobs-jobspage-svelte"
+primary_target: "src/web/slices/jobs/JobsPage.svelte"
+related_targets: ["src/web/slices/jobs/model.ts","src/web/slices/jobs/components/JobRunEvidence.svelte"]
 ---
 
 # Scheduled Copilot jobs
 
-Mode: operate. The [Jobs page](../../src/web/jobs/JobsPage.svelte) at `/jobs`
+Mode: operate. The [Jobs page](../../src/web/slices/jobs/JobsPage.svelte) at `/jobs`
 lets the owner schedule recurring Copilot work for a repository.
 
 ## Direction contract
@@ -21,7 +21,7 @@ history of labeled pills: green passed, red failed, amber awaiting review,
 grey no run. Preserve running and unknown states. Reserve monospace for
 cron expressions, hashes, versions and instructions.
 
-**STORY:** Show [what each policy writes](../../src/web/jobs/jobs-model.ts)
+**STORY:** Show [what each policy writes](../../src/web/slices/jobs/model.ts)
 in template previews and when creating or editing a job. Factory-managed jobs
 save reports or drafts on the artifact branch. The owner publishes individual
 issues. GitHub-managed draft PR jobs open a tracking issue with the instructions
@@ -32,12 +32,6 @@ cannot run.
 register. Put the contract beside the studio and pin output below both.
 Resize the register width, contract width and output height independently.
 Stack on narrow screens without hiding the selected result.
-
-**FORM:** Pinned output with Run ledger, first final refinement,
-`seed:5409e27c9213b765`. Selected target: `jobs-pinned-ledger.html`. This
-replaces the previous full-width history (`seed:8c05621f72a99e60`).
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
 
 ## Selection and actions
 
@@ -53,5 +47,4 @@ replaces the previous full-width history (`seed:8c05621f72a99e60`).
   contract, saving instructions and running the job. Preview the artifact
   branch write before using a starter template.
 - Use keyboard-operable resizers and restore focus on return. Empty, skipped,
-  failed, unmeasured and partially read results are distinct. Study-only
-  sample switches and resize hints are not production actions.
+  failed, unmeasured and partially read results are distinct.

@@ -1,20 +1,22 @@
 import { addAbortListener } from 'node:events';
+import {
+  COST_HYDRATION_MAX_CANDIDATES,
+  COST_HYDRATION_PASS_TIMEOUT_MS,
+  COST_HYDRATION_SOURCE_TIMEOUT_MS,
+} from './constants.js';
 import type { createRunStore } from './store/store.js';
 import { captureCost, costObservationMarker, recoverPersistedCosts } from './costs.js';
 import type { AgentTask, RunAccess, SessionRecord, SessionUsage } from './types.js';
 import { domainOperation } from '../../core/telemetry/domain.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 
-const maxCandidates = 50;
-const passTimeoutMs = 30_000;
-const sourceTimeoutMs = 5_000;
 const measured = (usage: SessionUsage | null) => usage !== null &&
   [usage.aiCredits, usage.premiumRequests].some((value) => value !== null && Number.isFinite(value) && value >= 0);
 
 type SignalScope = <T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>;
 
 async function bounded<T>(signal: AbortSignal, scope: SignalScope, work: (signal: AbortSignal) => Promise<T>): Promise<T> {
-  const deadline = AbortSignal.any([signal, AbortSignal.timeout(sourceTimeoutMs)]);
+  const deadline = AbortSignal.any([signal, AbortSignal.timeout(COST_HYDRATION_SOURCE_TIMEOUT_MS)]);
   deadline.throwIfAborted();
   const cancelled = Promise.withResolvers<never>();
   const listener = addAbortListener(deadline, () => cancelled.reject(deadline.reason));
@@ -49,11 +51,11 @@ export async function hydrateCosts(deps: {
         checkpoint.sourceCoverage?.aiCredits ?? null, checkpoint.sourceCoverage?.premiumRequests ?? null,
       ]),
     );
-    const signal = AbortSignal.any([deps.signal, AbortSignal.timeout(passTimeoutMs)]);
+    const signal = AbortSignal.any([deps.signal, AbortSignal.timeout(COST_HYDRATION_PASS_TIMEOUT_MS)]);
     let captured = 0;
     let unavailable = 0;
     let failed = 0;
-    const candidates = store.costHydrationCandidates(maxCandidates, random);
+    const candidates = store.costHydrationCandidates(COST_HYDRATION_MAX_CANDIDATES, random);
     for (const row of candidates) {
       if (signal.aborted) break;
       // Local factory-managed and BYOC turns record durable SDK cost checkpoints directly on completion.

@@ -7,6 +7,7 @@
   import { exportCoverage, runsToCsv } from '../export-data.js';
   import { plural } from '../../workbench/scope-sync.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
+  import { INSIGHTS_DRAWER_INITIAL_HEIGHT_PX } from '../constants.js';
   import RunComparison from './RunComparison.svelte';
   import {
     formatCredits,
@@ -65,7 +66,7 @@
 
   const uid = $props.id();
   let folded = $state(false);
-  let height = $state(306);
+  let height = $state<number>(INSIGHTS_DRAWER_INITIAL_HEIGHT_PX);
   let viewport = $state(720);
   let expandedRun = $state<string | null>(null);
   let compared = $state.raw<string[]>([]);
@@ -151,7 +152,7 @@
   <aside class="drawer" class:folded aria-labelledby={`${uid}-runs`} aria-busy={loading}
     style:block-size={folded ? 'auto' : `${height}px`}>
     {#if !folded}
-      <PaneDivider storageKey="insights.drawer" label="Resize evidence" axis="y" value={height} initial={306} min={Math.min(196, viewport / 2)}
+      <PaneDivider storageKey="insights.drawer" label="Resize evidence" axis="y" value={height} initial={INSIGHTS_DRAWER_INITIAL_HEIGHT_PX} min={Math.min(196, viewport / 2)}
         max={Math.floor(viewport * .68)} endPane={`${uid}-grid`} onResize={(size) => { height = size; }} />
     {/if}
     <header class="drawer-head">

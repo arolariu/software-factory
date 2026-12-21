@@ -9,7 +9,7 @@ import { createRunStore, type NewRun } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import type { PullFile, RunPorts } from '../../types.js';
 import {
   commitSubject,
@@ -133,13 +133,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     },
   };
 }
-
-const unusedWorkMode: WorkModeStrategy = {
-  start: forbiddenCall('workMode.start'),
-  observe: forbiddenCall('workMode.observe'),
-  followUp: forbiddenCall('workMode.followUp'),
-  retry: forbiddenCall('workMode.retry'),
-};
 
 function createMockWorkspace(workspacesRoot: string, fakePorts: ReturnType<typeof createFakePorts>) {
   const workingTree = new Map<string, string>();
@@ -301,7 +294,6 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
       ports: strictPorts,
       store,
       effects: runner,
-      workMode: unusedWorkMode,
       now,
       newId: () => 'id-1',
       signal: options.signal,

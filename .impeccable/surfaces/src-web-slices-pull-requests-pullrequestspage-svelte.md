@@ -1,7 +1,7 @@
 ---
 version: 1
-slug: "src-web-work-pullrequestspage-svelte"
-primary_target: "src/web/work/PullRequestsPage.svelte"
+slug: "src-web-slices-pull-requests-pullrequestspage-svelte"
+primary_target: "src/web/slices/pull-requests/PullRequestsPage.svelte"
 related_targets: []
 ---
 
@@ -18,11 +18,7 @@ filters repository snapshots and enriches them with the associated run.
 
 **STORY:** Combine repository, origin, GitHub state, run and check conditions. Clear one condition or all. Expand the selected record to inspect its branch and run evidence. Open the linked run or review the PR on GitHub as distinct operations.
 
-**FIRST VIEWPORT:** Keep the query bar beside the title, count and Sync. Rows combine PR, title, repository, GitHub state, run, pending action, pieces, checks, credits and age. Target 30px sample rows, 18 visible at 1080 x 720 without lateral scrolling.
-
-**FORM:** Cross-filter table, third dense card, with Query bar, fourth filter refinement, `seed:156ffb23a7e08cc5`. Selected local sketch: `pr-queries.html`.
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+**FIRST VIEWPORT:** Keep the query bar beside the title, count and Sync. Rows combine PR, title, repository, GitHub state, run, pending action, pieces, checks, credits and age. Target 30px for [single-line rows](../design-full.md#layout). Allow full dates to wrap without lateral scrolling.
 
 ## Keep
 

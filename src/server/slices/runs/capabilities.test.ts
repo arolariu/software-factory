@@ -840,6 +840,10 @@ it('reports exact BYOC precondition codes and admits workMode=byoc using portal 
   const filteredOpts = await caps.options(requester, 'conn', {});
   expect(filteredOpts.workModes.byoc).toEqual({ available: true });
   expect(filteredOpts.byocRunners?.map((r) => r.id)).toEqual([runnerB]);
+  await expect(caps.admit(requester, 'conn', start({ workMode: 'byoc' }))).resolves.toMatchObject({ runnerId: runnerB });
+  await expect(
+    caps.admit(requester, 'conn', start({ workMode: 'byoc', runnerId: runnerPending })),
+  ).rejects.toThrow('CAPABILITY_UNAVAILABLE');
 
   // 9. Disables BYOC under Team runs mode = 'factory_managed' (sessions on this host only).
   const hostOnlyCaps = createRunCapabilities({

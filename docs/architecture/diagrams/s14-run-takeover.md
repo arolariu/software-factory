@@ -16,11 +16,12 @@ sequenceDiagram
     Owner->>B: Confirm previous factory stopped and choose recovery or retirement
   end
   B-->>Owner: Present state and provenance
-  Owner->>B: Confirm with request ID and expected epoch
+  Owner->>B: Confirm with request ID, epoch and reviewed blob for resume
   B->>GH: Re-read run
   alt Stale or terminal
     B-->>Owner: Refuse takeover and refresh
   else Eligible
+    B->>B: Persist takeover intent
     B->>GH: Conditional commit with next ownership epoch
     GH-->>B: Confirmed head
     B->>B: Bind local access and reconcile work
@@ -35,9 +36,10 @@ sequenceDiagram
 ```
 
 The two installations belong to one owner. A conditional write can itself race or
-return an unknown result. The [command handler](../../../src/server/slices/runs/commands/commands.ts)
+return an unknown result. The [command handler](../../../src/server/slices/runs/commands/merge-and-takeover.ts)
 keeps takeover intent for reconciliation rather than treating a timeout as success.
+See [sync and ownership](../data-model.md#sync-and-ownership).
 For [Classic Git](../../operations.md#move-or-recover-a-classic-git-repository), the
 claim also checks the tracker head, checkpoint blob, target and run refs. Copies
 do not coordinate. An ownership change does not stop a separate installation.
-See the [sync design](../../superpowers/specs/2026-12-10-branch-metadata-sync-design.md).
+See the [archived sync design](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-10-branch-metadata-sync-design.md).

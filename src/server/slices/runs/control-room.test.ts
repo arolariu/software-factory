@@ -5,8 +5,8 @@ import { RunDetailResponse, RunPulseResponse, RunsOverviewResponse } from '../..
 import { openMigratedTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from './store/run-effects.js';
 import { createRunStore, type NewRun, type NewSession } from './store/store.js';
+import { pieceNotes } from './piece-context.js';
 import { usageCandidatesSql } from './store/telemetry-costs-queries.js';
-import { pieceNotes } from './runtimes/github-managed/pieces.js';
 import { createRunReads } from './reads.js';
 import { captureCost } from './costs.js';
 import {

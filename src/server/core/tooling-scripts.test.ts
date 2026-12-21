@@ -1,6 +1,6 @@
 import { execFileSync, spawn, type ChildProcess } from 'node:child_process';
 import { EventEmitter, once } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
@@ -426,6 +426,30 @@ setTimeout(() => process.exit(1), 10000);
     expect(hasCompleteDistArtifacts(fakeRoot)).toBe(false);
     writeFileSync(join(fakeRoot, 'dist/build.json'), '{"revision":null,"builtAt":null,"runUrl":null}\n');
     expect(hasCompleteDistArtifacts(fakeRoot)).toBe(true);
+  });
+
+  it('clears only server and shared outputs before a rebuild', () => {
+    const buildArtifactsScript = resolve(repoRoot, 'scripts/build-artifacts.mjs');
+    const fakeRoot = mkdtempSync(join(tmpdir(), 'sf-build-clean-'));
+    tempDirs.push(fakeRoot);
+    mkdirSync(join(fakeRoot, 'scripts'));
+    const script = join(fakeRoot, 'scripts/build-artifacts.mjs');
+    copyFileSync(buildArtifactsScript, script);
+    for (const dir of ['server', 'shared', 'web', 'agents']) {
+      mkdirSync(join(fakeRoot, 'dist', dir), { recursive: true });
+      writeFileSync(join(fakeRoot, 'dist', dir, 'old.js'), 'old\n');
+    }
+
+    const { scripts } = JSON.parse(readFileSync(join(repoRoot, 'package.json'), 'utf8')) as {
+      scripts: { build: string };
+    };
+    expect(scripts.build.startsWith('node scripts/build-artifacts.mjs --clean-server && ')).toBe(true);
+    execFileSync(process.execPath, [script, '--clean-server']);
+    expect(existsSync(join(fakeRoot, 'dist/server'))).toBe(false);
+    expect(existsSync(join(fakeRoot, 'dist/shared'))).toBe(false);
+    expect(existsSync(join(fakeRoot, 'dist/web/old.js'))).toBe(true);
+    expect(existsSync(join(fakeRoot, 'dist/agents/old.js'))).toBe(true);
+    expect(() => execFileSync(process.execPath, [script, '--clean-server'])).not.toThrow();
   });
 
   it('copies SQL migrations, replaces stale dist/agents, normalizes timestamps, and rejects invalid stamps in buildArtifacts', async () => {

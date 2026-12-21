@@ -6,7 +6,7 @@
     ToolDto,
     ToolListing,
   } from '../../../../shared/slices/mcp-servers/schemas.js';
-  import { hiddenCharactersLabel } from '../api.js';
+  import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
   import { MCP_DECLARED_ROLES } from '../constants.js';
   import { rolePips } from '../infographic.js';
 

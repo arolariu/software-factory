@@ -46,7 +46,7 @@ it('opens an exact record, searches local evidence and copies only the chosen re
   history.replaceState({ factoryPosition: 7 }, '', '/information?record=byoc-plan&short=1#information-report');
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   const { url, replaceView } = mountWithHistory();
-  await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: /The BYOC runner prepares and pushes the plan/ })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'Full descriptions' })).toBeVisible();
   const search = page.getByRole('searchbox', { name: 'Search information' });
   await search.fill('no match [');

@@ -13,7 +13,7 @@ import {
   type LocalToolContextInput,
 } from '../factory-tools.js';
 import { createPermissionGuard, type PermissionDecisionEvent } from '../permission-guard/guard.js';
-import { redactAndTruncate } from '../redact.js';
+import { redactAndTruncate } from '../../../../../core/security/activity-redact.js';
 import {
   createWindowsHeadlessPowerShellTool,
   WINDOWS_EXCLUDED_SHELL_TOOLS,

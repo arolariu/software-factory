@@ -1,8 +1,11 @@
 blank_issues_enabled: true
 contact_links:
-  - name: Report a security concern privately
+  - name: Report a vulnerability or data exposure privately
     url: https://github.com/arolariu/software-factory/blob/main/SECURITY.md
-    about: Do not disclose security details in a public issue.
-  - name: Setup and troubleshooting
+    about: Find the private contact and what to include. Do not open a public issue.
+  - name: Troubleshoot setup, access and runs
     url: https://github.com/arolariu/software-factory/blob/main/SUPPORT.md
-    about: Check setup, repository access, run availability and recovery before filing a bug.
+    about: Check setup codes, GitHub permissions, runner readiness and interrupted writes.
+  - name: Read the documentation
+    url: https://github.com/arolariu/software-factory/blob/main/docs/README.md
+    about: Find deployment guides, runtime comparisons, architecture decisions and open proposals.

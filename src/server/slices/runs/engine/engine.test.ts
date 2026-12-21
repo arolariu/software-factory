@@ -25,7 +25,7 @@ import { githubPieces } from '../runtimes/github-managed/pieces.js';
 import { githubPlanning } from '../runtimes/github-managed/planning.js';
 import { githubWatch } from '../runtimes/github-managed/pull.js';
 import { marker } from '../instructions/shared-instructions.js';
-import type { Phase, WorkModeStrategy } from '../phase.js';
+import type { Phase } from '../phase.js';
 import { toPullRequestHostPort } from '../runtimes/factory-managed/host-port.js';
 import type { LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import type { LocalSessionSupervisor } from '../runtimes/factory-managed/sessions/supervisor.js';
@@ -53,7 +53,6 @@ const plan: Plan = {
   ],
 };
 const unused = () => Promise.reject(new Error('The engine tests inject their phases.'));
-const strategy: WorkModeStrategy = { conflictResolution: true, start: unused, observe: unused, followUp: unused, retry: unused };
 const task = (id: string, state: AgentTask['state']): AgentTask => ({
   id, state, createdAt: 0, updatedAt: 0, creatorId: '14', pullNumbers: [], url: null, usage: null, error: null,
 });
@@ -69,7 +68,7 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
   ports.state.now = now;
   const open = vi.fn<RunAccess['open']>(async () => ports);
   const offered = vi.fn((_run: RunRecord) => true);
-  const workModes = vi.fn((_mode: WorkMode) => strategy);
+  const supportsConflictResolution = vi.fn((_mode: WorkMode) => true);
   const injected = {
     githubPlanning: vi.fn<Phase>(async () => {}), githubPieces: vi.fn<Phase>(async () => {}),
     githubConflicts: vi.fn<Phase>(async () => {}),
@@ -77,10 +76,10 @@ function fixture(phases: Partial<Record<PhaseName, Phase>> = {}) {
   };
   let ids = 0;
   const engine = createRunEngine({
-    store, effects, access: { open }, offered, workModes, now, newId: () => `id-${++ids}`, phases: injected,
+    store, effects, access: { open }, offered, supportsConflictResolution, now, newId: () => `id-${++ids}`, phases: injected,
   });
   return {
-    db, clock, store, effects, ports, open, offered, workModes, phases: injected, engine,
+    db, clock, store, effects, ports, open, offered, supportsConflictResolution, phases: injected, engine,
     run: seedRun(db, store, { workMode: 'github_managed' }),
   };
 }
@@ -169,7 +168,7 @@ it('advances one due run per call and never overlaps', async () => {
 });
 
 it('blocks needs_auth when the grant is revoked and resumes after reconnect', async () => {
-  const { engine, store, clock, open, workModes, phases, run } = fixture();
+  const { engine, store, clock, open, supportsConflictResolution, phases, run } = fixture();
   for (const code of ['REAUTH_REQUIRED', 'ACCESS_LOST', 'ACCOUNT_CHANGED'] as const) {
     open.mockRejectedValueOnce(new RunAccessLost(code));
     await engine.runNext();
@@ -186,9 +185,9 @@ it('blocks needs_auth when the grant is revoked and resumes after reconnect', as
   await engine.runNext();
   expect(store.run(run.id)).toMatchObject({ state: 'planning', resumeState: null, attentionCode: null });
   expect(phases.githubPlanning).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
-    run: expect.objectContaining({ state: 'planning' }), workMode: strategy, signal: expect.any(AbortSignal),
+    run: expect.objectContaining({ state: 'planning' }), supportsConflictResolution: true, signal: expect.any(AbortSignal),
   }));
-  expect(workModes).toHaveBeenCalledWith('github_managed');
+  expect(supportsConflictResolution).toHaveBeenCalledWith('github_managed');
   expect(store.activity(run.id, 10).map(({ label }) => label)).toEqual(['Planning', 'Needs auth']);
 });
 
@@ -962,7 +961,7 @@ it.each(['completed', 'failed', 'unmeasured', 'detached'] as const)('stops remed
 });
 
 it.each(['confirmed', 'uncertain'] as const)('detaches a %s remediation before round transition after restart', async (state) => {
-  const { run, store, effects, ports, commands, tick, clock, open, offered, workModes } = remediationFixture();
+  const { run, store, effects, ports, commands, tick, clock, open, offered, supportsConflictResolution } = remediationFixture();
   await tick();
   const row = store.activeSession(run.id, 'implementer', 'p1')!;
   const effect = effects.find(run.id, 'post_comment', row.pendingTurnId!)!;
@@ -974,7 +973,7 @@ it.each(['confirmed', 'uncertain'] as const)('detaches a %s remediation before r
   }
   commands.stop({ id: 'alice' }, run.id);
   const restarted = createRunEngine({
-    store, effects, access: { open }, offered, workModes, now: () => clock.now, newId: () => 'restart',
+    store, effects, access: { open }, offered, supportsConflictResolution, now: () => clock.now, newId: () => 'restart',
   });
   clock.now = store.run(run.id)!.nextPollAt;
   await restarted.runNext();
@@ -1942,7 +1941,7 @@ it('makes no new effect once a stop lands mid-tick, and ends the tick quietly', 
   expect(store.run(run.id)).toMatchObject({ state: 'stopping', nextPollAt: clock.now + pollMs.active });
 });
 
-it('uses default workModes, serializes concurrent work, handles refreshRun edge cases, and expires conflicts after opening', async () => {
+it('supports conflict resolution by default, serializes refreshes and expires conflicts after opening', async () => {
   const db = openMigratedTestDb();
   databases.push(db);
   const clock = { now: 1_000_000 };
@@ -1952,13 +1951,13 @@ it('uses default workModes, serializes concurrent work, handles refreshRun edge 
   ports.state.now = () => clock.now;
   const run = seedRun(db, store, { workMode: 'github_managed' });
   const planningGate = Promise.withResolvers<void>();
-  let sawWorkMode = false;
+  let canResolveConflicts = false;
   const open = vi.fn<RunAccess['open']>(async () => ports);
   const engine = createRunEngine({
     store, effects, access: { open }, now: () => clock.now,
     phases: {
       githubPlanning: async (ctx) => {
-        sawWorkMode = ctx.workMode.conflictResolution === true;
+        canResolveConflicts = ctx.supportsConflictResolution === true;
         await planningGate.promise;
       },
     },
@@ -1966,7 +1965,7 @@ it('uses default workModes, serializes concurrent work, handles refreshRun edge 
 
   // Concurrent refreshRun waits on serialize() while runNext() is in flight.
   const tick = engine.runNext();
-  await vi.waitFor(() => expect(sawWorkMode).toBe(true));
+  await vi.waitFor(() => expect(canResolveConflicts).toBe(true));
   const refreshed = engine.refreshRun(run.id);
   planningGate.resolve();
   await Promise.all([tick, refreshed]);

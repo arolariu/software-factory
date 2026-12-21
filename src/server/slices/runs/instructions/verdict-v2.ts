@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
+import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
 import type { CriterionCheck, Finding, Verdict } from '../types.js';
 import {
   findingSchema,
@@ -58,7 +59,7 @@ export interface ExpectedReview {
 
 /** Structural character, count, and byte bounds enforced on v2 review verdict documents. */
 export const verdictV2Limits = {
-  maxBlockBytes: 32_768,
+  maxBlockBytes: MAX_JSON_BLOCK_BYTES,
   minCriteriaChecks: 1,
   maxCriteriaChecks: 8,
   maxEvidenceChars: 400,

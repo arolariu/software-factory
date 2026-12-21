@@ -9,7 +9,7 @@ import type {
   AgentVersionSummary,
 } from '../../../shared/slices/agents/schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
-import { fieldMessage, generateAgent, hiddenCharactersLabel } from './api.js';
+import { fieldMessage, generateAgent } from './api.js';
 
 let cleanup: (() => Promise<void>) | undefined;
 let unexpected: string[] = [];
@@ -898,12 +898,10 @@ it('opens complete definitions before inspection, including long source, pinned 
   }
 });
 
-it('formats agent field messages, hidden-character labels, and rejects malformed generateAgent responses', async () => {
+it('formats agent field messages and rejects malformed generateAgent responses', async () => {
   expect(fieldMessage({ field: 'agentMd', code: 'TEXT_INVALID' })).toContain('agentMd');
-  expect(fieldMessage({ field: 'agentMd', code: 'FILE_TOO_LARGE' })).toContain('256 KiB');
+  expect(fieldMessage({ field: 'agentMd', code: 'FILE_TOO_LARGE' })).toMatch(/256 KiB.*\.agent\.md/);
   expect(fieldMessage({ field: 'x', code: 'CUSTOM_CODE' })).toBe('CUSTOM_CODE');
-  expect(hiddenCharactersLabel(1)).toBe('1 hidden character');
-  expect(hiddenCharactersLabel(3)).toBe('3 hidden characters');
 
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
     if (String(input) === '/api/auth/csrf') return json({ csrfToken: 'fixture' });

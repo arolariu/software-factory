@@ -1,11 +1,11 @@
 # BYOC runner
 
 The [Rust workspace](../../../src-byoc/) implements the runner, gateway and proof
-harness. The factory supports **registration and authorization**, not dispatch of
-issue runs or jobs. This design separates the link that exists from proposed use
-of that link. The later [distribution](2026-12-10-byoc-runner-distribution-and-ui-design.md)
-and [pairing](2026-12-10-factory-byoc-pairing-and-gateway-design.md) designs replace
-the original packaging, browser UI and gateway sketches.
+harness. Paired runners execute [GitHub.com issue runs](../../architecture/diagrams/s8-byoc-run.md)
+on one branch and PR per run. BYOC scheduled jobs, one PR per piece and parked
+sessions remain proposals. See [operations](../../operations.md#pair-a-runner)
+for setup and the [runtime matrix](../../architecture/runtime-capability-matrix.md)
+for launch requirements.
 
 ## The runner link
 
@@ -29,15 +29,15 @@ control channel is a factory API endpoint.
 
 [C3b · Components](../../architecture/diagrams/c3b-runner-components.md) ·
 [S7 · Pairing](../../architecture/diagrams/s7-pair-a-runner.md) ·
-[Protocol](../../../src/server/byoc/protocol.ts) · [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)
+[Protocol](../../../src/server/slices/runners/protocol/) · [ADR 0028](../../adr/0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md)
 
-## Proposed session execution
+## Session execution
 
 [ADR 0007](../../adr/0007-byoc-sessions-run-in-containers-on-a-rust-runner.md)
 chooses one container per session rather than requiring nested virtualization on
-every owner machine. The Rust runner would supervise the SDK and container engine;
-the factory would still own planning, approvals, leases, effects and PR creation.
-Session components and integration proofs are not a complete execution adapter.
+every owner machine. The [runner](../../../src-byoc/runner/src/session_manager.rs)
+supervises the SDK and container engine; the [factory](../../../src/server/slices/runs/runtimes/byoc/)
+owns phase scheduling, approvals, leases, effects and PR creation.
 
 | Boundary | Design constraint |
 |---|---|
@@ -46,31 +46,29 @@ Session components and integration proofs are not a complete execution adapter.
 | Tools | Pin content and accepted tool definitions per role. Fetch missing blobs by digest. Forward permitted MCP calls through the factory, not through servers started with credentials inside the session. |
 | Activity | Persist normalized events before acknowledgement. Reconnect with the last acknowledged position rather than replaying every turn. |
 
-The [loadout](2026-11-29-plugins-and-loadouts-design.md) and
-[MCP gateway](2026-11-29-factory-mcp-gateway-design.md) proposals supersede the
-original in-container MCP design. The runner link gateway and the proposed MCP
-gateway have different responsibilities.
+`factory-gateway` transports link messages. The [MCP gateway](../../architecture/diagrams/s9-mcp-tool-call.md)
+in Node authorizes tool calls and contacts remote HTTPS servers. Local stdio
+tools are not runnable.
 
 ### Leases and recovery
 
-Each lease would identify one session, runner and increasing epoch. Reserve before
-offering; confirm acceptance and reject stale messages. Heartbeats renew leases.
+Each [lease](../../architecture/diagrams/m4-runner-and-lease-states.md) identifies
+one session, runner and epoch. The scheduler persists an offer before sending it.
 On reconnect, re-adopt still-current sessions, stop replaced work and replay only
 unacknowledged records. A lapsed lease is not a reason to start a second copy of a
 possibly live session. A lost runner needs recovery or explicit owner action.
 
 Parking would free capacity between turns while retaining the checkout and Copilot
-home. Resumption depends on proof 4. The
-[dispatch design](2026-11-29-byoc-runs-and-dispatch-design.md) owns scheduling,
-per-account limits, conflicts, retries and moving work between runners.
+home. That part of the [dispatch proposal](2026-11-29-byoc-runs-and-dispatch-design.md)
+depends on proof 4. Today each follow-up pass gets a new lease.
 
 ### Tokens and rotation
 
 The factory stores a runner-specific Copilot grant separately from portal access.
-The [credential design](../../adr/0009-byoc-credentials-are-issued-on-demand-and-rotated.md)
-proposes on-demand access for active leases, coordinated refresh for concurrent
-sessions and rotation when work ends. Refresh credentials remain in the factory
-vault. A session's access must not authorize an independent repository push.
+The [token broker](../../../src/server/slices/runners/token-broker.ts) handles
+on-demand access, coordinated Copilot refresh and rotation. Repository tokens
+come from the connection grant; a push first requires a `push_branch` reservation.
+Refresh credentials remain in the factory vault.
 MCP secrets do not enter the runner, loadout or session container.
 
 ## Proofs before building the rest

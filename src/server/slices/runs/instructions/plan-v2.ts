@@ -1,6 +1,7 @@
 import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
+import { MAX_JSON_BLOCK_BYTES } from '../constants.js';
 import { runLimits, type Plan, type PlanPiece, type PlanRisk } from '../types.js';
 import {
   extractMarkdownHeadings,
@@ -50,7 +51,7 @@ export interface PlanV2 extends Plan {
 
 /** Structural character, count, and byte bounds enforced on v2 plan documents. */
 export const planV2Limits = {
-  maxBlockBytes: 32_768,
+  maxBlockBytes: MAX_JSON_BLOCK_BYTES,
   maxSummaryChars: 4_000,
   maxGoalChars: 1_000,
   minNonGoals: 1,

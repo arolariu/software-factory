@@ -1,6 +1,3 @@
-/** Canonical BYOC agent roles configured and pinned by loadouts (`planner`, `implementer`, `reviewer`). */
-export const LOADOUT_ROLES = ['planner', 'implementer', 'reviewer'] as const;
-
 /** Default built-in skill names seeded into each role's initial loadout before the requester saves overrides. */
 export const DEFAULT_ROLE_BUILT_IN_SKILLS = {
   planner: ['factory-planner'],

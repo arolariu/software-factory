@@ -1,45 +1,53 @@
-name: Bug report
-description: Report unexpected behavior in the portal, server, desktop app or runner.
+name: Report a bug
+description: Show where a Software Factory workflow or its documentation breaks down.
+title: "[Bug] "
 labels: [bug]
 body:
   - type: markdown
     attributes:
       value: |
-        This report is public. For security or privacy concerns, follow the
-        [security policy](https://github.com/arolariu/software-factory/blob/main/SECURITY.md).
-        Use synthetic examples. Omit credentials, codes, private URLs, prompts, transcripts and raw logs.
+        **This report is public.** Check [troubleshooting](https://github.com/arolariu/software-factory/blob/main/SUPPORT.md)
+        first. Report [vulnerabilities and data exposures privately](https://github.com/arolariu/software-factory/blob/main/SECURITY.md).
+        Use invented data. Never paste credentials, device or pairing codes, private URLs, prompts, transcripts or full logs.
   - type: dropdown
     id: deployment
     attributes:
-      label: Where did this happen?
+      label: Where did you see the problem?
+      multiple: true
       options:
         - Local development server
         - Linux container
         - Desktop
         - BYOC runner or gateway
-        - Build, tests or documentation
+        - Build or tests
+        - Documentation
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: Build and environment
-      description: Commit or version, OS and browser if applicable. For the server, see /api/build.
+      description: Commit or version, OS and browser if relevant. For a server, check /api/build. For docs, name the page and section.
     validations:
       required: true
   - type: dropdown
     id: mode
     attributes:
-      label: Run mode, if relevant
+      label: Affected runtimes, if relevant
+      multiple: true
       options:
         - GitHub-managed
         - Factory-managed
-        - Both
+        - Bring your own compute (BYOC)
   - type: textarea
     id: steps
     attributes:
       label: How can we reproduce it?
-      description: Start with the page or command and list the steps using disposable data.
+      description: Start with the page or command. Include prerequisites and steps using disposable data.
+      placeholder: |
+        1. Open ...
+        2. Choose ...
+        3. Observe ...
     validations:
       required: true
   - type: textarea
@@ -52,6 +60,11 @@ body:
     id: observed
     attributes:
       label: What happened instead?
-      description: Include a non-sensitive error code or a redacted screenshot if useful.
+      description: Include a non-sensitive error code if available. Redact screenshots before uploading.
     validations:
       required: true
+  - type: textarea
+    id: recovery
+    attributes:
+      label: What have you tried?
+      description: If a write was interrupted, describe what appeared on GitHub. Do not repeat the write just to reproduce it.

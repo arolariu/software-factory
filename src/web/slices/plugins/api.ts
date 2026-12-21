@@ -1,5 +1,4 @@
-import { context, type Context } from '@opentelemetry/api';
-import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { Context } from '@opentelemetry/api';
 import type { McpServerDetail, ToolListing } from '../../../shared/slices/mcp-servers/schemas.js';
 import type {
   AddPluginVersion,
@@ -12,11 +11,10 @@ import type {
   PluginVersionFiles,
   PluginZipPreview,
 } from '../../../shared/slices/plugins/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
-import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { readStore, sendStore } from '../../shell/http/client.js';
+import { MCP_SERVERS_API_PATH } from '../mcp-servers/constants.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
-  MCP_SERVERS_API_PATH,
   PLUGIN_FIELD_MESSAGES,
   PLUGIN_PROBLEM_MESSAGES,
   PLUGINS_API_PATH,
@@ -32,33 +30,6 @@ export interface StarterOptions {
 }
 
 const utf8Encoder = new TextEncoder();
-
-function readPluginJson<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
-  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
-}
-
-async function sendPluginJson<T>(
-  url: string,
-  method: 'POST' | 'PUT' | 'DELETE',
-  body: object | undefined,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<T | undefined> {
-  const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
-  const response = await tracedFetch(
-    url,
-    {
-      method,
-      signal,
-      headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
-      ...(body && { body: JSON.stringify(body) }),
-    },
-    parentCtx,
-  );
-  if (!response.ok) throw await PortalReadError.from(response);
-  return response.status === 204 ? undefined : ((await response.json()) as T);
-}
 
 /** Maps a top-level plugin API problem code to an actionable message for the owner. */
 export function pluginProblemMessage(code: string | undefined): string {
@@ -207,10 +178,9 @@ export function listPlugins(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginPage> {
-  const parentCtx = traceContext ?? context.active();
   const query = new URLSearchParams({ archived: String(Boolean(options.archived)) });
   if (options.cursor) query.set('cursor', options.cursor);
-  return readPluginJson<PluginPage>(`${PLUGINS_API_PATH}?${query}`, signal, parentCtx);
+  return readStore<PluginPage>(`${PLUGINS_API_PATH}?${query}`, signal, traceContext);
 }
 
 /** Reads full plugin detail (`GET /api/settings/plugins/:id`). */
@@ -219,10 +189,10 @@ export function getPluginDetail(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginDetail> {
-  return readPluginJson<PluginDetail>(
+  return readStore<PluginDetail>(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}`,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   );
 }
 
@@ -233,10 +203,10 @@ export function getPluginVersion(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginVersionFiles> {
-  return readPluginJson<PluginVersionFiles>(
+  return readStore<PluginVersionFiles>(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/versions/${version}`,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   );
 }
 
@@ -246,12 +216,12 @@ export async function createPlugin(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginSaved> {
-  return (await sendPluginJson<PluginSaved>(
+  return (await sendStore<PluginSaved>(
     PLUGINS_API_PATH,
     'POST',
     input,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -262,12 +232,12 @@ export async function addPluginVersion(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginSaved> {
-  return (await sendPluginJson<PluginSaved>(
+  return (await sendStore<PluginSaved>(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/versions`,
     'POST',
     input,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -277,12 +247,12 @@ export async function importPluginZip(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginZipPreview | PluginSaved> {
-  return (await sendPluginJson<PluginZipPreview | PluginSaved>(
+  return (await sendStore<PluginZipPreview | PluginSaved>(
     PLUGINS_IMPORT_ZIP_API_PATH,
     'POST',
     input,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -292,12 +262,12 @@ export async function archivePlugin(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginDetail> {
-  return (await sendPluginJson<PluginDetail>(
+  return (await sendStore<PluginDetail>(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/archive`,
     'POST',
     {},
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -307,12 +277,12 @@ export async function restorePlugin(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<PluginDetail> {
-  return (await sendPluginJson<PluginDetail>(
+  return (await sendStore<PluginDetail>(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}/restore`,
     'POST',
     {},
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -322,12 +292,12 @@ export async function deletePlugin(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<void> {
-  await sendPluginJson(
+  await sendStore(
     `${PLUGINS_API_PATH}/${encodeURIComponent(id)}`,
     'DELETE',
     undefined,
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   );
 }
 
@@ -339,12 +309,12 @@ export async function setPluginServerSecret(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<void> {
-  await sendPluginJson(
+  await sendStore(
     `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}`,
     'PUT',
     { value },
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   );
 }
 
@@ -357,12 +327,12 @@ export async function confirmPluginServerSecret(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<void> {
-  await sendPluginJson(
+  await sendStore(
     `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/secrets/${encodeURIComponent(name)}/confirm`,
     'POST',
     {},
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   );
 }
 
@@ -372,12 +342,12 @@ export async function listPluginServerTools(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<ToolListing> {
-  return (await sendPluginJson<ToolListing>(
+  return (await sendStore<ToolListing>(
     `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/tool-listing`,
     'POST',
     {},
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }
 
@@ -388,11 +358,11 @@ export async function acceptPluginServerListing(
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<McpServerDetail> {
-  return (await sendPluginJson<McpServerDetail>(
+  return (await sendStore<McpServerDetail>(
     `${MCP_SERVERS_API_PATH}/${encodeURIComponent(serverId)}/tool-listings/${encodeURIComponent(listingId)}/accept`,
     'POST',
     {},
     signal,
-    traceContext ?? context.active(),
+    traceContext,
   ))!;
 }

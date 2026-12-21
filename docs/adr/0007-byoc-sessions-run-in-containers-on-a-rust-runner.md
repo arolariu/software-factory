@@ -9,9 +9,10 @@ amended_by: ["0015", "0016", "0017", "0027"]
 
 # BYOC sessions run in containers, on a cross-platform Rust runner that owns them
 
-> **Execution proposal.** The [runner](../../src-byoc/runner/) and [pairing](../architecture/diagrams/s7-pair-a-runner.md)
-> exist. The factory does not yet dispatch issue runs to the runner. See
-> [ADR 0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) for distribution and the embedded UI.
+> **Implementation scope.** The [runner](../../src-byoc/runner/) executes
+> [single-PR issue runs](../architecture/diagrams/s8-byoc-run.md) in containers.
+> Parallelism is across issues, not pieces. Parking is proposed, not implemented.
+> See [ADR 0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) for distribution and the embedded UI.
 
 The BYOC work mode ([ADR 0006](0006-skills-and-mcp-servers-reach-agents-through-byoc-runners.md)) needs a runner. It is:
 
@@ -22,7 +23,7 @@ The BYOC work mode ([ADR 0006](0006-skills-and-mcp-servers-reach-agents-through-
 
 The factory still decides what runs: plans, approval, pieces, reviews, pull requests and evidence. The runner decides how.
 
-A runner runs as many sessions at once as it reports room for, within a per-account limit that the factory sets. In BYOC runs, pieces start whenever there's room, instead of three at a time. A session takes room only while it runs: between turns it's **parked**, without a container, and a follow-up or an answer resumes it in a new one.
+A runner runs as many sessions at once as it reports room for, within a per-account limit that the factory sets. The longer-term proposal would let pieces start whenever there's room and **park** a session without its container between turns.
 
 ## Why
 

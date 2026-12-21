@@ -1,4 +1,5 @@
 import type { Phase, PhaseContext } from '../../phase.js';
+import { VISUAL_EVIDENCE_ATTENTION_CODE } from '../../constants.js';
 import { documentPaths } from './documents.js';
 import { classifyMergeability } from '../../github/mergeability.js';
 import { checkEvidenceCurrent, checksReady, holdVisualEvidence, visualEvidenceProblem } from '../../pull-checks.js';
@@ -34,7 +35,7 @@ const markerScans = new Map<string, {
 async function visualReady(ctx: PhaseContext, pull: PullInfo): Promise<boolean> {
   const problem = await visualEvidenceProblem(ctx, pull);
   if (problem === null) return true;
-  ctx.store.updateConflictStage(ctx.run.id, { outcome: 'failed', problemCode: 'VISUAL_EVIDENCE_INVALID' });
+  ctx.store.updateConflictStage(ctx.run.id, { outcome: 'failed', problemCode: VISUAL_EVIDENCE_ATTENTION_CODE });
   holdVisualEvidence(ctx, problem);
   return false;
 }
@@ -582,7 +583,7 @@ export async function enterConflictStage(ctx: PhaseContext, pull: PullInfo): Pro
   if (!supportedTarget(ctx, pull)) {
     return fail(ctx, pull, codes.targetUnsupported, unsupportedTargetNote(ctx, pull));
   }
-  if (ctx.workMode.conflictResolution !== true) {
+  if (ctx.supportsConflictResolution !== true) {
     return fail(ctx, pull, codes.unavailable,
       'This runtime cannot resolve merge conflicts automatically. Resolve the pull request on GitHub.');
   }

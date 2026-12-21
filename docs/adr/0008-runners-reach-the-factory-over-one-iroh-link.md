@@ -9,8 +9,8 @@ amended_by: ["0016", "0017", "0028"]
 
 # Runners reach the factory over one runner link, made with iroh
 
-The runner uses one **runner link** for pairing, heartbeats and status.
-The full proposed protocol would cover:
+The runner uses one **runner link**. The [wire protocol](../../src/server/slices/runners/protocol/)
+and [session manager](../../src-byoc/runner/src/session_manager.rs) cover:
 
 - pairing, heartbeats and capacity;
 - session leases with pinned loadouts, never MCP secrets;

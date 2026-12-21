@@ -122,18 +122,14 @@ expire. Protect backups separately: pruning the database does not edit them.
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
-  with sequence, category, level, `runtime_source` (`github_managed`, `factory_managed`,
-  `byoc`, including 158-event BYOC SDK forwarding) and optional source version for
+  with sequence, category, level, [runtime source](../../src/shared/slices/runs/constants.ts)
+  (`engine`, `github_managed`, `factory_managed`, `byoc`) and optional source version for
   deduplication. Its sequence is not a gapless counter per run. The server notifies
   listeners after commit.
-- Schema versions `v43`–`v45` (`20261214100000-runs-byoc-work-mode.sql`,
-  `20261214100100-capabilities-run-loadouts.sql`,
-  `20261214100200-byoc-leases-questions-audit.sql`) add BYOC run binding (`runs.runner_id`),
-  content-addressed pinned loadouts (`default_loadout_plugins`, `run_loadouts`,
-  `run_loadout_items`, `run_loadout_blobs`), runner readiness columns
-  (`runners.engine_available`, `runners.copilot_token_lent`), durable leases (`byoc_leases`),
-  owner questions (`byoc_questions`) and metadata-only MCP tool audit (`byoc_tool_audit`,
-  never storing arguments, results or secrets).
+- [BYOC loadouts](diagrams/l5-plugin-install-to-session.md) pin role versions and
+  content hashes at start. [Leases](diagrams/m4-runner-and-lease-states.md) have
+  their own state and epoch, separate from run ownership. `byoc_tool_audit` stores
+  call metadata, not arguments, results or secrets.
 - The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.
@@ -147,8 +143,8 @@ It has **repository visibility**, not vault privacy. It can contain:
 | Namespace | Content |
 |---|---|
 | `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
-| `work-items/` and `runs/` | Structured work-item provenance and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts), including instructions, feedback and retry guidance. Sibling `schema.json` files describe the format; [local schemas](../../src/shared/slices/artifacts/branch-metadata.ts) remain authoritative. |
-| `jobs/` | Job YAML, immutable instruction versions and execution records. SQLite holds a local projection and outstanding operations. |
+| `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
+| `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
 | `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
 
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
@@ -166,11 +162,28 @@ An object ID in JSON does not keep a Git object alive. Preserve the
 [target and run refs](../operations.md#move-or-recover-a-classic-git-repository)
 when copying a tracker.
 
-The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes writes
-against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
-checks changes from other instances and drains an outbox. A verified owner fast-forward
-can advance local state. Unexpected changes can put the branch in drift: inspect the
-diff before acknowledging it. Do not force-push or use the branch as a database backup.
+### Sync and ownership
+
+The [GitHub adapter](../../src/server/slices/artifacts/github/service.ts) serializes
+writes against the expected branch head. [Metadata sync](../../src/server/slices/artifacts/metadata-sync/service.ts)
+checks changes from other instances and drains an [outbox](../../src/server/slices/artifacts/metadata-sync/outbox-worker.ts)
+that coalesces local metadata updates. On a changed head, verify provenance and
+contents before accepting a fast-forward and reconsidering pending writes. A
+verified owner fast-forward can advance local state. Unexpected changes can
+put the branch in drift: inspect the diff before acknowledging it. Do not
+force-push or use the branch as a database backup.
+
+Manifest v2 adds work-item and run metadata to the v1 namespaces. The
+[hydrator](../../src/server/slices/artifacts/metadata-sync/hydrator.ts) reads
+changed blobs, processing work items before runs. Sibling `schema.json` files
+describe the formats; a repository cannot override the [local schemas](../../src/shared/slices/artifacts/branch-metadata.ts)
+or [size limits](../../src/shared/slices/artifacts/constants.ts).
+
+A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
+the request to an ownership epoch and, for resume, the reviewed snapshot blob.
+`run_takeover_intents` preserves the pending handoff across a lost response.
+The old installation checks ownership before further external writes. This
+epoch is not the epoch of an individual BYOC lease.
 
 ## Files and backups
 

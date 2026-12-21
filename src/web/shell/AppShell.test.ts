@@ -173,7 +173,7 @@ it('opens Information as a read-only page with active navigation', async () => {
   await page.getByRole('searchbox', { name: 'Search information' }).fill('BYOC plan');
   expect(location.search).toBe('');
   await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^BYOC plan / }).click();
-  await expect.element(page.getByRole('heading', { name: /BYOC plans inside/ })).toBeVisible();
+  await expect.element(page.getByRole('heading', { name: /The BYOC runner prepares and pushes the plan/ })).toBeVisible();
   expect(location.search).toBe('?record=byoc-plan');
   expect(current()).toEqual(['Information']);
 });

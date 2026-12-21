@@ -1,6 +1,6 @@
 import type SQLite from 'better-sqlite3';
 import { buildLifecycleActivityEvent } from '../activity/lifecycle.js';
-import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS } from '../activity/redact.js';
+import { fitActivityPayload, MAX_ACTIVITY_PAYLOAD_JSON_CHARS } from '../../../core/security/activity-redact.js';
 import type {
   ActivityEventInput,
   ActivityEventRecord,

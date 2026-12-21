@@ -360,15 +360,12 @@ Remove private content before uploading.
 ## Customizations
 
 Manage **Agents**, **Plugins**, **Skills** and **MCP servers** from the portal.
-Saving changed content creates a version. The factory's [bundled role packages](../agents/)
-are separate from owner customizations. When a **BYOC** run starts, the factory pins
-the role loadouts (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`), delivers
-skills and plugins read-only under `/loadout/plugin` (hooks and LSPs stripped), and
-executes pinned remote HTTPS MCP tools through the [Factory MCP Gateway](../src/server/slices/mcp-gateway/)
-without sending vault secrets to the runner. Local stdio MCP servers fail BYOC loadout
-previews with `LOCAL_MCP_UNSUPPORTED` and return `SANDBOX_UNAVAILABLE` at gateway runtime
-until the ADR 0023 OS-sandbox proof passes. GitHub-managed and factory-managed runs
-never receive owner customizations.
+Saving changed content creates a version. Saving an item does not add it to a run.
+In **Settings → Agentic Runs**, select skills, plugins and remote HTTPS MCP tools
+for each role and resolve any [loadout problems](architecture/runtime-capability-matrix.md#what-a-loadout-preview-means)
+before starting a **BYOC** run. Local stdio tools cannot run. GitHub-managed and
+factory-managed runs never receive owner loadouts; the factory's
+[bundled role packages](../agents/) are separate.
 
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,

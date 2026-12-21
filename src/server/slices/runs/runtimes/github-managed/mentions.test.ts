@@ -6,7 +6,7 @@ import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import type { Plan } from '../../types.js';
 import { autoModel, mention, reserve, type Posted } from './mentions.js';
 
@@ -20,8 +20,6 @@ const plan: Plan = {
     { id: 'p2', title: 'Page results', scope: 'Return 100 rows a page.', acceptanceChecks: ['Pages hold 100 rows'], dependsOn: ['p1'] },
   ],
 };
-const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const implement = (attempt: number) =>
   ({ role: 'implementer', pieceId: 'p1', subject: `mention:implement:p1:${attempt}`, body: '@copilot Implement piece p1.' }) as const;
 const rowOf = (posted: Posted) => (posted as Exclude<Posted, { status: 'pending' }>).row;
@@ -45,7 +43,7 @@ async function fixture() {
   store.createPieces(run.id, plan);
   const runner = createEffectsRunner({ effects, store, now });
   const ctx = (): PhaseContext =>
-    ({ run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined });
+    ({ run: store.run(run.id)!, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined });
   const { taskId } = ports.copilot.openPull({ closes: 42, files: { 'docs/plans/issue-42/plan.md': '# Plan' } });
   ports.copilot.task(taskId, 'idle');
   const { number, url, headSha } = ports.state.pulls[0]!;

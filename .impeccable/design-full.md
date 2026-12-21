@@ -164,6 +164,11 @@ Production Proof is a compact, light-only workbench: a pale proof rail, a lilac 
 
 An issue opens in place without starting a run. Keep the queue visible and distinguish reading, starting work and confirming a destructive action. Use the [shared CSS](../src/web/portal.css) and [portal components](../src/web/) for current behavior.
 
+See the [portal surface index](surfaces/portal.md) and the separate
+[runner UI](surfaces/src-byoc-runner-src-ui-assets-index-html.md) for interaction
+requirements. Review each changed surface, update its brief and record the
+provenance of any shipped raster assets.
+
 **Key Characteristics:**
 
 - Pale proof rail, lilac header, and flat, ruled record surfaces.
@@ -189,7 +194,7 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 - **Question Amber** marks a decision the owner owes. A required action such as reconnecting uses a neutral outline. Both can appear in **Needs you**.
 - **Destructive Red** distinguishes a destructive action from reading the record. Name the consequence in the confirmation.
-- Use [status families](../src/web/status/families.ts) and the [product brief](../PRODUCT.md) for state labels and colors. Always include words. Unknown states use a dashed outline, not the blue working state.
+- Use [status families](../src/web/shell/ui/status-families.ts) and the [product brief](../PRODUCT.md) for state labels and colors. Always include words. Unknown states use a dashed outline, not the blue working state.
 
 ### Neutral
 
@@ -212,8 +217,8 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ### Hierarchy
 
-- **Headline:** [Page title](../src/web/shell/PageHeader.svelte) (`--text-title`, 20px); use `--text-figure` (22px) for prominent figures.
-- **Decision:** [Overview](../src/web/overview/OverviewPage.svelte) uses `--text-decision` (18px, line height 1.3) for the selected issue title. Keep the supporting plan at reading size.
+- **Headline:** [Page title](../src/web/shell/layout/PageHeader.svelte) (`--text-title`, 20px); use `--text-figure` (22px) for prominent figures.
+- **Decision:** [Overview](../src/web/slices/overview/OverviewPage.svelte) uses `--text-decision` (18px, line height 1.3) for the selected issue title. Keep the supporting plan at reading size.
 - **Title:** Section and group headings (`--text-section`, 14px).
 - **Body:** Controls, lists and navigation (`--text-body`, 13px). `.roomy` uses 14px and limits ordinary paragraphs and list items to 72ch.
 - **Label:** Chips, field terms and metadata (`--text-label`, 12px). Keep sentence case.
@@ -225,17 +230,17 @@ Cool paper tones keep the work area quiet; saturated color communicates action, 
 
 ## Layout
 
-The [shell](../src/web/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**.
+The [shell](../src/web/shell/AppShell.svelte) pairs a 208px rail with a flexible workspace. Its [top bar](../src/web/shell/layout/TopBar.svelte) starts at 44px. Compact search before wrapping the controls. Below 768px the menu opens the rail over the workspace. When the time no longer fits, show a complete freshness label such as **Synced**.
 
-In [Overview](surfaces/src-web-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
+In [Overview](surfaces/src-web-slices-overview-overviewpage-svelte.md), put the next decision and its evidence beside the remaining requests and work in progress. Place current stage counts and the three reporting panels below. The [Runs stage map](surfaces/src-web-slices-runs-runspage-svelte.md) shows position, not a promise that earlier checks passed.
 
-Keep each queue on one ruled sheet. [Issues](../src/web/work/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. The [pull request query bar](surfaces/src-web-work-pullrequestspage-svelte.md) leaves room for at least 18 ordinary rows at 1080 × 720 and 24 at 1440 × 900. Wrap longer titles rather than clipping the action.
+Keep each queue on one ruled sheet. [Issues](../src/web/slices/issues/IssuesPage.svelte) aligns the issue number, title, run or PR, assignees and opening date. Show the repository column across repositories. Under the [pull request query bar](surfaces/src-web-slices-pull-requests-pullrequestspage-svelte.md), target at least 18 complete **single-line** rows at 1080 × 720 and 24 at 1440 × 900. Longer titles and [calendar dates](../src/web/shell/ui/when.ts) can wrap and reduce the visible count. Keep the action accessible without scrolling sideways.
 
-[Settings](surfaces/src-web-settings-management-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub, Factory and BYOC within Managed Runtimes.
+[Settings](surfaces/src-web-slices-settings-settingspage-svelte.md) has three sections: Connections, Agentic Runs and Managed Runtimes. With at least 680px inside Settings, the resizable phase index sits **beside** the model form. With less room it sits above the form. Separate GitHub, Factory and BYOC within Managed Runtimes.
 
 ## Elevation & Depth
 
-Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/AccountMenu.svelte) and [command palette](../src/web/shell/CommandPalette.svelte) as references for popovers and modal overlays.
+Use tonal layers and one-pixel rules for lists, inline evidence and settings sheets. Use the [account menu](../src/web/shell/layout/AccountMenu.svelte) and [command palette](../src/web/shell/feedback/CommandPalette.svelte) as references for popovers and modal overlays.
 
 ### Named Rules
 
@@ -251,12 +256,12 @@ Use `--radius` (4px) for controls, sheets, fields and flags. Keep the account av
 
 - **Primary:** Use `.primary` for starting, sending or saving. Standard controls have a 28px minimum height, compact list buttons 24px and roomy controls 32px.
 - **Secondary:** Use outlined controls for view, sync and dismiss actions. Give icon-only controls an accessible name.
-- **Destructive:** Use `.danger-action` and ask for confirmation before destructive work. See **Stop run** in [run detail](../src/web/runs/RunDetailPage.svelte).
+- **Destructive:** Use `.danger-action` and ask for confirmation before destructive work. See **Stop run** in [run detail](../src/web/slices/runs/RunDetailPage.svelte).
 - **Keyboard focus:** Use a Link Blue outline (2px with a 2px offset); hover and selection are not substitutes for it.
 
 ### Chips
 
-Use `.chip` for neutral metadata and [StatusChip](../src/web/status/StatusChip.svelte) for states. Let groups wrap.
+Use `.chip` for neutral metadata and [StatusChip](../src/web/shell/ui/StatusChip.svelte) for states. Let groups wrap.
 
 ### Cards / Containers
 
@@ -268,7 +273,7 @@ Use the shared field styles and visible labels. Associate instructions and warni
 
 ### Navigation
 
-The [rail](../src/web/shell/Rail.svelte) places the folded factory mark above repository work and factory administration. Use [routes](../src/web/shell/routes.ts) for labels, destinations and scope. The active link uses `aria-current="page"`, violet fill and heavier indigo text and icon. Keep keyboard focus distinct. The footer opens the [shortcut reference and mode](../src/web/shell/ShortcutsDialog.svelte), including before sign-in.
+The [rail](../src/web/shell/layout/Rail.svelte) places the folded factory mark above repository work and factory administration. Use [routes](../src/web/shell/routing/routes.ts) for labels, destinations and scope. The active link uses `aria-current="page"`, violet fill and heavier indigo text and icon. Keep keyboard focus distinct. The footer opens the [shortcut reference and mode](../src/web/shell/feedback/ShortcutsDialog.svelte), including before sign-in.
 
 ### Inline Proof Row
 
@@ -276,14 +281,14 @@ Issue and pull request titles toggle `aria-expanded` and reveal evidence below t
 
 ### Evidence and file workspaces
 
-The [run ledger](surfaces/src-web-runs-rundetailpage-svelte.md) keeps the decision above Overview, Pieces, Plan, Files, Sessions, Activity and Cost. Only Overview reserves space for Measured usage, Files in PR and Progress. Files opens a read-only tree at the reviewed revision. Activity has a collapsible filter rail. Use full paths to distinguish same-named files in [editable bundles](surfaces/src-web-settings-skillspage-svelte.md). Identify the draft or saved version before presenting a check or save.
+The [run ledger](surfaces/src-web-slices-runs-rundetailpage-svelte.md) keeps the decision above Overview, Pieces, Plan, Files, Sessions, Activity and Cost. Only Overview reserves space for Measured usage, Files in PR and Progress. Files opens a read-only tree at the reviewed revision. Activity has a collapsible filter rail. Use full paths to distinguish same-named files in [editable bundles](surfaces/src-web-slices-skills-skillspage-svelte.md). Identify the draft or saved version before presenting a check or save.
 
-Use the [pane divider](../src/web/shell/PaneDivider.svelte) between a register and an editor or above pinned [Jobs output](surfaces/src-web-jobs-jobspage-svelte.md) and the [Insights evidence grid](surfaces/src-web-insights-insightspage-svelte.md). Drag or use the corresponding arrows in 8px steps. Home and End reach the limits; Enter or a double-click resets the divider. Stack narrow panes and keep the controls that restore hidden content reachable. Scroll wide code, tables and charts locally by keyboard.
+Use the [pane divider](../src/web/shell/layout/PaneDivider.svelte) between a register and an editor or above pinned [Jobs output](surfaces/src-web-slices-jobs-jobspage-svelte.md) and the [Insights evidence grid](surfaces/src-web-slices-insights-insightspage-svelte.md). Drag or use the corresponding arrows in 8px steps. Home and End reach the limits; Enter or a double-click resets the divider. Stack narrow panes and keep the controls that restore hidden content reachable. Scroll wide code, tables and charts locally by keyboard.
 
 ### Session Attention and Freshness
 
 - **Attention strip:** One quiet, ruled group of count buttons. Show **Needs your answer**, **Reconnect required**, and **Needs recovery** in that order. Amber flags only a nonzero pending question count; violet marks the selected filter. Keep reconnect and recovery neutral and explicit in text.
-- **Filters and groups:** [Active Sessions](../src/web/ActiveSessions.svelte) uses the shell's repository scope and a local status filter. Show the match count and **Needs attention** before **Other sessions**. Open legacy tasks inline; link run sessions to the run or its plan.
+- **Filters and groups:** [Active Sessions](../src/web/slices/tasks/ActiveSessionsPage.svelte) uses the shell's repository scope and a local status filter. Show the match count and **Needs attention** before **Other sessions**. Open legacy tasks inline; link run sessions to the run or its plan.
 - **Freshness:** Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no sessions use distinct text.
 
 ## Do's and Don'ts

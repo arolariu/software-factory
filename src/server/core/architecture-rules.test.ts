@@ -1,7 +1,12 @@
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, globSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join, relative, resolve } from 'node:path';
+import { marked } from 'marked';
+import Type from 'typebox';
+import { Value } from 'typebox/value';
 import { afterEach, describe, expect, it } from 'vitest';
+import { parse } from 'yaml';
 import { scanArchitectureViolations } from './architecture-rules.js';
 
 function writeTree(root: string, files: Record<string, string>): void {
@@ -17,6 +22,7 @@ function lines(count: number, line = 'export const value = 1;'): string {
 }
 
 describe('scanArchitectureViolations', () => {
+  const repoRoot = resolve(import.meta.dirname, '../../..');
   const tempDirs: string[] = [];
 
   function makeTempRoot(): string {
@@ -262,7 +268,6 @@ describe('scanArchitectureViolations', () => {
   });
 
   it('enforces zero violations across the entire src/ tree, exact top-level tier directories, and composition budgets', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../..');
     expect(existsSync(resolve(repoRoot, 'src/web/shell/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/http/client.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/AppShell.svelte'))).toBe(true);
@@ -783,56 +788,73 @@ describe('scanArchitectureViolations', () => {
     }
   });
 
-  it('ensures every relative Markdown link targeting src/... in live repository docs resolves on disk', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../..');
-    const collectMarkdownFiles = (dir: string, out: string[] = []): string[] => {
-      for (const entry of readdirSync(dir, { withFileTypes: true })) {
-        const full = join(dir, entry.name);
-        if (entry.isDirectory()) collectMarkdownFiles(full, out);
-        else if (entry.isFile() && entry.name.endsWith('.md')) out.push(full);
-      }
-      return out;
-    };
+  const trackedFiles = existsSync(resolve(repoRoot, '.git'))
+    ? new Set(
+      execFileSync('git', ['ls-files', '-z'], { cwd: repoRoot, encoding: 'utf8' })
+        .split('\0')
+        .filter((entry) => entry.length > 0),
+    )
+    : null;
 
-    const topLevelDocs = [
-      'AGENTS.md',
-      'GLOSSARY.md',
-      'CONTRIBUTING.md',
-      'PRODUCT.md',
-      'README.md',
-      'DESIGN.md',
-    ].map((name) => resolve(repoRoot, name));
-    const docsRootFiles = readdirSync(resolve(repoRoot, 'docs'), { withFileTypes: true })
-      .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-      .map((entry) => resolve(repoRoot, 'docs', entry.name));
-    const adrDocs = collectMarkdownFiles(resolve(repoRoot, 'docs/adr'));
-    const architectureDocs = collectMarkdownFiles(resolve(repoRoot, 'docs/architecture'));
-    const allCheckedDocs = [...topLevelDocs, ...docsRootFiles, ...adrDocs, ...architectureDocs];
+  const documents = [
+    'AGENTS.md',
+    'CODE_OF_CONDUCT.md',
+    'CONTRIBUTING.md',
+    'DESIGN.md',
+    'GLOSSARY.md',
+    'PRODUCT.md',
+    'README.md',
+    'SECURITY.md',
+    'SUPPORT.md',
+    '.github/PULL_REQUEST_TEMPLATE.md',
+    ...globSync([
+      'docs/*.md',
+      'docs/adr/**/*.md',
+      'docs/architecture/**/*.md',
+      'docs/superpowers/{plans,specs}/*.md',
+      '.impeccable/design-full.md',
+      '.impeccable/surfaces/*.md',
+      'agents/**/*.md',
+    ], { cwd: repoRoot })
+      .map((file) => file.replaceAll('\\', '/'))
+      .filter((file) => trackedFiles === null || trackedFiles.has(file)),
+  ];
 
+  it('resolves links between documents and to source files in the build context', () => {
     const brokenLinks: string[] = [];
-    const linkPattern = /\[[^\]]+\]\(([^)#\s]+)(?:#[^)\s]*)?\)/g;
-
-    for (const mdPath of allCheckedDocs) {
-      const content = readFileSync(mdPath, 'utf8');
-      for (const match of content.matchAll(linkPattern)) {
-        const href = match[1]!;
-        if (/^(?:https?:|mailto:)/i.test(href)) continue;
-        const targetAbs = resolve(dirname(mdPath), href);
-        const relTarget = targetAbs
-          .slice(repoRoot.length + 1)
-          .replaceAll('\\', '/');
-        if ((relTarget === 'src' || relTarget.startsWith('src/')) && !existsSync(targetAbs)) {
-          const relDoc = mdPath.slice(repoRoot.length + 1).replaceAll('\\', '/');
-          brokenLinks.push(`${relDoc} -> ${href} (${relTarget})`);
+    for (const file of documents) {
+      const path = resolve(repoRoot, file);
+      const tokens = marked.lexer(readFileSync(path, 'utf8'));
+      marked.walkTokens(tokens, (token) => {
+        if (token.type !== 'link' && token.type !== 'image') return;
+        const [href] = token.href.split('#');
+        if (!href || /^(?:[a-z]+:|\/\/)/i.test(href)) return;
+        const target = resolve(dirname(path), decodeURIComponent(href));
+        const local = relative(repoRoot, target).replaceAll('\\', '/');
+        if ((local.endsWith('.md') || /^(?:src|src-byoc|agents)(?:\/|$)/.test(local)) && !existsSync(target)) {
+          brokenLinks.push(`${file} -> ${local}`);
         }
-      }
+      });
     }
-
     expect(brokenLinks).toEqual([]);
   });
 
+  it('keeps design briefs attached to the components they describe', () => {
+    const targets = Type.Object({
+      primary_target: Type.String({ minLength: 1 }),
+      related_targets: Type.Array(Type.String({ minLength: 1 })),
+    });
+    for (const file of documents.filter((name) => name.startsWith('.impeccable/surfaces/'))) {
+      const content = readFileSync(resolve(repoRoot, file), 'utf8');
+      const metadata: unknown = parse(content.split(/^---\r?$/m)[1]!);
+      if (!Value.Check(targets, metadata)) throw new Error(`Invalid design targets in ${file}`);
+      for (const target of [metadata.primary_target, ...metadata.related_targets]) {
+        expect(existsSync(resolve(repoRoot, target)), `${file} -> ${target}`).toBe(true);
+      }
+    }
+  });
+
   it('allowlists all non-src test inputs in .containerignore so Containerfile npm test succeeds', () => {
-    const repoRoot = resolve(import.meta.dirname, '../../..');
     const rawRules = readFileSync(resolve(repoRoot, '.containerignore'), 'utf8')
       .split(/\r?\n/)
       .map((line) => line.trim())
@@ -884,30 +906,11 @@ describe('scanArchitectureViolations', () => {
       return true;
     };
 
-    const collectMarkdownRelPaths = (relDir: string, out: string[] = []): string[] => {
-      for (const entry of readdirSync(resolve(repoRoot, relDir), { withFileTypes: true })) {
-        const childRel = `${relDir}/${entry.name}`;
-        if (entry.isDirectory()) collectMarkdownRelPaths(childRel, out);
-        else if (entry.isFile() && entry.name.endsWith('.md')) out.push(childRel);
-      }
-      return out;
-    };
-
     const requiredNonSrcTestInputs = [
       '.containerignore',
       'scripts/desktop-targets.json',
       'scripts/package-desktop-sidecar.sh',
-      'AGENTS.md',
-      'GLOSSARY.md',
-      'CONTRIBUTING.md',
-      'PRODUCT.md',
-      'README.md',
-      'DESIGN.md',
-      ...readdirSync(resolve(repoRoot, 'docs'), { withFileTypes: true })
-        .filter((entry) => entry.isFile() && entry.name.endsWith('.md'))
-        .map((entry) => `docs/${entry.name}`),
-      ...collectMarkdownRelPaths('docs/adr'),
-      ...collectMarkdownRelPaths('docs/architecture'),
+      ...documents,
     ];
 
     const excludedInputs = requiredNonSrcTestInputs.filter((relPath) => !isIncludedInContainerContext(relPath));

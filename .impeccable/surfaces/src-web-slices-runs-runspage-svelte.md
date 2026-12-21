@@ -1,8 +1,8 @@
 ---
 version: 1
-slug: "src-web-runs-runspage-svelte"
-primary_target: "src/web/runs/RunsPage.svelte"
-related_targets: ["src/web/runs/PiecesBar.svelte"]
+slug: "src-web-slices-runs-runspage-svelte"
+primary_target: "src/web/slices/runs/RunsPage.svelte"
+related_targets: ["src/web/slices/runs/components/PiecesBar.svelte"]
 ---
 
 # Runs: Stage map
@@ -20,13 +20,9 @@ of current work, not a separate run state machine.
 
 **FIRST VIEWPORT:** Search, sort, stage and attention filters precede aligned rows: repository and issue, Plan, Approve, Build, Review, Resolve conflicts, Merge, state, credits and action. Wrap secondary facts at laptop width without losing checks, pieces, PR or age.
 
-**FORM:** Stage map, alternative C, `seed: none (pinned)` - "Only the runs and overall shell are OK."
-
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
-
 ## Interpretation
 
-Use the [run projection](../../src/server/runs/control-room.ts), not
+Use the [run projection](../../src/server/slices/runs/control-room.ts), not
 per-row network requests. A position is not proof of past check results.
 Do not guess a stage for a hold. Keep additional pending actions,
 repository exceptions and recently finished outcomes available. Failed,

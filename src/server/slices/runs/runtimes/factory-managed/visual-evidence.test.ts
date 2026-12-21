@@ -12,7 +12,7 @@ import { createRunStore } from '../../store/store.js';
 import { createEffectsRunner, RunStopping } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import type { PullInfo } from '../../types.js';
 import { toPullRequestHostPort } from './host-port.js';
 import {
@@ -59,9 +59,6 @@ function makeTempDir(prefix: string): string {
   return dir;
 }
 
-const unused = () => Promise.reject(new Error('Unused work mode method'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
-
 function setupFixture(initialBody = 'Closes #42\n\n## Summary\n\nAdds dark mode toggle.') {
   const db = openMigratedTestDb();
   databases.push(db);
@@ -78,7 +75,6 @@ function setupFixture(initialBody = 'Closes #42\n\n## Summary\n\nAdds dark mode 
     ports,
     store,
     effects,
-    workMode,
     now,
     newId: () => 'unused',
     signal: undefined,

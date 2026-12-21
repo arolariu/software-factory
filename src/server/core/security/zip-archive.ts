@@ -62,9 +62,6 @@ export const DEFAULT_ZIP_LIMITS: ZipLimits = {
   maxPathBytes: DEFAULT_ZIP_MAX_PATH_BYTES,
 };
 
-/** Legacy camelCase alias for {@link DEFAULT_ZIP_LIMITS}. */
-export const defaultZipLimits: ZipLimits = DEFAULT_ZIP_LIMITS;
-
 const utf8Decoder = new TextDecoder('utf-8', { fatal: true });
 const utf8Encoder = new TextEncoder();
 

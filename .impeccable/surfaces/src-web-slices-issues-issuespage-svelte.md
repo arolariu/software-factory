@@ -1,8 +1,17 @@
 ---
 version: 1
-slug: "src-web-work-issuespage-svelte"
-primary_target: "src/web/work/IssuesPage.svelte"
-related_targets: ["src/web/work/IssueEditDialog.svelte","src/web/work/CustomRunDialog.svelte","src/web/runs/RunLaunch.svelte","src/web/slices/issues/BrainstormingPage.svelte","src/web/slices/issues/BrainstormPage.svelte","src/web/slices/issues/components/BrainstormSetup.svelte","src/web/slices/issues/components/BrainstormBoard.svelte","src/web/slices/issues/components/BrainstormHorizon.svelte","src/web/slices/issues/components/BrainstormRecap.svelte"]
+slug: "src-web-slices-issues-issuespage-svelte"
+primary_target: "src/web/slices/issues/IssuesPage.svelte"
+related_targets:
+  - "src/web/slices/issues/IssueEditDialog.svelte"
+  - "src/web/slices/runs/components/CustomRunDialog.svelte"
+  - "src/web/slices/runs/components/RunLaunch.svelte"
+  - "src/web/slices/issues/BrainstormingPage.svelte"
+  - "src/web/slices/issues/BrainstormPage.svelte"
+  - "src/web/slices/issues/components/BrainstormSetup.svelte"
+  - "src/web/slices/issues/components/BrainstormBoard.svelte"
+  - "src/web/slices/issues/components/BrainstormHorizon.svelte"
+  - "src/web/slices/issues/components/BrainstormRecap.svelte"
 ---
 
 # Issues: Inline work order

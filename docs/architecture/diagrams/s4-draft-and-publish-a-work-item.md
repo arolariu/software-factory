@@ -156,6 +156,8 @@ does not replace the current editor contents. A run start is separate from publi
 [M3](m3-draft-states.md) covers pausing, archiving, continuing one round and
 rechecking an uncertain creation. Leaving the workspace only detaches the view.
 
-[Composer](../../../src/web/slices/issues/IssuesPage.svelte) · [HTTP routes](../../../src/server/core/composition/portal-routes.ts) ·
+[Composer](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
+[Current composer](../../../src/web/slices/issues/IssuesPage.svelte) · [Composer component](../../../src/web/slices/issues/components/IssueComposerPanel.svelte) ·
+[HTTP routes](../../../src/server/core/composition/portal-routes.ts) · [Issue routes](../../../src/server/slices/issues/routes.ts) ·
 [ADR 0014](../../adr/0014-work-items-are-drafted-offline-and-published-through-the-connector.md) ·
 [Proposed ADR 0035](../../adr/0035-work-item-brainstorms-use-a-private-message-board.md)

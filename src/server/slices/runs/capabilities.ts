@@ -1,5 +1,6 @@
 import type { Requester } from '../../../shared/core/types.js';
 import type { CopilotAccountsDto } from '../../../shared/slices/identity/schemas.js';
+import { LOADOUT_ROLES } from '../../../shared/slices/loadouts/constants.js';
 import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
 import type {
   RunOptionsDto,
@@ -10,6 +11,7 @@ import { ApiFailure } from '../../core/http/problems.js';
 import type { BoundRepositoryAccess as RepositoryAccess } from '../repositories/types.js';
 import type { ByocRunOptionRunner } from '../runners/module.js';
 import type { TeamRunSettings } from '../settings/types.js';
+import { CAPABILITY_PROBE_LIFETIME_MS } from './constants.js';
 import { marker } from './instructions/shared-instructions.js';
 import { modelFamily, pickReviewer } from './models.js';
 import { probeGit as defaultProbeGit, type GitProbeResult } from './runtimes/factory-managed/git-exec.js';
@@ -52,7 +54,6 @@ interface Offer {
 }
 type Refusal = { accountId: string | null; reason: string; supported?: readonly WorkMode[] };
 
-const probeLifetime = 60_000;
 const factoryPermissions = [
   ['contents', 'write'], ['pull_requests', 'write'], ['issues', 'read'], ['actions', 'read'], ['checks', 'read'], ['statuses', 'read'],
 ] as const;
@@ -69,13 +70,24 @@ function supportedModes(connection: RunConnection): readonly WorkMode[] {
   return onGitHubCom(connection) ? workModes : [];
 }
 const issueNumber = /^[1-9][0-9]*$/;
-const loadoutRoles = ['planner', 'implementer', 'reviewer'] as const;
 
 function isRunnerEligible(runner: ByocRunOptionRunner): boolean {
   return runner.state === 'paired'
     && runner.copilotGrantState === 'active'
     && runner.online
     && runner.engineAvailable;
+}
+
+/** For automatic selection or owner-requested recovery, never an explicit start override. */
+export function selectOnlineRunner(
+  runners: readonly ByocRunOptionRunner[],
+  preferredRunnerId?: string | null,
+): string | null {
+  const eligible = runners.filter(isRunnerEligible);
+  return eligible.find(({ id }) => id === preferredRunnerId)?.id
+    ?? eligible.find(({ isDefault }) => isDefault)?.id
+    ?? eligible[0]?.id
+    ?? null;
 }
 
 function evaluateByoc(
@@ -93,7 +105,7 @@ function evaluateByoc(
   if (ready.length === 0) return { reason: 'BYOC_ENGINE_UNAVAILABLE', runners };
   if (previewLoadouts) {
     const preview = previewLoadouts(requester);
-    const problems = loadoutRoles.flatMap((role) => preview.roles[role].problems);
+    const problems = LOADOUT_ROLES.flatMap((role) => preview.roles[role].problems);
     if (problems.some((problem) => problem.code === 'LOCAL_MCP_UNSUPPORTED')) {
       return { reason: 'BYOC_LOCAL_MCP_UNSUPPORTED', runners };
     }
@@ -226,7 +238,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     if (typeof ports === 'string') return { start: ports, githubManaged: ports, factoryManaged: ports };
     const found = await inspect(ports.github, githubManaged, probeGit);
     for (const [stale, entry] of probes) if (entry.expiresAt <= at) probes.delete(stale);
-    if (!found.transient) probes.set(key, { probe: found, expiresAt: at + probeLifetime });
+    if (!found.transient) probes.set(key, { probe: found, expiresAt: at + CAPABILITY_PROBE_LIFETIME_MS });
     return found;
   }
 
@@ -334,10 +346,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
           if (!isRunnerEligible(requested)) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
           boundRunnerId = requested.id;
         } else {
-          const eligible = offer.byocRunners.filter(isRunnerEligible);
-          const chosen = eligible.find((candidate) => candidate.isDefault) ?? eligible[0];
-          if (!chosen) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-          boundRunnerId = chosen.id;
+          boundRunnerId = selectOnlineRunner(offer.byocRunners);
+          if (!boundRunnerId) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
         }
       }
 

@@ -220,7 +220,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     summary: 'A paired Rust runner executes Copilot SDK sessions in hardened containers over encrypted iroh QUIC, with pinned loadouts, live Activity and owner questions.',
     fields: runtimeFields('byoc'),
     evidence: [
-      'Needs Team runs set to all and an online, Copilot-authorized runner.',
+      'Needs Team runs set to all, valid role loadouts and an online, Copilot-authorized runner with a working container engine.',
       'Pinned skills, plugins (/loadout, no hooks/LSP) and remote HTTPS MCP run live; local stdio MCP awaits sandbox proof.',
       'Scheduled jobs remain GitHub-managed or Factory-managed only.',
     ],
@@ -372,8 +372,8 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     id: 'byoc-plan',
     section: 'path',
     label: 'BYOC plan',
-    title: 'BYOC plans inside a runner container on a draft pull request.',
-    summary: 'A planner container on the paired runner writes plan.md and adr.md with your pinned loadout. The factory pushes the plan and opens a draft pull request for your approval.',
+    title: 'The BYOC runner prepares and pushes the plan.',
+    summary: 'A planner container writes plan.md and adr.md with your pinned loadout. The runner pushes the branch. The factory verifies the changes on GitHub and opens a draft pull request for your approval.',
     fields: [
       { label: 'Planner', value: 'One isolated Copilot SDK container session on the bound runner.' },
       { label: 'Loadout', value: 'Pinned skills, plugins and remote HTTPS MCP tools for the Planner role.' },
@@ -383,7 +383,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     evidence: [
       'Approval binds the exact plan revision before implementation starts.',
       'Live Copilot SDK events stream into Run Activity and questions surface in Needs you.',
-      'The factory owns git push and draft pull-request creation.',
+      'The factory checks the pushed paths and plan files without a local checkout.',
     ],
     runtime: 'byoc',
     stage: 'plan',
@@ -393,12 +393,12 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     section: 'path',
     label: 'BYOC implementation',
     title: 'Runner containers implement each approved piece.',
-    summary: 'The paired runner starts hardened implementer containers as capacity allows, mounting pinned skills and plugins read-only and routing remote HTTPS MCP calls through the factory gateway.',
+    summary: 'The runner works through approved pieces in dependency order on the same branch. It mounts skills and plugins read-only and routes remote HTTPS MCP calls through the factory.',
     fields: [
-      { label: 'Session', value: 'One isolated container session per piece on the bound runner.' },
-      { label: 'Capacity', value: 'Runner capacity and the account session limit.' },
+      { label: 'Session', value: 'A separate container for each implementation, review or fix pass.' },
+      { label: 'Capacity', value: 'Runs on different issues can proceed in parallel within the runner and account limits.' },
       { label: 'Loadout', value: 'Read-only /loadout/skills and /loadout/plugin plus remote HTTPS MCP via the factory gateway.' },
-      { label: 'Output', value: 'One draft pull request per run, matching Factory-managed parity.' },
+      { label: 'Output', value: 'One draft pull request per run.' },
     ],
     evidence: [
       'MCP vault secrets stay on the factory host and never reach the runner.',

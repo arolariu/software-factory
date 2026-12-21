@@ -5,10 +5,10 @@
     McpServerDetail, McpServerRow, McpServerSaved, McpServerVersion, ToolListing,
   } from '../../../shared/slices/mcp-servers/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
   import { tabKeys } from '../../shell/ui/keys.js';
-  import { deleteServerSecret, fieldMessage, listingMessage, readStore, sendStore } from './api.js';
+  import { deleteServerSecret, fieldMessage, listingMessage } from './api.js';
   import McpToolCatalogPanel from './components/McpToolCatalogPanel.svelte';
   import {
     MCP_ACTION_FALLBACK_MESSAGE, MCP_DETAIL_PROBLEMS, MCP_DETAIL_TABS, MCP_LISTING_PROBLEMS,

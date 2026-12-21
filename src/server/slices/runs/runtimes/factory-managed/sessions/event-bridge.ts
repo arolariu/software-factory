@@ -3,7 +3,7 @@ import type { SdkEventNormalizer } from '../../../activity/normalize.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
 import type { ActivityKind, LocalSessionEventKind } from '../../../types.js';
-import { redactAndTruncate } from '../redact.js';
+import { redactAndTruncate } from '../../../../../core/security/activity-redact.js';
 import { stringifyCompact } from './client-pool.js';
 import {
   BOUNDED_LIFECYCLE_EVENT_KINDS,

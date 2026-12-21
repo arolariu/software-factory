@@ -12,9 +12,9 @@ import type {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import AppShell from '../../routes/Portal.test-helper.svelte';
 import { createDrafts, shellContext } from '../../shell/context.js';
-import { PortalReadError, problemFields } from '../../shell/http/client.js';
+import { PortalReadError, problemFields, readStore, sendStore } from '../../shell/http/client.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
-import { fieldMessage, hiddenCharactersLabel, listingMessage, listMcpServers, readStore, sendStore } from './api.js';
+import { fieldMessage, listingMessage, listMcpServers } from './api.js';
 import McpServersPage from './McpServersPage.svelte';
 
 let cleanup: (() => Promise<void>) | undefined;
@@ -1468,7 +1468,7 @@ const listingReasons = [
   'TEXT_INVALID',
 ];
 
-it('formats every MCP server field code, listing reason, hidden-character label, and traced store client call', async () => {
+it('formats MCP server field codes and listing reasons and traces store requests', async () => {
   for (const code of serverCodes) {
     const message = fieldMessage({ field: 'url', code });
     expect(message).not.toContain(code);
@@ -1499,10 +1499,7 @@ it('formats every MCP server field code, listing reason, hidden-character label,
   }
   expect(new Set(listingReasons.map(listingMessage)).size).toBe(listingReasons.length);
   expect(listingMessage('SOMETHING_NEW')).toBe("The server's tools couldn't be listed (SOMETHING_NEW).");
-  expect(hiddenCharactersLabel(1)).toBe('1 hidden character');
-  expect(hiddenCharactersLabel(2)).toBe('2 hidden characters');
 
-  // Verify tracedFetch propagation & PortalReadError handling on readStore / sendStore (Ruling P4)
   const seen = new Map<string, string | null>();
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = String(input);

@@ -7,7 +7,7 @@ import { createEffectsRunner, reconcileDelayMs } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import { planProblemNote, validatePlanDocuments, type PlanV2 } from '../../instructions/plan-v2.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import { takeUpMs } from './copilot-sessions.js';
 import * as ghInstructions from './instructions.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
@@ -84,8 +84,6 @@ const renderText = (spec: GitHubInstructionSpec) => {
   if (!result.ok) throw new Error('Expected rendered instruction to fit');
   return result.text;
 };
-const unused = () => Promise.reject(new Error('GitHub-managed runs never use the work mode.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const taskUrl = (id: string) => `https://github.com/org/repo/copilot/tasks/${id}`;
 // What the run's activity says while a request waits for a Copilot session on the pull request.
 const runningNote = 'Waiting for the Copilot session on the pull request to finish before asking again.';
@@ -104,7 +102,7 @@ function fixture(patch: Partial<NewRun> = {}, options: { visualEvidenceEnabled?:
   const run = seedRun(db, store, { workMode: 'github_managed', ...patch });
   const runner = createEffectsRunner({ effects, store, now });
   const ctx = (): PhaseContext => ({
-    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined,
+    run: store.run(run.id)!, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined,
     ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
   });
   const tick = () => githubPlanning(ctx());

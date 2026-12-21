@@ -8,7 +8,7 @@ import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../../fake-ports.js';
-import type { PhaseContext, WorkModeStrategy } from '../../../phase.js';
+import type { PhaseContext } from '../../../phase.js';
 import { visualEvidenceAttention } from '../../../pull-checks.js';
 import { visualEvidenceSubjectPrefix } from '../../../states.js';
 import type { Plan, PullFile, PullInfo, RequiredCheck, RunPorts } from '../../../types.js';
@@ -112,13 +112,6 @@ function createStrictPorts(fakePorts: ReturnType<typeof createFakePorts>): RunPo
     },
   };
 }
-
-const unusedWorkMode: WorkModeStrategy = {
-  start: forbiddenCall('workMode.start'),
-  observe: forbiddenCall('workMode.observe'),
-  followUp: forbiddenCall('workMode.followUp'),
-  retry: forbiddenCall('workMode.retry'),
-};
 
 function fixture(options: {
   runOverrides?: Partial<NewRun>;
@@ -286,7 +279,6 @@ function fixture(options: {
       },
       store,
       effects: runner,
-      workMode: unusedWorkMode,
       now,
       newId: () => 'id-1',
       signal,

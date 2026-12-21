@@ -87,8 +87,10 @@ Arrows show principal dependencies, not every call. The local SDK uses a reposit
 workspace for factory-managed issue runs, not for drafting. `factory-gateway` handles
 the `iroh 1.5.0` QUIC runner link over private stdio NDJSON pipes, while `slices/mcp-gateway/`
 inside Node authorizes and calls remote HTTPS MCP servers with vault secrets (local stdio
-servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward 158 SDK event types into
+servers return `SANDBOX_UNAVAILABLE`). BYOC sessions forward SDK event types into
 unified `run_activity_events` (`runtime_source = 'byoc'`).
+The [BYOC bridge](../../../src/server/slices/runs/byoc-bridge.ts) normalizes runner
+observations into [run activity](s3-poll-event-log-live-update.md).
 The shared connector contract provides local URL inspection and public registration
 schemas; it does not register enterprise authorization or make outbound requests.
 Identity consumes public profile descriptors for its durable linked-device operations;

@@ -6,7 +6,7 @@ import type { PullInfo, RunRecord, SessionRecord } from '../../types.js';
 import type { WorkspaceAccess } from '../../types.js';
 import type { PullRequestHostPort } from './host-port.js';
 import type { LocalSessionSupervisor } from './sessions/supervisor.js';
-import { redactAndTruncate } from './redact.js';
+import { redactAndTruncate } from '../../../../core/security/activity-redact.js';
 import type { VisualEvidenceUploader } from './visual-evidence.js';
 import type { GitWorkspacePort } from './workspace/workspace.js';
 

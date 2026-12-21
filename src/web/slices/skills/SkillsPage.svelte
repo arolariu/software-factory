@@ -3,18 +3,20 @@
   import { onMount } from 'svelte';
   import type { SkillDetail as Detail, SkillFile, SkillPage, SkillRow, SkillSaved, SkillVersionFiles } from '../../../shared/slices/skills/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { type PortalReadError, problemCode, problemFields } from '../../shell/http/client.js';
+  import { type PortalReadError, problemCode, problemFields, readStore, sendStore } from '../../shell/http/client.js';
   import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
   import { pageTitles } from '../../shell/routing/routes.js';
   import { trackAction } from '../../shell/telemetry/actions.js';
+  import { hiddenCharactersLabel } from '../../shell/ui/units.js';
   import { fileDrop } from '../../shell/ui/file-drop.js';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
   import {
-    droppedSkillFolder, fieldMessage, hiddenCharactersLabel, pickSkillFiles, readSelection, readStore, selectionProblem, sendStore, toSkillFiles,
+    droppedSkillFolder, fieldMessage, pickSkillFiles, readSelection, selectionProblem, toSkillFiles,
     type PickedFile,
   } from './api.js';
+  import { SKILLS_API_PATH } from './constants.js';
   import SkillVersionDiff from './components/SkillVersionDiff.svelte';
   import { summarizeStore } from './infographic.js';
   import SkillDetail from './SkillDetail.svelte';
@@ -118,14 +120,14 @@
   // read-only, and a reserved built-in name that isn't seeded yet comes without the skill's ID.
   async function offerVersion(existingId: string | undefined, files: SkillFile[], note: string) {
     const holder = existingId === undefined
-      ? undefined : await readStore<Detail>(`/api/settings/skills/${encodeURIComponent(existingId)}`, lifetime.signal);
+      ? undefined : await readStore<Detail>(`${SKILLS_API_PATH}/${encodeURIComponent(existingId)}`, lifetime.signal);
     if (holder?.skill.origin !== 'owner') {
       alert = 'A built-in skill has this name. Change the name in SKILL.md, then upload it again.';
       return;
     }
     const { skill } = holder;
     const base = await readStore<SkillVersionFiles>(
-      `/api/settings/skills/${encodeURIComponent(skill.id)}/versions/${skill.latestVersion}`, lifetime.signal);
+      `${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions/${skill.latestVersion}`, lifetime.signal);
     if (skill.id !== existingId || base.version !== skill.latestVersion) {
       alert = problems['SKILL_CHANGED']!;
       return;
@@ -140,7 +142,7 @@
     try {
       saved = (await trackAction('ui.action.capability.skill_create', {
         'ui.component': 'SkillsPage', 'capability.kind': 'skill', 'capability.action': 'create',
-      }, () => sendStore<SkillSaved>('/api/settings/skills', 'POST', { files, ...noted(note) }, lifetime.signal)))!;
+      }, () => sendStore<SkillSaved>(SKILLS_API_PATH, 'POST', { files, ...noted(note) }, lifetime.signal)))!;
     } catch (error) {
       if (problemCode(error) !== 'SKILL_NAME_TAKEN') throw error;
       return offerVersion((error as PortalReadError).existingId, files, note);
@@ -157,7 +159,7 @@
     }, async (ctx) => {
       sent = files;
       const body = { baseVersion: base.version, files, ...noted(note) };
-      await finish((await sendStore<SkillSaved>(`/api/settings/skills/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
+      await finish((await sendStore<SkillSaved>(`${SKILLS_API_PATH}/${encodeURIComponent(skill.id)}/versions`, 'POST', body,
         lifetime.signal, ctx))!, ctx);
     }));
   }

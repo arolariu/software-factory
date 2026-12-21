@@ -2,7 +2,7 @@
 
 **Date:** 2026-12-18
 
-**Status:** Approved by the owner on 2026-12-18. [Implementation plan](../plans/2026-12-18-sveltekit-static-portal.md).
+**Status:** Implemented (PR #174); approved by the owner on 2026-12-18. [Archived implementation plan](https://github.com/arolariu/software-factory/blob/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers/plans/2026-12-18-sveltekit-static-portal.md).
 
 **Decision:** [Accepted ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)
 
@@ -240,9 +240,9 @@ window; no per-historical-run detail lookups, new tables or migrations.
 
 ## References
 
-[Portal design](2026-12-15-portal-production-proof-design.md) ·
-[Navigation and draft behavior](2026-12-17-svelte5-frontend-qol-design.md) ·
-[Vertical slices](2026-12-16-vertical-slice-architecture-design.md) ·
+[Archived portal design](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-15-portal-production-proof-design.md) ·
+[Archived navigation and draft behavior](https://github.com/arolariu/software-factory/blob/eec6606ef2e7887cc8785803c2f3680f5182f7f1/docs/superpowers/specs/2026-12-17-svelte5-frontend-qol-design.md) ·
+[Archived vertical slices design](https://github.com/arolariu/software-factory/blob/e228187ca63431185861c5408e6a2648e1c68736/docs/superpowers/specs/2026-12-16-vertical-slice-architecture-design.md) ·
 [SvelteKit 3 changes](https://svelte.dev/docs/kit/migrating-to-sveltekit-3) ·
 [Universal loads](https://svelte.dev/docs/kit/load) ·
 [Navigation](https://svelte.dev/docs/kit/$app-navigation) ·

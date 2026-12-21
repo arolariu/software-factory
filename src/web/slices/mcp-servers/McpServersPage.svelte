@@ -10,7 +10,7 @@
     McpServerSaved,
   } from '../../../shared/slices/mcp-servers/schemas.js';
   import { useShell } from '../../shell/context.js';
-  import { problemCode, problemFields } from '../../shell/http/client.js';
+  import { problemCode, problemFields, sendStore } from '../../shell/http/client.js';
   import { bindRegister, type RegisterRead } from '../../shell/http/register-read.svelte.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
   import PaneDivider from '../../shell/layout/PaneDivider.svelte';
@@ -19,7 +19,7 @@
   import { fileDrop } from '../../shell/ui/file-drop.js';
   import NoticeBanner from '../../shell/ui/NoticeBanner.svelte';
   import { diagnoseJsonSyntax } from './json-diagnostics.js';
-  import { fieldMessage, sendStore } from './api.js';
+  import { fieldMessage } from './api.js';
   import {
     DEFAULT_SERVER_REGISTER_WIDTH_PX,
     MAX_SERVER_REGISTER_WIDTH_PX,

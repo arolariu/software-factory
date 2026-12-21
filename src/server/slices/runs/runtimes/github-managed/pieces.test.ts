@@ -12,9 +12,9 @@ import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
 import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../instructions/verdict-v2.js';
-import type { PhaseContext, WorkModeStrategy } from '../../phase.js';
+import type { PhaseContext } from '../../phase.js';
 import { gateNotes } from '../../pull-checks.js';
-import { checksWaitMs } from '../../review-policy.js';
+import { CHECKS_WAIT_MS } from '../../constants.js';
 import { totalUsage } from '../../usage.js';
 import {
   runLimits, type CheckRun, type Finding, type PieceRecord, type Plan, type Verdict, type WorkflowRunInfo,
@@ -23,7 +23,8 @@ import { takeUpMs } from './copilot-sessions.js';
 import { reviewPath } from './documents.js';
 import * as ghInstructions from './instructions.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
-import { githubPieces, pieceNotes, pieceOrder } from './pieces.js';
+import { pieceNotes, pieceOrder } from '../../piece-context.js';
+import { githubPieces } from './pieces.js';
 
 const databases: SQLite.Database[] = [];
 afterEach(() => {
@@ -126,7 +127,6 @@ const held = (id: string, headSha: string): WorkflowRunInfo => ({
 const notTakenUp = "Copilot didn't start on the request within 10 minutes";
 const refused = 'Refused: post comment for piece a (ACCESS_DENIED)';
 const unused = () => Promise.reject(new Error('GitHub-managed pieces never use this.'));
-const workMode: WorkModeStrategy = { start: unused, observe: unused, followUp: unused, retry: unused };
 const capabilities: RunCapabilities = { options: unused, admit: unused, offered: () => true };
 
 // A GitHub-managed run of issue #42 whose plan, revision 1, the requester approved in Copilot's draft pull request #43. The
@@ -171,7 +171,7 @@ function fixture(options: { customInstructions?: string | null; visualEvidenceEn
   const requestKey = new Uint8Array(32);
   const commands = createRunCommands({ store, effects, capabilities, access: () => 'valid', requestKey, now });
   const ctx = (): PhaseContext => ({
-    run: store.run(run.id)!, ports, store, effects: runner, workMode, now, newId: () => 'unused', signal: undefined,
+    run: store.run(run.id)!, ports, store, effects: runner, now, newId: () => 'unused', signal: undefined,
     ...(options.visualEvidenceEnabled !== undefined && { visualEvidenceEnabled: options.visualEvidenceEnabled }),
   });
   const tick = () => githubPieces(ctx());
@@ -1016,10 +1016,10 @@ it('waits up to 30 minutes for pending checks, then readies the piece', async ()
   expect(piece()).toMatchObject({ state: 'in_review', checks: 'pending', checksWaitStartedAt: started });
   expect(rounds()[0]!.state).toBe('posted');
   expect(current().state).toBe('working');
-  clock.now = started + checksWaitMs - 1;
+  clock.now = started + CHECKS_WAIT_MS - 1;
   await tick();
   expect(piece()).toMatchObject({ state: 'in_review', checksWaitStartedAt: started });
-  clock.now = started + checksWaitMs;
+  clock.now = started + CHECKS_WAIT_MS;
   await tick();
   expect(piece()).toMatchObject({ state: 'ready', checks: 'pending', openFindings: 0 });
   expect(rounds()).toEqual([expect.objectContaining({ state: 'concluded', counted: false })]);

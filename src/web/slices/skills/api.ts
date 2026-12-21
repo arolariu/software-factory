@@ -1,8 +1,6 @@
-import { context, type Context } from '@opentelemetry/api';
-import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
+import type { Context } from '@opentelemetry/api';
 import type { SkillFile, SkillPage } from '../../../shared/slices/skills/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
-import { tracedFetch } from '../../shell/telemetry/fetch.js';
+import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
 import { isDirectory } from '../../shell/ui/file-drop.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
@@ -14,6 +12,8 @@ import {
   SKILLS_API_PATH,
   SKILLS_GENERATE_API_PATH,
 } from './constants.js';
+
+export { hiddenCharactersLabel } from '../../shell/ui/units.js';
 
 export function listSkills(archived: boolean, cursor: string | undefined, signal: AbortSignal, traceContext?: Context): Promise<SkillPage> {
   const query = new URLSearchParams({ archived: String(archived) });
@@ -40,48 +40,18 @@ interface SentFiles {
 const clutter = new Set<string>(SKILL_PICKER_CLUTTER_NAMES);
 const decoder = new TextDecoder('utf-8', { fatal: true });
 
-/** Performs a traced JSON GET against a skills store endpoint. */
-export function readStore<T>(url: string, signal: AbortSignal, traceContext?: Context): Promise<T> {
-  return readPortal<T>(url, signal, undefined, traceContext ?? context.active());
-}
-
-/** Performs a CSRF-protected JSON mutation against a skills store endpoint, returning `undefined` on `204`. */
-export async function sendStore<T>(
-  url: string,
-  method: 'POST' | 'PUT' | 'DELETE',
-  body: object | undefined,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<T | undefined> {
-  const parentCtx = traceContext ?? context.active();
-  const { csrfToken } = await readPortal<CsrfDto>('/api/auth/csrf', signal, undefined, parentCtx);
-  const response = await tracedFetch(
-    url,
-    {
-      method,
-      signal,
-      headers: { 'X-CSRF-Token': csrfToken, ...(body && { 'Content-Type': 'application/json' }) },
-      ...(body && { body: JSON.stringify(body) }),
-    },
-    parentCtx,
-  );
-  if (!response.ok) throw await PortalReadError.from(response);
-  return response.status === 204 ? undefined : ((await response.json()) as T);
-}
-
 /** Requests a validated `SKILL.md` proposal from `POST /api/settings/skills/generate`. */
 export async function generateSkill(
   description: string,
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<string> {
-  const parentCtx = traceContext ?? context.active();
   const result = await sendStore<unknown>(
     SKILLS_GENERATE_API_PATH,
     'POST',
     { description },
     signal,
-    parentCtx,
+    traceContext,
   );
   if (
     typeof result !== 'object' ||
@@ -191,9 +161,4 @@ export function fieldMessage(problem: { field: string; code: string }, sent: Sen
   const suffix = SKILL_SUBJECT_FIELD_MESSAGES[problem.code];
   if (suffix !== undefined) return `${fileSubject(problem.field, sent)} ${suffix}`;
   return problem.code;
-}
-
-/** Formats a singular/plural hidden Unicode character count badge label. */
-export function hiddenCharactersLabel(count: number): string {
-  return count === 1 ? '1 hidden character' : `${count} hidden characters`;
 }

@@ -161,10 +161,19 @@ shared schema does not by itself make a capability available.
   `/healthz` checks schema readiness and drain state;
   `/api/build` identifies the artifact. The portal compares revisions against
   the first known build for the loaded document, even after a session refresh.
+- The [TypeScript build](../../tsconfig.build.json) starts from the server,
+  desktop sidecar and development CLIs. Test fixtures and the architecture
+  scanner stay out of the compiled application. Rebuilds clear the server and
+  shared output before compiling. [Build artifacts](../../scripts/build-artifacts.mjs)
+  include migrations, bundled agent packages and build metadata.
 - [Composition routes](../../src/server/core/composition/portal-routes.ts) and per-slice
   `routes.ts` registrars bind request and response schemas from
   [src/shared/slices](../../src/shared/slices/) to slice module operations. The browser does not need a
   GitHub token. Authentication, authorization and provider calls happen on the server.
+- The [portal HTTP client](../../src/web/shell/http/client.ts) handles traced
+  reads and writes for agents, skills, plugins, MCP servers and role loadouts.
+  A mutation and its CSRF read share the action's trace and cancellation signal.
+  The slices own their endpoints, validation and error messages.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
   older database before migrating it, checks the schema, opens the managed portal and
   starts workers after binding the listener. On shutdown it drains requests and workers
@@ -370,7 +379,10 @@ Operational warnings use neutral labels, reserving amber for decisions.
    or repository code on the factory host. Reviews can lead to bounded fixes. Checks,
    visual evidence (on GitHub-managed and factory-managed), `ask_owner` questions
    (`POST /api/runs/:id/questions/:questionId/answer`), and conflict resolution can hold
-   a run for owner action.
+   a run for owner action. All runtimes use the same
+   [piece order and approved plan](../../src/server/slices/runs/piece-context.ts)
+   and [review policy](../../src/server/slices/runs/review-policy.ts);
+   implementation and review proceed one piece at a time on the same branch.
 4. `ready_for_review` is a run state. A `merge_ready` item is a request for the
    owner's decision, not proof that the PR can merge. Run detail shows the
    [live PR status](../../src/web/slices/runs/reviewed-pull.svelte.ts) and checks
@@ -392,8 +404,8 @@ Operational warnings use neutral labels, reserving amber for decisions.
 ownership. Request receipts deduplicate owner commands. The [effect ledger](../../src/server/slices/runs/store/run-effects.ts)
 reserves a write before dispatch. A restart moves interrupted writes to `uncertain`;
 the engine looks for evidence instead of assuming failure and repeating the write.
-Stopping a run revokes active BYOC leases and rotates the runner's Copilot token, but
-is not a promise that a remote cloud agent stopped or that its PR was deleted.
+[Stopping a run](diagrams/s11-stop-and-recovery.md) does not promise that a remote
+cloud agent stopped or that its PR was deleted.
 
 After a scope change, access change or failed read, the portal requires a
 [successful refresh](../../src/web/slices/runs/page-loader.svelte.ts) before
@@ -456,11 +468,10 @@ Overview, Runs and the work queues. A badge tick does not reload the current pag
 
 The Activity tab (`RunActivityTab`) separately reads
 `GET /api/runs/:id/activity` and subscribes to `GET /api/runs/:id/activity/stream`
-using server-sent events across all three runtimes, including full 158-event Copilot
-SDK forwarding from BYOC runners (`runtime_source = 'byoc'`). The
-[activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence. This
-is separate from the owner telemetry stream (which also emits BYOC OpenTelemetry domain
-operations `byoc.lease`, `byoc.token`, `byoc.mcp_call`, and `mcp.outcome`); there is no
+using server-sent events across all three runtimes. The
+[activity client](../../src/web/slices/runs/activity-client.ts) can resume by sequence.
+[Activity](diagrams/s3-poll-event-log-live-update.md) is a normalized history, not
+a raw SDK transcript or the [telemetry stream](../telemetry.md). There is no
 factory-wide `/api/events` route.
 
 **Freeze view** pins the [bounded activity window](../../src/web/slices/runs/activity-window.svelte.ts)
@@ -568,12 +579,12 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [identity](../../src/server/slices/identity/) | Sessions, grants (`runner_copilot_grants` included), credential vault and Copilot catalog |
 | [repo-connectors](../../src/server/slices/repo-connectors/) | Hosted profile metadata, Classic Git host selection, local bindings, tracker and conditional Git writes |
 | [repositories](../../src/server/slices/repositories/), [issues](../../src/server/slices/issues/), [pull-requests](../../src/server/slices/pull-requests/) and [artifacts](../../src/server/slices/artifacts/) | Provider reads, Sync, issue drafting/editing, documentation selection, attachments and artifact-branch metadata sync |
-| [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, `github-managed`/`factory-managed`/`byoc` phase handlers (`src/server/slices/runs/runtimes/byoc/`), unified activity, costs, Insights projections, prompt construction and document validation |
+| [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
-| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts)) |
-| [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS MCP servers: 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret injection, metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
-| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry, Copilot grants, worker metadata, durable `byoc_leases`, oldest-ready-first scheduler, token broker, built-in tools & `byoc_questions`, Rust `factory-gateway`, and `factory-runner` ([session_manager.rs](../../src-byoc/runner/src/session_manager.rs), SDK MCP shim, `gitoxide` + `push.git`) |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle |
+| [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/), [mcp-servers](../../src/server/slices/mcp-servers/) and [loadouts](../../src/server/slices/loadouts/) | Versioned customization stores, tool listing, default loadouts (`default_loadout_plugins`) and pinned per-run loadouts ([run-store.ts](../../src/server/slices/loadouts/run-store.ts), [loadout diagram](diagrams/l5-plugin-install-to-session.md)) |
+| [mcp-gateway](../../src/server/slices/mcp-gateway/) | Factory MCP Gateway for BYOC remote HTTPS tool calls ([sequence](diagrams/s9-mcp-tool-call.md)): 7-step authz, live schema-hash checks (`TOOL_CHANGED`), vault secret resolution and metadata-only `byoc_tool_audit`; refuses local stdio with `SANDBOX_UNAVAILABLE` |
+| [runners](../../src/server/slices/runners/) and [src-byoc](../../src-byoc/) | Pairing, runner registry and grants, worker metadata, durable `byoc_leases` and [lease scheduling](diagrams/m4-runner-and-lease-states.md), token broker, built-in tools and questions, Rust gateway and [runner session manager](../../src-byoc/runner/src/session_manager.rs) (`gitoxide` + `push.git`) |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v53`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry (including `byoc.lease`, `byoc.token`, `byoc.mcp_call`, `mcp.outcome`), sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

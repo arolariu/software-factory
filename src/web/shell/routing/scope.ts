@@ -1,9 +1,5 @@
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
-import { SCOPE_STORAGE_KEY } from '../constants.js';
 import type { Route } from './routes.js';
-
-/** Session-storage key storing the active repository `repoId` filter. */
-export const scopeStorageKey = SCOPE_STORAGE_KEY;
 
 /** Connected repository item returned by `GET /api/connections`. */
 export type Connection = ConnectionsDto['items'][number];

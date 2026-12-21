@@ -1,14 +1,14 @@
 ---
 version: 1
 slug: "portal"
-primary_target: "src/web/AppShell.svelte"
-related_targets: ["src/web/shell/Rail.svelte","src/web/shell/TopBar.svelte","src/web/shell/PageHeader.svelte","src/web/shell/ShortcutSetting.svelte","src/web/shell/ShortcutsDialog.svelte"]
+primary_target: "src/web/shell/AppShell.svelte"
+related_targets: ["src/web/shell/layout/Rail.svelte","src/web/shell/layout/TopBar.svelte","src/web/shell/layout/PageHeader.svelte","src/web/shell/feedback/ShortcutSetting.svelte","src/web/shell/feedback/ShortcutsDialog.svelte"]
 ---
 
-# Software Factory portal canvases
+# Software Factory portal
 
 Mode: operate. One owner supervises work across repositories. These briefs
-describe the Svelte portal. Local studies record the design choices; the
+describe the Svelte portal. The
 [route map](../../docs/architecture/diagrams/x1-portal-sitemap.md) identifies the actual entry points.
 
 ## Direction contract
@@ -21,36 +21,29 @@ describe the Svelte portal. Local studies record the design choices; the
 
 **FIRST VIEWPORT:** At 1080 × 720 keep the 208px rail and 44px bar with scope, search, freshness, Needs you, weekly credits and account. Compact search before wrapping. Keep primary actions in reach, the summary and first decision above the fold.
 
-**FORM:** Shared shell from the Stage map study, `seed: none (pinned)` - "Only the runs and overall shell are OK."
+## Work areas
 
-**FINISH:** unreviewed and undocumented is unfinished; this build ends with the finish review, the verdict, DESIGN.md, and every shipping raster carrying its provenance.
+- [Overview: More room for evidence](src-web-slices-overview-overviewpage-svelte.md)
+- [Runs: Stage map](src-web-slices-runs-runspage-svelte.md)
+- [Issues: Inline work order](src-web-slices-issues-issuespage-svelte.md)
+- [Pull requests: Query bar](src-web-slices-pull-requests-pullrequestspage-svelte.md)
+- [Insights: Provider flow and Evidence grid](src-web-slices-insights-insightspage-svelte.md)
+- [Individual run: Evidence ledger](src-web-slices-runs-rundetailpage-svelte.md)
 
-## Selected work areas
+## Factory areas
 
-The first study supplies only the shared shell and Runs. The other work
-areas each have their own record layout:
-
-- [Overview: More room for evidence](src-web-overview-overviewpage-svelte.md)
-- [Runs: Stage map](src-web-runs-runspage-svelte.md)
-- [Issues: Inline work order](src-web-work-issuespage-svelte.md)
-- [Pull requests: Query bar](src-web-work-pullrequestspage-svelte.md)
-- [Insights: Provider flow and Evidence grid](src-web-insights-insightspage-svelte.md)
-- [Individual run: Evidence ledger](src-web-runs-rundetailpage-svelte.md)
-
-## Selected factory areas
-
-- [Information: Runtime switchyard](src-web-information-informationpage-svelte.md)
-- [Jobs: Pinned output with Run ledger](src-web-jobs-jobspage-svelte.md)
-- [Agents: Definition editor with Open files](src-web-settings-agentspage-svelte.md)
-- [Plugins: Package workspace](src-web-settings-pluginspage-svelte.md)
-- [Skills: Bundle explorer with Editor workbench](src-web-settings-skillspage-svelte.md)
-- [MCP servers: Configuration map](src-web-settings-mcpserverspage-svelte.md)
-- [Runners: Gateway desk](src-web-settings-runnerspage-svelte.md)
-- [Settings: Compact controls](src-web-settings-management-svelte.md)
+- [Information: Runtime switchyard](src-web-slices-information-informationpage-svelte.md)
+- [Jobs: Pinned output with Run ledger](src-web-slices-jobs-jobspage-svelte.md)
+- [Agents: Definition editor with Open files](src-web-slices-agents-agentspage-svelte.md)
+- [Plugins: Package workspace](src-web-slices-plugins-pluginspage-svelte.md)
+- [Skills: Bundle explorer with Editor workbench](src-web-slices-skills-skillspage-svelte.md)
+- [MCP servers: Configuration map](src-web-slices-mcp-servers-mcpserverspage-svelte.md)
+- [Runners: Gateway desk](src-web-slices-runners-runnerspage-svelte.md)
+- [Settings: Compact controls](src-web-slices-settings-settingspage-svelte.md)
 
 ## Portal behavior
 
-Retain the [design system](../../DESIGN.md), [navigation order and routes](../../src/web/shell/routes.ts),
+Retain the [design system](../../DESIGN.md), [navigation order and routes](../../src/web/shell/routing/routes.ts),
 repository history, narrow navigation, skip link, keyboard preferences,
 focus restoration, build provenance and quota. Keep errors, partial reads,
 stale data and empty results distinct. Catalog badges use the same reads
@@ -59,23 +52,21 @@ as their pages; a partial page is not a total.
 When a link opens a run, [queue bookmarks](../../src/web/shell/context.ts)
 keep the filters and originating control in owner-scoped memory. Back loads
 fresh records before returning focus. Only the lookup key travels in history.
-Use [pane dividers](../../src/web/shell/PaneDivider.svelte) for adjustable
+Use [pane dividers](../../src/web/shell/layout/PaneDivider.svelte) for adjustable
 workspaces. Keyboard arrows move the boundary; Home and End reach the limits;
 Enter and a double-click reset it.
 
-The rail footer opens the [keyboard shortcuts dialog](../../src/web/shell/ShortcutsDialog.svelte).
-Combine the portal, list and go-to shortcuts with the existing
-[shortcut mode](../../src/web/shell/ShortcutSetting.svelte) in that dialog:
+The rail footer opens the [keyboard shortcuts dialog](../../src/web/shell/feedback/ShortcutsDialog.svelte).
+Combine the portal, list and go-to shortcuts with the
+[shortcut mode](../../src/web/shell/feedback/ShortcutSetting.svelte) in that dialog:
 On, Require Alt or Off. Keep the palette and list keys available, restore
-focus on close and retain the browser preference. The selected Settings
-study is the interaction reference for this shell-wide change.
+focus on close and retain the browser preference.
 
 Keep the existing sign-in, setup, connection workbench and not-found
 flows. Apply the same record, spacing, keyboard and recovery conventions.
-Use real data, not the sample navigation counts, metrics, synthetic code
-or study switches. Verification includes long names, zoom, reduced motion,
+Use real data. Verification includes long names, zoom, reduced motion,
 keyboard interaction and resizing at 1440, 1080, 616 and 390 CSS pixels.
 
 ## Active Sessions attention
 
-Show questions in amber, selection in violet, and incomplete reads with explicit text on a neutral sheet. See [Active Sessions](../../src/web/ActiveSessions.svelte) and its [browser tests](../../src/web/ActiveSessions.test.ts) for state semantics.
+Show questions in amber, selection in violet, and incomplete reads with explicit text on a neutral sheet. See [Active Sessions](../../src/web/slices/tasks/ActiveSessionsPage.svelte) and its [browser tests](../../src/web/slices/tasks/ActiveSessionsPage.test.ts) for state semantics.

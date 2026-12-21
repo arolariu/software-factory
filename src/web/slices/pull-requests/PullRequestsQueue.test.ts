@@ -24,6 +24,7 @@ afterEach(async () => {
   instance = undefined;
   const activeTelemetry = getBrowserTelemetry();
   if (activeTelemetry) await activeTelemetry.shutdown();
+  vi.useRealTimers();
   vi.unstubAllGlobals();
   target.remove();
 });
@@ -204,7 +205,21 @@ it('combines filters and closes a PR in place', async () => {
   expect(target.querySelectorAll('tbody tr')).toHaveLength(32);
 });
 
-it('fits the laptop row budget at both desktop widths', async () => {
+it('keeps a previous-year run date inside its cell at laptop width', async () => {
+  vi.setSystemTime(Date.parse('2027-01-02T12:00:00Z'));
+  await page.viewport(1080, 720);
+  target.style.width = `${1080 - 242}px`;
+  await pullQueue();
+  const age = target.querySelector('tbody time')!;
+  expect(age.textContent).toContain('2026');
+  const cell = age.closest('td')!;
+  expect(cell.scrollWidth).toBeLessThanOrEqual(cell.clientWidth);
+  expect(cell.scrollHeight).toBeLessThanOrEqual(cell.clientHeight);
+});
+
+it('fits the laptop row budget for single-line pull requests at both desktop widths', async () => {
+  // Keep the fixture's run age relative; calendar dates can legitimately wrap.
+  vi.setSystemTime(Date.parse('2026-12-02T23:59:00Z'));
   target.style.marginTop = '57px';
   await pullQueue('Handle import pagination for PR');
   for (const [width, height, minimum] of [[1080, 720, 18], [1440, 900, 24]] as const) {
@@ -889,4 +904,3 @@ it('collapses PR details, shows syncing and multi-unsynced banners, and checks c
   instance = mount(PullRequestsPage, { target, props: { read: fetchScopedPullsSnapshot }, context: shellContext({}) });
   await expect.element(page.getByText(/contoso\/catalog-api, contoso\/web have not synced yet\./)).toBeVisible();
 });
-

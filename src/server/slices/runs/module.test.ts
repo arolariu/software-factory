@@ -896,7 +896,6 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
   const enqueued: Array<{
     connectionId: string; userId: string; runId: string; snapshotVersion: number; urgent: boolean; at: number;
   }> = [];
-  const recordedWorkItems: Array<{ workItemKey: string; issueUrl: string; title: string; origin: string }> = [];
   const workItemRunChanges: Array<{ connectionId: string; userId: string; workItemKey: string }> = [];
 
   const metadataSync = {
@@ -917,14 +916,6 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
         repositoryPath: `runs/${runId}.json`,
         targetVersion: snapshotVersion,
         readyAt: urgent ? clock.now : clock.now + 60_000,
-      });
-    }),
-    recordCreatedWorkItem: vi.fn((_requester, _conn, input) => {
-      recordedWorkItems.push({
-        workItemKey: input.workItemKey,
-        issueUrl: input.issueUrl,
-        title: input.title,
-        origin: input.origin,
       });
     }),
     notifyWorkItemRunChanged: vi.fn((connectionId: string, userId: string, workItemKey: string) => {
@@ -966,11 +957,11 @@ function syncFixture(extra?: { activityBus?: import('./activity/bus.js').Activit
     now: () => clock.now,
   });
   const store = createRunStore(db, () => clock.now);
-  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, recordedWorkItems, workItemRunChanges, runs, store };
+  return { db, clock, ports, instance, metadataStore, metadataSync, enqueued, workItemRunChanges, runs, store };
 }
 
 it('records owner device on start, publishes urgent milestones, skips no-op ticks, and coalesces routine cost updates to >= 60s', async () => {
-  const { db, runs, store, ports, clock, enqueued, recordedWorkItems, workItemRunChanges, metadataStore } = syncFixture();
+  const { db, runs, store, ports, clock, enqueued, workItemRunChanges, metadataStore } = syncFixture();
 
   // 1. Start a run -> records ownerDeviceId/ownerDeviceName, enqueues urgent v1, notifies work item.
   const started = await runs.port.start(alice, 'conn', startRun());
@@ -1017,7 +1008,6 @@ it('records owner device on start, publishes urgent milestones, skips no-op tick
 
   // 4. GitHub-managed run: planner start -> no-op poll -> plan revision -> decide -> working.
   enqueued.length = 0;
-  recordedWorkItems.length = 0;
   const runId = seedRun(db, store, { workMode: 'github_managed', planner: { model: 'gpt-5', reasoningEffort: 'low' } }).id;
   await runs.runNext(); // assigns Copilot and starts planner session (no state change -> coalesced)
   expect(enqueued).toHaveLength(1);
@@ -1629,7 +1619,6 @@ it('fails closed when connection.subject is missing on takeoverPreview and hydra
     },
     metadataSync: {
       enqueueRunSnapshot: vi.fn(),
-      recordCreatedWorkItem: vi.fn(),
       notifyWorkItemRunChanged: vi.fn(),
       hydrateConnection,
     },
@@ -1799,7 +1788,6 @@ it('hydrates remote metadata when readRemoteSnapshot detects headChanged or comm
     },
     metadataSync: {
       enqueueRunSnapshot: vi.fn(),
-      recordCreatedWorkItem: vi.fn(),
       notifyWorkItemRunChanged: vi.fn(),
       hydrateConnection,
     },
@@ -2038,7 +2026,6 @@ it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPo
     },
     metadataSync: {
       enqueueRunSnapshot: vi.fn(),
-      recordCreatedWorkItem: vi.fn(),
       notifyWorkItemRunChanged: (_connId, _uid, key) => { notifiedWorkItems.push(key); },
     },
     now: () => clock.now,
@@ -2256,7 +2243,6 @@ it('guards takeoverPort.readRemoteSnapshot against drifted branches after headCh
     metadata: { recordSyncedBlobs, cancelOutbox: vi.fn() },
     metadataSync: {
       enqueueRunSnapshot: vi.fn(),
-      recordCreatedWorkItem: vi.fn(),
       notifyWorkItemRunChanged: vi.fn(),
       hydrateConnection: async () => {
         // Untrusted commit discovered during hydration marks the branch drifted!

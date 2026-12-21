@@ -1,7 +1,7 @@
 import type { RunLoadoutRole } from '../../loadouts/module.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
-import type { FiledPieceIssue, Phase, PhaseContext, WorkModeStrategy } from '../phase.js';
+import type { Phase, PhaseContext } from '../phase.js';
 import type { ByocPhaseContext, ByocRuntimePort } from '../runtimes/byoc/context.js';
 import type { LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import type { LocalSessionSupervisor } from '../runtimes/factory-managed/sessions/supervisor.js';
@@ -86,7 +86,7 @@ export interface RunEngineDeps {
   store: RunStore;
   effects: RunEffects;
   access: RunAccess;
-  workModes?: (mode: WorkMode) => WorkModeStrategy;
+  supportsConflictResolution?: (mode: WorkMode) => boolean;
   offered?: (run: RunRecord) => boolean;
   visualEvidenceEnabled?: () => boolean;
   activityIngest?: ActivityIngestPort;
@@ -96,7 +96,6 @@ export interface RunEngineDeps {
     runId: string,
     change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean },
   ) => void;
-  onPieceIssueFiled?: (run: RunRecord, issue: FiledPieceIssue) => void;
   verifyOwnershipBeforeWrite?: (
     run: RunRecord,
     signal?: AbortSignal,
@@ -131,14 +130,13 @@ export interface EngineSharedState {
   readonly effects: RunEffects;
   readonly runner: EffectsRunner;
   readonly access: RunAccess;
-  readonly workModes: (mode: WorkMode) => WorkModeStrategy;
+  readonly supportsConflictResolution: (mode: WorkMode) => boolean;
   readonly offered: (run: RunRecord) => boolean;
   readonly visualEvidenceEnabled: () => boolean;
   readonly activityIngest: ActivityIngestPort | undefined;
   readonly local: LocalEngineDeps | undefined;
   readonly byoc: ByocEngineDeps | undefined;
   readonly onRunChanged: RunEngineDeps['onRunChanged'];
-  readonly onPieceIssueFiled: RunEngineDeps['onPieceIssueFiled'];
   readonly verifyOwnershipBeforeWrite: RunEngineDeps['verifyOwnershipBeforeWrite'];
   readonly requestKey: Uint8Array;
   readonly now: () => number;

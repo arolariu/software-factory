@@ -19,7 +19,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
   implementation could not launch that work from the factory host.
 - Meanwhile, `github_managed` evolved into a full single-draft-PR workflow (`src/server/runs/github-managed/*`) with `plan-v2` planning and owner approval, sequential piece implementation, `verdict-v2` review and fix rounds, pre-merge conflict resolution (issue #76), visual-evidence enforcement (issue #77), durable cost checkpoints (issue #98), and owner-initiated in-portal merge ([ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)).
 - Relying exclusively on GitHub's cloud coding agent couples run orchestration to GitHub-only agent APIs and excludes repositories where Copilot cloud agent is unavailable, as well as future local Git, Azure DevOps, and GitLab repositories.
-- On 10 December 2026 the owner approved the [Factory-managed local SDK orchestrator parity design](../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md), selecting full multi-phase local SDK orchestration with workspace shell tools behind platform-neutral workspace and pull-request ports, shipping GitHub repositories first.
+- On 10 December 2026 the owner approved full multi-phase local SDK orchestration with workspace shell tools behind platform-neutral workspace and pull-request ports, shipping GitHub repositories first.
 
 ## Decision
 
@@ -101,8 +101,8 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 - **Good:** Dead cloud-session code (`src/server/runs/phases/*`, `work-modes.ts`, `copilot/sessions.ts`, `turns.ts`) is retired.
 - **Cost:** The factory host runs local builds/tests and stores temporary clones under `<data>/workspaces/<run-id>/`, and the container image adds Debian Bookworm's `git` package.
 - **Cost (risk AR7):** Workspace shell tools run as the factory OS user without
-  an OS sandbox. Do not use this mode for untrusted repositories. BYOC dispatch
-  is not currently available.
+  an OS sandbox. Do not use this mode for untrusted repositories. Compare the
+  [BYOC execution boundary](../architecture/runtime-capability-matrix.md#issue-runs).
 - **Open work:** non-GitHub adapters for `GitWorkspacePort` and `PullRequestHostPort`.
 
 ## Diagrams
@@ -119,8 +119,7 @@ A factory-managed run executes the full Software Factory run lifecycle on the fa
 
 ## References
 
-- [Unified run activity & full Copilot SDK event propagation design](../superpowers/specs/2026-12-13-unified-run-activity-design.md)
-- [Factory-managed local Copilot SDK orchestrator parity design](../superpowers/specs/2026-12-10-factory-managed-runtime-parity-design.md) · [Factory default agent runtime wiring design](../superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md)
+- [Run activity](../architecture/diagrams/s3-poll-event-log-live-update.md) · [Local supervisor](../../src/server/slices/runs/runtimes/factory-managed/sessions/supervisor.ts) · [Bundled agent scope](../superpowers/specs/2026-12-13-factory-default-agent-runtime-wiring-design.md)
 - [Runtime capability matrix](../architecture/runtime-capability-matrix.md) · [Threat model](../architecture/threat-model.md) · [Data model](../architecture/data-model.md) · [Glossary](../../GLOSSARY.md)
 - [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) · [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0021](0021-each-module-owns-its-tables-and-migrations-are-timestamped.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) · [ADR 0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) · [ADR 0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) · [ADR 0026](0026-owner-initiated-in-portal-pull-request-merge.md)
 - [artifact branch](../architecture/data-model.md#artifact-branch)

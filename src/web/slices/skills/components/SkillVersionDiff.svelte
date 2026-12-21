@@ -6,7 +6,7 @@
     SkillVersionFiles,
     SkillVersionSummary,
   } from '../../../../shared/slices/skills/schemas.js';
-  import { hiddenCharactersLabel } from '../api.js';
+  import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
   import { shortHash } from '../infographic.js';
 
   interface FileChange {
