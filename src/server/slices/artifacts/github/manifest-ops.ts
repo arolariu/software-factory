@@ -7,6 +7,8 @@ import {
   type JobArtifactDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
+  compileBranchMetadataSchemaArtifact,
+  getBranchMetadataSchemaArtifacts,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
 } from '../../../../shared/slices/artifacts/branch-metadata.js';
@@ -16,6 +18,7 @@ import {
   assertArtifactPath,
   branchMetadataSchemaPaths,
   parseArtifactManifest,
+  RUN_METADATA_SCHEMA_PATH,
   type ArtifactManifest,
   type ArtifactNamespace,
 } from '../../../../shared/slices/artifacts/manifest.js';
@@ -47,6 +50,18 @@ import type {
   PutMetadataFile,
   VerifiedManifest,
 } from './types.js';
+
+// v53 published the same wider schema even on installations using only the two current modes.
+const PREVIOUS_RUN_SCHEMA_SHA256 = 'ea3581ef42ecfe768f2a3bfeaa34cc17e7c53454ad806c1eea11155ab033f880';
+
+export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: string) => boolean {
+  if (path === RUN_METADATA_SCHEMA_PATH && sha256Digest(bytes) === PREVIOUS_RUN_SCHEMA_SHA256) {
+    const current = getBranchMetadataSchemaArtifacts().find((schema) => schema.repositoryPath === path);
+    if (!current) throw new TypeError('Missing local run schema.');
+    return compileBranchMetadataSchemaArtifact(path, current.bytes);
+  }
+  return compileBranchMetadataSchemaArtifact(path, bytes);
+}
 
 /** Classifies a `work-items/<key>.json` or `runs/<id>.json` record path, returning `null` otherwise. */
 export function classifyMetadataPath(repositoryPath: string): { namespace: 'work-items' | 'runs'; key: string } | null {

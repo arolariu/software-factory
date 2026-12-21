@@ -7,9 +7,7 @@ import {
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import {
-  compileBranchMetadataSchemaArtifact,
   getBranchMetadataSchemaArtifacts,
-  parseBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
   RUN_SNAPSHOT_MAX_BYTES,
@@ -41,6 +39,7 @@ import {
 import type { GitHubAccessCoordinator } from './access-coordinator.js';
 import {
   classifyMetadataPath,
+  compilePublishedSchema,
   isValidV1ToV2ManifestUpgrade,
   listNamespaceTreeAt,
   readBlobByShaWithApi,
@@ -163,7 +162,7 @@ export async function validateMetadataFileChange(
     const bytes = await readVerifiedBlobAt(api, params.headSha, params.filename, params.blobShaHint, maxBytes);
     if (!bytes) return false;
     try {
-      parseBranchMetadataSchemaArtifact(params.filename, bytes);
+      compilePublishedSchema(params.filename, bytes);
       return true;
     } catch {
       return false;
@@ -197,7 +196,7 @@ export async function validateMetadataFileChange(
       const schemaBytes = await readVerifiedBlobAt(api, params.headSha, schemaPath, entry.sha, maxBytes);
       if (!schemaBytes) return false;
       try {
-        return compileBranchMetadataSchemaArtifact(schemaPath, schemaBytes);
+        return compilePublishedSchema(schemaPath, schemaBytes);
       } catch {
         return false;
       }
@@ -299,18 +298,6 @@ export async function tryFastForward(
         }
         try {
           assertArtifactPath('attachments', filename);
-        } catch {
-          return { kind: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT', etag: params.etag };
-        }
-        changedPaths.push(filename);
-        continue;
-      }
-      if (filename.startsWith('workers/')) {
-        if (fileStatus !== 'added') {
-          return { kind: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED', etag: params.etag };
-        }
-        try {
-          assertArtifactPath('workers', filename);
         } catch {
           return { kind: 'drifted', reasonCode: 'FOREIGN_BRANCH_CONTENT', etag: params.etag };
         }

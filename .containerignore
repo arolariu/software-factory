@@ -204,6 +204,7 @@ src/server/slices/artifacts/**
 !src/server/slices/artifacts/effect-store.ts
 !src/server/slices/artifacts/metadata-store.test.ts
 !src/server/slices/artifacts/metadata-store.ts
+!src/server/slices/artifacts/v53-run-schema.test.json
 !src/server/slices/artifacts/module.ts
 !src/server/slices/artifacts/routes.test.ts
 !src/server/slices/artifacts/routes.ts

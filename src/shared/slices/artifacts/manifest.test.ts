@@ -7,6 +7,7 @@ import {
   ArtifactManifest,
   ArtifactManifestV1,
   ArtifactManifestV2,
+  type ArtifactNamespace,
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
   artifactBranchName,
@@ -33,7 +34,7 @@ describe('shared artifact contracts', () => {
     expect(WORK_ITEM_METADATA_SCHEMA_PATH).toBe('work-items/schema.json');
     expect(RUN_METADATA_SCHEMA_PATH).toBe('runs/schema.json');
     expect(branchMetadataSchemaPaths).toEqual(['work-items/schema.json', 'runs/schema.json']);
-    expect(artifactNamespaces).toEqual(['attachments', 'work-items', 'runs', 'jobs', 'workers']);
+    expect(artifactNamespaces).toEqual(['attachments', 'work-items', 'runs', 'jobs']);
     expect(artifactBranchStates).toEqual(['pending', 'provisioning', 'ready', 'drifted', 'unavailable', 'needs_recovery']);
     expect(artifactBranchReasons).toEqual([
       'MISSING_WRITE_PERMISSION',
@@ -74,7 +75,7 @@ describe('shared artifact contracts', () => {
     expect(assertArtifactPath('work-items', 'work-items/42.json')).toBe('work-items/42.json');
     expect(assertArtifactPath('runs', 'runs/run-abc_1.json')).toBe('runs/run-abc_1.json');
     expect(assertArtifactPath('jobs', 'jobs/nightly.yaml')).toBe('jobs/nightly.yaml');
-    expect(assertArtifactPath('workers', 'workers/worker-1/skills/lint/SKILL.md')).toBe('workers/worker-1/skills/lint/SKILL.md');
+    expect(() => assertArtifactPath('workers' as ArtifactNamespace, 'workers/entry.json')).toThrow(TypeError);
     expect(workItemMetadataPath('42')).toBe('work-items/42.json');
     expect(workItemMetadataPath('9999999999999999')).toBe('work-items/9999999999999999.json');
     expect(runSnapshotPath('run-abc_1')).toBe('runs/run-abc_1.json');

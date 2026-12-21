@@ -1416,33 +1416,6 @@ it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRu
   expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
 });
 
-it('rejects unsupported remote snapshots before creating a mirror', () => {
-  const { store } = fixture();
-  const base = makeSnapshot();
-  const byocSnap: RunBranchSnapshot = {
-    ...base,
-    runId: 'run-remote-byoc-1',
-    config: {
-      ...base.config,
-      workMode: 'byoc',
-    },
-    sessions: base.sessions.map((s) => ({ ...s, workMode: 'byoc' })),
-  };
-  const rawText = JSON.stringify(byocSnap);
-  const blobSha = shaOf(rawText);
-
-  expect(hydrateRunSnapshot({
-    snapshot: byocSnap,
-    blobSha,
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('invalid');
-
-  expect(store.run('run-remote-byoc-1')).toBeUndefined();
-});
-
 it('projects mirrored activity into run_activity_events idempotently with mirror: SHA-256 sourceVersion, notifies bus, and finalizes terminal runs', () => {
   const { store, clock } = fixture();
   const bus = createActivityEventBus();

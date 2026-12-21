@@ -141,9 +141,9 @@ describe('publication attachment binding', () => {
       store: { ...store, get: () => ({ ...effect, namespace: 'jobs' as const, repositoryPath: 'jobs/run-1/plan.json' }) },
       body: `![screenshot](https://github.com/octo/repo/raw/${sha}/jobs/run-1/plan.json)`,
     }],
-    ['workers namespace receipt', {
-      store: { ...store, get: () => ({ ...effect, namespace: 'workers' as const, repositoryPath: 'workers/w1.json' }) },
-      body: `![screenshot](https://github.com/octo/repo/raw/${sha}/workers/w1.json)`,
+    ['job namespace receipt', {
+      store: { ...store, get: () => ({ ...effect, namespace: 'jobs' as const, repositoryPath: 'jobs/daily/job.yaml' }) },
+      body: `![screenshot](https://github.com/octo/repo/raw/${sha}/jobs/daily/job.yaml)`,
     }],
     ['manifest namespace receipt', {
       store: { ...store, get: () => ({ ...effect, namespace: 'manifest' as const, operation: 'init_branch' as const, repositoryPath: 'manifest.json' }) },

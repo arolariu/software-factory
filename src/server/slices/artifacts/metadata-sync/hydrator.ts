@@ -1,6 +1,5 @@
 import type { Requester } from '../../../../shared/core/types.js';
 import {
-  compileBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
   RUN_SNAPSHOT_MAX_BYTES,
@@ -15,6 +14,7 @@ import {
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
+import { compilePublishedSchema } from '../github/manifest-ops.js';
 import type { ArtifactGitHubService, MetadataTreeEntry } from '../github/types.js';
 import type {
   ArtifactBranchStore,
@@ -112,7 +112,7 @@ export function createMetadataHydrator(deps: {
           ? await artifacts.readBlobBySha(requester, connectionId, schema.blobSha, maxBytes)
           : null;
         if (!bytes) throw new TypeError('Unreadable metadata schema.');
-        schemaValidators.set(schemaPath, compileBranchMetadataSchemaArtifact(schemaPath, bytes));
+        schemaValidators.set(schemaPath, compilePublishedSchema(schemaPath, bytes));
       } catch {
         logEvent('warn', 'ARTIFACT_METADATA_SCHEMA_INVALID', { 'connection.id': connectionId });
         return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true };

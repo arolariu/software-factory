@@ -1,4 +1,3 @@
-import { workModes } from './types.js';
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import {
@@ -49,7 +48,6 @@ import type {
   SessionRecord,
   SessionRole,
   Verdict,
-  WorkMode,
 } from './types.js';
 
 export type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
@@ -230,8 +228,6 @@ function isSqliteConstraintError(error: unknown): boolean {
 
 function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
   const { snapshot, blobSha, connection, requesterId } = input;
-  if (!workModes.some((mode) => mode === snapshot.config.workMode) ||
-      snapshot.sessions.some((session) => !workModes.some((mode) => mode === session.workMode))) return null;
   const identityId = connection.identityId ?? input.identityId;
   if (!identityId || identityId.length === 0) return null;
   if (!SHA_PATTERN.test(blobSha)) return null;
@@ -386,7 +382,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       runId,
       pieceId: session.pieceId,
       role: session.role as SessionRole,
-      workMode: session.workMode as WorkMode,
+      workMode: session.workMode,
       model: session.model,
       ...(session.modelSource !== undefined && session.modelSource !== null && {
         modelSource: session.modelSource as 'configured' | 'provider',
@@ -593,7 +589,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       parentIssueNumber: snapshot.workItem.parentIssueNumber,
       title: sanitizeText(snapshot.workItem.title, 1_024),
       issueUrl: canonicalIssueUrl(connection, snapshot.workItem.key),
-      workMode: snapshot.config.workMode as WorkMode,
+      workMode: snapshot.config.workMode,
       customInstructions: sanitizeNullableNonEmpty(snapshot.config.customInstructions, 4_000),
       planner: {
         model: snapshot.config.planner.model,

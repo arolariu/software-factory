@@ -107,7 +107,6 @@ export function createArtifactGitHubService({
     reconciler,
     lifecycle,
     onFastForwardCommitted,
-    now,
   });
   const metadataBatchWriter = createMetadataBatchWriter({
     branches,
