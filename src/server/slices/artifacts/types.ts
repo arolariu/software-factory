@@ -57,7 +57,7 @@ export interface ArtifactBranchStore {
   markNeedsRecovery(connectionId: string, reasonCode: ArtifactBranchReasonCode): ArtifactBranchRecord | undefined;
   markDrifted(
     connectionId: string,
-    patch: { reasonCode: ArtifactBranchReasonCode; observedHeadSha: string | null; etag?: string | null },
+    patch: { reasonCode: ArtifactBranchReasonCode; observedHeadSha: string | null; etag?: string | null; disputedRunPath?: string },
   ): ArtifactBranchRecord | undefined;
   advanceHead(
     connectionId: string,
@@ -71,7 +71,8 @@ export interface ArtifactBranchStore {
     connectionId: string,
     patch: { observedHeadSha: string; etag?: string | null },
   ): ArtifactBranchRecord | undefined;
-  markHydrated(connectionId: string, commitSha: string): ArtifactBranchRecord | undefined;
+  ownershipHolds(connectionId: string): ReadonlySet<string>;
+  markHydrated(connectionId: string, commitSha: string, verifiedRuns?: ReadonlySet<string>): ArtifactBranchRecord | undefined;
   recoverInterrupted(): number;
 }
 

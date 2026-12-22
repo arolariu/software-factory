@@ -77,6 +77,7 @@ export interface ArtifactGitHubOptions {
   ): Promise<{ connection: ArtifactRepositoryAccess; token: string; subject: string }>;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
   onFastForwardCommitted?: ((requester: Requester, connectionId: string, headSha: string) => void) | undefined;
+  recheckOwnership?: (requester: Requester, connectionId: string, headSha: string) => Promise<void>;
   fetcher?: typeof fetch | undefined;
   now?: (() => number) | undefined;
 }

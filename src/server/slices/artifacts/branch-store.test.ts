@@ -474,6 +474,38 @@ describe('artifact-branch-store', () => {
     expect(() => insert.run('conn-1', 'arolariu', 'software-factory-artifacts-arolariu', 'ready', null, 'short', sha('a'), sha('a'))).toThrow(/CHECK/);
   });
 
+  it('keeps the pre-upgrade disputed head available until its affected paths can be identified', () => {
+    const { store } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
+    store.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('2') });
+    const next = { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') };
+    expect(store.markReady('conn-1', next)).toMatchObject({ state: 'drifted', lastFactoryCommitSha: sha('2') });
+    store.markHydrated('conn-1', sha('2'));
+    expect(store.markReady('conn-1', next)).toMatchObject({ state: 'ready', lastFactoryCommitSha: sha('3') });
+  });
+
+  it('retains every disputed run through restart, partial verification and stale hydration', () => {
+    const { db, store } = fixture();
+    store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });
+    store.markReady('conn-1', { lastFactoryCommitSha: sha('2'), observedHeadSha: sha('2') });
+    store.markHydrated('conn-1', sha('1'));
+    const paths = ['runs/first.json', 'runs/second.json'];
+    for (const disputedRunPath of paths) {
+      store.markDrifted('conn-1', { reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: sha('2'), disputedRunPath });
+    }
+    const reopened = createArtifactBranchStore(db);
+    const held = { state: 'drifted', reasonCode: 'EXTERNAL_COMMITS_DETECTED', lastHydratedCommitSha: sha('1') };
+    expect(reopened.markReady('conn-1', { lastFactoryCommitSha: sha('3'), observedHeadSha: sha('3') })).toMatchObject(held);
+    reopened.markHydrated('conn-1', sha('3'), new Set([paths[0]!]));
+    reopened.markHydrated('conn-1', sha('2'), new Set(paths));
+    expect(reopened.get('conn-1')).toMatchObject(held);
+    expect(reopened.markHydrated('conn-1', sha('3'), new Set(paths))).toMatchObject({
+      state: 'ready', reasonCode: null, lastHydratedCommitSha: sha('3'),
+    });
+    expect(reopened.markReady('conn-1', { lastFactoryCommitSha: sha('4'), observedHeadSha: sha('4') })?.state).toBe('ready');
+  });
+
   it('markHydrated persists lastHydratedCommitSha independently from lastFactoryCommitSha and validates SHAs', () => {
     const { store, clock } = fixture();
     store.ensureRecord({ connectionId: 'conn-1', userId: 'alice', host: 'github.com', ownerAlias: 'arolariu' });

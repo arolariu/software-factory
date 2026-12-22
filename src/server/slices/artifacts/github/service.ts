@@ -1,7 +1,10 @@
+import type { Requester } from '../../../../shared/core/types.js';
 import { ATTACHMENT_MAX_BYTES } from '../../../../shared/slices/artifacts/attachments.js';
 import { artifactNamespaces } from '../../../../shared/slices/artifacts/manifest.js';
+import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
 import { classifyJobPath } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { unhydratedDriftHead } from '../branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, MAX_EFFECT_ATTEMPTS } from '../constants.js';
 import {
   createGitHubAccessCoordinator,
@@ -88,6 +91,7 @@ export function createArtifactGitHubService({
   resolve,
   resolveOwnerAlias,
   onFastForwardCommitted,
+  recheckOwnership,
   fetcher = fetch,
   now = Date.now,
 }: ArtifactGitHubOptions): ArtifactGitHubService {
@@ -117,6 +121,41 @@ export function createArtifactGitHubService({
     lifecycle,
   });
 
+  // Before v55 only the disputed head was recorded. Discover its paths before a fast-forward can replace it.
+  async function recoverOwnershipHolds(requester: Requester, connectionId: string) {
+    if (!recheckOwnership) return;
+    const head = unhydratedDriftHead(branches.getForUser(connectionId, requester.id));
+    if (!head || branches.ownershipHolds(connectionId).size) return;
+    await recheckOwnership(requester, connectionId, head);
+    const current = branches.getForUser(connectionId, requester.id);
+    if (current?.lastFactoryCommitSha !== head) throw new ApiFailure('RUN_STATE_CHANGED');
+    if (current.lastHydratedCommitSha !== head && !branches.ownershipHolds(connectionId).size) {
+      throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+    }
+  }
+
+  // Hydration reads Git through the same repository lock. Wait for inspection to release it first.
+  async function verifyHolds(requester: Requester, connectionId: string, status: ArtifactBranchStatus) {
+    const head = status.lastFactoryCommitSha;
+    if (!recheckOwnership || status.state !== 'drifted' || status.reasonCode !== 'EXTERNAL_COMMITS_DETECTED' ||
+      !head || head !== status.observedHeadSha || !branches.ownershipHolds(connectionId).size) return status;
+    await recheckOwnership(requester, connectionId, head);
+    const current = branches.getForUser(connectionId, requester.id);
+    if (current?.lastFactoryCommitSha !== head) throw new ApiFailure('RUN_STATE_CHANGED');
+    return toBranchStatus(current);
+  }
+
+  async function inspectBranchWithDelta(requester: Requester, connectionId: string) {
+    await recoverOwnershipHolds(requester, connectionId);
+    const delta = await access.withLockedAccess(requester, connectionId, (resolved) =>
+      lifecycle.inspectBranchWithDeltaLocked(requester, resolved));
+    return { ...delta, status: await verifyHolds(requester, connectionId, delta.status) };
+  }
+
+  async function inspectBranch(requester: Requester, connectionId: string) {
+    return (await inspectBranchWithDelta(requester, connectionId)).status;
+  }
+
   return {
     getBranchStatus(requester, connectionId) {
       const record = branches.getForUser(connectionId, requester.id);
@@ -128,20 +167,9 @@ export function createArtifactGitHubService({
         lifecycle.ensureBranchLocked(requester, resolved, options));
     },
 
-    async inspectBranch(requester, connectionId) {
-      return (await access.withLockedAccess(requester, connectionId, (resolved) =>
-        lifecycle.inspectBranchWithDeltaLocked(requester, resolved))).status;
-    },
-
-    async inspectBranchWithDelta(requester, connectionId) {
-      return access.withLockedAccess(requester, connectionId, (resolved) =>
-        lifecycle.inspectBranchWithDeltaLocked(requester, resolved));
-    },
-
-    async syncBranch(requester, connectionId) {
-      return (await access.withLockedAccess(requester, connectionId, (resolved) =>
-        lifecycle.inspectBranchWithDeltaLocked(requester, resolved))).status;
-    },
+    inspectBranch,
+    inspectBranchWithDelta,
+    syncBranch: inspectBranch,
 
     hasArtifactWrite(requester, connectionId, scopeId, requestId) {
       return effects.findByKey(requester.id, connectionId, scopeId, 'put_artifact', requestId) !== undefined;
@@ -200,7 +228,10 @@ export function createArtifactGitHubService({
     },
 
     getDriftDiff: driftInspector.getDriftDiff,
-    acknowledgeDrift: driftInspector.acknowledgeDrift,
+    async acknowledgeDrift(requester, connectionId) {
+      await recoverOwnershipHolds(requester, connectionId);
+      return verifyHolds(requester, connectionId, await driftInspector.acknowledgeDrift(requester, connectionId));
+    },
     putArtifact: commitWriter.putArtifact,
     commitArtifacts: commitWriter.commitArtifacts,
     putMetadataBatch: metadataBatchWriter.putMetadataBatch,

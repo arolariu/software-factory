@@ -29,7 +29,7 @@ export const REQUIRED_SCHEMA_TABLES = [
   'issue_brainstorms', 'issue_brainstorm_posts', 'issue_brainstorm_versions',
   'issue_brainstorm_votes', 'issue_brainstorm_requests', 'issue_brainstorm_publications',
   'issue_brainstorm_rounds', 'issue_brainstorm_steps',
-  'artifact_branches', 'artifact_effects', 'attachment_batches',
+  'artifact_branches', 'artifact_ownership_holds', 'artifact_effects', 'attachment_batches',
   'work_item_metadata', 'synced_artifact_blobs', 'artifact_metadata_outbox',
   'job_instance_meta', 'job_branch_sync', 'job_records', 'job_versions', 'job_runs',
   'job_draft_publish_effects', 'job_github_launch_effects', 'job_pending_completions',

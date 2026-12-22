@@ -51,7 +51,14 @@ const toRecord = (row: Row): ArtifactBranchRecord => ({
   updatedAt: row.updated_at,
 });
 
-/** Creates the SQLite persistence store owning the `artifact_branches` table. */
+/** A previously verified Git head can still have an unresolved run ownership check. */
+export function unhydratedDriftHead(branch: ArtifactBranchRecord | undefined) {
+  const head = branch?.lastFactoryCommitSha;
+  return head && branch.state === 'drifted' && branch.reasonCode === 'EXTERNAL_COMMITS_DETECTED' &&
+    branch.observedHeadSha === head && branch.lastHydratedCommitSha !== head ? head : undefined;
+}
+
+/** Creates the SQLite store for artifact branches and their run ownership holds. */
 export function createArtifactBranchStore(db: SQLite.Database, now: () => number = Date.now): ArtifactBranchStore {
   const byId = db.prepare<[string], Row>('SELECT * FROM artifact_branches WHERE connection_id = ?');
   const byIdAndUser = db.prepare<[string, string], Row>(
@@ -97,19 +104,26 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
         AND state IN ('pending', 'unavailable', 'needs_recovery', 'drifted')
       RETURNING *`,
   );
-  const setReadyKeepRoot = db.prepare<[string, string, string | null, number, number, string], Row>(
-    `UPDATE artifact_branches
-      SET state = 'ready', reason_code = NULL, last_factory_commit_sha = ?, observed_head_sha = ?,
-          etag = ?, last_verified_at = ?, updated_at = ?
-      WHERE connection_id = ? AND owner_alias IS NOT NULL AND branch_name IS NOT NULL
-      RETURNING *`,
+  const heldPaths = db.prepare<[string], string>(
+    'SELECT repository_path FROM artifact_ownership_holds WHERE connection_id = ?',
+  ).pluck();
+  const holdPath = db.prepare(
+    'INSERT INTO artifact_ownership_holds (connection_id, repository_path) VALUES (?, ?) ON CONFLICT DO NOTHING',
   );
-  const setReadyWithRoot = db.prepare<[string | null, string, string, string | null, number, number, string], Row>(
-    `UPDATE artifact_branches
-      SET state = 'ready', reason_code = NULL, root_commit_sha = ?, last_factory_commit_sha = ?,
-          observed_head_sha = ?, etag = ?, last_verified_at = ?, updated_at = ?
-      WHERE connection_id = ? AND owner_alias IS NOT NULL AND branch_name IS NOT NULL
-      RETURNING *`,
+  const clearHolds = db.prepare('DELETE FROM artifact_ownership_holds WHERE connection_id = ?');
+  // Verifying Git history can advance the candidate head, but cannot settle disputed runs.
+  const setVerifiedHead = db.prepare<{
+    id: string; held: number; replaceRoot: number; root: string | null;
+    head: string; observed: string; etag: string | null; at: number;
+  }, Row>(
+    `UPDATE artifact_branches SET
+       state = CASE WHEN @held THEN 'drifted' ELSE 'ready' END,
+       reason_code = CASE WHEN @held THEN 'EXTERNAL_COMMITS_DETECTED' END,
+       root_commit_sha = CASE WHEN @replaceRoot THEN @root ELSE root_commit_sha END,
+       last_factory_commit_sha = @head, observed_head_sha = @observed,
+       etag = @etag, last_verified_at = @at, updated_at = @at
+     WHERE connection_id = @id AND owner_alias IS NOT NULL AND branch_name IS NOT NULL
+     RETURNING *`,
   );
   const setUnavailable = db.prepare<[ArtifactBranchReasonCode, number, number, string], Row>(
     `UPDATE artifact_branches
@@ -148,6 +162,33 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       WHERE connection_id = ?
       RETURNING *`,
   );
+  const finishOwnershipCheck = db.prepare<[string, number, string, string], Row>(
+    `UPDATE artifact_branches
+        SET state = 'ready', reason_code = NULL, last_hydrated_commit_sha = ?, updated_at = ?
+      WHERE connection_id = ? AND last_factory_commit_sha = ? AND observed_head_sha = last_factory_commit_sha
+        AND state = 'drifted' AND reason_code = 'EXTERNAL_COMMITS_DETECTED'
+      RETURNING *`,
+  );
+  const markDrifted = db.transaction((connectionId: string, patch: Parameters<ArtifactBranchStore['markDrifted']>[1]) => {
+    if (patch.observedHeadSha !== null && !isValidSha(patch.observedHeadSha)) return undefined;
+    const at = now();
+    const row = setDrifted.get(patch.reasonCode, patch.observedHeadSha, patch.etag ?? null, at, at, connectionId);
+    if (row && patch.disputedRunPath) holdPath.run(connectionId, patch.disputedRunPath);
+    return row && toRecord(row);
+  }).immediate;
+  const markHydrated = db.transaction((connectionId: string, commitSha: string, verifiedRuns?: ReadonlySet<string>) => {
+    if (!isValidSha(commitSha)) return undefined;
+    const held = heldPaths.all(connectionId);
+    if (held.length) {
+      if (!held.every((path) => verifiedRuns?.has(path))) return undefined;
+      const row = finishOwnershipCheck.get(commitSha, now(), connectionId, commitSha);
+      if (!row) return undefined;
+      clearHolds.run(connectionId);
+      return toRecord(row);
+    }
+    const row = setHydrated.get(commitSha, now(), connectionId);
+    return row && toRecord(row);
+  }).immediate;
   const recoverStmt = db.prepare<[number]>(
     `UPDATE artifact_branches
       SET state = 'needs_recovery', reason_code = 'PROVISIONING_UNCERTAIN', updated_at = ?
@@ -270,11 +311,17 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       if (patch.rootCommitSha !== undefined && patch.rootCommitSha !== null && !isValidSha(patch.rootCommitSha)) {
         return undefined;
       }
-      const at = now();
-      const etag = patch.etag ?? null;
-      const row = patch.rootCommitSha === undefined
-        ? setReadyKeepRoot.get(patch.lastFactoryCommitSha, patch.observedHeadSha, etag, at, at, connectionId)
-        : setReadyWithRoot.get(patch.rootCommitSha, patch.lastFactoryCommitSha, patch.observedHeadSha, etag, at, at, connectionId);
+      const held = heldPaths.get(connectionId) !== undefined;
+      if (!held) {
+        const prior = byId.get(connectionId);
+        const previous = prior && toRecord(prior);
+        if (unhydratedDriftHead(previous)) return previous;
+      }
+      const row = setVerifiedHead.get({
+        id: connectionId, held: Number(held),
+        replaceRoot: Number(patch.rootCommitSha !== undefined), root: patch.rootCommitSha ?? null,
+        head: patch.lastFactoryCommitSha, observed: patch.observedHeadSha, etag: patch.etag ?? null, at: now(),
+      });
       return row && toRecord(row);
     },
     markUnavailable(connectionId, reasonCode) {
@@ -286,12 +333,7 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       const row = setNeedsRecovery.get(reasonCode, now(), connectionId);
       return row && toRecord(row);
     },
-    markDrifted(connectionId, patch) {
-      if (patch.observedHeadSha !== null && !isValidSha(patch.observedHeadSha)) return undefined;
-      const at = now();
-      const row = setDrifted.get(patch.reasonCode, patch.observedHeadSha, patch.etag ?? null, at, at, connectionId);
-      return row && toRecord(row);
-    },
+    markDrifted,
     advanceHead,
     advanceFactoryHead(connectionId, patch) {
       return advanceHead(connectionId, patch);
@@ -302,11 +344,8 @@ export function createArtifactBranchStore(db: SQLite.Database, now: () => number
       const row = setVerified.get(patch.observedHeadSha, patch.etag ?? null, at, at, connectionId);
       return row && toRecord(row);
     },
-    markHydrated(connectionId, commitSha) {
-      if (!isValidSha(commitSha)) return undefined;
-      const row = setHydrated.get(commitSha, now(), connectionId);
-      return row && toRecord(row);
-    },
+    ownershipHolds: (connectionId) => new Set(heldPaths.all(connectionId)),
+    markHydrated,
     recoverInterrupted() {
       return recoverStmt.run(now()).changes;
     },

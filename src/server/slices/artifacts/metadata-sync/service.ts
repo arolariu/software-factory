@@ -32,6 +32,7 @@ import {
   createMetadataHydrator,
   sanitizeMetadataField,
   type HydrateConnectionResult,
+  type OwnsRun,
   type RunSnapshotHydrator,
 } from './hydrator.js';
 import { createMetadataOutboxWorker, type LocalCheckpointWriter } from './outbox-worker.js';
@@ -100,6 +101,7 @@ export interface MetadataSyncOptions {
     | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
   localCheckpointWriter?: LocalCheckpointWriter | undefined;
+  ownsRun?: OwnsRun | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
   hasActivePortalSession?: (() => boolean) | undefined;
   wrapWork?: (<T>(signal: AbortSignal, work: () => Promise<T>) => Promise<T>) | undefined;
@@ -220,6 +222,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     branches,
     artifacts,
     resolveConnection,
+    ownsRun: options.ownsRun,
     runHydrator,
     now,
     maxBlobConcurrency,

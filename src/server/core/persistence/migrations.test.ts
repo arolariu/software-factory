@@ -67,7 +67,7 @@ it('creates only the current two-mode schema on fresh installs', () => {
     expect(db.prepare("SELECT name FROM pragma_table_info('runs') WHERE name='runner_id'").get()).toBeUndefined();
     expect(db.prepare(`SELECT name FROM sqlite_schema WHERE type='table'
       AND (name GLOB 'byoc_*' OR name GLOB 'runner*' OR name LIKE '%loadout%')`).all()).toEqual([]);
-    expect(db.pragma('user_version', { simple: true })).toBe(54);
+    expect(db.pragma('user_version', { simple: true })).toBe(55);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.pragma('foreign_key_check')).toEqual([]);
     db.exec('DROP TABLE identity_retired_credentials');
@@ -129,6 +129,32 @@ it('upgrades v53 without rerouting work, reusing activity cursors or dropping ow
       "UPDATE job_records SET runtime='byoc'", "UPDATE job_runs SET runtime='byoc'",
     ]) expect(() => db.exec(sql)).toThrow('CHECK');
     expect(() => db.exec('UPDATE mcp_server_versions SET timeout_ms=2000')).toThrow('server versions are immutable');
+  } finally { db.close(); }
+});
+
+it.each([
+  [53, 'owned'], [54, 'owned'], [53, 'mirrored'],
+] as const)('rechecks v%i hydration evidence only for locally owned runs (%s)', (version, mode) => {
+  const db = previousInstallation();
+  const head = 'b'.repeat(40);
+  try {
+    migrate(db, migrations.slice(0, version));
+    db.prepare('UPDATE runs SET sync_mode = ?').run(mode);
+    db.prepare(`INSERT INTO artifact_branches (
+      connection_id,user_id,host,owner_alias,branch_name,state,last_factory_commit_sha,
+      last_hydrated_commit_sha,observed_head_sha,etag,created_at,updated_at
+    ) VALUES ('c','u','github.com','owner','software-factory-artifacts-owner','ready',?,?,?,'"unchanged"',1,1)`)
+      .run(head, head, head);
+    if (mode === 'owned') {
+      db.exec(`INSERT INTO artifact_metadata_outbox
+        (connection_id,user_id,entity_kind,entity_key,repository_path,target_version,next_attempt_at,updated_at)
+        VALUES ('c','u','run','run','runs/run.json',2,1,1)`);
+    }
+    migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare('SELECT last_factory_commit_sha, last_hydrated_commit_sha, etag FROM artifact_branches').get())
+      .toEqual({ last_factory_commit_sha: head, last_hydrated_commit_sha: mode === 'owned' ? null : head, etag: '"unchanged"' });
+    expect(db.prepare('SELECT target_version FROM artifact_metadata_outbox').pluck().all()).toEqual(mode === 'owned' ? [2] : []);
   } finally { db.close(); }
 });
 

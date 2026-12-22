@@ -6,6 +6,7 @@ import {
 } from '../../../../shared/slices/artifacts/manifest.js';
 import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { unhydratedDriftHead } from '../branch-store.js';
 import {
   ArtifactRequestIdReuseError,
   type ArtifactBranchRecord,
@@ -564,8 +565,7 @@ export function createArtifactBranchLifecycle(deps: {
       const afterPutReconcile = branches.getForUser(connection.id, requester.id) ?? record;
       if (afterPutReconcile.lastFactoryCommitSha === headSha) {
         // A valid manifest cannot repair an ownership conflict discovered while hydrating this head.
-        if (afterPutReconcile.state === 'drifted' && afterPutReconcile.reasonCode === 'EXTERNAL_COMMITS_DETECTED'
-          && afterPutReconcile.observedHeadSha === headSha && afterPutReconcile.lastHydratedCommitSha !== headSha) {
+        if (unhydratedDriftHead(afterPutReconcile)) {
           return { status: toBranchStatus(afterPutReconcile), headChanged: false, fastForwarded: false, headSha };
         }
         const headMovedByReconcile = afterPutReconcile.lastFactoryCommitSha !== record.lastFactoryCommitSha;

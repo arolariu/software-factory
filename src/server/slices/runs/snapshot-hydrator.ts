@@ -897,26 +897,22 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
       }));
   }
 
+  function ownedEpoch(runId: string, requesterId: string, connection: Pick<RunConnection, 'repoId' | 'repositoryId'>) {
+    const local = store.run(runId);
+    if (local?.syncMode !== 'owned' || local.requesterId !== requesterId ||
+      local.repoId !== connection.repoId || local.providerRepoId !== connection.repositoryId) return undefined;
+    return local.ownershipEpoch;
+  }
+
   // A newer ownership claim needs verification even when its runtime will prevent hydration.
   function wouldStepDownOwnedRun(input: {
     snapshot: RunBranchSnapshot;
     connection: RunConnection;
     requesterId: string;
   }): boolean {
-    const local = store.run(input.snapshot.runId);
-    if (!local || local.syncMode !== 'owned') return false;
-    if (
-      local.repoId !== input.connection.repoId ||
-      local.requesterId !== input.requesterId ||
-      local.providerRepoId !== input.connection.repositoryId
-    ) {
-      return false;
-    }
-    const localInstanceId = factoryInstance.get().instanceId;
-    return (
-      input.snapshot.ownership.epoch > local.ownershipEpoch &&
-      input.snapshot.ownership.deviceId !== localInstanceId
-    );
+    const epoch = ownedEpoch(input.snapshot.runId, input.requesterId, input.connection);
+    return epoch !== undefined && input.snapshot.ownership.epoch > epoch &&
+      input.snapshot.ownership.deviceId !== factoryInstance.get().instanceId;
   }
 
   function hydrateRemoteRunSnapshot(input: {
@@ -949,6 +945,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     enqueueStartupBackfill,
     pendingTakeoverConnections,
     listWorkItemRuns,
+    ownedEpoch,
     wouldStepDownOwnedRun,
     hydrateRemoteRunSnapshot,
   };

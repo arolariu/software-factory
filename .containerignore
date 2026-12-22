@@ -125,6 +125,7 @@ src/server/core/persistence/migrations/**
 !src/server/core/persistence/migrations/20261218223046-issues-brainstorm-rosters.sql
 !src/server/core/persistence/migrations/20261220120000-issues-brainstorm-rounds.sql
 !src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql
+!src/server/core/persistence/migrations/20261222183300-artifacts-run-ownership-holds.sql
 !src/server/core/provider/
 src/server/core/provider/**
 !src/server/core/provider/constants.ts

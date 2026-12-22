@@ -202,16 +202,16 @@ export function createConfiguredPortal(
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
-      runHydrator: async (requester, connection, snapshot, blobSha, headSha) => {
-        if (!teamRuns) return 'ignored';
+      ownsRun: (requester, connection, runId) => teamRuns?.ownedEpoch(runId, requester.id, connection) !== undefined,
+      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed) => {
         const runConnection = identity.repositoryContext(connection.id, requester);
-        if (!runConnection) return 'ignored';
-        const ownershipChange = teamRuns.wouldStepDownOwnedRun({
+        if (!teamRuns || !runConnection) return disputed ? 'untrusted_ownership_change' : 'ignored';
+        const verifyOwner = disputed || teamRuns.wouldStepDownOwnedRun({
           snapshot,
           connection: runConnection,
           requesterId: requester.id,
         });
-        if (ownershipChange) {
+        if (verifyOwner) {
           if (!runConnection.subject) return 'untrusted_ownership_change';
           const provenance = await artifactsModule.github.inspectFileCommitProvenance(
             requester,
@@ -238,7 +238,7 @@ export function createConfiguredPortal(
           },
         });
         // Skipping a conflicting claim as an ordinary invalid blob would let the old owner publish.
-        return ownershipChange && outcome === 'invalid' ? 'untrusted_ownership_change' : outcome;
+        return verifyOwner && outcome === 'invalid' ? 'untrusted_ownership_change' : outcome;
       },
     }),
     wrapWork: (signal, work) => workerContext.runWithSignal(signal, work),
