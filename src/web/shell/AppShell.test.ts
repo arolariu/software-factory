@@ -1229,8 +1229,13 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
   await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
 });
 
-it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts after the shell loses verification: %s', async (outcome) => {
+it.each([
+  ['uncertain', 'before'], ['refused', 'before'], ['reconnected', 'before'],
+  ['uncertain', 'during'], ['refused', 'during'], ['reconnected', 'during'],
+] as const)('rechecks Workbench starts after the shell loses verification: %s %s reload', async (outcome, timing) => {
   const poll = Promise.withResolvers<Response>();
+  const reply = Promise.withResolvers<Response>(), reload = Promise.withResolvers<Response>();
+  let reloading = false;
   let repo = { ...catalog, generation: 1 };
   const issue = {
     key: '42', title: 'Update inventory', state: 'open', url: `${catalog.repositoryUrl}/issues/42`,
@@ -1241,6 +1246,10 @@ it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts afte
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
     if (url === '/api/access-checks') return init?.body === '{}' ? poll.promise : Response.json({ items: [repo] });
+    if (url === '/api/connections' && timing === 'during' && repo.access === 'unchecked') {
+      reloading = true;
+      return reload.promise;
+    }
     if (url.endsWith('/issues?state=open')) return repo.access === 'checked'
       ? Response.json({ freshness: 'current', fetchedAt: builtAt, items: [issue], nextCursor: null })
       : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
@@ -1257,6 +1266,7 @@ it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts afte
     });
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(String(init.body));
+      if (timing === 'during' && starts.length === 1) return reply.promise;
       if (outcome === 'refused') return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
       return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'original', state: 'planning' }, { status: 202 });
     }
@@ -1267,10 +1277,22 @@ it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts afte
   const retry = page.getByRole('button', { name: 'Retry start' });
   await title.click();
   await start.click();
-  if (outcome === 'refused') await expect.element(title).not.toBeInTheDocument();
+  if (timing === 'during') await expect.poll(() => starts.length).toBe(1);
+  else if (outcome === 'refused') await expect.element(title).not.toBeInTheDocument();
   else await expect.element(retry).toBeVisible();
   repo = { ...repo, access: 'unchecked' };
   poll.resolve(Response.json({ items: [repo] }));
+  if (timing === 'during') {
+    await expect.poll(() => reloading).toBe(true);
+    const unverified = Response.json({ code: 'ACCESS_UNVERIFIED' }, {
+      status: 503, ...(outcome !== 'refused' && { headers: { 'X-Effect-State': 'uncertain' } }),
+    });
+    reply.resolve(unverified);
+    await expect.poll(() => unverified.bodyUsed).toBe(true);
+    expect(start.query()).toBeNull();
+    expect(retry.query()).toBeNull();
+    reload.resolve(Response.json({ items: [repo] }));
+  }
   await expect.element(page.getByText(/could not be verified.*Sync/)).toBeVisible();
   expect(retry.query()).toBeNull();
   await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
@@ -1281,14 +1303,16 @@ it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts afte
   await expect.element(restore).not.toBeInTheDocument();
   await userEvent.keyboard('{Escape}');
   await title.click();
+  await expect.element(page.getByText('Details', { exact: true })).toBeVisible();
   expect(starts).toHaveLength(1);
   if (outcome === 'reconnected') {
     await expect.element(start).toBeEnabled();
     expect(retry.query()).toBeNull();
   } else if (outcome === 'refused') {
-    await expect.element(page.getByRole('button', { name: 'Check repository access' })).toBeVisible();
     expect(start.query()).toBeNull();
+    await expect.element(page.getByRole('button', { name: 'Check repository access' })).toBeVisible();
   } else {
+    expect(retry.query()).not.toBeNull();
     await retry.click();
     await expect.element(page.getByRole('link', { name: 'View run' })).toBeVisible();
     expect(starts).toEqual([starts[0], starts[0]]);

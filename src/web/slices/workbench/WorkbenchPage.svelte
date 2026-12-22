@@ -111,7 +111,8 @@
     if (!code) return false;
     if (code === 'ACCESS_UNVERIFIED') {
       repos = repos.map((item) => !repo || item.id === repo.id ? { ...item, access: 'unchecked' } : item);
-      starts.retain(repos);
+      // During a reload the view is empty, but starts already holds the shell's live bindings.
+      if (repos.length) starts.retain(repos);
     } else starts.retain(code === 'AUTH_REQUIRED' || !repo ? [] : repos.filter((item) => item.id !== repo.id));
     if (code === 'AUTH_REQUIRED') { repos = []; startAttempts.clear(); }
     else if (repo) for (const key of startAttempts.keys()) {

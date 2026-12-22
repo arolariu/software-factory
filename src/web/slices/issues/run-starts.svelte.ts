@@ -175,8 +175,10 @@ export function createIssueRunStarts(loader: StartOwner, queue?: IssueQueue) {
       state: stateFor(key),
       retryHint: attempt?.retryHint,
       start(launch) {
-        if (panel?.aborted || attempts.has(key) || receipts.has(key) || !inScope(connection) || !canStart(connection, issue)) return;
+        if (panel?.aborted || attempts.has(key) || receipts.has(key) || !inScope(connection)) return;
+        // Even a choice that needs a shell refresh supersedes the publication's older intent.
         queue?.rowStarted(key);
+        if (!canStart(connection, issue)) return;
         const command = { connection, issue, launch, requestId: crypto.randomUUID(), retry: false };
         void runTracedPendingStart(command, ctx => send(command, 'row', ctx, panel), component);
       },

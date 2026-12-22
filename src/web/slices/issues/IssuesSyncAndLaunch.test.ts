@@ -799,9 +799,17 @@ it.each([
   await expect.element(link).toHaveAttribute('href', '/runs/new-choice');
 });
 
-it.each(['before', 'after'])('does not revive a superseded publication launch when its reply arrives %s access recovery', async (timing) => {
+it.each(['before', 'after', 'after shell'])('does not revive a superseded publication launch when its reply arrives %s access recovery', async (timing) => {
   const published = Promise.withResolvers<Response>(), csrf = Promise.withResolvers<Response>();
   const recovery = Promise.withResolvers<Response>();
+  const refreshSession = vi.fn();
+  let verified = false;
+  const context = timing === 'after shell' ? shellContext({
+    get connections() {
+      return [{ ...connections[0]!, provider: 'github', state: 'connected', access: verified ? 'checked' : 'unchecked' } as const];
+    },
+    refreshSession,
+  }) : shellContext({});
   const row = { ...sampleIssue, run: null, launch: { available: true } };
   const created = { issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null } };
   const starts: string[] = [];
@@ -816,18 +824,19 @@ it.each(['before', 'after'])('does not revive a superseded publication launch wh
     if (url.endsWith('/operations/sync-3')) return recovery.promise;
     if (url.includes('/operations/')) return Response.json({ state: 'completed', problemCode: null });
     if (url.includes('/run-options')) return Response.json(bothRuntimes);
-    if (url.endsWith('/csrf')) return ++tokens === 3 ? csrf.promise : Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/csrf')) return ++tokens === 3 && timing !== 'after shell' ? csrf.promise : Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(JSON.parse(String(init.body)).workMode);
       return Response.json({ runId: 'chosen-run', state: 'planning' }, { status: 202 });
     }
     return new Response(null, { status: 404 });
   });
-  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
   const create = page.getByRole('button', { name: 'New work item' });
   const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  const title = page.getByRole('button', { name: row.title, exact: true });
   const startFactory = async () => {
-    await page.getByRole('button', { name: row.title, exact: true }).click();
+    await title.click();
     await page.getByRole('button', { name: 'Configure run' }).click();
     await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
     await page.getByRole('button', { name: 'Start run', exact: true }).click();
@@ -838,9 +847,16 @@ it.each(['before', 'after'])('does not revive a superseded publication launch wh
   await expect.poll(() => creates).toBe(1);
   await sync.click();
   await startFactory();
-  await expect.poll(() => tokens).toBe(3);
-  await sync.click();
-  await expect.poll(() => syncs).toBe(3);
+  if (timing === 'after shell') {
+    expect(refreshSession).toHaveBeenCalledOnce();
+    expect(tokens).toBe(2);
+    verified = true;
+    await title.click();
+  } else {
+    await expect.poll(() => tokens).toBe(3);
+    await sync.click();
+    await expect.poll(() => syncs).toBe(3);
+  }
   const recover = async () => {
     recovery.resolve(Response.json({ state: 'completed', problemCode: null }));
     await expect.element(sync).toBeEnabled();
