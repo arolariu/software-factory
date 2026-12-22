@@ -9,7 +9,7 @@ let target: HTMLDivElement;
 let app: ReturnType<typeof mount> | undefined;
 
 const hrefs = Object.fromEntries(railEntries.map(({ id }) =>
-  [id, railHref(id, { scope: null, connections: [], lastConnectionId: null })])) as Record<RailId, string>;
+  [id, railHref(id, { scope: null })])) as Record<RailId, string>;
 const route = routeOf(new URL('http://localhost/overview'));
 
 beforeEach(async () => {

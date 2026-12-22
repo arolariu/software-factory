@@ -74,6 +74,45 @@ const baseIssue: IssueRow = {
   createdInFactory: true,
 };
 
+it('puts issues with a run first and keeps the newest first within each group', () => {
+  const row = (key: string, day: number, run: IssueRow['run'] = null) =>
+    ({ connection: connA, item: { ...baseIssue, key, run, createdAt: `2026-12-0${day}T00:00:00.000Z` } });
+  const run = { runId: 'run', relation: 'parent' as const };
+  const rows = [row('1', 4), row('2', 1, run), row('3', 5), row('4', 2, run)];
+  const all = { query: '', factoryOnly: false, hasRunOnly: false, unassignedOnly: false };
+  expect(filterIssueRows(rows, { ...all, sort: 'active_run' }).map(({ item }) => item.key)).toEqual(['4', '2', '3', '1']);
+});
+
+it('orders two mirrored attempts the same way whichever is listed first', () => {
+  const attempt = (runId: string) => ({
+    runId, connectionId: 'c1', repoId: 'r1', repoName: 'contoso/api', workItemKey: '10', state: 'working',
+    ownership: { syncMode: 'mirrored', deviceId: runId, deviceName: runId, epoch: 1 },
+  }) as unknown as ControlRoomRun;
+  const [a, b] = [attempt('run-a'), attempt('run-b')];
+  for (const runs of [[a, b], [b, a]]) {
+    expect(computeDuplicateRunCollisions(runs, [connA]).map(({ first, second }) => [first.runId, second.runId])).toEqual([['run-a', 'run-b']]);
+  }
+});
+
+it('drops a reconciled edit only when its issue left the queue, and ignores an edit replaced meanwhile', () => {
+  const edited: EditedIssue = { connection: connA, item: baseIssue, baselineRevision: 'rev-1' };
+  const newer: EditedIssue = { ...edited, baselineRevision: 'rev-2' };
+  expect(applyReconciledEdits([{ edited }], [edited], []).editedRows).toEqual([edited]);
+  expect(applyReconciledEdits([{ edited, remove: true }], [edited], []).editedRows).toEqual([]);
+  expect(applyReconciledEdits([{ edited, remove: true }], [newer], []).editedRows).toEqual([newer]);
+});
+
+it('counts a completed Sync as failed only when the issue list could not be read again', () => {
+  const result = {
+    message: '', successful: true,
+    outcomes: [{ connectionId: 'c1', started: true, state: 'completed' as const, problemCode: null }],
+  };
+  expect(collectFailedRecoveryTargets([connA], result, null, '').failedTargets).toEqual([]);
+  expect(collectFailedRecoveryTargets([connA], result, null, 'Issues could not be loaded.')).toMatchObject({
+    failedTargets: [connA], entries: [{ connection: connA, loadFailed: true }],
+  });
+});
+
 it('ranks at most three open title matches in the checked target with stable ties', () => {
   const row = (key: string, title: string, connection = connA) => ({ item: { ...baseIssue, key, title }, connection });
   const rows = [

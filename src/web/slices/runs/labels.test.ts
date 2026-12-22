@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { failureCategoryText, formatDurationMs, passKindText, pullStatus, reasonText, usageText, workModeText } from './labels.js';
+import { failureCategoryText, formatDurationMs, passKindText, pullStatus, reasonText, workModeText } from './labels.js';
 
 it('maps every reason code', () => {
   const reasons = {
@@ -42,23 +42,6 @@ it('says when it does not recognize a reason or a work mode, without the raw val
     .toEqual(['GitHub-managed', 'Factory-managed', 'Unknown work mode']);
 });
 
-it('reports measured credits apart from the sessions without a measurement', () => {
-  expect([
-    usageText({ measured: 41.2, unmeasuredSessions: 0 }),
-    usageText({ measured: 1, unmeasuredSessions: 1 }),
-    usageText({ measured: null, unmeasuredSessions: 3 }),
-    usageText({ measured: null, unmeasuredSessions: 1 }),
-    usageText({ measured: 0, unmeasuredSessions: 0 }),
-    usageText({ measured: 1234.56789, unmeasuredSessions: 2 }),
-  ]).toEqual([
-    '41.2 credits',
-    '1 credit (1 session not measured)',
-    'Usage not measured (3 sessions)',
-    'Usage not measured (1 session)',
-    '0 credits',
-    '1,234.57 credits (2 sessions not measured)',
-  ]);
-});
 it('describes a pull request status from the run state and attention code', () => {
   expect([
     pullStatus('planning', null),

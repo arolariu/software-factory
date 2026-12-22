@@ -287,7 +287,6 @@ Use the [pane divider](../src/web/shell/layout/PaneDivider.svelte) between a reg
 ### Session Attention and Freshness
 
 - **Attention strip:** One quiet, ruled group of count buttons. Show **Needs your answer**, **Reconnect required**, and **Needs recovery** in that order. Amber flags only a nonzero pending question count; violet marks the selected filter. Keep reconnect and recovery neutral and explicit in text.
-- **Filters and groups:** [Active Sessions](../src/web/slices/tasks/ActiveSessionsPage.svelte) uses the shell's repository scope and a local status filter. Show the match count and **Needs attention** before **Other sessions**. Open legacy tasks inline; link run sessions to the run or its plan.
 - **Freshness:** Put the last successful read beside **Refresh**. During an initial read, withhold the count. Show a neutral, bordered notice when data is stale or unavailable. Use **Retry** after an initial failure; never substitute an empty list or zero count for a failed read. Fresh reads with no matches and fresh reads with no sessions use distinct text.
 
 ## Do's and Don'ts

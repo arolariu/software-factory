@@ -1,9 +1,6 @@
 /** Session-storage key storing the active repository `repoId` filter across portal views. */
 export const SCOPE_STORAGE_KEY = 'factory.scope';
 
-/** Session-storage key storing the most recently visited `/connections/:id/...` workbench path. */
-export const LAST_WORKBENCH_STORAGE_KEY = 'factory.last-workbench';
-
 /** Local-storage key storing the owner's single-key shortcut preference (`'on' | 'modifier' | 'off'`). */
 export const SHORTCUT_STORAGE_KEY = 'factory.shortcuts';
 

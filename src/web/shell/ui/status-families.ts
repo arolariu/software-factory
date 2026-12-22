@@ -21,17 +21,6 @@ const unknownState: Status = { family: 'unknown', label: 'Unknown state' };
 const find = (statuses: ReadonlyMap<string, Status>, value: string, missing = unknownState): Status =>
   ({ ...(statuses.get(value) ?? missing) });
 
-const taskStates = byFamily({
-  decision: { waiting_input: 'Needs your answer' },
-  action: { needs_auth: 'Reconnect required', needs_recovery: 'Needs recovery' },
-  working: { queued: 'Queued', starting: 'Starting', running: 'Running', publishing: 'Publishing' },
-  waiting: { stopping: 'Stopping' },
-  unknown: { unverified: 'Unverified' },
-  done: { completed: 'Completed' },
-  stopped: { stopped: 'Stopped' },
-  failed: { failed: 'Failed' },
-});
-
 const agentStates = byFamily({
   decision: { waiting_for_user: 'Waiting for you' },
   working: { queued: 'Queued', in_progress: 'In progress' },
@@ -105,11 +94,6 @@ const reasons = byFamily({
 const unrecognizedReason: Status = { family: 'unknown', label: 'Needs you · reason not recognized' };
 // Besides a decision, the piece families that leave a blocked run to the person rather than to others on GitHub.
 const needsYou = new Set<Family>(['action', 'failed', 'unknown']);
-
-/** Maps a supervised task `state` wire value to its portal {@link Status}. */
-export function taskStatus(state: string): Status {
-  return find(taskStates, state);
-}
 
 /** Maps a Copilot agent session `state` wire value (`null` before observation) to its portal {@link Status}. */
 export function agentStatus(state: string | null): Status {

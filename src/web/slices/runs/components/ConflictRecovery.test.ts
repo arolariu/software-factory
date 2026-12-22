@@ -154,6 +154,17 @@ it('renders historical attempts without recovery controls when neither available
   await expect.element(page.getByText('Checks failed after merge.')).toBeVisible();
 });
 
+it.each([
+  ['the run is resolving conflicts', {}, { state: 'resolving_conflicts' }],
+  ['the run stopped', {}, { state: 'stopped' }],
+  ['the run waits for something else', { attention: { code: 'PLAN_INVALID', note: null } }, {}],
+  ['there is no pull request', { pull: null }, {}],
+  ['the server refuses a re-launch', { actions: { ...makeDetail().actions, retryConflicts: off } }, {}],
+] as const)('does not offer a re-launch when %s', (_, patch: Partial<Detail>, run: Partial<Detail['run']>) => {
+  instance = mount(ConflictRecovery, { target, props: { detail: makeDetail(patch, run), busy: false, pending: false, onretry: vi.fn() } });
+  expect(target.querySelector('.conflict-recovery')).toBeNull();
+});
+
 it('renders nothing when conflict recovery is unavailable, not pending, and has no attempts', () => {
   const detail = makeDetail({
     attention: null,

@@ -16,6 +16,7 @@ import {
   initializeBranch,
   JobsApiError,
   listJobs,
+  loadDriftPages,
   publishJobDraft,
   recheckBranch,
   saveJobVersion,
@@ -24,6 +25,29 @@ import {
   triggerJobRun,
   updateJobContract,
 } from './api.js';
+
+const driftPage = (offset: number, patch: Partial<ArtifactBranchDriftResponse> = {}): ArtifactBranchDriftResponse => ({
+  baseSha: 'a'.repeat(40), headSha: 'b'.repeat(40), valid: true, totalFiles: 3, offset, limit: 1, hasMore: offset < 2,
+  truncated: false, omittedCount: 0,
+  files: [{ path: `jobs/${offset}.yaml`, status: 'modified', patch: null, valid: true, validationError: null }], ...patch,
+});
+
+it.each([[false, ['jobs/0.yaml', 'jobs/1.yaml']], [true, ['jobs/0.yaml', 'jobs/1.yaml', 'jobs/2.yaml']]] as const)(
+  'appends drift files in order (all: %s)', async (all, paths) => {
+    vi.stubGlobal('fetch', async (url: string) => Response.json(driftPage(Number(new URL(url, location.href).searchParams.get('offset')))));
+    const loaded = await loadDriftPages('conn-1', driftPage(0), all, new AbortController().signal);
+    expect(loaded.files.map(({ path }) => path)).toEqual(paths);
+    expect(loaded.hasMore).toBe(!all);
+  });
+
+it.each([
+  ['the branch moved', { headSha: 'c'.repeat(40) }],
+  ['a file repeats', { files: driftPage(0).files }],
+  ['a page is empty', { files: [] }],
+])('refuses to extend a drift review when %s', async (_, patch) => {
+  vi.stubGlobal('fetch', async () => Response.json(driftPage(1, patch)));
+  await expect(loadDriftPages('conn-1', driftPage(0), true, new AbortController().signal)).rejects.toMatchObject({ code: 'DRIFT_CHANGED' });
+});
 
 const sampleContract = {
   cron: '30 7 * * 1-5',

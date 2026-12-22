@@ -2,7 +2,7 @@ import { context, type Context } from '@opentelemetry/api';
 import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
-import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
 import { isWorkMode } from './constants.js';
@@ -192,19 +192,6 @@ export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly 
     }
   }
   return facts;
-}
-
-/** Lists active runs for `connectionId` (`GET /api/connections/:id/runs?state=active`). */
-export function readRuns(
-  connectionId: string,
-  cursor: string | null,
-  signal: AbortSignal,
-  traceContext?: Context,
-): Promise<RunsDto> {
-  const parentCtx = traceContext ?? context.active();
-  const query = new URLSearchParams({ state: 'active' });
-  if (cursor) query.set('cursor', cursor);
-  return readPortal(`${connectionPath(connectionId)}/runs?${query}`, signal, undefined, parentCtx);
 }
 
 /** Reads full detail for `runId` (`GET /api/runs/:id`). */

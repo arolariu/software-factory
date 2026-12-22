@@ -4,7 +4,6 @@
   import type { CopilotAccountsDto, CsrfDto, MeDto } from '../../shared/slices/identity/schemas.js';
   import { formatCreditsCompact, isRunTerminal, stageLabel } from '../slices/runs/control-room-client.js';
   import {
-    LAST_WORKBENCH_STORAGE_KEY,
     SCOPE_STORAGE_KEY,
     SUMMARY_POLL_MS,
     WIDE_SHELL_MEDIA_QUERY,
@@ -31,7 +30,7 @@
   } from './routing/access.js';
   import { buildCommands, type Command } from './routing/commands.js';
   import { createNavigation, restoreScroll, type PortalRouter } from './routing/navigation.svelte.js';
-  import { lastConnectionOf, railEntries, railHref, settingsSection, workbenchHref, type RailId } from './routing/routes.js';
+  import { railEntries, railHref, settingsSection, type RailId } from './routing/routes.js';
   import { canonicalUrl, requestedScope, resolveScope, sameConnectionBinding, type Connection } from './routing/scope.js';
   import { trackAction } from './telemetry/actions.js';
   import { tracedFetch } from './telemetry/fetch.js';
@@ -70,21 +69,17 @@
   const entry = $derived<PortalEntry>(navigation.state ?? {});
   const recorded = $derived(typeof entry.scope === 'string' || entry.scope === null ? entry.scope : undefined);
   const resolved = $derived(resolveScope({
-    route, requested: requestedScope(navigation.url, route), stored: recorded === undefined ? remembered : recorded, connections,
+    requested: requestedScope(navigation.url), stored: recorded === undefined ? remembered : recorded, connections,
   }));
   const scope = $derived(resolved.repoId);
   const scopeName = $derived(connections?.find((connection) => connection.repoId === scope)?.name ?? null);
-  const hrefs = $derived.by(() => {
-    void navigation.url;
-    const targets = { scope, connections: connections ?? [], lastConnectionId: lastConnectionOf(sessionStorage.getItem(LAST_WORKBENCH_STORAGE_KEY)) };
-    return Object.fromEntries(railEntries.map(({ id }) => [id, railHref(id, targets)])) as Record<RailId, string>;
-  });
+  const hrefs = $derived(Object.fromEntries(railEntries.map(({ id }) => [id, railHref(id, { scope })])) as Record<RailId, string>);
   let build = $state<BuildDto | null>(null);
   let me = $state<MeDto | null>(null);
   let deviceLabel = $state('');
   let drafts = createDrafts(() => !!me);
   const bookmark = $derived(entry.queue && drafts.queues.has(`queue:${entry.queue}`) ? entry.queue : '');
-  const pageKey = $derived(`${route.page}:${route.runId ?? route.connectionId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
+  const pageKey = $derived(`${route.page}:${route.runId ?? ''}:${bookmark}:${workspaceVersion}:${navigation.reentry}`);
   // A live editor can load before the owner is known. It cannot park work yet.
   navigation.guardLeave(() => !me && drafts.hasLiveEdits());
   function retireDrafts() {
@@ -108,12 +103,8 @@
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
-    // Workbench clears its detail on accessVersion changes, but an unchecked binding can recover a start.
-    const retireWorkbench = route.page === 'workbench' && lost.some((item) =>
-      item.id === route.connectionId && !canCheckAccess(currentAccessTarget(item, next)));
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
-        route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs' ||
-        retireWorkbench) {
+        route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs') {
       workspaceVersion++;
     }
   }
@@ -463,18 +454,14 @@
   }
 
   async function applyScope(repoId: string | null) {
-    const { view, scoped } = route;
-    const allowed = (!scoped && !view) || repoId === scope || navigation.confirmLeave();
+    const { scoped } = route;
+    const allowed = !scoped || repoId === scope || navigation.confirmLeave();
     if (allowed !== true && !await allowed) return;
     unknownRepository = false;
     remember(repoId);
     const entry = { scope: repoId };
-    const target = view && connections?.find((connection) => connection.repoId === repoId);
     const canonical = scoped ? canonicalUrl(navigation.url, route, repoId) : null;
-    if (view && target) {
-      const same = target.id === route.connectionId;
-      navigation.go(workbenchHref(target.id, view, navigation.url.searchParams.get('state') ?? undefined), { replace: same, remount: false, state: entry });
-    } else if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
+    if (canonical) navigation.go(canonical.href, { remount: false, state: entry });
     // A page that stays records the choice on its own entry, whose recorded scope would otherwise win.
     else navigation.go(navigation.url.href, { replace: true, remount: false, state: entry });
   }

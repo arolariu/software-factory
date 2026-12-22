@@ -158,6 +158,24 @@ describe('readRunActivity', () => {
 });
 
 describe('openRunActivityStream', () => {
+  it('counts each new level once and ignores count frames without a level or sequence', () => {
+    FakeEventSource.instances = [];
+    vi.stubGlobal('EventSource', FakeEventSource);
+    const onLevelCount = vi.fn(), onLevelCounts = vi.fn();
+    const stream = openRunActivityStream('run-1', { onEvent: vi.fn(), onDone: vi.fn(), onLevelCount, onLevelCounts });
+    const source = FakeEventSource.instances[0]!;
+    const levelCounts = { error: 0, warn: 0, info: 4, debug: 0, trace: 0 };
+    source.emit('counts', { seq: 4, levelCounts });
+    source.emit('counts', { seq: 9 });
+    for (const frame of [{ seq: 4, level: 'info' }, { seq: 5 }, { level: 'error' }, { seq: 5, level: 'error' }, { seq: 5, level: 'error' }]) {
+      source.emit('count', frame);
+    }
+    stream.close();
+    source.emit('count', { seq: 6, level: 'warn' });
+    expect(onLevelCounts).toHaveBeenCalledExactlyOnceWith(levelCounts, 4);
+    expect(onLevelCount).toHaveBeenCalledExactlyOnceWith({ seq: 5, level: 'error' });
+  });
+
   it('streams SSE activity frames, deduplicates by seq, resets consecutive errors on open, and closes on done', () => {
     FakeEventSource.instances = [];
     vi.stubGlobal('EventSource', FakeEventSource);

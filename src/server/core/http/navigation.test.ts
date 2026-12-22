@@ -17,7 +17,9 @@ describe('HTTP navigation classification', () => {
     expect(isPortalPath('/settings/skills')).toBe(true);
     expect(isPortalPath('/settings/plugins')).toBe(true);
     expect(isPortalPath('/plugins')).toBe(true);
-    expect(isPortalPath('/connections/org.repo/runs')).toBe(true);
+    for (const retired of ['/connections', '/connections/org.repo/runs', '/active-sessions', '/statistics']) {
+      expect(isPortalPath(retired)).toBe(false);
+    }
     expect(isPortalPath('/overview\r\nSet-Cookie: bad=1')).toBe(false);
     expect(isPortalPath('/unknown-route')).toBe(false);
 

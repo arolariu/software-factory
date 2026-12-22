@@ -72,6 +72,7 @@ it('formats large AI credits compactly without displaying zero or overstating a 
   expect(formatValueCompact(29_976.2783183)).toBe('≈ 29,976.27');
   expect(formatCreditsCompact(29_976.2783183, 1)).toBe('≥ 29,976.27');
   expect(formatValueCompact(0.00001)).toBe('0.00001');
+  expect(formatValueCompact(null)).toBe('Not measured');
   expect(formatCreditsCompact(null, 0)).toBe('Not measured');
 });
 

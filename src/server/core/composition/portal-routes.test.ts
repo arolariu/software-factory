@@ -523,20 +523,17 @@ it('limits OAuth callbacks to the portal and establishes a session only when the
   expect(badSession.headers['set-cookie']).toBeUndefined();
 });
 
-it('follows a callback to a dotted connection ID but rejects dot-segment destinations', async () => {
+it('follows a callback to a dotted run ID but rejects dot-segment destinations', async () => {
   const f = fixtures();
   const app = await server(f);
-  const path = '/connections/repo.one/issues';
+  const path = '/runs/run.one';
   const callback = () => app.inject({ url: '/auth/github/callback?state=s&code=c', headers: { cookie } });
   f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: path });
   const done = await callback();
   expect(done.headers.location).toBe(path);
   expect((await app.inject({ url: path, headers: { accept: 'text/html' } })).body).toContain('<main>Portal</main>');
-  const runs = await app.inject({ url: '/connections/repo.one/runs?run=run-7', headers: { accept: 'text/html' } });
-  expect(runs.statusCode).toBe(200);
-  expect(runs.body).toContain('<main>Portal</main>');
-  expect((await app.inject({ url: '/connections/repo.one/missing.js', headers: { accept: 'text/html' } })).statusCode).toBe(404);
-  for (const invalid of ['/connections/../issues', '/connections/./tasks']) {
+  expect((await app.inject({ url: '/runs/run.one/missing.js', headers: { accept: 'text/html' } })).statusCode).toBe(404);
+  for (const invalid of ['/runs/../issues', '/runs/./settings']) {
     f.identity.completeAuthorization.mockReturnValueOnce({ redirectTo: invalid });
     expect((await callback()).headers.location).toBeUndefined();
   }

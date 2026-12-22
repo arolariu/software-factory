@@ -2,8 +2,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { PlanDecisionDto, RunAcceptedDto, RunActionDto, RunOptionsDto, StartRunDto } from '../../../shared/slices/runs/schemas.js';
 import { accessProblem, problemCode } from '../../shell/http/client.js';
 import {
-  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan,
-  readRun, readRunOptions, readRunPullFile, readRuns, runAction, startRun, stopRun,
+  confirmedRunId, customRunLaunch, defaultRunLaunch, decidePlan, launchFacts,
+  readRun, readRunOptions, readRunPullFile, runAction, startRun, stopRemoteRun, stopRun,
 } from './api.js';
 
 type Call = { url: string; init: RequestInit | undefined };
@@ -179,6 +179,49 @@ it('builds custom run launches when the planner model is supported and rejects i
   });
 });
 
+it('says which models are defaults, choices or fallbacks before a start', () => {
+  const both = ['github_managed' as const, 'factory_managed' as const];
+  const options: RunOptionsDto = {
+    copilotAccountId: 'copilot-1', start: { available: true },
+    workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+    models: { availability: { available: true }, items: [
+      { id: 'planner', name: 'Planner', family: 'a', supportedEfforts: [], workModes: both },
+      { id: 'reviewer', name: 'Reviewer', family: 'b', supportedEfforts: [], workModes: both },
+    ] },
+    defaults: {
+      workMode: 'factory_managed', planner: { model: 'planner' }, implementer: { model: 'retired' },
+      reviewer: { model: 'reviewer' }, merger: { model: 'planner' },
+    },
+    limits: {
+      maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2,
+      maxConflictAttempts: 3, conflictStageMs: 1_800_000,
+    },
+  };
+  const values = (input: Parameters<typeof launchFacts>[0]) => launchFacts(input, options).map(({ value }) => value);
+  expect(values({
+    copilotAccountId: 'copilot-1', workMode: 'factory_managed', planner: { model: 'planner', reasoningEffort: 'high' },
+    implementer: { model: 'planner' }, reviewer: { model: 'reviewer' }, merger: { model: 'reviewer' },
+  })).toEqual(['Factory-managed', 'planner (high effort)', 'planner · planner fallback', 'reviewer · default', 'reviewer · configured']);
+  expect(values({ copilotAccountId: 'copilot-1', workMode: 'github_managed' })).toEqual([
+    'GitHub-managed', 'Not specified', ...Array(3).fill('GitHub Auto (provider-controlled)'),
+  ]);
+});
+
+it('stops a remote run with a connected account, and sends nothing without one', async () => {
+  let accounts = [{ id: 'offline', state: 'needs_auth' }, { id: 'work', state: 'connected' }];
+  const calls = serve((url) => Response.json(url.endsWith('/takeover-preview') ? { epoch: 4 }
+    : url === '/api/copilot/accounts' ? { defaultAccountId: 'offline', items: accounts } : { csrfToken: 'token' }));
+  await stopRemoteRun('run:1', signal);
+  const posts = () => calls.filter(({ init }) => init?.method === 'POST');
+  expect(posts().map(({ url }) => url)).toEqual(['/api/runs/run%3A1/takeover']);
+  expect(JSON.parse(String(posts()[0]?.init?.body))).toEqual({
+    requestId: expect.any(String), expectedEpoch: 4, copilotAccountId: 'work', intent: 'stop',
+  });
+  accounts = accounts.slice(0, 1);
+  expect(problemCode(await stopRemoteRun('run:1', signal).catch((error: unknown) => error))).toBe('COPILOT_ACCOUNT_REQUIRED');
+  expect(posts()).toHaveLength(1);
+});
+
 it('sends the CSRF token on unsafe calls', async () => {
   let tokens = 0;
   const calls = serve((url) => {
@@ -205,24 +248,20 @@ it('sends the CSRF token on unsafe calls', async () => {
   expect(calls.every(({ init }) => init?.signal === signal)).toBe(true);
 });
 
-it('reads options, runs and run details without a CSRF token', async () => {
+it('reads options and run details without a CSRF token', async () => {
   const off = { available: false, reasonCode: 'RUNS_DISABLED' } as const;
   const options: RunOptionsDto = {
     copilotAccountId: null, start: off, workModes: { github_managed: off, factory_managed: off },
     models: { availability: off, items: [] }, defaults: null,
     limits: { maxPieces: 6, maxParallel: 3, maxPlanRevisions: 3, maxReviewRounds: 2, maxConflictAttempts: 3, conflictStageMs: 1_800_000 },
   };
-  const calls = serve((url) => Response.json(url.includes('/run-options') ? options : { items: [], nextCursor: null }));
+  const calls = serve((url) => Response.json(url.includes('/run-options') ? options : {}));
   await expect(readRunOptions('conn:1', {}, signal)).resolves.toEqual(options);
   await readRunOptions('conn:1', { copilotAccountId: 'copilot 1', refresh: '1' }, signal);
-  await readRuns('conn:1', null, signal);
-  await readRuns('conn:1', 'next/page', signal);
   await readRun('run:1', signal);
   expect(calls.map(({ url, init }) => [url, init?.method, init?.signal === signal])).toEqual([
     ['/api/connections/conn%3A1/run-options', undefined, true],
     ['/api/connections/conn%3A1/run-options?copilotAccountId=copilot+1&refresh=1', undefined, true],
-    ['/api/connections/conn%3A1/runs?state=active', undefined, true],
-    ['/api/connections/conn%3A1/runs?state=active&cursor=next%2Fpage', undefined, true],
     ['/api/runs/run%3A1', undefined, true],
   ]);
 });

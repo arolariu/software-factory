@@ -746,7 +746,7 @@ describe('navigation and SSE console instrumentation', () => {
     const nav = createNavigation();
     try {
       nav.go('/runs/run-abc-123?tab=console');
-      nav.go('/connections/conn-99/pull-requests?state=open', { replace: true });
+      nav.go('/issues/brainstorming/board-99?state=open', { replace: true });
       const popped = new Promise<void>((resolve) =>
         addEventListener('popstate', () => resolve(), { once: true }),
       );
@@ -769,11 +769,11 @@ describe('navigation and SSE console instrumentation', () => {
     });
     expect(navSpans[1]?.attrs).toEqual({
       'ui.route.from': '/runs/:runId',
-      'ui.route.to': '/connections/:connectionId/pull-requests',
+      'ui.route.to': '/issues/brainstorming/:brainstormId',
       'ui.nav.trigger': 'replace',
     });
     expect(navSpans[2]?.attrs).toEqual({
-      'ui.route.from': '/connections/:connectionId/pull-requests',
+      'ui.route.from': '/issues/brainstorming/:brainstormId',
       'ui.route.to': '/overview',
       'ui.nav.trigger': 'popstate',
     });

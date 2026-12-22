@@ -4,9 +4,9 @@ import type { RailId } from './routes.js';
 import type { Connection } from './scope.js';
 
 const hrefs: Record<RailId, string> = {
-  overview: '/overview', runs: '/active-sessions', issues: '/connections/a/issues?state=open',
+  overview: '/overview', runs: '/runs?repo=ra', issues: '/issues?repo=ra',
   brainstorming: '/issues/brainstorming',
-  'pull-requests': '/connections/a/pull-requests?state=active', insights: '/statistics',
+  'pull-requests': '/pull-requests?repo=ra', insights: '/insights?repo=ra',
   information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins', skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers',
   settings: '/settings',
 };

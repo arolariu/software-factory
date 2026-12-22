@@ -79,9 +79,6 @@ it.each([
   ['/runs', ['X', 'Esc', 'J', 'K', 'Enter']],
   ['/pull-requests', ['S', 'J', 'K', 'Enter', 'Space', 'Esc']],
   ['/overview', ['J', 'K', 'Enter']],
-  ['/active-sessions', ['J', 'K', 'Enter', 'Space', 'Esc']],
-  ['/connections/a/pull-requests', ['J', 'K', 'Enter']],
-  ['/connections/a/runs', ['J', 'K', 'Enter', 'Space', 'Esc', 'Ctrl Enter']],
   ['/runs/run-42#activity', ['Ctrl Enter']],
 ] as const)('limits page commands to the controls on %s', async (path, keys) => {
   const dialog = await show(path);

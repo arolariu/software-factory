@@ -65,7 +65,3 @@ Keep the existing sign-in, setup, connection workbench and not-found
 flows. Apply the same record, spacing, keyboard and recovery conventions.
 Use real data. Verification includes long names, zoom, reduced motion,
 keyboard interaction and resizing at 1440, 1080, 616 and 390 CSS pixels.
-
-## Active Sessions attention
-
-Show questions in amber, selection in violet, and incomplete reads with explicit text on a neutral sheet. See [Active Sessions](../../src/web/slices/tasks/ActiveSessionsPage.svelte) and its [browser tests](../../src/web/slices/tasks/ActiveSessionsPage.test.ts) for state semantics.

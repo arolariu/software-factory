@@ -3,7 +3,6 @@ import { mount, tick, unmount } from 'svelte';
 import { fromStore, writable } from 'svelte/store';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
-import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import type { BrowserIngestRecord, TelemetryConfigResponse } from '../../../shared/core/telemetry-schemas.js';
 import { DISPLAY_KEYS } from '../../shell/constants.js';
 import { createDrafts, shellContext } from '../../shell/context.js';
@@ -14,7 +13,6 @@ import { pulseFixture } from '../../shell/shell-pulse.test-helper.js';
 import { preferences } from '../../shell/ui/preferences.svelte.js';
 import { getBrowserTelemetry, initBrowserTelemetry } from '../../shell/telemetry/bootstrap/bootstrap.js';
 import { openRunActivityStream } from './activity-client.js';
-import RunView from './components/RunView.svelte';
 import type { RunDetail } from './control-room-client.js';
 import RunDetailPage from './RunDetailPage.svelte';
 import '../../portal.css';
@@ -3576,24 +3574,10 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     }
   }
 
-  const ok = { available: true as const };
-  const off = { available: false as const, reasonCode: 'ACTION_UNAVAILABLE' };
-  const conflictDetail: RunDetailDto = {
-    run: {
-      runId: 'run-99', workItemKey: '42', title: 'Resolve merge conflicts',
-      issueUrl: 'https://github.com/contoso/repo/issues/42',
-      state: 'needs_attention', workMode: 'github_managed', pieceCounts: {},
-      liveSessions: 0, usage: { measured: 1, unmeasuredSessions: 0 },
-      updatedAt: '2026-12-03T12:00:00.000Z',
-    },
-    pull: { number: 84, url: 'https://github.com/contoso/repo/pull/84' },
-    planner: { model: 'claude-sonnet-5', reasoningEffort: null },
-    implementer: { model: 'gpt-5', reasoningEffort: null },
-    reviewer: { model: 'claude-sonnet-5', reasoningEffort: null, sameFamily: true },
-    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null },
-    plan: null, previousPlan: null, revisionsLeft: 1, pieces: [], sessions: [],
-    actions: { approve: off, requestChanges: off, reject: off, retryPlanning: off, recheck: off, stop: ok, retryConflicts: ok },
-    activity: [], observedAt: '2026-12-03T12:00:00.000Z',
+  const conflictDetail: RunDetail = {
+    ...sampleDetail, run: { ...sampleDetail.run, runId: 'run-99', state: 'needs_attention' },
+    attention: { code: 'CONFLICT_RESOLUTION_FAILED', note: null }, pendingItems: [],
+    actions: { ...sampleDetail.actions, retryConflicts: ok },
   };
 
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -3626,14 +3610,7 @@ it('emits ui.sse.activity lifecycle spans, malformed frame warning log, and Conf
     es.emit('done', { state: 'completed' });
     sseHandle.close();
 
-    instance = mount(RunView, {
-      target,
-      props: {
-        runId: 'run-99',
-        lifetime: new AbortController().signal,
-        onAccessLost: () => false,
-      },
-    });
+    instance = mount(RunDetailPage, { target, props: { read: readDetailPage('run-99'), runId: 'run-99' }, context: shellContext({}) });
 
     const openBtn = page.getByRole('button', { name: 'Re-launch with instructions' });
     await expect.element(openBtn).toBeVisible();

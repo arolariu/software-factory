@@ -273,7 +273,7 @@ describe('Fastify foundation', () => {
 
   it('serves the static entry, immutable assets, and artifact build metadata', async () => {
     const server = await makeApp();
-    for (const url of ['/', '/connections/example/issues']) {
+    for (const url of ['/', '/runs/example']) {
       const html = await server.inject({ url, headers: { accept: 'text/html' } });
       expect(html.statusCode).toBe(200);
       expect(html.body).toContain('Factory test entry');
@@ -299,13 +299,13 @@ describe('Fastify foundation', () => {
     const server = await makeApp();
     for (const [method, url] of [
       ['GET', '/api'], ['GET', '/api/absent'], ['GET', '/auth/github/missing'],
-      ['GET', '/assets/absent.js'], ['GET', '/missing.css'], ['POST', '/connections/example'],
+      ['GET', '/assets/absent.js'], ['GET', '/missing.css'], ['POST', '/runs/example'],
     ] as const) {
       const response = await server.inject({ method, url, headers: { accept: 'text/html' } });
       expect(response.statusCode, url).toBe(404);
       expect(response.body).not.toContain('Factory test entry');
     }
-    expect((await server.inject('/connections/example')).statusCode).toBe(404);
+    expect((await server.inject('/runs/example')).statusCode).toBe(404);
     expect((await server.inject({ url: '/repo', headers: { accept: 'text/html;q=0' } })).statusCode).toBe(404);
     expect((await server.inject({
       url: '/repo', headers: { accept: 'text/html', 'sec-fetch-mode': 'cors' },

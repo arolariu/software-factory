@@ -310,7 +310,7 @@ describe('tasks slice HTTP routes and architecture invariants', () => {
     expect(res503.json()).toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
   });
 
-  it('passes zero-violation architecture scan across tasks shared, server, and web slices', () => {
+  it('passes zero-violation architecture scan across tasks shared and server slices', () => {
     const repoRoot = resolve(import.meta.dirname, '../../../..');
     expect(
       scanArchitectureViolations({
@@ -318,7 +318,6 @@ describe('tasks slice HTTP routes and architecture invariants', () => {
         scopedDirs: [
           'src/shared/slices/tasks',
           'src/server/slices/tasks',
-          'src/web/slices/tasks',
         ],
       }),
     ).toEqual([]);

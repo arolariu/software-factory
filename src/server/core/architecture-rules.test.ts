@@ -275,7 +275,6 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/instrumentation.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/transport.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/telemetry/bootstrap/bootstrap.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/shell/ui/ReportFrame.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/identity/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/identity/schemas.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/identity/constants.ts'))).toBe(true);
@@ -394,9 +393,8 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/pull-requests/routes.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/PullRequestsPage.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/shell/queue/scope-sync.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/WorkbenchPage.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/draft.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/draft.test.ts'))).toBe(true);
@@ -480,10 +478,7 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/trials/copilot-portal-trial.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/module.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/routes.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/report-read.svelte.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/ActiveSessionsPage.svelte'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks/IssueTaskLaunch.svelte'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/schemas.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/runs/constants.ts'))).toBe(true);

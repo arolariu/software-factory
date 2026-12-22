@@ -75,6 +75,50 @@ it.each(['resume', 'stop'])('requires explicit offline confirmation to %s a Clas
     local: { confirmed: true, artifactHead: local.artifactHead, runSha: local.runSha, targetSha: local.targetSha } }]));
 });
 
+it('describes a local run without a plan, a published ref or uncertain writes', async () => {
+  const local = { artifactHead: 'b'.repeat(40), runSha: null, targetSha: 'd'.repeat(40),
+    targetRef: 'main', runRef: 'factory/review', planRevision: null, issueKey: '43', pendingEffects: 0 };
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/accounts') ? sampleAccounts
+    : { ...samplePreview, liveDeviceWarning: false, local }));
+  instance = mount(TakeoverDialog, { target, props: { open: true, runId: 'run-43',
+    lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
+  await expect.element(page.getByText('Issue #43 · No plan yet')).toBeVisible();
+  await expect.element(page.getByText(/not checked out from a published ref/)).toBeVisible();
+  expect(target.textContent).not.toMatch(/uncertain writes|recently published an update/);
+});
+
+it.each([
+  ['Custom instructions', { customInstructions: 'Keep APIs stable.' }, 'Keep APIs stable.'],
+  ['Pending plan feedback', { pendingFeedback: 'Split piece 2.' }, 'Split piece 2.'],
+  ['Retry guidance · Scheduler', { pieceRetryGuidance: [{ pieceId: 'p1', title: 'Scheduler', guidance: 'Add jitter.' }] }, 'Add jitter.'],
+  ['Conflict resolution guidance', { conflictGuidance: 'Prefer main.' }, 'Prefer main.'],
+] as const)('asks for review when the snapshot holds only %s', async (label, saved, text) => {
+  vi.stubGlobal('fetch', async (url: string) => Response.json(url.endsWith('/accounts') ? sampleAccounts : {
+    ...samplePreview, customInstructions: null, pendingFeedback: null, pieceRetryGuidance: [], conflictGuidance: null, ...saved,
+  }));
+  instance = mount(TakeoverDialog, { target, props: { open: true, runId: 'run-43',
+    lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
+  const review = page.getByRole('region', { name: 'Instructions and feedback to review' });
+  await expect.element(review.getByText(text)).toBeVisible();
+  expect([...review.element().querySelectorAll('.entry-label')].map((entry) => entry.textContent)).toEqual([label]);
+  await expect.element(review.getByRole('checkbox', { name: /Clear instructions/ })).not.toBeChecked();
+});
+
+it.each(['answers', 'fails'])('ignores a preview that %s after the dialog closes', async (outcome) => {
+  const preview = Promise.withResolvers<Response>();
+  vi.stubGlobal('fetch', async (url: string) => url.endsWith('/accounts') ? Response.json(sampleAccounts) : preview.promise);
+  instance = mount(TakeoverDialog, { target, props: { open: true, runId: 'run-43',
+    lifetime: new AbortController().signal, onTakenOver: vi.fn() } });
+  await expect.element(page.getByText('Loading takeover preview…')).toBeVisible();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await vi.waitFor(() => expect(target.querySelector('dialog')?.open ?? false).toBe(false));
+  const late = outcome === 'answers' ? Response.json(samplePreview) : Response.json({ code: 'NOT_FOUND' }, { status: 404 });
+  preview.resolve(late);
+  await vi.waitFor(() => expect(late.bodyUsed).toBe(true));
+  await new Promise((resolve) => setTimeout(resolve, 0));
+  expect(target.textContent).not.toMatch(/Work-Laptop|not found|Could not load/i);
+});
+
 it('displays liveDeviceWarning, unverified provenance warning, guidance review, and submits clearGuidance: true when checked', async () => {
   let takeoverBody: Record<string, unknown> | undefined;
   const onTakenOver = vi.fn();

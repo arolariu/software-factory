@@ -1,4 +1,4 @@
-import type { RunDetailDto, RunsDto } from '../../../shared/slices/runs/schemas.js';
+import type { RunDetailDto } from '../../../shared/slices/runs/schemas.js';
 import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
@@ -145,10 +145,6 @@ const MERGE_REASONS = new Map(
   }),
 );
 
-const amount = new Intl.NumberFormat('en-US', { maximumFractionDigits: 2 });
-const counted = (count: number, one: string, many: string) =>
-  `${amount.format(count)} ${count === 1 ? one : many}`;
-
 /** Maps an API reason/problem `code` to actionable owner-facing copy. */
 export function reasonText(code: string, fallback = 'Unavailable · reason not recognized'): string {
   return REASONS.get(code) ?? fallback;
@@ -195,12 +191,4 @@ export function pullStatus(
   if (state === 'needs_attention' && attentionCode === 'PULL_CLOSED') return 'Closed';
   if (state === 'ready_for_review' && draft === false) return 'Ready for review';
   return 'Draft';
-}
-
-/** Formats measured AI credits and unmeasured session counts without treating missing measurements as zero. */
-export function usageText(usage: RunsDto['items'][number]['usage']): string {
-  const sessions = counted(usage.unmeasuredSessions, 'session', 'sessions');
-  if (usage.measured === null) return `Usage not measured (${sessions})`;
-  const measured = counted(usage.measured, 'credit', 'credits');
-  return usage.unmeasuredSessions ? `${measured} (${sessions} not measured)` : measured;
 }

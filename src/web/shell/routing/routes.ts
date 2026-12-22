@@ -4,13 +4,10 @@ import type { IconName } from '../ui/icons.js';
 /** Identifier for every top-level portal page resolved by {@link routeOf}. */
 export type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'brainstorming' | 'brainstorm-detail' | 'pull-requests' | 'insights'
-  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
+  | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
 
 /** Identifier for every navigation link rendered in the left rail. */
 export type RailId = 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'settings';
-
-/** Sub-view identifier for `/connections/:connectionId/:view` workbench routes. */
-export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
 
 /** Normalized route descriptor computed from a portal `URL`. */
 export interface Route {
@@ -18,8 +15,6 @@ export interface Route {
   rail: RailId | null;
   title: string;                 // the page's h1, and the document title before " · Software Factory"
   scoped: boolean;               // the page narrows by ?repo=
-  connectionId: string | null;   // a workbench path's connection, decoded
-  view: WorkbenchView | null;    // a workbench path's view
   runId: string | null;          // a /runs/:runId path's run id, decoded
   brainstormId?: string;
 }
@@ -27,11 +22,9 @@ export interface Route {
 /** Metadata for a single navigation link in the shell rail. */
 export interface RailEntry { id: RailId; label: string; icon: IconName; group: 'work' | 'factory'; parent?: RailId }
 
-/** Scope and connection state used to compute canonical rail `href` targets. */
+/** Scope used to compute canonical rail `href` targets. */
 export interface RailTargets {
-  scope: string | null;                                        // a repository ID; null for all repositories
-  connections: readonly { id: string; repoId: string }[];
-  lastConnectionId: string | null;
+  scope: string | null;          // a repository ID; null for all repositories
 }
 
 /** Ordered list of all work and factory navigation items in the portal rail. */
@@ -51,19 +44,16 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'settings', label: 'Settings', icon: 'settings', group: 'factory' },
 ];
 
-/** Canonical `<h1>` and document title prefix for each non-workbench page. */
-export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> = {
+/** Canonical `<h1>` and document title prefix for each page. */
+export const pageTitles: Readonly<Record<PageId, string>> = {
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
   brainstorming: 'Brainstorming', 'brainstorm-detail': 'Brainstorm',
-  insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', jobs: 'Jobs', settings: 'Settings',
+  insights: 'Insights', information: 'Information', jobs: 'Jobs', settings: 'Settings',
   agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
 };
 
-/** Canonical `<h1>` and document title prefix for each workbench sub-view. */
-export const viewTitles: Readonly<Record<WorkbenchView, string>> = { issues: 'Issues', 'pull-requests': 'Pull requests', runs: 'Active runs' };
-
-const page = (id: Exclude<PageId, 'workbench'>, rail: RailId | null, scoped = false, runId: string | null = null): Route =>
-  ({ page: id, rail, title: pageTitles[id], scoped, connectionId: null, view: null, runId });
+const page = (id: PageId, rail: RailId | null, scoped = false, runId: string | null = null): Route =>
+  ({ page: id, rail, title: pageTitles[id], scoped, runId });
 const settings = page('settings', 'settings');
 
 /** Tab identifiers inside the Settings page. */
@@ -81,7 +71,7 @@ export function settingsSection(hash: string) {
 }
 
 const aliases = new Map([
-  ['/', '/overview'], ['/statistics', '/insights'], ['/setup', '/settings'],
+  ['/', '/overview'], ['/setup', '/settings'],
   ['/settings/jobs', '/jobs'], ['/settings/plugins', '/plugins'],
   ['/settings/factory', '/settings'], ['/settings/copilot', '/settings'], ['/settings/repository', '/settings'],
 ]);
@@ -102,7 +92,6 @@ const pages = new Map<string, Route>([
   [brainstormingPath, page('brainstorming', 'brainstorming', true)],
   ['/pull-requests', page('pull-requests', 'pull-requests', true)],
   ['/insights', page('insights', 'insights', true)],
-  ['/active-sessions', page('active-sessions', 'runs', true)],
   ['/information', page('information', 'information')],
   ['/jobs', page('jobs', 'jobs')],
   ['/plugins', page('plugins', 'plugins')],
@@ -112,12 +101,6 @@ const pages = new Map<string, Route>([
   ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
 ]);
 const notFound = page('not-found', null);
-const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
-  ['issues', { view: 'issues', rail: 'issues' }],
-  ['tasks', { view: 'issues', rail: 'issues' }],
-  ['pull-requests', { view: 'pull-requests', rail: 'pull-requests' }],
-  ['runs', { view: 'runs', rail: 'runs' }],
-]);
 const opaquePattern = new RegExp(OPAQUE_ID_PATTERN);
 
 function decodeOpaque(segment: string): string | null {
@@ -135,11 +118,7 @@ export function describeRoute(id: string | null, params: Readonly<Record<string,
   if (id === brainstormDetail && params['brainstormId']) {
     return { ...page('brainstorm-detail', 'brainstorming'), brainstormId: params['brainstormId'] };
   }
-  if (!id?.startsWith('/connections')) return pages.get(id ?? '') ?? notFound;
-  const view = views.get(params['view'] ?? 'issues');
-  const connectionId = params['connectionId'] ?? null;
-  if (!view) return notFound;
-  return { page: 'workbench', rail: view.rail, title: viewTitles[view.view], scoped: false, connectionId, view: view.view, runId: null };
+  return pages.get(id ?? '') ?? notFound;
 }
 
 /** Classify saved addresses and early telemetry before a Kit page is available. */
@@ -154,7 +133,6 @@ export function routeOf(url: URL): Route {
   const id = segment === undefined ? undefined : decodeOpaque(segment);
   if (id === null) return notFound;
   if (base === 'runs' && id && view === undefined) return describeRoute('/runs/[runId=opaque]', { runId: id });
-  if (base === 'connections') return describeRoute('/connections', { connectionId: id, view });
   return pages.get(path) ?? notFound;
 }
 
@@ -180,17 +158,6 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
   }
 }
 
-/** Builds an encoded `/connections/:connectionId/:view` path with an optional `?state=` filter. */
-export function workbenchHref(connectionId: string, view: WorkbenchView, state?: string): string {
-  const path = `/connections/${encodeURIComponent(connectionId)}/${view}`;
-  return state === undefined ? path : `${path}?state=${encodeURIComponent(state)}`;
-}
-
-/** Extracts the decoded `connectionId` from a stored `factory.last-workbench` path, or `null` if invalid. */
-export function lastConnectionOf(saved: string | null): string | null {
-  return saved?.startsWith('/connections/') ? routeOf(new URL(saved, location.origin)).connectionId : null;
-}
-
 /** Maps a portal `URL` to a low-cardinality route template suitable for telemetry attributes. */
 export function routeTemplateOf(url: URL): string {
   const route = routeOf(url);
@@ -203,7 +170,6 @@ export function routeTemplateOf(url: URL): string {
     case 'brainstorm-detail': return `${brainstormingPath}/:brainstormId`;
     case 'pull-requests': return '/pull-requests';
     case 'insights': return '/insights';
-    case 'active-sessions': return '/active-sessions';
     case 'information': return '/information';
     case 'jobs': return '/jobs';
     case 'agents': return '/settings/agents';
@@ -211,10 +177,6 @@ export function routeTemplateOf(url: URL): string {
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
     case 'settings': return '/settings';
-    case 'workbench':
-      return route.connectionId !== null
-        ? `/connections/:connectionId/${route.view ?? 'issues'}`
-        : '/connections';
     case 'not-found': return '/not-found';
   }
 }

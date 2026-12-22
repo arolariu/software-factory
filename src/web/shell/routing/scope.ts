@@ -8,22 +8,19 @@ export function sameConnectionBinding(first: Connection, second: Connection): bo
   return first.id === second.id && first.repoId === second.repoId && first.generation === second.generation;
 }
 
-/** Extracts the requested repository ID from `?repo=` (or legacy `?repository=` on Active Sessions). */
-export function requestedScope(url: URL, route: Route): string | undefined {
-  return url.searchParams.get('repo') || (route.page === 'active-sessions' ? url.searchParams.get('repository') : null) || undefined;
+/** Extracts the requested repository ID from `?repo=`. */
+export function requestedScope(url: URL): string | undefined {
+  return url.searchParams.get('repo') || undefined;
 }
 
 /**
  * Resolves the effective repository `repoId` (`null` for all repositories) and flags unknown `?repo=` links.
  */
-export function resolveScope({ route, requested, stored, connections }: {
-  route: Route; requested: string | undefined; stored: string | null; connections: readonly Connection[] | null;
+export function resolveScope({ requested, stored, connections }: {
+  requested: string | undefined; stored: string | null; connections: readonly Connection[] | null;
 }): { repoId: string | null; unknown: boolean } {
-  const wanted = requested ?? stored;
-  if (connections === null) return { repoId: wanted, unknown: false };
+  if (connections === null) return { repoId: requested ?? stored, unknown: false };
   const listed = (repoId: string | null) => connections.some((connection) => connection.repoId === repoId);
-  const path = connections.find((connection) => connection.id === route.connectionId);
-  if (path && wanted !== null) return { repoId: path.repoId, unknown: false };
   if (requested !== undefined) return listed(requested) ? { repoId: requested, unknown: false } : { repoId: null, unknown: true };
   return { repoId: listed(stored) ? stored : null, unknown: false };
 }
@@ -34,10 +31,8 @@ export function resolveScope({ route, requested, stored, connections }: {
 export function canonicalUrl(url: URL, route: Route, repoId: string | null): URL | null {
   const wanted = route.scoped ? repoId : null;
   const present = url.searchParams.getAll('repo');
-  const legacy = route.page === 'active-sessions' && url.searchParams.has('repository');
-  if (!legacy && (wanted === null ? present.length === 0 : present.length === 1 && present[0] === wanted)) return null;
+  if (wanted === null ? present.length === 0 : present.length === 1 && present[0] === wanted) return null;
   const canonical = new URL(url);
-  if (legacy) canonical.searchParams.delete('repository');
   if (wanted === null) canonical.searchParams.delete('repo');
   else canonical.searchParams.set('repo', wanted);
   return canonical;
