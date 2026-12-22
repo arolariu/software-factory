@@ -157,6 +157,7 @@
 
   async function send(input: StartRun) {
     if (attempt?.state === 'starting') return;
+    const previous = attempt;
     const id = connectionId, ticket = starts.next(), owner = shell.drafts;
     const binding = owner.forConnection(id);
     const current = () => !lifetime.aborted && starts.current(ticket) && id === connectionId && input.workItemKey === issue.key &&
@@ -178,8 +179,8 @@
       onStarted?.(runId);
     } catch (error) {
       if (!current() || onAccessLost(error)) return;
-      const refusal = runStartRefusal(error);
-      attempt = refusal ? undefined : { input, state: 'retry', retryHint: runStartRetryHint(error) };
+      const refusal = runStartRefusal(error, !!previous);
+      attempt = refusal ? undefined : { input, state: 'retry', retryHint: runStartRetryHint(error) ?? previous?.retryHint };
       if (refusal) withdraw(refusal);
     }
   }

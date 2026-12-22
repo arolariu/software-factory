@@ -208,8 +208,15 @@
     const { connection, issue, description, requestId, launch } = created;
     if (owner !== shell.drafts || (loader.data && !checkedBinding(loader.data.connections, connection))) return;
     session.clear();
-    createdRows = [{ connection, item: issue, description }, ...createdRows];
     syncNote = { connection, message: `Created work item #${issue.key} in ${connection.name}.` };
+    // Sync can expose the issue while its publication reply is still in flight.
+    const key = issueRowId(connection.id, issue.key);
+    if (starts.stateFor(key) || starts.refused.has(key) ||
+        rows.some((row) => sameConnectionBinding(row.connection, connection) && row.item.key === issue.key && row.item.run)) {
+      shell.refreshSummary?.();
+      return;
+    }
+    createdRows = [{ connection, item: issue, description }, ...createdRows];
     // Reserve a requested start before the expanded row mounts its own launcher.
     if (inCheckedScope(connection)) showIssue({ connection, item: issue }, 'created');
     if (requestId) await starts.afterPublication({ connection, issue, requestId, launch, retry: false }, ctx);

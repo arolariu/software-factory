@@ -554,6 +554,9 @@ it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run 
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(String(init.body));
+      if (result === 'blocked checkpoint' && starts.length === 2) {
+        return Response.json({ code: 'CSRF_INVALID' }, { status: 403 });
+      }
       return starts.length === 1 ? receipt.promise : accepted();
     }
     return new Response(null, { status: 404 });
@@ -575,6 +578,11 @@ it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run 
     if (result === 'blocked checkpoint') await vi.waitFor(() => expect(target.textContent).toMatch(/switch.*artifact branch/i));
     await press('Retry start');
     await expect.poll(() => starts.length).toBe(2);
+    if (result === 'blocked checkpoint') {
+      await press('Retry start');
+      await expect.poll(() => starts.length).toBe(3);
+      expect(starts[2]).toBe(starts[0]);
+    }
     expect(JSON.parse(starts[0]!)).toMatchObject({
       workItemKey: '42', startRequestId: expect.any(String), planner: { model: 'claude-sonnet-4.5' },
     });
@@ -582,7 +590,66 @@ it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run 
   }
   await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=late-run');
   expect(target.textContent).not.toContain('Start run');
-  expect(starts).toHaveLength(result === 'accepted' ? 1 : 2);
+  expect(starts).toHaveLength(result === 'accepted' ? 1 : result === 'blocked checkpoint' ? 3 : 2);
+});
+
+it('retires an unconfirmed start when Refresh list finds a reconnected repository', async () => {
+  let generation = 1, lists = 0;
+  const starts: string[] = [];
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...repo, generation }] });
+    if (url.endsWith('?state=open')) { lists++; return Response.json(snapshot([issue])); }
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  await expect.element(retry).toBeVisible();
+  generation++;
+  await press('Refresh list');
+  await expect.poll(() => lists).toBe(2);
+  await press(issue.title);
+  await expect.element(page.getByText('Issue details')).toBeVisible();
+  await press('Start run');
+  await expect.element(retry).toBeVisible();
+  expect(starts.map(body => JSON.parse(body).expectedConnectionGeneration)).toEqual([1, 2]);
+  expect(JSON.parse(starts[0]!).startRequestId).not.toBe(JSON.parse(starts[1]!).startRequestId);
+});
+
+it.each(['stopped', 'replaced'])('does not mask a %s run after the owner refreshes the Workbench', async (change) => {
+  let refreshed = false, writes = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42',
+      refreshed && change === 'replaced' ? { runId: 'replacement', relation: 'parent' } : null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      writes++;
+      return Response.json({ runId: `started-${writes}`, state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  const link = page.getByRole('link', { name: 'View run' });
+  await expect.element(link).toHaveAttribute('href', '/connections/r.1/runs?run=started-1');
+  refreshed = true;
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  await press(issue.title);
+  if (change === 'stopped') await press('Start run');
+  const expected = change === 'stopped' ? 'started-2' : 'replacement';
+  await expect.element(link).toHaveAttribute('href', `/connections/r.1/runs?run=${expected}`);
+  expect(writes).toBe(change === 'stopped' ? 2 : 1);
 });
 
 it.each(['start', 'retry'])('cancels a workbench %s closed during CSRF without losing an earlier request', async (phase) => {

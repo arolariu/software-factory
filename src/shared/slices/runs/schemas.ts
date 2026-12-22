@@ -333,6 +333,7 @@ export type RunOptionsDto = Static<typeof RunOptionsResponse>;
 /** Request body schema for `POST /api/connections/:id/runs`. */
 export const StartRunRequest = object({
   startRequestId: id,
+  expectedConnectionGeneration: Type.Optional(Type.Integer({ minimum: 1 })),
   workItemKey: id,
   copilotAccountId: id,
   workMode,

@@ -365,7 +365,10 @@ export async function launchPendingIssueRun(
   pending.launch = launch;
   const receipt = await startRun(
     id,
-    { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
+    {
+      startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
+      ...(pending.connection.generation !== undefined && { expectedConnectionGeneration: pending.connection.generation }),
+    },
     signal,
     parentCtx,
     () => {

@@ -62,8 +62,12 @@ A start receipt may already exist when a server error arrives. For example,
 Classic Git can return `409 LOCAL_GIT_CHECKED_OUT` while publishing a
 checkpoint after admission. `X-Effect-State: uncertain` distinguishes this
 from a refusal. **Retry start** uses the original inputs and request ID, not
-new defaults. Issues and Workbench retain the attempt while its row is
-collapsed and check the original connection again before dispatch. If the
+new defaults. A CSRF failure before receipt lookup cannot settle an earlier
+request. Issues and Workbench retain the attempt while its row is collapsed.
+
+The portal sends `expectedConnectionGeneration` on starts and retries when
+the connection lists a generation. Admission checks it before reading the
+target and checks the binding again after the final provider reads. If the
 queue and portal disagree after a reconnect, refresh connections before
 starting new work. The old command cannot cross that boundary.
 

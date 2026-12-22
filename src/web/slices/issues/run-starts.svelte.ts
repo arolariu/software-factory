@@ -56,7 +56,7 @@ export function createIssueRunStarts(
     if (!current(connection)) return false;
     if (shellChecked(connection)) return true;
     // A newer queue read cannot authorize a command against another shell binding.
-    if (shell.connections?.some(repo => repo.id === connection.id && repo.repoId === connection.repoId && repo.access === 'checked')) {
+    if (shell.connections?.some(repo => repo.id === connection.id && !sameConnectionBinding(repo, connection))) {
       refused.set(issueRowId(connection.id, issue.key), { connection, item: issue, reason: 'GENERATION_ADVANCED' });
     } else void shell.refreshSession?.();
     return false;
@@ -64,7 +64,10 @@ export function createIssueRunStarts(
 
   function retain(connections: readonly Connection[]) {
     bindings = connections;
-    for (const [key, row] of refused) if (!checkedBinding(connections, row.connection)) refused.delete(key);
+    for (const [key, row] of refused) {
+      if (!checkedBinding(connections, row.connection) ||
+          (row.reason === 'GENERATION_ADVANCED' && shellChecked(row.connection))) refused.delete(key);
+    }
     for (const records of [attempts, receipts]) {
       for (const [key, start] of records) {
         if (!checkedBinding(connections, start.connection) || start.binding !== owner.forConnection(start.connection.id)) records.delete(key);
@@ -76,7 +79,7 @@ export function createIssueRunStarts(
     const { connection, issue } = command;
     const key = issueRowId(connection.id, issue.key);
     const binding = owner.forConnection(connection.id);
-    const attempt = { ...command, origin, starting: true, binding };
+    const attempt: Attempt = { ...command, origin, starting: true, binding };
     attempts.set(key, attempt);
     refused.delete(key);
     const retired = () => attempts.get(key) !== attempt || !checked(connection) || binding !== owner.forConnection(connection.id);
@@ -94,8 +97,8 @@ export function createIssueRunStarts(
       if (!runId || retired()) return;
     } catch (error) {
       if (retired() || loader.clearAccess?.(error, connection)) return;
-      const reason = error instanceof UnavailableRunOffer ? error.reason : runStartRefusal(error);
-      if (!reason) attempts.set(key, { ...attempt, starting: false, retry: true, retryHint: runStartRetryHint(error) });
+      const reason = error instanceof UnavailableRunOffer ? error.reason : runStartRefusal(error, command.retry);
+      if (!reason) attempts.set(key, { ...attempt, starting: false, retry: true, retryHint: runStartRetryHint(error) ?? attempt.retryHint });
       else if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut?.();
       else {
         refused.set(key, { connection, item: issue, reason });
@@ -126,6 +129,17 @@ export function createIssueRunStarts(
     return attempt?.starting ? 'starting' : attempt?.launch ? 'retry' : undefined;
   }
 
+  function observeReceipts() {
+    const before = new Map(receipts);
+    return (connectionId: string, items: readonly { key: string }[]) => {
+      for (const item of items) {
+        const key = issueRowId(connectionId, item.key);
+        // A read begun before the start completed cannot supersede its receipt.
+        if (before.has(key) && receipts.get(key) === before.get(key)) receipts.delete(key);
+      }
+    };
+  }
+
   function forRow({ connection, item: issue }: ScopedIssue, panel?: AbortSignal): RunLaunchControl | null {
     const key = issueRowId(connection.id, issue.key);
     const attempt = attempts.get(key);
@@ -146,7 +160,7 @@ export function createIssueRunStarts(
     get busy() { return busy; },
     get pending() { return attempts.size > 0; },
     get publications() { return publications; },
-    refused, receipts, forRow, stateFor, retry, retain,
+    refused, receipts, observeReceipts, forRow, stateFor, retry, retain,
     clear() { bindings = []; attempts.clear(); refused.clear(); receipts.clear(); },
     async afterPublication(command: PendingRunStart, ctx: Context) {
       if (!busy && canStart(command.connection, command.issue)) await send(command, 'publication', ctx);

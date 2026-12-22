@@ -414,6 +414,7 @@ describe('registerRunRoutes', () => {
       headers: writeHeaders,
       payload: {
         startRequestId: 's-1',
+        expectedConnectionGeneration: 2,
         workItemKey: '42',
         copilotAccountId: 'cop-1',
         workMode: 'github_managed',

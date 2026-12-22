@@ -664,7 +664,55 @@ it('rechecks an expired grant on the existing issue even when the shell still th
   } finally { history.replaceState(null, '', previous); }
 });
 
-it.each(['row', 'publication'])('explains a stale shell after reconnect before a %s start', async (origin) => {
+it.each(['pending', 'confirmed'])('keeps a newer %s issue start when the original publication reply arrives late', async (phase) => {
+  const published = Promise.withResolvers<Response>();
+  const receipt = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const created = { issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null } };
+  let creates = 0;
+  const starts: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'token' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: creates ? [row] : [], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json(created);
+    if (url.endsWith('/issues') && init?.method === 'POST') { creates++; return published.promise; }
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync' }, { status: 202 });
+    if (url.endsWith('/operations/sync')) return Response.json({ id: 'sync', kind: 'sync_connection', state: 'completed', problemCode: null });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(row.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.poll(() => creates).toBe(1);
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: row.title, exact: true }).click();
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  const accept = () => receipt.resolve(Response.json({ runId: 'new-choice', state: 'planning' }, { status: 202 }));
+  const link = page.getByRole('link', { name: 'Open started run' });
+  if (phase === 'confirmed') {
+    accept();
+    await expect.element(link).toBeVisible();
+  }
+  published.resolve(Response.json(created, { status: 201 }));
+  await expect.element(page.getByText(/Created work item #42/)).toBeVisible();
+  if (phase === 'pending') accept();
+  await expect.element(link).toHaveAttribute('href', '/runs/new-choice');
+  expect(starts).toHaveLength(1);
+  expect(JSON.parse(starts[0]!).planner.model).toBe('claude-sonnet-4');
+});
+
+it.each(['row', 'publication', 'unchecked'])('explains a stale shell after reconnect before starting (%s)', async (origin) => {
   const previous = location.href;
   history.replaceState(null, '', '/issues');
   const row = { ...sampleIssue, run: null, launch: { available: true } };
@@ -674,7 +722,8 @@ it.each(['row', 'publication'])('explains a stale shell after reconnect before a
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
     if (url === '/api/connections' || url === '/api/access-checks') {
-      return Response.json({ items: [{ ...connections[0], generation }] });
+      const access = origin === 'unchecked' && generation === 1 ? 'unchecked' : 'checked';
+      return Response.json({ items: [{ ...connections[0], generation, access }] });
     }
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
@@ -698,7 +747,8 @@ it.each(['row', 'publication'])('explains a stale shell after reconnect before a
   try {
     instance = mount(AppShell, { target });
     const existing = page.getByRole('button', { name: row.title });
-    await expect.element(existing).toBeVisible();
+    if (origin === 'unchecked') await expect.element(page.getByRole('button', { name: 'Check access to contoso/catalog-api' })).toBeVisible();
+    else await expect.element(existing).toBeVisible();
     generation++;
     await page.getByRole('button', { name: 'Closed', exact: true }).click();
     await expect.element(page.getByText('No closed issues match')).toBeVisible();

@@ -531,6 +531,22 @@ it('refuses a run and discards the cached offer if push access disappears at the
   expect(await capabilities.options(requester, 'conn', {})).toEqual(closed('WRITE_ACCESS_REQUIRED', 'copilot'));
 });
 
+it('refuses a stale connection generation both before launch and during the final issue read', async () => {
+  const { state, capabilities, github } = world();
+  state.connection = classicGit;
+  const input = { ...start({ workMode: 'factory_managed' }), expectedConnectionGeneration: 1 };
+  await expect(capabilities.admit(requester, 'conn', input)).rejects.toMatchObject(refused('GENERATION_ADVANCED'));
+  expect(state.calls).toEqual([]);
+  vi.spyOn(github, 'issue').mockImplementationOnce(async () => {
+    state.connection = { ...classicGit, generation: 3, targetBranch: 'release' };
+    return issue;
+  });
+  await expect(capabilities.admit(requester, 'conn', { ...input, expectedConnectionGeneration: 2 }))
+    .rejects.toMatchObject(refused('GENERATION_ADVANCED'));
+  await expect(capabilities.admit(requester, 'conn', { ...input, expectedConnectionGeneration: 3 }))
+    .resolves.toMatchObject({ connectionGeneration: 3 });
+});
+
 it('admits a run bound to the connection, the requester and the issue', async () => {
   const { state, capabilities } = world();
   expect(await capabilities.admit(requester, 'conn', start())).toEqual({

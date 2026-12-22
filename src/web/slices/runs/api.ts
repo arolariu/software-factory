@@ -54,9 +54,11 @@ export async function readRunOptions(
 }
 
 /** Admission can fail before the write, but a server error can also follow a committed receipt. */
-export function runStartRefusal(error: unknown): string | undefined {
+export function runStartRefusal(error: unknown, retry = false): string | undefined {
   if (!(error instanceof PortalReadError) || error.effectUncertain) return;
   const { status, code, fields } = error;
+  // A CSRF rejection happens before receipt lookup, not before the original start.
+  if (retry && code === 'CSRF_INVALID') return;
   // This 503 specifically means the access check stopped admission.
   if (status === 503 && code === 'ACCESS_UNVERIFIED') return code;
   if (status < 400 || status >= 500 || status === 408 || status === 429) return;

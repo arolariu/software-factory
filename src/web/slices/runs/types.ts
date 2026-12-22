@@ -2,8 +2,8 @@ import type { RunActivityCategoryDto, RunActivityEventDto, RunActivityLevelDto, 
 import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
 import type { RUN_DETAIL_TABS } from './constants.js';
 
-/** Launch configuration payload before `startRequestId` and `workItemKey` are attached. */
-export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey'>;
+/** Launch configuration before the queue binds a request ID, issue and connection. */
+export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey' | 'expectedConnectionGeneration'>;
 
 /** The queue owns the command even when its configuration panel is closed. */
 export interface RunLaunchControl {

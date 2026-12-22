@@ -209,11 +209,15 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     connectionId: string,
     query: RunOptionsQueryDto,
     requestedMode?: WorkMode,
+    expectedGeneration?: number,
   ): Promise<Offer | Refusal> {
     const { mode } = deps.settings();
     if (mode === 'off') return { accountId: null, reason: 'RUNS_DISABLED' };
     const connection = deps.connection(requester, connectionId);
     if (!connection) throw new ApiFailure('NOT_FOUND');
+    if (expectedGeneration !== undefined && connection.generation !== expectedGeneration) {
+      return { accountId: null, reason: 'GENERATION_ADVANCED' };
+    }
     const supported = supportedModes(connection);
     if (!supported.length) return { accountId: null, reason: 'NOT_GITHUB_COM' };
     const access = deps.access(connectionId, requester);
@@ -272,7 +276,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       }
       const workMode = workModes.find((mode) => mode === input.workMode);
       if (!workMode) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-      const offer = await check(requester, connectionId, { copilotAccountId: input.copilotAccountId }, workMode);
+      const offer = await check(requester, connectionId, { copilotAccountId: input.copilotAccountId },
+        workMode, input.expectedConnectionGeneration);
       if ('reason' in offer) throw refused(offer.reason);
       const options = present(offer);
       const mode = options.workModes[workMode];
@@ -327,6 +332,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if (!issue) throw new ApiFailure('NOT_FOUND');
       if (issue.state !== 'open') throw new ApiFailure('ISSUE_CHANGED');
       const { connection } = offer;
+      if (deps.connection(requester, connectionId)?.generation !== connection.generation) throw refused('GENERATION_ADVANCED');
       // The repository is found by name, so it must still be the connected one by its immutable ID.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
       if (!repository.canPush) throw refused('WRITE_ACCESS_REQUIRED');

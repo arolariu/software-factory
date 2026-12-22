@@ -355,6 +355,9 @@ gets a notice with the reason and an action to reveal the issue. The portal
 clears filters only on request. Issues and Workbench [keep the command](../../src/web/slices/issues/run-starts.svelte.ts)
 outside the expanded row. They check the owner and connection after fetching
 CSRF, link a late receipt and retain an unconfirmed request for exact retry.
+A Workbench refresh started after confirmation can replace the receipt
+with current run status. If Sync exposes an issue before its publication
+reply arrives, a later row start takes precedence over the original request.
 A reconnect retires the old request. If Issues sees the new connection before
 the portal does, **Refresh connections** updates the portal without starting work.
 A withdrawn model or changed issue is a refusal, not an uncertain write.

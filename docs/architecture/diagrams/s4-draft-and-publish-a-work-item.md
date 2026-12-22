@@ -128,6 +128,9 @@ sequenceDiagram
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
+      break Sync already exposed the issue and the owner started it
+        Portal-->>Owner: Keep the newer command or receipt, no second start
+      end
       break Queue and portal see different generations of the connection
         Portal-->>Owner: Refresh connections and reopen the published issue
       end
@@ -140,7 +143,7 @@ sequenceDiagram
         break Original binding retired
           Portal-->>Owner: No start sent
         end
-        Portal->>Factory: Start with a separate request ID
+        Portal->>Factory: Start with a separate request ID and the reviewed connection generation
       end
       alt No usable offer or a definite refusal
         Portal-->>Owner: Keep the issue, explain why and allow new work items

@@ -100,7 +100,7 @@
   }
 
   function runNotice(issue: IssueRow, key: string): { text: string; runId: string | null } | null {
-    const startedRunId = starts.receipts.get(key)?.runId;
+    const startedRunId = !issue.run && starts.receipts.get(key)?.runId;
     if (startedRunId) return { text: 'Run started.', runId: startedRunId };
     const block = runBlock(issue);
     return block && { text: reasonText(block.code), runId: block.runId };
@@ -171,9 +171,10 @@
         snapshot = undefined;
         closeDetail();
       }
-      previousView = selection;
-      previousAccess = access;
-      return load(id, tab, showClosed, scope, signal, repos.length ? repos : undefined, changed ? capability?.signal : undefined);
+      previousView = selection; previousAccess = access;
+      reconcileReceipts = starts.observeReceipts();
+      const known = repos.length && !starts.pending ? repos : undefined;
+      return load(id, tab, showClosed, scope, signal, known, changed ? capability?.signal : undefined);
     };
   }, async (outcome) => {
     if (!outcome.ok) return listFailed(outcome.error);
@@ -199,6 +200,7 @@
     if (signal.aborted) return;
     if (!result.ok) return listFailed(result.error);
     snapshot = result.value;
+    if (kind === 'issues' && snapshot.freshness === 'current' && snapshot.items) reconcileReceipts(repo.id, snapshot.items);
     if (snapshot.freshness === 'syncing') {
       syncPoll = setTimeout(() => {
         if (!signal.aborted) void lifetime.refresh();
@@ -206,6 +208,7 @@
     }
   });
   const starts = createIssueRunStarts({ signal: lifetime.signal, clearAccess });
+  let reconcileReceipts = starts.observeReceipts();
   const busy = $derived(lifetime.pending || paging);
   onDestroy(() => { capability?.abort(); clearTimeout(syncPoll); });
 
@@ -407,8 +410,7 @@
                     {:else if detail.issue.run === null || launch.state}
                       {@const refusal = starts.refused.get(key)?.reason}
                       {#key refusal}
-                        <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
-                          control={launch}
+                        <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal} control={launch}
                           initialRefusal={refusal} onAccessLost={(error) => clearAccess(error, repo)} />
                       {/key}
                     {:else}
