@@ -13,6 +13,7 @@ sequenceDiagram
     Factory-->>Owner: Share the pending result or return the receipt without a second admission
   end
   Factory->>GitHub: Recheck assignment, issue and repository access
+  Factory->>Factory: Recheck the connection, grant and Team runs policy
   break Prerequisite failed
     Factory-->>Owner: Explain why and require a fresh choice
   end

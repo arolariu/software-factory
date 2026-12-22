@@ -20,6 +20,7 @@ erDiagram
   repo_connections ||--o{ repository_sources : refreshes
   repository_sources ||--o{ repository_rows : contains
   repo_connections ||--o| artifact_branches : tracks
+  artifact_branches ||--o{ artifact_ownership_holds : has
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ issue_brainstorms : scopes
   issue_brainstorms ||--o{ issue_brainstorm_posts : orders
@@ -46,7 +47,7 @@ erDiagram
   mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v54`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v55`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
 With credential cleanup pending, Identity requires the original key and an
 existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)

@@ -358,8 +358,12 @@ gets a notice with the reason and an action to reveal the issue. The portal
 clears filters only on request. Issues and Workbench [keep the command](../../src/web/slices/issues/run-starts.svelte.ts)
 outside the expanded row. They check the owner and connection after fetching
 CSRF, link a late receipt and retain an unconfirmed request for exact retry.
-Each current Workbench page, including **Load more**, can replace receipts
-that existed when its read began. An older read cannot erase a late receipt.
+In Issues and Workbench, only a current page containing the issue can replace
+a receipt that existed when the read began. An older **Sync** or **Load more**
+response cannot erase a later confirmation. Even a row retained across a
+partial poll shows that confirmation. A pending issue edit preserves the
+saved fields, not an old run offer. An open Workbench panel uses the
+refreshed row even if its earlier detail read finishes last.
 If Sync exposes an issue before its publication reply arrives, a later row
 start takes precedence even after a filter change or a cancelled CSRF read.
 The delayed reply cannot revive the original choice. A failed access refresh
@@ -530,9 +534,11 @@ uses a separate Git branch, not a shared data directory. [Metadata sync](../../s
 coalesces writes, checks remote changes and hydrates run snapshots. A mirrored run is
 read-only. **Take over** verifies ownership and advances the ownership epoch with a
 conditional write; the prior instance checks ownership before further writes.
-An unchanged manifest is not proof that a disputed run was repaired. The
-[outbox](diagrams/s13-artifact-sync.md) also checks ownership when Jobs Sync
-has advanced the branch ahead of the local run data.
+A disputed run puts an [ownership hold](diagrams/s13-artifact-sync.md) on
+branch writes, including job creation. Neither a restart nor an unrelated
+signed commit releases it. The factory rechecks every disputed snapshot
+at the verified head. The outbox also checks ownership when Jobs Sync has
+advanced the branch ahead of the local run data.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)
@@ -634,7 +640,7 @@ enforced by [architecture-rules.ts](../../src/server/core/architecture-rules.ts)
 | [runs](../../src/server/slices/runs/) and [insights](../../src/server/slices/insights/) | Engine, [runtime phases](../../src/server/slices/runs/runtimes/), unified activity, costs, Insights projections, prompt construction and document validation |
 | [tasks](../../src/server/slices/tasks/) | Earlier single-session task records and explicit development trials, not normal issue-run dispatch |
 | [agents](../../src/server/slices/agents/), [skills](../../src/server/slices/skills/), [plugins](../../src/server/slices/plugins/) and [mcp-servers](../../src/server/slices/mcp-servers/) | Versioned libraries and guarded tool listing, not execution permissions |
-| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v54`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
+| [server/core/persistence](../../src/server/core/persistence/) | Application migrations (`v55`), instance lock and SQLite database lifecycle ([migration guide](data-model.md#migrations)) |
 | [server/core/telemetry](../../src/server/core/telemetry/) and [web/shell/telemetry](../../src/web/shell/telemetry/) | OpenTelemetry, sanitization, NDJSON output and optional OTLP export |
 
 [Server bootstrap](../../src/server/core/bootstrap.ts) checks `OTEL_SDK_DISABLED`

@@ -19,6 +19,14 @@ sequenceDiagram
       Store-->>Outbox: Defer update and hold dependent work
     end
   else GitHub
+    opt Ownership hold after branch inspection
+      Store->>DB: Read disputed run paths
+      Store->>Repo: Recheck snapshots and provenance at the verified head
+      break Missing, invalid or unverified claim
+        Store-->>Outbox: Keep branch writes blocked, including Jobs
+      end
+      Store->>DB: Clear holds and mark that head hydrated atomically
+    end
     opt Queued runs and a head not yet hydrated
       Outbox->>Store: Hydrate the current head before serializing
       break Ownership unverified or hydration failed
@@ -65,10 +73,11 @@ and object key order do not matter, but changed values, added fields and
 reordered arrays do. Only the current schema validates run records.
 The parser rejects sessions that disagree with the run's runtime. Hydration
 also rejects a different runtime for a known run before replacing local history.
-If a conflicting snapshot claims a newer owner, the branch enters drift.
-**Jobs Sync** cannot clear that conflict by verifying the manifest and root
-tree again. The factory keeps the previous hydration watermark and holds
-queued snapshots until it can verify run ownership on a repaired branch.
+An invalid record at a locally owned run path puts the branch in drift
+even if parsing fails before the factory can read the ownership epoch.
+**Jobs Sync** cannot clear that conflict by verifying the manifest, root
+tree or a later signed attachment. The factory keeps the previous hydration
+watermark and rechecks disputed paths even if their blob IDs are unchanged.
 If the tree lists a run but the blob cannot be read, the factory retries
 hydration even when the next poll reports an unchanged head.
 

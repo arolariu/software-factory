@@ -15,6 +15,7 @@ sequenceDiagram
   else New start
     Engine->>Workspace: Check host Git without using a cached result
     Engine->>Repo: Verify issue and write access
+    Engine->>Engine: Recheck the connection, grant and Team runs policy
     break Prerequisite failed
       Engine-->>Owner: Explain why and require a fresh choice
     end

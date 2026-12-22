@@ -162,8 +162,12 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   `author.id === ownerGithubId`, and `committer.id === ownerGithubId` or
   `committer.login === 'web-flow'`) at the hydrated commit SHA—preserving local
   state and flagging `drifted` (`EXTERNAL_COMMITS_DETECTED`) if unverified
-  or if the claim changes the run's runtime. Rechecking an unchanged manifest
-  cannot resolve that conflict. The outbox hydrates the current head before
+  or if the claim changes the run's runtime. An invalid snapshot, including
+  one with mixed session runtimes, on a locally owned run's path also blocks
+  writes. The path comes from the Git tree, not the rejected payload.
+  Neither drift acknowledgement nor an unrelated signed commit can release
+  the hold without checking all disputed paths and their provenance at the
+  verified head. The outbox hydrates the current head before
   serializing queued runs and checks that head under the write lock.
   Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
   free-text guidance during automatic historical backfill. Before an owned run

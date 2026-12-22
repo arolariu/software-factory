@@ -342,7 +342,8 @@ The action says when it will also clear filters. You can still publish other
 work items while a prerequisite is unavailable.
 If a model was withdrawn, reload options and choose an available model.
 If the issue changed, sync and check that it is open. With Team runs off,
-use **Open settings** and sync issues after changing the policy.
+use **Open settings** and sync issues after changing the policy. Enabling
+Team runs does not start work on an issue published without a run offer.
 
 Collapsing a row in Issues or Workbench does not cancel a submitted start.
 Reopen it to see a late confirmation or **Retry start**. If Workbench
@@ -442,14 +443,21 @@ Listing a server's tools does not authorize any session to invoke them.
   vault key separately. Restore the pair from the same point in time with a
   compatible build. See [files and backups](architecture/data-model.md#files-and-backups)
   for automatic backups, desktop keys and other data to retain.
-- **When upgrading to schema v54**, upgrade installations sharing an artifact
-  branch together. Older builds may reject the new run schema. If the upgrade
+- **When upgrading to schema v55**, upgrade installations sharing an artifact
+  branch together. Older builds may reject the run schema introduced in v54. If the upgrade
   reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
   previous version if there is unsupported run or job history. This includes
   an inactive session whose runtime differs from its parent run. Stopping runs
   or deleting jobs does not remove that history. If only pending writes block
   the upgrade, reconcile them in the previous version and retry. Do not force
   a version change.
+- **If Sync reports an ownership conflict**, check the disputed run and its
+  sessions on the artifact branch. Restore a valid snapshot for the original
+  runtime with verified owner provenance, then sync again. A restart, an
+  unrelated signed commit or acknowledging drift cannot release this
+  [ownership hold](architecture/diagrams/s13-artifact-sync.md). Job writes
+  also wait for verification. The first check after upgrade can reread
+  existing runs even when the branch has not changed.
 - **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
   access to both databases. If telemetry is enabled, check the matching
   [diagnostic event](architecture/diagrams/t2-telemetry-flow.md) for a storage

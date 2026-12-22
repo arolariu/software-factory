@@ -61,6 +61,9 @@ while that choice is pending. A withdrawn model is identified
 in the corresponding role's `model` field. If Team runs are off, a published
 issue may omit `run`. The portal can still explain the refusal and check
 options, but a repository-level offer alone cannot authorize that issue.
+Both default and custom launches after publication require `run: null` on
+the issue. Enabling Team runs while the publication response is in flight
+does not start work. Sync the issue and make a fresh choice.
 
 A start receipt may already exist when a server error arrives. For example,
 Classic Git can return `409 LOCAL_GIT_CHECKED_OUT` while publishing a
@@ -70,12 +73,18 @@ new defaults. A CSRF failure before receipt lookup cannot settle an earlier
 request. Issues and Workbench retain the attempt while its row is collapsed.
 Workbench also retains it through a temporary **unchecked** result for the
 same connection. Restore access before retrying. A refusal instead requires
-a new runtime choice; checking access never selects a replacement.
+a new runtime choice; checking access never selects a replacement. If
+**Reload options** loses access verification, Workbench remembers that
+requirement even after the panel closes. A missing `run` does not hide
+the **Open settings** link for a Team runs refusal.
 
 The portal sends `expectedConnectionGeneration` on starts and retries when
 the connection lists a generation. Admission checks it before reading the
-target and checks the binding and Team runs policy again after the final
-provider reads. A newly disallowed start creates neither a run nor a receipt.
+target and checks the binding, current grant and Team runs policy again
+after the final provider reads. A denied or expired grant blocks a new
+start even if the connection generation is unchanged. The server returns
+`ACCESS_DENIED` or `ACCESS_UNVERIFIED` respectively, without creating a run
+or a receipt.
 Identical starts that overlap share one admission result. Once committed,
 the receipt answers the original request. Different inputs or another target
 with the same ID return `REQUEST_ID_REUSED` in either case. If the queue and

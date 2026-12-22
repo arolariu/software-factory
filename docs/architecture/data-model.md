@@ -9,7 +9,7 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v54`**) and registered SQL are the source of truth for columns, constraints and
+**`v55`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
@@ -25,7 +25,7 @@ directly.
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
-| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
+| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
 | [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
 | Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
 | Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
@@ -214,7 +214,11 @@ Jobs Sync can advance `last_factory_commit_sha` without reading runs. Before
 serializing queued runs, the outbox hydrates that head if it differs from
 `last_hydrated_commit_sha`. It checks the head again under the write lock.
 An unresolved ownership conflict keeps the prior watermark and the queued
-update; a verified takeover cancels the previous owner's update.
+update. `artifact_ownership_holds` records the connection and each disputed
+run path, not the rejected payload. A verified fast-forward can change the
+head without making the branch writable. Only verification of every held
+path at that head clears the holds and advances the watermark in one
+transaction. A verified takeover cancels the previous owner's update.
 
 ## Files and backups
 
@@ -274,6 +278,14 @@ queue remains intact. Only after the vault commit does Identity acknowledge
 the references in the application database. If startup stops between commits,
 the receipts let the next start finish without guessing whether a replacement
 vault was empty or the deletion already succeeded.
+
+[Version 55](../../src/server/core/persistence/migrations/20261222183300-artifacts-run-ownership-holds.sql)
+adds durable ownership holds. A previous build could mark a head hydrated
+despite a missing run blob. For connections with locally owned runs, the
+upgrade clears only the hydration watermark, preserving the Git head, ETag
+and outbox. The next poll or queued run write rechecks that head even if
+GitHub reports no change. If an earlier build recorded drift on the verified
+head without recording the disputed paths, Sync checks that head first.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

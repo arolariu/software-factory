@@ -20,6 +20,9 @@ sequenceDiagram
   break Draft retired or target changed before dispatch
     A-->>Owner: No job sent
   end
+  break Artifact branch still has an ownership hold
+    A-->>Owner: Block creation until Sync verifies the repaired run
+  end
   A->>Branch: Save the active definition and first instruction version
   opt Creation response lost or verification failed
     A-->>Owner: Keep the original request and block a second creation

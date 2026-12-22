@@ -51,6 +51,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
 | **Artifact store** | The factory operations for the branch manifest, attachments, metadata and jobs. The manifest reserves `workers` but the factory does not publish there. |
 | **Branch drift** | A difference from the expected artifact-branch history that the factory cannot accept automatically. |
+| **Ownership hold** | A pause on writes to an **artifact branch** while the factory cannot verify who owns a **run**. An unrelated change to the branch does not resolve the dispute. |
 | **Owner-verified fast-forward** | Advancing to a descendant branch head after verifying its provenance, without rewriting history. |
 | **Scheduled job** | A recurring or on-demand Copilot workflow attached to a repository. It is distinct from an issue run. |
 | **Job contract** | The job's schedule, target branch, model, runtime and output policy. |
