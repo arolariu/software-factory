@@ -33,6 +33,7 @@ export function createIssueRunStarts(
   recordRun?: (entry: ScopedIssue, runId: string, published: boolean) => void,
 ) {
   const shell = useShell(), owner = shell.drafts;
+  const component = recordRun ? 'IssuesPage' : 'RunLaunch';
   const attempts = new SvelteMap<string, Attempt>();
   const refused = new SvelteMap<string, RefusedRunStart>();
   const receipts = new SvelteMap<string, Pick<Attempt, 'connection' | 'binding'> & { runId: string }>();
@@ -80,14 +81,16 @@ export function createIssueRunStarts(
     const key = issueRowId(connection.id, issue.key);
     const binding = owner.forConnection(connection.id);
     const attempt: Attempt = { ...command, origin, starting: true, binding };
+    const previousRefusal = refused.get(key);
     attempts.set(key, attempt);
     refused.delete(key);
     const retired = () => attempts.get(key) !== attempt || !checked(connection) || binding !== owner.forConnection(connection.id);
-    // Workbench closes can cancel a CSRF read, never a POST or an earlier unconfirmed attempt.
+    // Losing the panel or access observation can cancel a CSRF read, never a POST or an earlier attempt.
     const cancel = () => {
       if (attempts.get(key) !== attempt) return;
       if (command.retry) attempts.set(key, { ...attempt, starting: false });
       else attempts.delete(key);
+      if (previousRefusal) refused.set(key, previousRefusal);
     };
     const detach = () => panel?.removeEventListener('abort', cancel);
     panel?.addEventListener('abort', cancel, { once: true });
@@ -121,7 +124,7 @@ export function createIssueRunStarts(
     const { connection, issue, origin } = attempt;
     if (panel?.aborted || attempt.starting || (origin === 'publication' && busy) || !inScope(connection) || !checked(connection) ||
       attempt.binding !== owner.forConnection(connection.id) || attempts.get(issueRowId(connection.id, issue.key)) !== attempt) return;
-    void runTracedPendingStart(attempt, ctx => send(attempt, origin, ctx, panel), panel ? 'RunLaunch' : 'IssuesPage');
+    void runTracedPendingStart(attempt, ctx => send(attempt, origin, ctx, panel), component);
   }
 
   function stateFor(key: string): RunLaunchControl['state'] {
@@ -150,7 +153,7 @@ export function createIssueRunStarts(
       start(launch) {
         if (panel?.aborted || attempts.has(key) || receipts.has(key) || !inScope(connection) || !canStart(connection, issue)) return;
         const command = { connection, issue, launch, requestId: crypto.randomUUID(), retry: false };
-        void runTracedPendingStart(command, ctx => send(command, 'row', ctx, panel), panel ? 'RunLaunch' : 'IssuesPage');
+        void runTracedPendingStart(command, ctx => send(command, 'row', ctx, panel), component);
       },
       retry() { if (attempt) retry(attempt, panel); },
     };

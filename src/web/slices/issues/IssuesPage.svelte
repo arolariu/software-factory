@@ -115,6 +115,12 @@
   );
 
   const starts = createIssueRunStarts(loader, recordRun);
+  const access = $derived(loader.currentAccess);
+  const rowAccess = $derived(access && new AbortController());
+  $effect.pre(() => {
+    const current = rowAccess;
+    return () => current?.abort();
+  });
   const runStartBusy = $derived(starts.busy);
   const discussion = createDiscussion(loader.signal, () => unsyncedRows, (signedOut) => {
     if (signedOut) loader.markSignedOut();
@@ -169,6 +175,7 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
+    if (!composer.createBusy) starts.receipts.clear();
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut || owner !== shell.drafts) {
@@ -190,6 +197,8 @@
 
   function recordRun({ connection, item }: ScopedIssue, runId: string, published: boolean) {
     const key = issueRowId(connection.id, item.key);
+    // The queue may change before the pending publication returns its issue key.
+    if (composer.createBusy && !published) starts.receipts.set(key, { connection, binding: owner.forConnection(connection.id), runId });
     if (expandedKey === key) startedRunId = runId;
     const link = <T extends ScopedIssue>(row: T): T =>
       sameConnectionBinding(row.connection, connection) && row.item.key === item.key
@@ -211,7 +220,7 @@
     syncNote = { connection, message: `Created work item #${issue.key} in ${connection.name}.` };
     // Sync can expose the issue while its publication reply is still in flight.
     const key = issueRowId(connection.id, issue.key);
-    if (starts.stateFor(key) || starts.refused.has(key) ||
+    if (starts.stateFor(key) || starts.receipts.has(key) || starts.refused.has(key) ||
         rows.some((row) => sameConnectionBinding(row.connection, connection) && row.item.key === issue.key && row.item.run)) {
       shell.refreshSummary?.();
       return;
@@ -444,7 +453,8 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
-      {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} launchFor={starts.forRow}
+      {expandedKey} {discussion} currentAccess={!!access} {startedRunId}
+      launchFor={(entry) => rowAccess ? starts.forRow(entry, rowAccess.signal) : null}
       startState={starts.stateFor} refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}

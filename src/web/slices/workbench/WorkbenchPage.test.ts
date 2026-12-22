@@ -652,6 +652,60 @@ it.each(['stopped', 'replaced'])('does not mask a %s run after the owner refresh
   expect(writes).toBe(change === 'stopped' ? 2 : 1);
 });
 
+it.each([
+  { freshness: 'current', timing: 'before refresh', restart: true },
+  { freshness: 'current', timing: 'between pages', restart: true },
+  { freshness: 'current', timing: 'during Load more', restart: false },
+  { freshness: 'stale', timing: 'before refresh', restart: false },
+])('reconciles a receipt received $timing against a $freshness Workbench page two', async ({ freshness, timing, restart }) => {
+  const receipt = Promise.withResolvers<Response>();
+  const secondPage = Promise.withResolvers<Response>();
+  const rows = snapshot([{ ...issue, run: null, launch: { available: true } }]);
+  let pages = 0, writes = 0;
+  const accepted = () => Response.json({ runId: `started-${writes}`, state: 'planning' }, { status: 202 });
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([{ ...issue, key: '41', title: 'Index search' }], 'more'));
+    if (url.endsWith('&cursor=more')) return ++pages === 1 ? Response.json(rows) : secondPage.promise;
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') return ++writes === 1 ? receipt.promise : accepted();
+    return new Response(null, { status: 404 });
+  });
+  await press('Load more');
+  await press(issue.title);
+  await press('Start run');
+  await expect.poll(() => writes).toBe(1);
+  const link = page.getByRole('link', { name: 'View run' });
+  if (timing === 'before refresh') {
+    receipt.resolve(accepted());
+    await expect.element(link).toHaveAttribute('href', '/connections/r.1/runs?run=started-1');
+  }
+  await press('Refresh list');
+  if (timing === 'between pages') {
+    await expect.element(page.getByRole('button', { name: 'Load more' })).toBeEnabled();
+    receipt.resolve(accepted());
+    await new Promise(requestAnimationFrame);
+  }
+  await press('Load more');
+  await expect.poll(() => pages).toBe(2);
+  if (timing === 'during Load more') {
+    receipt.resolve(accepted());
+    await new Promise(requestAnimationFrame);
+  }
+  secondPage.resolve(Response.json({ ...rows, freshness }));
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  if (restart) {
+    expect(link.query()).toBeNull();
+    await press('Start run');
+  }
+  const expected = restart ? 2 : 1;
+  await expect.element(link).toHaveAttribute('href', `/connections/r.1/runs?run=started-${expected}`);
+  expect(writes).toBe(expected);
+});
+
 it.each(['start', 'retry'])('cancels a workbench %s closed during CSRF without losing an earlier request', async (phase) => {
   const csrf = Promise.withResolvers<Response>();
   const starts: string[] = [];

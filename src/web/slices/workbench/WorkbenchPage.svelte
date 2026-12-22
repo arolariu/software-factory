@@ -214,12 +214,12 @@
 
   async function loadMore(repo: Connection, cursor: string) {
     if (kind === 'runs') return;
-    const signal = listSignal;
-    paging = true;
-    alert = '';
+    const signal = listSignal, reconcile = starts.observeReceipts();
+    paging = true; alert = '';
     try {
       const result = await readSnapshot(repo.id, kind, closed, signal, cursor);
       if (signal.aborted) return;
+      if (kind === 'issues' && result.freshness === 'current' && result.items) reconcile(repo.id, result.items);
       snapshot = result.items && snapshot?.items
         ? { ...result, items: [...snapshot.items, ...result.items] } as Snapshot : result;
     } catch (error) {

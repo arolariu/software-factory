@@ -664,7 +664,78 @@ it('rechecks an expired grant on the existing issue even when the shell still th
   } finally { history.replaceState(null, '', previous); }
 });
 
-it.each(['pending', 'confirmed'])('keeps a newer %s issue start when the original publication reply arrives late', async (phase) => {
+const bothRuntimes = {
+  ...runOptions, workModes: { ...runOptions.workModes, factory_managed: { available: true } },
+  models: { ...runOptions.models, items: runOptions.models.items.map(model => ({ ...model, workModes: ['github_managed', 'factory_managed'] })) },
+};
+
+it.each(['collapsed', 'awaiting CSRF'])('withholds starts on a retained issue (%s) until access recovers and the owner replaces the refused runtime', async (phase) => {
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const recovery = Promise.withResolvers<Response>();
+  const csrf = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  let reads = 0, syncs = 0, tokens = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return ++reads === 2 ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [row], nextCursor: null });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: 'Issue details' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return phase === 'awaiting CSRF' && ++tokens === 2 ? csrf.promise : Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: `sync-${++syncs}` }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/operations/sync-2')) return recovery.promise;
+    if (url.includes('/run-options')) return Response.json(starts.length ? {
+      ...bothRuntimes, defaults: { ...runOptions.defaults, workMode: 'factory_managed' },
+      workModes: { github_managed: { available: false, reasonCode: 'MODE_DISABLED' }, factory_managed: { available: true } },
+    } : runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)).workMode);
+      return starts.length === 1 ? Response.json({
+        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'MODE_DISABLED' }],
+      }, { status: 409 }) : Response.json({ runId: 'chosen-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const title = page.getByRole('button', { name: row.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  const reload = page.getByRole('button', { name: 'Retry loading options' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await title.click();
+  await start.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/hasn't enabled this work mode/);
+  if (phase === 'awaiting CSRF') {
+    await reload.click();
+    await factory.click();
+    await start.click();
+    await expect.poll(() => tokens).toBe(2);
+  }
+  await title.click();
+  await sync.click();
+  await expect.poll(() => syncs).toBe(2);
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  await title.click();
+  await expect.element(page.getByText('Issue details', { exact: true })).toBeVisible();
+  expect(start.query()).toBeNull();
+  expect(starts).toEqual(['github_managed']);
+  recovery.resolve(Response.json({ state: 'completed', problemCode: null }));
+  await expect.element(sync).toBeEnabled();
+  await title.click();
+  await reload.click();
+  await expect.element(factory).not.toBeChecked();
+  await expect.element(start).toBeDisabled();
+  await factory.click();
+  await start.click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/chosen-run');
+  expect(starts).toEqual(['github_managed', 'factory_managed']);
+});
+
+it.each([
+  { phase: 'pending', view: 'Open' }, { phase: 'confirmed', view: 'Open' },
+  { phase: 'pending', view: 'Closed' }, { phase: 'confirmed', view: 'Closed' },
+])('keeps a newer $phase issue start when the original publication reply arrives late in $view', async ({ phase, view }) => {
   const published = Promise.withResolvers<Response>();
   const receipt = Promise.withResolvers<Response>();
   const row = { ...sampleIssue, run: null, launch: { available: true } };
@@ -675,15 +746,15 @@ it.each(['pending', 'confirmed'])('keeps a newer %s issue start when the origina
     if (url === '/api/connections') return Response.json({ items: connections });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'token' });
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
-    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: creates ? [row] : [], nextCursor: null });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: creates && !url.includes('state=closed') ? [row] : [], nextCursor: null });
     if (url.endsWith('/issues/42')) return Response.json(created);
     if (url.endsWith('/issues') && init?.method === 'POST') { creates++; return published.promise; }
     if (url.endsWith('/sync')) return Response.json({ operationId: 'sync' }, { status: 202 });
     if (url.endsWith('/operations/sync')) return Response.json({ id: 'sync', kind: 'sync_connection', state: 'completed', problemCode: null });
-    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.includes('/run-options')) return Response.json(bothRuntimes);
     if (url.endsWith('/runs') && init?.method === 'POST') {
       starts.push(String(init.body));
-      return starts.length === 1 ? receipt.promise : Response.json({ code: 'RUN_ALREADY_ACTIVE' }, { status: 409 });
+      return starts.length === 1 ? receipt.promise : Response.json({ runId: 'next-run', state: 'planning' }, { status: 202 });
     }
     return new Response(null, { status: 404 });
   });
@@ -695,6 +766,7 @@ it.each(['pending', 'confirmed'])('keeps a newer %s issue start when the origina
   await page.getByRole('button', { name: 'Sync', exact: true }).click();
   await page.getByRole('button', { name: row.title, exact: true }).click();
   await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
   await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
   await page.getByRole('button', { name: 'Start run', exact: true }).click();
   await expect.poll(() => starts.length).toBe(1);
@@ -704,12 +776,27 @@ it.each(['pending', 'confirmed'])('keeps a newer %s issue start when the origina
     accept();
     await expect.element(link).toBeVisible();
   }
+  if (view === 'Closed') {
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+    await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  }
   published.resolve(Response.json(created, { status: 201 }));
   await expect.element(page.getByText(/Created work item #42/)).toBeVisible();
+  await expect.element(page.getByRole('button', { name: 'New work item' })).toBeEnabled();
+  expect(starts).toHaveLength(1);
+  expect(JSON.parse(starts[0]!)).toMatchObject({ workMode: 'factory_managed', planner: { model: 'claude-sonnet-4' } });
+  if (view === 'Closed') {
+    await expect.element(page.getByText('No closed issues match')).toBeVisible();
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await page.getByRole('button', { name: row.title, exact: true }).click();
+    if (phase === 'confirmed') {
+      await page.getByRole('button', { name: 'Start run', exact: true }).click();
+      await expect.element(link).toHaveAttribute('href', '/runs/next-run');
+      return;
+    }
+  }
   if (phase === 'pending') accept();
   await expect.element(link).toHaveAttribute('href', '/runs/new-choice');
-  expect(starts).toHaveLength(1);
-  expect(JSON.parse(starts[0]!).planner.model).toBe('claude-sonnet-4');
 });
 
 it.each(['row', 'publication', 'unchecked'])('explains a stale shell after reconnect before starting (%s)', async (origin) => {
