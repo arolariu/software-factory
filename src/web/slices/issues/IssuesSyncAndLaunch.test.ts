@@ -799,6 +799,108 @@ it.each([
   await expect.element(link).toHaveAttribute('href', '/runs/new-choice');
 });
 
+it.each(['before', 'after'])('does not revive a superseded publication launch when its reply arrives %s access recovery', async (timing) => {
+  const published = Promise.withResolvers<Response>(), csrf = Promise.withResolvers<Response>();
+  const recovery = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const created = { issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null } };
+  const starts: string[] = [];
+  let creates = 0, reads = 0, tokens = 0, syncs = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return ++reads === 3 ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: creates ? [row] : [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/issues') && init?.method === 'POST') { creates++; return published.promise; }
+    if (url.endsWith('/issues/42')) return Response.json(created);
+    if (url.endsWith('/sync')) return Response.json({ operationId: `sync-${++syncs}` }, { status: 202 });
+    if (url.endsWith('/operations/sync-3')) return recovery.promise;
+    if (url.includes('/operations/')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.includes('/run-options')) return Response.json(bothRuntimes);
+    if (url.endsWith('/csrf')) return ++tokens === 3 ? csrf.promise : Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)).workMode);
+      return Response.json({ runId: 'chosen-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  const startFactory = async () => {
+    await page.getByRole('button', { name: row.title, exact: true }).click();
+    await page.getByRole('button', { name: 'Configure run' }).click();
+    await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
+    await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  };
+  await create.click();
+  await page.getByLabelText('Title').fill(row.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.poll(() => creates).toBe(1);
+  await sync.click();
+  await startFactory();
+  await expect.poll(() => tokens).toBe(3);
+  await sync.click();
+  await expect.poll(() => syncs).toBe(3);
+  const recover = async () => {
+    recovery.resolve(Response.json({ state: 'completed', problemCode: null }));
+    await expect.element(sync).toBeEnabled();
+  };
+  if (timing === 'after') await recover();
+  published.resolve(Response.json(created, { status: 201 }));
+  await expect.element(create).toBeEnabled();
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  if (timing === 'before') await recover();
+  expect(starts).toEqual([]);
+  await startFactory();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/chosen-run');
+  expect(starts).toEqual(['factory_managed']);
+  expect(creates).toBe(1);
+});
+
+it.each(['publication', 'run options', 'start CSRF'])('withholds a launch if access expires during %s', async (phase) => {
+  const pending = Promise.withResolvers<void>(), recovery = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  let waiting = false, reads = 0, syncs = 0, tokens = 0, starts = 0;
+  const delay = (step: string, response: Response) => {
+    if (step !== phase) return response;
+    waiting = true;
+    return pending.promise.then(() => response);
+  };
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return ++reads === 2 ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/issues')) return delay('publication', Response.json({
+      issue: row, description: { format: 'text', content: '' },
+    }, { status: 201 }));
+    if (url.endsWith('/sync')) return Response.json({ operationId: `sync-${++syncs}` }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/operations/sync-2')) return recovery.promise;
+    if (url.includes('/run-options')) return delay('run options', Response.json(runOptions));
+    if (url.endsWith('/csrf')) return delay(++tokens === 2 ? 'start CSRF' : 'other', Response.json({ csrfToken: 'ok' }));
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts++;
+      return Response.json({ runId: 'unexpected', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await create.click();
+  await page.getByLabelText('Title').fill(row.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.poll(() => waiting).toBe(true);
+  await sync.click();
+  await expect.poll(() => syncs).toBe(2);
+  pending.resolve();
+  await expect.element(create).toBeEnabled();
+  recovery.resolve(Response.json({ state: 'completed', problemCode: null }));
+  await expect.element(sync).toBeEnabled();
+  await expect.element(page.getByRole('button', { name: row.title })).toBeVisible();
+  expect(starts).toBe(0);
+});
+
 it.each(['row', 'publication', 'unchecked'])('explains a stale shell after reconnect before starting (%s)', async (origin) => {
   const previous = location.href;
   history.replaceState(null, '', '/issues');

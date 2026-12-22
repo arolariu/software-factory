@@ -1229,6 +1229,72 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
   await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
 });
 
+it.each(['uncertain', 'refused', 'reconnected'])('rechecks Workbench starts after the shell loses verification: %s', async (outcome) => {
+  const poll = Promise.withResolvers<Response>();
+  let repo = { ...catalog, generation: 1 };
+  const issue = {
+    key: '42', title: 'Update inventory', state: 'open', url: `${catalog.repositoryUrl}/issues/42`,
+    author: null, createdAt: builtAt, assignees: [], run: null, launch: { available: true },
+  };
+  const starts: string[] = [];
+  show('/connections/a/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return init?.body === '{}' ? poll.promise : Response.json({ items: [repo] });
+    if (url.endsWith('/issues?state=open')) return repo.access === 'checked'
+      ? Response.json({ freshness: 'current', fetchedAt: builtAt, items: [issue], nextCursor: null })
+      : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue, description: { format: 'text', content: 'Details' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json({
+      start: { available: true }, copilotAccountId: 'account',
+      workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+      models: { availability: { available: true }, items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed'] },
+      ] },
+      defaults: { workMode: 'github_managed', planner: { model: 'gpt-5' } },
+    });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      if (outcome === 'refused') return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+      return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'original', state: 'planning' }, { status: 202 });
+    }
+    return connected([repo])(url, init);
+  });
+  const title = page.getByRole('button', { name: issue.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  await title.click();
+  await start.click();
+  if (outcome === 'refused') await expect.element(title).not.toBeInTheDocument();
+  else await expect.element(retry).toBeVisible();
+  repo = { ...repo, access: 'unchecked' };
+  poll.resolve(Response.json({ items: [repo] }));
+  await expect.element(page.getByText(/could not be verified.*Sync/)).toBeVisible();
+  expect(retry.query()).toBeNull();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const restore = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  await expect.element(restore).toBeVisible();
+  repo = { ...repo, access: 'checked', generation: outcome === 'reconnected' ? 2 : 1 };
+  await restore.click();
+  await expect.element(restore).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await title.click();
+  expect(starts).toHaveLength(1);
+  if (outcome === 'reconnected') {
+    await expect.element(start).toBeEnabled();
+    expect(retry.query()).toBeNull();
+  } else if (outcome === 'refused') {
+    await expect.element(page.getByRole('button', { name: 'Check repository access' })).toBeVisible();
+    expect(start.query()).toBeNull();
+  } else {
+    await retry.click();
+    await expect.element(page.getByRole('link', { name: 'View run' })).toBeVisible();
+    expect(starts).toEqual([starts[0], starts[0]]);
+  }
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];

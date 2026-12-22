@@ -1,4 +1,5 @@
 import { mount, tick, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type {
@@ -591,6 +592,193 @@ it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run 
   await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=late-run');
   expect(target.textContent).not.toContain('Start run');
   expect(starts).toHaveLength(result === 'accepted' ? 1 : result === 'blocked checkpoint' ? 3 : 2);
+});
+
+it.each(['before', 'during'])('keeps the exact Classic Git start if the checkpoint fails %s an unchecked refresh', async (timing) => {
+  const local = {
+    ...repo, provider: 'local_git', host: 'local', accountLabel: 'Classic Git',
+    repositoryId: 'local-factory', repositoryUrl: '/issues?repo=factory', targetBranch: 'main',
+  };
+  const receipt = Promise.withResolvers<Response>();
+  const uncertain = Response.json({ code: 'LOCAL_GIT_DRIFT' }, { status: 409, headers: { 'X-Effect-State': 'uncertain' } });
+  const starts: string[] = [];
+  let checked = true;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...local, access: checked ? 'checked' : 'unchecked' }] });
+    if (url.endsWith('?state=open')) return checked ? Response.json(snapshot([issue]))
+      : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', starts.length ? { runId: 'local-run', relation: 'parent' } : null));
+    if (url.endsWith('/run-options')) return Response.json({
+      ...runOptions, workModes: { github_managed: { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' }, factory_managed: { available: true } },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : Response.json({ runId: 'local-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4.5');
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  if (timing === 'before') {
+    receipt.resolve(uncertain);
+    await expect.element(retry).toBeEnabled();
+  }
+  checked = false;
+  await press('Refresh list');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+  if (timing === 'during') {
+    receipt.resolve(uncertain);
+    await expect.poll(() => uncertain.bodyUsed).toBe(true);
+  }
+  expect(retry.query()).toBeNull();
+  checked = true;
+  await press('Refresh list');
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(starts).toHaveLength(1);
+  expect(retry.query()).not.toBeNull();
+  await retry.click();
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=local-run');
+  expect(starts).toHaveLength(2);
+  expect(JSON.parse(starts[0]!)).toMatchObject({
+    startRequestId: expect.any(String), expectedConnectionGeneration: 1, workItemKey: '42',
+    workMode: 'factory_managed', planner: { model: 'claude-sonnet-4.5' },
+  });
+  expect(starts[1]).toBe(starts[0]);
+});
+
+it.each(['unchanged', 'replaced', 'denied'])('withholds launches on readable unverified rows while the binding is %s', async (binding) => {
+  let reads = 0;
+  const starts: string[] = [];
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') {
+      reads++;
+      return Response.json({ items: [{
+        ...repo, access: reads !== 2 ? 'checked' : binding === 'denied' ? 'denied' : 'unchecked',
+        accountLabel: reads > 2 && binding === 'replaced' ? 'new account' : 'original account',
+      }] });
+    }
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'confirmed', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await expect.element(page.getByRole('button', { name: 'Retry start' })).toBeEnabled();
+  const refresh = page.getByRole('button', { name: 'Refresh list' });
+  await press('Refresh list');
+  await expect.poll(() => reads).toBe(2);
+  await expect.element(refresh).toBeEnabled();
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(target.textContent).toMatch(binding === 'denied' ? /was denied/ : /could not be verified.*Sync/);
+  expect(target.textContent).not.toMatch(/Retry start|Start run/);
+  await press('Refresh list');
+  await expect.poll(() => reads).toBe(3);
+  await expect.element(refresh).toBeEnabled();
+  await press(issue.title);
+  expect(starts).toHaveLength(1);
+  await press(binding === 'unchanged' ? 'Retry start' : 'Start run');
+  await expect.element(page.getByText('Run started.')).toBeVisible();
+  expect(starts).toHaveLength(2);
+  if (binding === 'unchanged') expect(starts[1]).toBe(starts[0]);
+  else expect(JSON.parse(starts[1]!).startRequestId).not.toBe(JSON.parse(starts[0]!).startRequestId);
+});
+
+it('offers a read-only connection refresh when the shell has an older Workbench binding', async () => {
+  const connected = {
+    ...repo, host: 'github.com', accountLabel: 'Owner', provider: 'github', repositoryUrl: 'https://github.com/org/repo',
+    state: 'connected', access: 'checked', generation: 2,
+  } as const;
+  const versions = new SvelteMap([['shell', 1]]);
+  const writes: string[] = [];
+  history.replaceState(null, '', '/connections/r.1/issues');
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: [connected] });
+    if (url.includes('/runs?')) return runsUnavailable();
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  app = mount(Workbench, { target, props, context: shellContext({
+    get connections() { return [{ ...connected, generation: versions.get('shell')! }]; },
+    refreshSession() { versions.set('shell', 2); },
+  }) });
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  expect(start.query()).toBeNull();
+  await press('Refresh connections');
+  await expect.element(start).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+it.each(['refused', 'uncertain'])('recovers the %s start after Sync rechecks Workbench access', async (result) => {
+  const starts: string[] = [], offers: string[] = [];
+  let checks = 0;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') { checks++; return Response.json({ items: [repo] }); }
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.includes('/run-options')) { offers.push(url); return Response.json(runOptions); }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? Response.json({ code: 'ACCESS_UNVERIFIED' }, {
+        status: 503, ...(result === 'uncertain' && { headers: { 'X-Effect-State': 'uncertain' } }),
+      }) : Response.json({ runId: 'recovered', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified.*Sync/);
+  expect(target.textContent).not.toContain(issue.title);
+  await press('Sync');
+  await expect.element(page.getByText('Sync complete.')).toBeVisible();
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  expect(checks).toBe(3);
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(offers).toEqual(['/api/connections/r.1/run-options']);
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).query()).toBeNull();
+  if (result === 'uncertain') {
+    await press('Retry start');
+  } else {
+    await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+    await press('Check repository access');
+    const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+    await expect.element(github).not.toBeChecked();
+    await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).not.toBeChecked();
+    await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeDisabled();
+    expect(offers.at(-1)).toBe('/api/connections/r.1/run-options?refresh=1');
+    expect(starts).toHaveLength(1);
+    await github.click();
+    await press('Start run');
+  }
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=recovered');
+  expect(starts).toHaveLength(2);
+  if (result === 'uncertain') expect(starts[1]).toBe(starts[0]);
+  else {
+    expect(JSON.parse(starts[1]!).startRequestId).not.toBe(JSON.parse(starts[0]!).startRequestId);
+    expect(JSON.parse(starts[1]!).workMode).toBe('github_managed');
+  }
 });
 
 it('retires an unconfirmed start when Refresh list finds a reconnected repository', async () => {

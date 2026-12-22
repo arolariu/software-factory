@@ -1025,13 +1025,15 @@ it('reloads Open after creating a work item from Archived', async () => {
   expect(requestedViews).toEqual(['open', 'archived', 'open']);
 });
 
-it('preserves creation and run recovery when the Open reload fails', async () => {
+it('preserves a dispatched start when the Open reload fails and waits for current access before retrying', async () => {
+  const reload = Promise.withResolvers<Response>();
   let created = false;
+  let recovered = false;
   let createCount = 0;
   const starts: { startRequestId: string; workItemKey: string }[] = [];
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     if (url === '/api/connections') {
-      return created ? new Response(null, { status: 503 }) : Response.json({ items: connections });
+      return created && !recovered ? reload.promise : Response.json({ items: connections });
     }
     if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok' });
     if (url.endsWith('/issues') && init?.method === 'POST') {
@@ -1063,16 +1065,24 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
   await page.getByRole('button', { name: 'New work item' }).click();
   await page.getByLabelText('Title').fill('Created from archive');
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(1);
+  reload.resolve(new Response(null, { status: 503 }));
   await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
   await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api/)).toBeVisible();
   await expect.element(page.getByText(/#98 was created.*start is unconfirmed.*same request/i)).toBeVisible();
   await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
-  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  const retry = page.getByRole('button', { name: 'Retry starting run' });
+  await expect.element(retry).toBeDisabled();
+  recovered = true;
+  await page.getByRole('button', { name: 'Retry', exact: true }).click();
+  await expect.element(retry).toBeEnabled();
+  expect(starts).toHaveLength(1);
+  await retry.click();
   await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api and started a run/)).toBeVisible();
   expect(createCount).toBe(1);
   expect(starts).toHaveLength(2);
   expect(starts[0]!.workItemKey).toBe('98');
-  expect(starts[1]!.startRequestId).toBe(starts[0]!.startRequestId);
+  expect(starts[1]).toEqual(starts[0]);
 });
 
 it('inspects without launching and returns to the issue with Escape', async () => {

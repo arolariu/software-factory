@@ -114,9 +114,15 @@
     },
   );
 
-  const starts = createIssueRunStarts(loader, recordRun);
   const access = $derived(loader.currentAccess);
   const rowAccess = $derived(access && new AbortController());
+  // A newer choice supersedes the publication even if its own CSRF read is cancelled.
+  const newerStarts = new Set<string>();
+  const starts = createIssueRunStarts(loader, {
+    get access() { return rowAccess?.signal; },
+    rowStarted(key) { if (composer.createBusy) newerStarts.add(key); },
+    recordRun,
+  });
   $effect.pre(() => {
     const current = rowAccess;
     return () => current?.abort();
@@ -175,7 +181,7 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
-    if (!composer.createBusy) starts.receipts.clear();
+    if (!composer.createBusy) { newerStarts.clear(); starts.receipts.clear(); }
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut || owner !== shell.drafts) {
@@ -220,7 +226,7 @@
     syncNote = { connection, message: `Created work item #${issue.key} in ${connection.name}.` };
     // Sync can expose the issue while its publication reply is still in flight.
     const key = issueRowId(connection.id, issue.key);
-    if (starts.stateFor(key) || starts.receipts.has(key) || starts.refused.has(key) ||
+    if (newerStarts.has(key) || starts.stateFor(key) || starts.receipts.has(key) || starts.refused.has(key) ||
         rows.some((row) => sameConnectionBinding(row.connection, connection) && row.item.key === issue.key && row.item.run)) {
       shell.refreshSummary?.();
       return;
@@ -404,7 +410,7 @@
         : `Work item #${pendingRun.issue.key} was created, but its run could not be started. The work item will not be created again.`}</span>
       {#if !starting && pendingRun.retryHint}<span>{pendingRun.retryHint}</span>{/if}
       {#if pendingRun.retry}
-        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => starts.retry(pendingRun)}>
+        <button type="button" class="quiet-action" disabled={runStartBusy || !access} onclick={() => starts.retry(pendingRun)}>
           {starting ? 'Starting…' : 'Retry starting run'}
         </button>
       {/if}

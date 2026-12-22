@@ -108,9 +108,12 @@
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
+    // Workbench clears its detail on accessVersion changes, but an unchecked binding can recover a start.
+    const retireWorkbench = route.page === 'workbench' && lost.some((item) =>
+      item.id === route.connectionId && !canCheckAccess(currentAccessTarget(item, next)));
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
         route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs' ||
-        (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
+        retireWorkbench) {
       workspaceVersion++;
     }
   }

@@ -109,7 +109,10 @@
   function clearAccess(error: unknown, repo?: Connection) {
     const code = accessProblem(error);
     if (!code) return false;
-    starts.retain(code === 'AUTH_REQUIRED' || !repo ? [] : repos.filter((item) => item.id !== repo.id));
+    if (code === 'ACCESS_UNVERIFIED') {
+      repos = repos.map((item) => !repo || item.id === repo.id ? { ...item, access: 'unchecked' } : item);
+      starts.retain(repos);
+    } else starts.retain(code === 'AUTH_REQUIRED' || !repo ? [] : repos.filter((item) => item.id !== repo.id));
     if (code === 'AUTH_REQUIRED') { repos = []; startAttempts.clear(); }
     else if (repo) for (const key of startAttempts.keys()) {
       if (key.startsWith(`${encodeURIComponent(repo.id)}/`)) startAttempts.delete(key);
@@ -161,6 +164,7 @@
       if (access !== previousAccess) {
         repos = [];
         runsOffered.clear();
+        if (shell.connections) starts.retain(shell.connections);
       }
       if (changed) {
         // The capability check belongs to this view, not to an individual sync poll.
@@ -173,7 +177,8 @@
       }
       previousView = selection; previousAccess = access;
       reconcileReceipts = starts.observeReceipts();
-      const known = repos.length && !starts.pending ? repos : undefined;
+      const recheck = repos.some((item) => (!id || item.id === id) && (item.access === 'unchecked' || item.access === 'denied'));
+      const known = repos.length && !starts.pending && !starts.refused.size && !recheck ? repos : undefined;
       return load(id, tab, showClosed, scope, signal, known, changed ? capability?.signal : undefined);
     };
   }, async (outcome) => {
@@ -402,7 +407,12 @@
                     {@const key = issueRowId(repo.id, detail.issue.key)}
                     {@const notice = runNotice(detail.issue, key)}
                     {@const launch = starts.forRow({ connection: repo, item: detail.issue }, panel.signal)!}
-                    {#if notice && !launch.state}
+                    {#if repo.access !== 'checked'}
+                      <p role="status">{problems[repo.access === 'denied' ? 'ACCESS_DENIED' : 'ACCESS_UNVERIFIED']}</p>
+                    {:else if !starts.checked(repo)}
+                      <p role="status">{reasonText('ACCESS_UNVERIFIED')}</p>
+                      <button type="button" onclick={() => void shell.refreshSession?.()}>Refresh connections</button>
+                    {:else if notice && !launch.state}
                       <div class="run-notice">
                         <p role="status">{notice.text}</p>
                         {#if notice.runId}<a onclick={navigate} href={runPath(repo.id, notice.runId)}>View run</a>{/if}
