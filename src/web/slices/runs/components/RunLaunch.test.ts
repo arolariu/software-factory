@@ -273,6 +273,7 @@ it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
   ['a server error after commit', () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })],
   ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
+  ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
   ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
   ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
   ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],

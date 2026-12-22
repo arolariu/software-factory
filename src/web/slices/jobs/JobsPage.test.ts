@@ -2138,6 +2138,32 @@ it('does not offer a new write on a list miss without a matching creation check'
   expect(writes.filter((url) => url.endsWith('/conn-1/jobs'))).toHaveLength(1);
 });
 
+it('does not apply a late Sync approval to a reconnected repository', async () => {
+  const { spy, writes } = installMockApi({
+    jobs: [], repositories: [makeRepo()],
+    nextError: { pathMatch: '/conn-1/jobs', status: 409, code: 'ATTACHMENT_UNCERTAIN', title: 'Unconfirmed' },
+  });
+  const reply = Promise.withResolvers<void>(), fetch = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => {
+    const response = await fetch(input, init);
+    if (String(input) === '/api/jobs/sync') await reply.promise;
+    return response;
+  });
+  const drafts = createDrafts();
+  app = mount(JobsPage, { target, props, context: shellContext({ drafts }) });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  const use = page.getByRole('button', { name: 'Use this template' });
+  await use.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unconfirmed/);
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await expect.poll(() => writes.at(-1)).toBe('POST /api/jobs/sync');
+  drafts.retireConnection('conn-1');
+  reply.resolve();
+  await expect.element(use).toBeEnabled();
+  expect(page.getByRole('button', { name: 'Retry original request' }).elements()).toHaveLength(0);
+  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync']);
+});
+
 it('withdraws a checked retry when a poll replaces the verified head during CSRF', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
   const repo = makeRepo(), jobs = makeSeededJobs();

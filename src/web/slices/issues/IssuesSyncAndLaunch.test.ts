@@ -842,6 +842,7 @@ it('shows the Team runs refusal after publication and reveal when the issue omit
   const issue = { ...sampleIssue, run: undefined, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } };
   const off = { available: false, reasonCode: 'RUNS_DISABLED' };
   const writes: string[] = [];
+  let enabled = false;
   vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
     if (init?.method === 'POST') writes.push(url);
     if (url === '/api/connections') return Response.json({ items: connections });
@@ -849,7 +850,7 @@ it('shows the Team runs refusal after publication and reveal when the issue omit
     if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
     if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
     if (url.endsWith('/issues')) return Response.json({ issue, description: { format: 'text', content: '' } }, { status: 201 });
-    if (url.endsWith('/run-options')) return Response.json({
+    if (url.includes('/run-options') && !enabled) return Response.json({
       ...runOptions, start: off, copilotAccountId: null, defaults: null, models: { availability: off, items: [] },
       workModes: { github_managed: off, factory_managed: off },
     });
@@ -870,7 +871,12 @@ it('shows the Team runs refusal after publication and reveal when the issue omit
   await page.getByRole('button', { name: 'Show work item #42' }).click();
   await expect.element(settings).toBeVisible();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/Team runs are turned off/);
-  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  const retry = page.getByRole('button', { name: 'Retry loading options' });
+  await retry.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Team runs are turned off/);
+  await expect.element(settings).toBeVisible();
+  enabled = true;
+  await retry.click();
   await expect.element(page.getByRole('alert')).toMatchTextContent(/sync/i);
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
   expect(writes).toEqual(['/api/connections/c1/issues']);
@@ -963,9 +969,16 @@ it('does not start after creation failure and retries only the run start after i
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
 });
 
-it.each(['initial start', 'retry', 'owner change', 'connection store'])('does not dispatch a retired %s after the CSRF read', async (phase) => {
+it.each(['initial start', 'retry', 'owner change', 'connection store', 'shell access'])('does not dispatch a retired %s after the CSRF read', async (phase) => {
   const session = reactiveComposerState({ owner: createDrafts() });
-  const context = shellContext({ get drafts() { return session.owner; } });
+  let verified = true;
+  const context = shellContext({
+    scope: 'r1',
+    get drafts() { return session.owner; },
+    get connections() {
+      return verified ? [{ ...connections[0]!, provider: 'github', state: 'connected', access: 'checked', generation: 1 } as const] : null;
+    },
+  });
   const csrf = Promise.withResolvers<Response>();
   const retry = phase === 'retry';
   let generation = 1, csrfReads = 0, posts = 0;
@@ -993,6 +1006,7 @@ it.each(['initial start', 'retry', 'owner change', 'connection store'])('does no
   await expect.poll(() => csrfReads).toBe(retry ? 3 : 2);
   if (phase === 'connection store') session.owner.retireConnection('c1');
   else if (phase === 'owner change') session.owner = createDrafts();
+  else if (phase === 'shell access') verified = false;
   else generation++;
   await page.getByRole('button', { name: 'Closed', exact: true }).click();
   await expect.element(page.getByText('No closed issues match')).toBeVisible();
@@ -1000,7 +1014,7 @@ it.each(['initial start', 'retry', 'owner change', 'connection store'])('does no
   await expect.element(create).toBeEnabled();
   expect(posts).toBe(retry ? 1 : 0);
   expect(target.textContent).not.toContain('Retry starting run');
-  if (phase !== 'connection store') expect(target.textContent).not.toContain('#42');
+  if (phase !== 'connection store' && phase !== 'shell access') expect(target.textContent).not.toContain('#42');
 });
 
 it.each(['options', 'receipt', 'options with a 401'])('retires a published issue when sign-out interrupts the launch %s', async (phase) => {
