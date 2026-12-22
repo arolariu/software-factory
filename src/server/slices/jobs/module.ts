@@ -260,7 +260,11 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
       try {
         const status = await crud.checkCreation(requester, connectionId, jobId, requestId, syncedHeadSha);
         if (pending) repo.creationCheck = { requestId, status };
-        else if (status === 'unconfirmed') repo.syncErrorCode = 'ARTIFACT_BRANCH_NEEDS_RECOVERY';
+        // A different definition can close the slug without settling our write.
+        if ((!pending && status === 'unconfirmed') ||
+            (status === 'closed' && artifacts.unsettledJobDefinition(requester, connectionId))) {
+          repo.syncErrorCode = 'ARTIFACT_BRANCH_NEEDS_RECOVERY';
+        }
       } catch (error) {
         if (!(error instanceof ApiFailure)) throw error;
         repo.syncErrorCode = error.code;

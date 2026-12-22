@@ -183,7 +183,9 @@ explicit Sync can find an uncertain definition write in `artifact_effects`.
 The adapter requires affirmative push permission and verifies the remote
 head and absence of the entire job directory under the repository lock.
 A candidate commit must be reconciled, not released on a list miss.
-Verified absence unblocks other jobs without submitting anything.
+Verified absence unblocks other jobs without submitting anything. If
+another installation used the same slug for different content, the saved
+job is visible but the original write still needs recovery.
 
 Retrying a reserved write requires the original in-memory fingerprint and
 timestamp. The [Jobs service](../../src/server/slices/jobs/crud.ts) checks
@@ -239,11 +241,16 @@ server or plugin deletion still removes its history.
 Only obsolete credential references are queued in the application database.
 On every start, [Identity](../../src/server/slices/identity/credentials.ts)
 checks for pending cleanup and surviving grant, authorization flow or MCP
-secret references. Either requires an existing vault with an entry table
-and a stored marker matching the key. A missing, uninitialized or mismatched
-vault or an unreadable key stops startup without clearing the queue, creating
-a key or initializing a marker. An application database with no references
-or pending cleanup can still initialize a new vault. Each deletion uses
+secret references. Either requires an existing vault with a stored marker
+matching the key. Before deleting anything, Identity checks each live entry
+by ID without decrypting its contents. A different vault initialized with
+the same key cannot substitute for missing entries. A retired entry or a
+completed flow's cleanup target may already have been deleted.
+
+A missing or mismatched vault, a missing live entry or an unreadable key
+stops startup without clearing the queue, creating a key or initializing a
+marker. An application database with no references or pending cleanup can
+still initialize a new vault. Each deletion uses
 `synchronous = FULL` before the application
 acknowledges the reference. If the process stops between those commits, the
 next start can safely repeat the deletion in the verified vault.

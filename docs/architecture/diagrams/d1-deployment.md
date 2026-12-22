@@ -18,8 +18,9 @@ flowchart TB
 
 The three deployments are alternatives, not replicas sharing a database.
 All three check for credential references and pending cleanup under the
-instance lock. Either requires the original initialized vault and matching
-key, even if the key survived a partial restore.
+instance lock. Either requires an initialized vault and matching key,
+even if the key survived a partial restore. The server verifies the presence
+of live entries before acknowledging any pending deletions.
 
 If only the application database is present, the supervisor waits for the
 sidecar to check that database before creating a native key. No key travels

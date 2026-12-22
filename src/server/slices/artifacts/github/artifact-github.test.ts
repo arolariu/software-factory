@@ -5163,6 +5163,25 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       expect(writes()).toBe(1);
     });
 
+    it('reports a conflicting definition on ordinary Sync when another installation used the same slug', async () => {
+      const { f, input, create, writes, open } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      f.pushCommit(branchName, {
+        'jobs/weekly/job.yaml': makeJobYaml('weekly', { description: 'Other schedule' }),
+        'jobs/weekly/versions/v1.yaml': makeVersionYaml('weekly', 1),
+      }, { verified: true, authorId: 1, committerLogin: 'web-flow' });
+      const restarted = open();
+      const snapshot = await restarted.sync(alice);
+      expect(snapshot.items).toMatchObject([{ id: 'weekly', description: 'Other schedule' }]);
+      expect(f.effects.listUnsettled('conn-1')).toHaveLength(1);
+      await expect(restarted.create(alice, 'conn-1', { ...input, name: 'daily', requestId: 'separate' }))
+        .rejects.toMatchObject({ code: 'ARTIFACT_BRANCH_NEEDS_RECOVERY' });
+      expect(writes()).toBe(1);
+      expect(snapshot.repositories[0]?.syncErrorCode).toBe('ARTIFACT_BRANCH_NEEDS_RECOVERY');
+    });
+
     it('distinguishes rate limiting after job creation from a refused write and recovers the one saved schedule', async () => {
       const { f, create, sync, writes, port, input } = await scheduledJobFixture();
       const limited = () => new Response('{}', { status: 429, headers: { 'retry-after': '10' } });

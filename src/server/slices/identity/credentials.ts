@@ -26,7 +26,12 @@ const aad = (ref: string, binding: string) => Buffer.from(JSON.stringify([ref, b
  * Opens or initializes the encrypted `credentials.sqlite` vault backed by a 32-byte AES-256-GCM key,
  * verifying key affinity against `vault_marker` and binding every entry's AAD to `[ref, binding]`.
  */
-export function openCredentialVault(path: string, material: Uint8Array, existingOnly = false) {
+export function openCredentialVault(
+  path: string,
+  material: Uint8Array,
+  existingOnly = false,
+  requiredRefs?: Iterable<string>,
+) {
   if (material.byteLength !== VAULT_KEY_BYTE_LENGTH) {
     throw new Error('Credential encryption requires a 32-byte key.');
   }
@@ -63,6 +68,12 @@ export function openCredentialVault(path: string, material: Uint8Array, existing
         db.prepare('INSERT INTO vault_marker VALUES (1,?,?)').run(salt, mac);
       } else if (marker.mac.length !== mac.length || !timingSafeEqual(marker.mac, mac)) {
         throw new Error('Credential encryption key does not match the existing vault.');
+      }
+      if (requiredRefs) {
+        const exists = db.prepare('SELECT 1 FROM credential_entries WHERE id = ?');
+        for (const ref of requiredRefs) {
+          if (!exists.get(ref)) throw new Error('A referenced credential is missing from the vault.');
+        }
       }
     }).immediate();
   } catch (error) {
@@ -144,29 +155,35 @@ export function hasPendingCredentialCleanup(db: SQLite.Database): boolean {
   return db.prepare('SELECT 1 FROM identity_retired_credentials LIMIT 1').get() !== undefined;
 }
 
-function hasSurvivingCredentials(db: SQLite.Database): boolean {
-  return db.prepare(`
-    SELECT 1 FROM delegated_grants
-    UNION ALL SELECT 1 FROM management_flows WHERE credential_ref IS NOT NULL
-    UNION ALL SELECT 1 FROM identity_linked_flows WHERE credential_ref IS NOT NULL OR cleanup_ref IS NOT NULL
-    UNION ALL SELECT 1 FROM mcp_server_secrets
-    LIMIT 1
-  `).get() !== undefined;
+function credentialReferences(db: SQLite.Database) {
+  return db.prepare<[], { ref: string; live: number }>(`
+    SELECT credential_ref AS ref, revoked_at IS NULL AND superseded_by IS NULL AS live FROM delegated_grants
+    UNION ALL SELECT credential_ref, 1 FROM management_flows WHERE credential_ref IS NOT NULL
+    UNION ALL SELECT credential_ref, state = 'pending' FROM identity_linked_flows WHERE credential_ref IS NOT NULL
+    UNION ALL SELECT cleanup_ref, 0 FROM identity_linked_flows WHERE cleanup_ref IS NOT NULL
+    UNION ALL SELECT vault_ref, 1 FROM mcp_server_secrets
+  `);
+}
+
+function* liveCredentialRefs(references: ReturnType<typeof credentialReferences>) {
+  // A completed flow can still be acknowledging an already deleted entry.
+  for (const { ref, live } of references.iterate()) if (live) yield ref;
 }
 
 /** Check after migration under the instance lock, before publishing a key or starting without a vault. */
 export function assertCanStartWithoutVault(db: SQLite.Database): void {
   if (hasPendingCredentialCleanup(db)) throw new CredentialCleanupError();
-  if (hasSurvivingCredentials(db)) throw new CredentialRestoreError();
+  if (credentialReferences(db).get()) throw new CredentialRestoreError();
 }
 
 export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
   const cleanup = hasPendingCredentialCleanup(db);
-  if (!cleanup && !hasSurvivingCredentials(db)) return openCredentialVault(path, material);
-  // An absent entry is a safe replay only after verifying the pre-existing vault.
+  const references = credentialReferences(db);
+  if (!cleanup && !references.get()) return openCredentialVault(path, material);
+  // The same key can initialize a different vault. Verify surviving entries before deleting anything.
   let vault: CredentialVault | undefined;
   try {
-    vault = openCredentialVault(path, material, true);
+    vault = openCredentialVault(path, material, true, liveCredentialRefs(references));
     if (cleanup) drainRetiredCredentials(db, vault);
     return vault;
   } catch {

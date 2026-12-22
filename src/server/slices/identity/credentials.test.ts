@@ -30,6 +30,8 @@ describe('openCredentialVault and withVaultCompensation', () => {
       const absent = join(directory, 'absent.sqlite');
       expect(() => openApplicationVault(db, absent, key)).toThrow('Credential cleanup failed');
       expect(existsSync(absent)).toBe(false);
+      openCredentialVault(absent, key).close();
+      expect(() => openApplicationVault(db, absent, key).close()).toThrow('Credential cleanup failed');
       expect(pending()).toEqual([retiredRef]);
       expect(() => drainRetiredCredentials(db, {
         delete(ref) {
@@ -47,6 +49,28 @@ describe('openCredentialVault and withVaultCompensation', () => {
       expect(vault.get(ownerRef, 'owner')).toEqual({ fixture: 1 });
     } finally {
       vault.close();
+      db.close();
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('checks pending linked authorization but permits a completed vault deletion awaiting acknowledgement', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'factory-flow-'));
+    const path = join(directory, 'credentials.sqlite');
+    const db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
+    const key = randomBytes(32);
+    try {
+      openCredentialVault(path, key).close();
+      db.exec("INSERT INTO users VALUES ('owner')");
+      db.prepare(`INSERT INTO identity_linked_flows
+        (id,user_id,session_hash,profile_id,profile_generation,purpose,host_id,registration_binding,
+         state,credential_ref,cleanup_ref,expires_at,next_poll,interval_ms,created_at)
+        VALUES ('flow','owner','session','profile',1,'repository','github.com',?,'pending','active','old',1,1,1,1)`)
+        .run('a'.repeat(64));
+      expect(() => openApplicationVault(db, path, key).close()).toThrow('restore both databases');
+      db.exec("UPDATE identity_linked_flows SET state='failed', reason_code='AUTHORIZATION_EXPIRED'");
+      openApplicationVault(db, path, key).close();
+    } finally {
       db.close();
       rmSync(directory, { recursive: true });
     }

@@ -30,7 +30,9 @@ sequenceDiagram
       A->>A: Find the owner's uncertain job write in the local ledger
     end
     A->>Branch: Verify the head and read jobs
-    alt Job found
+    alt Another definition occupies the slug and our write is unsettled
+      A-->>Owner: Report the conflict and keep writes blocked
+    else Job found
       A-->>Owner: View saved job
     else No matching job
       A->>A: Check the original write and any candidate commit

@@ -438,9 +438,10 @@ Listing a server's tools does not authorize any session to invoke them.
 - **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
   access to both databases. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
   both require an initialized vault and its original key. If either is missing,
-  unreadable or invalid, stop the factory and restore both databases from the
-  same backup with the matching key. Do not create an empty vault, even if
-  you still have the key. Restart the new build to retry any pending cleanup.
+  unreadable or invalid, or a live entry is missing, stop the factory.
+  Restore both databases from the same backup with the matching key. Do not
+  create an empty vault, even if you still have the key. Restart the new
+  build to retry any pending cleanup.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

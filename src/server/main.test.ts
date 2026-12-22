@@ -124,7 +124,7 @@ async function expectVaultStartupFailure(code: string, ref: string) {
   }
 }
 
-it.each(['missing', 'zero-byte'])('refuses a %s hosted vault for a surviving v53 owner MCP secret on upgrade or restart', async (failure) => {
+it.each(['missing', 'zero-byte', 'same-key replacement'])('refuses a %s hosted vault for a surviving v53 owner MCP secret on upgrade or restart', async (failure) => {
   const appPath = join(dataDir, 'factory.sqlite');
   const keyPath = join(dataDir, 'management-vault.key');
   const vaultPath = join(dataDir, 'credentials.sqlite');
@@ -142,15 +142,18 @@ it.each(['missing', 'zero-byte'])('refuses a %s hosted vault for a surviving v53
     db.prepare("INSERT INTO mcp_server_secrets VALUES ('mine','DOCS',?,'https://example.org',1)").run(ref);
   } finally { db.close(); }
 
-  if (failure === 'zero-byte') {
-    writeFileSync(keyPath, nativeKey(), { mode: 0o600 });
-    writeFileSync(vaultPath, '');
+  if (failure !== 'missing') writeFileSync(keyPath, nativeKey(), { mode: 0o600 });
+  if (failure === 'zero-byte') writeFileSync(vaultPath, '');
+  if (failure === 'same-key replacement') {
+    const replacement = openCredentialVault(vaultPath, nativeKey());
+    replacement.put('unrelated', { fixture: true });
+    replacement.close();
   }
   for (let attempt = 0; attempt < 2; attempt++) {
     await expectVaultStartupFailure('VAULT_ERROR', ref);
-    expect(existsSync(keyPath)).toBe(failure === 'zero-byte');
+    expect(existsSync(keyPath)).toBe(failure !== 'missing');
     if (failure === 'missing') expect(existsSync(vaultPath)).toBe(false);
-    else expect(readFileSync(vaultPath)).toHaveLength(0);
+    if (failure === 'zero-byte') expect(readFileSync(vaultPath)).toHaveLength(0);
   }
   const upgraded = openDatabase(appPath);
   try {
