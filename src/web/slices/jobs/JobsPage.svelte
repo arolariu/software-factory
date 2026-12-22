@@ -214,7 +214,7 @@
   async function handleSync() {
     syncing = true; errorNotice = '';
     try {
-      const result = await syncJobsForReview(ownerDrafts, signal);
+      const result = await syncJobsForReview(ownerDrafts, signal, pendingCreates);
       list.cancel(); syncFailed = false; staleJobs.clear();
       applySnapshot(result);
       statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;

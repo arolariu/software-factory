@@ -1,6 +1,7 @@
 import { ATTACHMENT_MAX_BYTES } from '../../../../shared/slices/artifacts/attachments.js';
 import { artifactNamespaces } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { ARTIFACT_CANDIDATE_REF, MAX_EFFECT_ATTEMPTS } from '../constants.js';
 import {
   createGitHubAccessCoordinator,
   toBranchStatus,
@@ -139,6 +140,46 @@ export function createArtifactGitHubService({
     async syncBranch(requester, connectionId) {
       return (await access.withLockedAccess(requester, connectionId, (resolved) =>
         lifecycle.inspectBranchWithDeltaLocked(requester, resolved))).status;
+    },
+
+    async checkJobCreation(requester, connectionId, jobId, requestId, headSha) {
+      return access.withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
+        const branch = branches.getForUser(connectionId, requester.id);
+        if (branch?.state !== 'ready' || !branch.branchName ||
+            branch.lastFactoryCommitSha !== headSha || branch.observedHeadSha !== headSha) return 'unconfirmed';
+        const effect = effects.findByKey(requester.id, connectionId, jobId, 'put_artifact', requestId);
+        if (effects.listUnsettled(connectionId).some((other) => other.id !== effect?.id)) return 'unconfirmed';
+        const prefix = `jobs/${jobId}/`;
+        if (effect && (effect.namespace !== 'jobs' || effect.repositoryPath !== `${prefix}job.yaml` ||
+            effect.branchName !== branch.branchName || effect.host !== connection.target.host ||
+            effect.state === 'in_flight' || effect.state === 'confirmed' ||
+            effect.evidence?.providerRef === ARTIFACT_CANDIDATE_REF)) return 'unconfirmed';
+        if (effect?.state === 'abandoned') return 'closed';
+
+        // A list miss is not proof of absence. Check the whole job (including immutable v1
+        // and tombstones) at the verified head. The eventual write still uses Git CAS.
+        const api = access.client(connection, token, requester, connectionId, responseLimit(INSPECT_MAX_BYTES), undefined, subject);
+        try {
+          if ((await api.verifyRepository()).pushAllowed === false) throw new ApiFailure('ACCESS_DENIED');
+          const remote = await api.ref(branch.branchName);
+          if (!remote || remote === 'not_modified' || remote.sha !== headSha) return 'unconfirmed';
+          const tree = await listNamespaceTreeAt(api, headSha, 'jobs');
+          if (tree.some((entry) => entry.path.startsWith(prefix))) return 'unconfirmed';
+        } catch (error) {
+          throw providerFailure(error, effect?.id);
+        }
+        if (!effect) return 'missing';
+        if (effect.state === 'reserved') return 'reserved';
+        if (effect.attempts >= MAX_EFFECT_ATTEMPTS) {
+          effects.abandon(effect.id);
+          return 'closed';
+        }
+        const released = effects.releaseAfterAbsence(effect.id, {
+          ...reconciler.evidence(effect.repositoryPath, branch.branchName, 'path_absent'),
+          providerRef: `${branch.branchName}@${headSha}`,
+        });
+        return released ? 'reserved' : 'unconfirmed';
+      });
     },
 
     getDriftDiff: driftInspector.getDriftDiff,

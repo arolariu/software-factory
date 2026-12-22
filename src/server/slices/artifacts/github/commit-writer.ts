@@ -399,14 +399,13 @@ export function createArtifactCommitWriter(deps: {
             }
           } catch (error) {
             if (effectSettled) throw error;
-            if (isEffectFailure(error)) {
+            if (verifying || isEffectFailure(error)) {
               effects.uncertain(effect.id, reconciler.evidence(null, branchName, 'provider_unavailable'));
-              throw error;
-            }
-            if (verifying) {
-              effects.uncertain(effect.id, reconciler.evidence(null, branchName, 'provider_unavailable'));
-              if (error instanceof ApiFailure || error instanceof ProviderFailure) throw providerFailure(error, effect.id);
-              throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
+              const failure = error instanceof ApiFailure || error instanceof ProviderFailure
+                ? providerFailure(error, effect.id) : effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
+              // A verification GET can be rate-limited even though the commit succeeded.
+              failure.effectState = 'uncertain';
+              throw failure;
             }
             if (error instanceof BeforeDispatchFailure) {
               effects.fail(effect.id, reconciler.evidence(effect.repositoryPath, branchName, 'path_absent'));

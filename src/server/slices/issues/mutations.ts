@@ -448,7 +448,7 @@ export function createIssueMutations(deps: IssueMutationsDeps): IssueMutations {
         const failure = dispatchGuardError ?? error;
         const definitive = dispatchGuardError !== undefined ||
           (failure instanceof ApiFailure && DEFINITIVE_ISSUE_PUBLISH_ERROR_CODES.some(code => failure.code === code));
-        if (publication && definitive && failure instanceof ApiFailure) failure.effectFailed = true;
+        if (publication && definitive && failure instanceof ApiFailure) failure.effectState = 'failed';
         if (batchId !== undefined && definitive) {
           artifactEffects.revertAttachmentBatchPublish(requester.id, connectionId, batchId);
         }

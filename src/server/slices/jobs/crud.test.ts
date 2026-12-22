@@ -245,7 +245,7 @@ describe('createJobCrudService', () => {
     const sync: JobSyncService = { syncConnection, syncAll };
 
     const crud = createJobCrudService({
-      artifacts: { commitArtifacts, getBranchStatus },
+      artifacts: { commitArtifacts, getBranchStatus, checkJobCreation: async () => 'missing' },
       store,
       sync,
       getConnection: (_req, connectionId) => defaultConnections.find((c) => c.id === connectionId),
@@ -1022,7 +1022,7 @@ describe('createJobCrudService', () => {
 
     // Default clock (omitted now) emits valid ISO UTC timestamps
     const defaultClockCrud = createJobCrudService({
-      artifacts: { commitArtifacts, getBranchStatus },
+      artifacts: { commitArtifacts, getBranchStatus, checkJobCreation: async () => 'missing' },
       store,
       sync: { syncConnection },
       getConnection: (_req, connectionId) => defaultConnections.find((c) => c.id === connectionId),

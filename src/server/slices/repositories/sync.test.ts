@@ -118,9 +118,9 @@ it('marks only a recorded failed issue update as terminal on replay', async () =
   const api = service();
   const input = { requestId: 'update-failed', expectedRevision: 'rev-1', changes: { title: 'New title' } };
   await expect(api.updateIssue(requester, 'conn', '1', input))
-    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: false });
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectState: undefined });
   await expect(api.updateIssue(requester, 'conn', '1', input))
-    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectFailed: true });
+    .rejects.toMatchObject({ code: 'RATE_LIMITED', effectState: 'failed' });
   expect(updateWorkItem).toHaveBeenCalledTimes(1);
 });
 

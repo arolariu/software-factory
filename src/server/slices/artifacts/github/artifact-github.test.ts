@@ -29,6 +29,7 @@ import {
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { openMigratedTestDb } from '../../../core/persistence/test-db.test-helper.js';
+import { createJobsModule } from '../../jobs/module.js';
 import { createArtifactBranchStore } from '../branch-store.js';
 import { ARTIFACT_CANDIDATE_REF, createArtifactEffectStore } from '../effect-store.js';
 import type { ArtifactRepositoryAccess as RepositoryAccess } from '../types.js';
@@ -5104,6 +5105,99 @@ describe('artifact-github', { timeout: 30_000 }, () => {
         drafts: [],
         ...overrides,
       });
+
+    async function scheduledJobFixture() {
+      const f = createFixture();
+      await f.service.ensureBranch(alice, 'conn-1');
+      const { port } = createJobsModule({
+        db: f.db, artifacts: f.service, now: () => f.clock.now,
+        listConnections: () => [{ id: 'conn-1', repoId: 'repo-1', name: 'org/repo', provider: 'github', host: 'github.com' }],
+        resolveRepository: async () => null,
+        resolveCopilotToken: async () => null,
+        createIssue: async () => { throw new Error('Unexpected issue publication'); },
+      });
+      await port.sync(alice);
+      const input = {
+        name: 'weekly', requestId: 'weekly-1', description: 'Weekly review', instructions: 'Check dependencies.',
+        contract: { ...sampleContract, runtime: 'github_managed', outputPolicy: 'draft_pr' } as const,
+      };
+      const sync = () => port.sync(alice, {
+        pendingCreates: [{ connectionId: 'conn-1', name: input.name, requestId: input.requestId }],
+      });
+      const create = () => port.create(alice, 'conn-1', input);
+      const writes = () => f.requests.filter((request) => request.path === '/graphql').length;
+      return { f, input, sync, create, writes, port };
+    }
+
+    it('distinguishes rate limiting after job creation from a refused write and recovers the one saved schedule', async () => {
+      const { f, create, sync, writes, port, input } = await scheduledJobFixture();
+      const limited = () => new Response('{}', { status: 429, headers: { 'retry-after': '10' } });
+      f.hooks.onPatchRef = () => { f.hooks.onGetRef = limited; return undefined; };
+      await expect(create()).rejects.toMatchObject({ code: 'RATE_LIMITED', retryAfter: 10, effectState: 'uncertain' });
+      f.hooks.onGetRef = undefined;
+      const found = await sync();
+      expect(found.items.map((job) => [job.name, job.status])).toEqual([['weekly', 'active']]);
+      expect(found.repositories[0]?.creationCheck?.status).not.toBe('retryable');
+      expect(writes()).toBe(1);
+      f.hooks.onPatchRef = limited;
+      const refused = port.create(alice, 'conn-1', { ...input, name: 'daily', requestId: 'daily-1' });
+      await expect(refused).rejects.toMatchObject({ code: 'RATE_LIMITED' });
+      await expect(refused).rejects.not.toMatchObject({ effectState: 'uncertain' });
+    });
+
+    it('reconciles an uncertain create against the actual branch before authorizing the original request', async () => {
+      const { f, create, sync, writes, port, input } = await scheduledJobFixture();
+      expect((await sync()).repositories[0]?.creationCheck?.status).toBe('retryable');
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      const request = () => f.effects.findByKey('alice', 'conn-1', 'weekly', 'put_artifact', 'weekly-1');
+      expect(request()?.state).toBe('uncertain');
+      const unrelated = await port.sync(alice, {
+        pendingCreates: [{ connectionId: 'conn-1', name: input.name, requestId: 'different-id' }],
+      });
+      expect(unrelated.repositories[0]?.creationCheck?.status).toBe('unconfirmed');
+      expect(request()?.state).toBe('uncertain');
+      f.hooks.onGetTree = () => new Response('unavailable', { status: 503 });
+      expect((await sync()).repositories[0]?.creationCheck?.status).not.toBe('retryable');
+      expect(request()?.state).toBe('uncertain');
+      f.hooks.onGetTree = undefined;
+      f.hooks.onRepo = () => Response.json({ id: 7, default_branch: 'main', permissions: { push: false, pull: true } });
+      expect((await sync()).repositories[0]?.creationCheck?.status).not.toBe('retryable');
+      expect(request()?.state).toBe('uncertain');
+      f.hooks.onRepo = undefined;
+      expect((await sync()).repositories[0]?.creationCheck).toEqual({ requestId: 'weekly-1', status: 'retryable' });
+      expect(request()?.state).toBe('reserved');
+      expect(writes()).toBe(1);
+      f.clock.now += 10_000;
+      await expect(create()).resolves.toMatchObject({ id: 'weekly', status: 'active' });
+      expect(request()?.state).toBe('confirmed');
+      expect(writes()).toBe(2);
+      await expect(port.create(alice, 'conn-1', { ...input, requestId: 'daily-1', name: 'daily' }))
+        .resolves.toMatchObject({ id: 'daily' });
+    });
+
+    it('does not release a recorded commit candidate when verification cannot find its contents', async () => {
+      const { f, create, sync, writes } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => Response.json({ data: { createCommitOnBranch: { commit: { oid: fakeSha('unknown') } } } });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      expect((await sync()).repositories[0]?.creationCheck?.status).toBe('unconfirmed');
+      expect(f.effects.listUnsettled('conn-1')[0]?.evidence?.providerRef).toBe(ARTIFACT_CANDIDATE_REF);
+      expect(writes()).toBe(1);
+    });
+
+    it('stops offering a spent request after verified absence without blocking other schedules', async () => {
+      const { f, create, sync, writes, port, input } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      for (const status of ['retryable', 'retryable', 'closed']) {
+        await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+        expect((await sync()).repositories[0]?.creationCheck?.status).toBe(status);
+      }
+      expect(writes()).toBe(3);
+      f.hooks.onPatchRef = undefined;
+      await expect(port.create(alice, 'conn-1', { ...input, requestId: 'separate', name: 'daily' }))
+        .resolves.toMatchObject({ id: 'daily' });
+    });
 
     it('routes putArtifact and commitArtifacts through a single GraphQL createCommitOnBranch mutation while keeping orphan init on REST', async () => {
       const f = createFixture();

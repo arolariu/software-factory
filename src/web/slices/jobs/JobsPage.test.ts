@@ -8,6 +8,7 @@ import type {
   JobExecutionDto,
   JobRepositoryStatusDto,
   JobsListResponse,
+  JobsSyncRequest,
   JobsSyncResponse,
 } from '../../../shared/slices/jobs/schemas.js';
 import { listJobs } from './api.js';
@@ -291,7 +292,12 @@ function installMockApi(state: MockServerState) {
 
     if (url === '/api/jobs/sync' && method === 'POST') {
       if (state.onSync) return Response.json(state.onSync(body));
-      const res: JobsSyncResponse = { items: state.jobs, repositories: state.repositories, syncedCount: state.repositories.length };
+      const checks = (body as JobsSyncRequest | null)?.pendingCreates;
+      const repositories = state.repositories.map((repo): JobRepositoryStatusDto => {
+        const check = checks?.find((item) => item.connectionId === repo.connectionId);
+        return check ? { ...repo, creationCheck: { requestId: check.requestId, status: 'retryable' } } : repo;
+      });
+      const res: JobsSyncResponse = { items: state.jobs, repositories, syncedCount: state.repositories.length };
       return Response.json(res);
     }
 
@@ -2068,6 +2074,100 @@ it('offers the saved template job instead of creating a second schedule when a p
   expect(writes).toHaveLength(1);
 });
 
+it('distinguishes a rejected job write from a rate limit verifying a saved schedule', async () => {
+  const state: MockServerState = { jobs: [], repositories: [makeRepo()] };
+  const { spy, writes } = installMockApi(state);
+  const limited = { pathMatch: '/conn-1/jobs', status: 429, code: 'RATE_LIMITED', title: 'Too many requests' };
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: /Weekly Dependency & CVE Audit/ }).click();
+  const use = page.getByRole('button', { name: 'Use this template' });
+  state.nextError = limited;
+  await use.click();
+  await expect.element(use).toBeEnabled();
+  expect(state.jobs).toHaveLength(0);
+  const fetch = spy.getMockImplementation()!;
+  spy.mockImplementation(async (input, init) => {
+    const response = await fetch(input, init);
+    return response.status === 201 ? Response.json(limited, {
+      status: 429, headers: { 'X-Effect-State': 'uncertain' },
+    }) : response;
+  });
+  await use.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unconfirmed.*Sync/i);
+  expect(use.element()).toBeDisabled();
+  await page.getByRole('button', { name: 'Sync', exact: true }).click();
+  await page.getByRole('button', { name: 'View saved job' }).click();
+  await expect.element(page.getByRole('heading', { name: 'weekly-dep-audit' })).toBeVisible();
+  expect(state.jobs.map((job) => job.name)).toEqual(['weekly-dep-audit']);
+  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync']);
+});
+
+it('does not offer a new write on a list miss without a matching creation check', async () => {
+  const repo = makeRepo();
+  const state: MockServerState = {
+    jobs: [], repositories: [repo],
+    nextError: { pathMatch: '/conn-1/jobs', status: 409, code: 'ATTACHMENT_UNCERTAIN', title: 'Unconfirmed' },
+    onSync: () => ({ items: [], repositories: [repo], syncedCount: 0 }),
+  };
+  const { calls, writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props, context: shellContext({ confirm: async () => true }) });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  const use = page.getByRole('button', { name: 'Use this template' });
+  await use.click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unconfirmed/i);
+  const requestId = String(calls.at(-1)?.body?.['requestId']);
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  const retry = page.getByRole('button', { name: 'Retry original request' });
+  const separate = page.getByRole('button', { name: 'Start a separate job' });
+  for (const check of [undefined, { status: 'retryable', requestId: 'other' }, { status: 'unconfirmed', requestId }] as const) {
+    if (check) repo.creationCheck = check;
+    await sync.click();
+    await expect.element(sync).toBeEnabled();
+    expect(retry.elements()).toHaveLength(0);
+    expect(separate.elements()).toHaveLength(0);
+    expect(use.element()).toBeDisabled();
+  }
+  expect(calls.at(-1)?.body).toEqual({ pendingCreates: [{ requestId, name: 'nightly-ci-triage', connectionId: 'conn-1' }] });
+  repo.creationCheck = { status: 'closed', requestId };
+  await sync.click();
+  await expect.element(page.getByText(/can no longer be retried/i)).toBeVisible();
+  expect(retry.elements()).toHaveLength(0);
+  await separate.click();
+  await expect.element(use).toBeEnabled();
+  expect(writes.filter((url) => url.endsWith('/conn-1/jobs'))).toHaveLength(1);
+});
+
+it('withdraws a checked retry when a poll replaces the verified head during CSRF', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const repo = makeRepo(), jobs = makeSeededJobs();
+  jobs[0]!.executions.push(makeExecution({ number: 3, outcome: 'running', finishedAt: null }));
+  const state: MockServerState = {
+    jobs, repositories: [repo],
+    nextError: { pathMatch: '/conn-1/jobs', status: 503, code: 'PROVIDER_ERROR', title: 'Unavailable' },
+  };
+  const { writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props });
+  await page.getByRole('tab', { name: /Starter Templates/ }).click();
+  await page.getByRole('button', { name: 'Use this template' }).click();
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  const csrf = Promise.withResolvers<void>();
+  state.pendingCsrf = csrf.promise;
+  const retry = page.getByRole('button', { name: 'Retry original request' });
+  await retry.click();
+  if (repo.artifactBranch?.state !== 'ready') throw new Error('Expected the reviewed branch to be ready');
+  repo.syncedHeadSha = 'c'.repeat(40);
+  repo.artifactBranch = { ...repo.artifactBranch, lastFactoryCommitSha: repo.syncedHeadSha, observedHeadSha: repo.syncedHeadSha };
+  await vi.advanceTimersByTimeAsync(5_000);
+  csrf.resolve();
+  await expect.element(sync).toBeEnabled();
+  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync']);
+  expect(retry.elements()).toHaveLength(0);
+  await sync.click();
+  await expect.element(retry).toBeEnabled();
+});
+
 it.each([503, 408, 409])('retries only the original job creation after a verified Sync following HTTP %i', async (status) => {
   const repo = makeRepo();
   const state: MockServerState = {
@@ -2246,6 +2346,9 @@ it('does not trust a mismatched create response or move the submitted draft when
   expect(page.getByRole('button', { name: 'View saved job' }).elements()).toHaveLength(0);
   state.repositories.push(makeRepo());
   await sync.click();
+  await expect.element(sync).toBeEnabled();
+  expect(page.getByRole('button', { name: 'Retry original request' }).elements()).toHaveLength(0);
+  await sync.click();
   await expect.element(page.getByRole('button', { name: 'Retry original request' })).toBeEnabled();
   await page.getByLabelText('Target repository & branch').selectOptions('conn-b');
   await expect.element(page.getByRole('button', { name: 'Create job', exact: true })).toBeEnabled();
@@ -2254,7 +2357,7 @@ it('does not trust a mismatched create response or move the submitted draft when
   app = mount(JobsPage, { target, props, context });
   await expect.element(page.getByRole('heading', { name: 'check-me' })).toBeVisible();
   expect(page.getByRole('button', { name: 'Retry original request' }).elements()).toHaveLength(0);
-  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync', 'POST /api/jobs/sync']);
+  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync', 'POST /api/jobs/sync', 'POST /api/jobs/sync']);
 });
 
 it('leaves a CSRF failure editable and rechecks scope before dispatching an original retry', async () => {
@@ -3316,6 +3419,7 @@ it.each([
   ['no enabled models', 'catalog', () => Response.json({ models: [{ id: 'unset', policy: 'unconfigured' }, { id: 'pending', policy: 'unknown' }] }), /No eligible models.*Settings/i],
   ['no linked account', 'accounts', () => Response.json({ items: [] }), /Link a Copilot account in Settings/],
   ['expired access', 'accounts', () => Response.json({ items: [{ id: 'acc-1', state: 'needs_auth' }] }), /Reconnect Copilot in Settings/],
+  ['expired access found by inspection', 'catalog', () => Response.json({ code: 'COPILOT_REAUTH_REQUIRED' }, { status: 409 }), /Reconnect Copilot in Settings/],
 ] as const)('explains %s without clearing the saved model or blocking manual job entry', async (_, endpoint, reply, message) => {
   const { spy } = installMockApi({ jobs: makeSeededJobs(), repositories: [makeRepo()] });
   const fetch = spy.getMockImplementation()!;

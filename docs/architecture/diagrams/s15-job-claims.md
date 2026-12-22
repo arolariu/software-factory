@@ -21,17 +21,24 @@ sequenceDiagram
     A-->>Owner: No job sent
   end
   A->>Branch: Save the active definition and first instruction version
-  opt Creation response lost
+  opt Creation response lost or verification failed
     A-->>Owner: Keep the original request and block a second creation
-    Owner->>A: Sync
-    A->>Branch: Verify head and read jobs
+    Owner->>A: Sync with the pending job name and request ID
+    A->>Branch: Verify the head and read jobs
     alt Job found
       A-->>Owner: View saved job
-    else Verified absence
-      Owner->>A: Retry original request
-      A->>Branch: Reconcile or create using the same name, inputs and request ID
-    else Unable to verify
-      A-->>Owner: Keep the request pending
+    else No matching job
+      A->>A: Check the original write and any candidate commit
+      A->>Branch: Verify write access, head and absence of the entire job directory
+      alt Reusable request and verified absence
+        A-->>Owner: Offer to retry the original request
+        Owner->>A: Retry original request
+        A->>Branch: Write the same inputs at the checked head using the same request ID
+      else Cannot rule out a write
+        A-->>Owner: Keep the request pending and offer Sync
+      else Original request closed
+        A-->>Owner: Require confirmation before starting a separate job
+      end
     end
   end
   par Same scheduled slot

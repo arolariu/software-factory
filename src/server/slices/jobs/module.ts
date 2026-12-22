@@ -6,6 +6,7 @@ import type {
   JobsSyncRequest,
   JobsSyncResponse,
 } from '../../../shared/slices/jobs/schemas.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
 import { createJobCrudService, slugifyJobName, toJobDto, toJobExecutionDto, toJobVersionDto } from './crud.js';
 import {
@@ -80,7 +81,7 @@ export interface JobsModuleDeps
   db: SQLite.Database;
   artifacts: Pick<
     ArtifactGitHubService,
-    'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+    'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha' | 'checkJobCreation'
   >;
   listConnections(requester: Requester): readonly JobConnectionInfo[] | Promise<readonly JobConnectionInfo[]>;
   getConnection?(
@@ -243,6 +244,23 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
       ({ syncedCount } = await sync.syncAll(requester));
     }
     const snapshot = await list(requester);
+    for (const repo of snapshot.repositories) {
+      const { connectionId, syncedHeadSha, artifactBranch } = repo;
+      if (input.connectionId && input.connectionId !== connectionId) continue;
+      const pending = input.pendingCreates?.find((item) => item.connectionId === connectionId);
+      if (!pending || !syncedHeadSha || repo.syncErrorCode || artifactBranch?.state !== 'ready' ||
+          artifactBranch.lastFactoryCommitSha !== syncedHeadSha || artifactBranch.observedHeadSha !== syncedHeadSha) continue;
+      const { requestId } = pending;
+      const jobId = slugifyJobName(pending.name);
+      if (!jobId) throw new ApiFailure('INVALID_REQUEST');
+      try {
+        const status = await crud.checkCreation(requester, connectionId, jobId, requestId, syncedHeadSha);
+        repo.creationCheck = { requestId, status };
+      } catch (error) {
+        if (!(error instanceof ApiFailure)) throw error;
+        repo.syncErrorCode = error.code;
+      }
+    }
     return { ...snapshot, syncedCount };
   }
 

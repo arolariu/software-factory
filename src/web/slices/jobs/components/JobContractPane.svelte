@@ -223,6 +223,9 @@
       {:else if hold.state === 'confirmed'}
         <p>The server confirmed creation of <strong>{name}</strong> on {repo.name}. Sync to check the saved job.</p>
         <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
+      {:else if hold.state === 'closed'}
+        <p>The original request for <strong>{name}</strong> on {repo.name} can no longer be retried. Check the saved jobs before starting a separate schedule.</p>
+        <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
       {:else if pending.retryable}
         <div>
           <p>Sync found no <strong>{name}</strong> on {repo.name}. Retrying may activate the original schedule. Later edits aren’t included.</p>
@@ -237,6 +240,8 @@
           <button type="button" disabled={busy} onclick={() => onCreateJob?.({ retry: pending })}>Retry original request</button>
           <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
         </div>
+      {:else if repo.syncErrorCode || repo.creationCheck?.status === 'unconfirmed'}
+        <p>Sync could not verify creation of <strong>{name}</strong> on {repo.name}. The schedule may already be active. Check the artifact branch and sync again before retrying.</p>
       {:else}
         <p>Creation of <strong>{name}</strong> on {repo.name} is unconfirmed. The schedule may already be active. Sync to check.</p>
       {/if}

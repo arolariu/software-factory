@@ -39,7 +39,7 @@ export type { JobCrudService, JobTargetRepository };
 
 /** Dependencies required to construct {@link createJobCrudService}. */
 export interface JobCrudDependencies {
-  artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus'>;
+  artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus' | 'checkJobCreation'>;
   store: Pick<
     JobStore,
     | 'getBranchSync'
@@ -230,6 +230,7 @@ const versionFilePath = (jobId: string, version: number) => `jobs/${jobId}/versi
 interface IdempotencyEntry {
   fingerprint: string;
   timestampIso: string;
+  creation: string | undefined;
   promise: Promise<unknown> | undefined;
 }
 
@@ -241,6 +242,8 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
   const { artifacts, store, sync, getConnection } = deps;
   const now = deps.now ?? Date.now;
   const idempotencyCache = new Map<string, IdempotencyEntry>();
+  const requestKey = (requester: Requester, connectionId: string, requestId: string) =>
+    `${requester.id}\0${connectionId}\0${requestId}`;
 
   async function resolveGitHubConnection(
     requester: Requester,
@@ -272,8 +275,9 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
     requestId: string,
     fingerprint: string,
     operation: (timestampIso: string) => Promise<T>,
+    creation?: string,
   ): Promise<T> {
-    const key = `${requester.id}\0${connectionId}\0${requestId}`;
+    const key = requestKey(requester, connectionId, requestId);
     const existing = idempotencyCache.get(key);
     if (existing) {
       if (existing.fingerprint !== fingerprint) {
@@ -289,7 +293,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
       idempotencyCache.delete(idempotencyCache.keys().next().value!);
     }
 
-    const entry: IdempotencyEntry = existing ?? { fingerprint, timestampIso, promise: undefined };
+    const entry: IdempotencyEntry = existing ?? { fingerprint, timestampIso, creation, promise: undefined };
     const promise = operation(timestampIso);
     entry.promise = promise;
     idempotencyCache.set(key, entry);
@@ -376,6 +380,16 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
   }
 
   return {
+    async checkCreation(requester, connectionId, jobId, requestId, headSha) {
+      if (store.hasJobSlug(connectionId, jobId)) return 'closed';
+      const entry = idempotencyCache.get(requestKey(requester, connectionId, requestId));
+      if (entry && (entry.creation !== jobId || entry.promise)) return 'unconfirmed';
+      const result = await artifacts.checkJobCreation(requester, connectionId, jobId, requestId, headSha);
+      // A reserved write requires the original timestamp and request fingerprint.
+      if (result === 'reserved') return entry ? 'retryable' : 'closed';
+      return result === 'missing' ? 'retryable' : result;
+    },
+
     async createJob(requester, connectionId, input) {
       const connection = await resolveGitHubConnection(requester, connectionId);
       const name = input.name.trim();
@@ -462,7 +476,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
             },
           };
         });
-      });
+      }, jobId);
     },
 
     async updateContract(requester, connectionId, jobId, input) {

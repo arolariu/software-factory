@@ -11,6 +11,7 @@ import type {
   JobDto,
   JobExecutionDto,
   JobsListResponse,
+  JobsSyncRequest,
   JobsSyncResponse,
   SaveJobVersionRequest,
   SetJobStatusRequest,
@@ -25,13 +26,15 @@ export class JobsApiError extends Error {
   readonly code: string;
   readonly title: string;
   readonly status: number;
+  readonly effectUncertain: boolean;
 
-  constructor(code: string, title: string, status: number) {
+  constructor(code: string, title: string, status: number, effectUncertain = false) {
     super(title || code || `Request failed (${status})`);
     this.name = 'JobsApiError';
     this.code = code;
     this.title = title;
     this.status = status;
+    this.effectUncertain = effectUncertain;
   }
 
   /** Parses an HTTP error `Response` into a {@link JobsApiError}. */
@@ -41,7 +44,7 @@ export class JobsApiError extends Error {
       | undefined;
     const code = typeof body?.code === 'string' ? body.code : '';
     const title = typeof body?.title === 'string' ? body.title : '';
-    return new JobsApiError(code, title, response.status);
+    return new JobsApiError(code, title, response.status, response.headers.get('X-Effect-State') === 'uncertain');
   }
 }
 
@@ -104,11 +107,12 @@ export function syncJobs(
   connectionId?: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  pendingCreates?: JobsSyncRequest['pendingCreates'],
 ): Promise<JobsSyncResponse> {
   return mutateJson<JobsSyncResponse>(
     '/api/jobs/sync',
     'POST',
-    connectionId ? { connectionId } : {},
+    { ...(connectionId && { connectionId }), ...(pendingCreates?.length && { pendingCreates }) },
     signal,
     traceContext,
   );
@@ -356,8 +360,8 @@ export function formatJobsError(error: unknown, fallback: string): string {
 }
 
 /** Runs `ui.action.job.sync` and returns the synced jobs snapshot. */
-export function runSyncJobsAction(): Promise<JobsSyncResponse> {
-  return trackAction('ui.action.job.sync', { 'ui.component': 'JobsPage' }, (ctx) => syncJobs(undefined, undefined, ctx));
+export function runSyncJobsAction(signal: AbortSignal, pendingCreates: JobsSyncRequest['pendingCreates']): Promise<JobsSyncResponse> {
+  return trackAction('ui.action.job.sync', { 'ui.component': 'JobsPage' }, (ctx) => syncJobs(undefined, signal, ctx, pendingCreates));
 }
 
 /** Runs `ui.action.job.edit` to persist an updated execution contract. */

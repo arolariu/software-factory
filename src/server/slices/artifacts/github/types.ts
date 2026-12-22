@@ -190,6 +190,8 @@ export interface ArtifactGitHubService {
   inspectBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   inspectBranchWithDelta(requester: Requester, connectionId: string): Promise<InspectBranchDeltaResult>;
   syncBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  checkJobCreation(requester: Requester, connectionId: string, jobId: string, requestId: string, headSha: string):
+    Promise<'missing' | 'reserved' | 'unconfirmed' | 'closed'>;
   getDriftDiff(requester: Requester, connectionId: string, options?: DriftDiffOptions): Promise<ArtifactBranchDriftResponse>;
   acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):

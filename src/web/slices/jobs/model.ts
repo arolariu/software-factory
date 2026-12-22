@@ -20,6 +20,7 @@ import type {
 } from '../../../shared/slices/jobs/schemas.js';
 import type { JobContractDocument, JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
 import type { DraftArea } from '../../shell/context.js';
+import { problemCode } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import type { CreateJobInput } from './api.js';
 import {
@@ -550,7 +551,13 @@ export async function loadFactoryCatalogs(
   const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
   if (!account) return { state: 'unlinked', models: [] };
   if (account.state === 'needs_auth') return { state: 'needs_auth', models: [] };
-  const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
+  let catalog;
+  try {
+    catalog = await context.with(parentCtx, () => readModels(account.id, signal));
+  } catch (error) {
+    if (problemCode(error) === 'COPILOT_REAUTH_REQUIRED') return { state: 'needs_auth', models: [] };
+    throw error;
+  }
   if (!catalog.models) return { state: 'unavailable', models: [] };
   const models = [...new Set(catalog.models.filter((m) => m.policy === 'enabled').map((m) => m.id))];
   return { state: models.length ? 'ready' : 'empty', models };

@@ -22,7 +22,8 @@ export function discardNewJobPrompt(name: string): ConfirmRequest {
 interface CreateHold {
   request: CreateJobRequest;
   template: JobTemplate | undefined;
-  state: 'sending' | 'unknown' | 'retryable' | 'confirmed';
+  state: 'sending' | 'unknown' | 'retryable' | 'confirmed' | 'closed';
+  checkedHead?: string | null;
 }
 
 // Keep the submitted slug and payload outside the editor, but never beyond its connection's lifetime.
@@ -59,7 +60,7 @@ export function pendingJobCreates(drafts: ShellPorts['drafts'], repositories: re
     const key = jobTargetKey(repo), hold = requests?.get(key);
     if (!requests || !hold) return [];
     const saved = savedCreation(repo, hold.request, jobs);
-    const retryable = hold.state === 'retryable' && !saved && verifiedRepo(repo);
+    const retryable = hold.state === 'retryable' && !saved && verifiedRepo(repo) && hold.checkedHead === repo.syncedHeadSha;
     const resolve = () => {
       if (hold.state !== 'sending' && requests.get(key) === hold) requests.delete(key);
     };
@@ -86,7 +87,8 @@ export async function submitJobCreate(
     const { repo: next, jobs } = current();
     return !signal.aborted && shell.drafts === drafts && shell.accessVersion === accessVersion && shell.scope === scope &&
       drafts.forConnection(connectionId) === store && next && jobTargetKey(next) === key &&
-      (!retry || (retry.retryable && verifiedRepo(next) && !savedCreation(next, request, jobs)));
+      (!retry || (retry.retryable && verifiedRepo(next) && retry.hold.checkedHead === next.syncedHeadSha &&
+        !savedCreation(next, request, jobs)));
   };
   let sent = false;
   try {
@@ -105,7 +107,8 @@ export async function submitJobCreate(
     return created;
   } catch (error) {
     // A refusal on replay says nothing about the original POST.
-    const uncertain = !(error instanceof JobsApiError) || error.status >= 500 || error.status === 408 || error.code.endsWith('_UNCERTAIN');
+    const uncertain = !(error instanceof JobsApiError) || error.effectUncertain ||
+      error.status >= 500 || error.status === 408 || error.code.endsWith('_UNCERTAIN');
     if ((sent && (uncertain || retry)) || (retry && requests.get(key) === retry.hold)) {
       requests.set(key, { request, template, state: 'unknown' });
       return;
@@ -137,17 +140,22 @@ type RunHold =
 // A synced definition alone cannot prove that a manual request was or was not claimed.
 const runHolds = new WeakMap<JobDraftStore, Map<string, RunHold>>();
 
-export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: AbortSignal) {
-  const result = await runSyncJobsAction();
+export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: AbortSignal, pending: readonly PendingJobCreate[]) {
+  const checks = pending.filter(({ hold, saved }) => !saved && (hold.state === 'unknown' || hold.state === 'retryable'));
+  const result = await runSyncJobsAction(signal, checks.map(({ repo, hold: { request } }) => ({
+    connectionId: repo.connectionId, name: request.name, requestId: request.requestId,
+  })));
   signal.throwIfAborted();
-  for (const repo of result.repositories) {
-    const requests = createHolds.get(drafts.forConnection(repo.connectionId));
-    const key = jobTargetKey(repo), hold = requests?.get(key);
-    if (!requests || !hold || hold.state === 'sending' || hold.state === 'confirmed') continue;
-    const missing = verifiedRepo(repo) && !savedCreation(repo, hold.request, result.items);
-    requests.set(key, { ...hold, state: missing ? 'retryable' : 'unknown' });
-  }
   const repos = new Map(result.repositories.map((repo) => [repo.connectionId, repo]));
+  for (const { repo, hold } of checks) {
+    const key = jobTargetKey(repo), next = repos.get(repo.connectionId);
+    const requests = createHolds.get(drafts.forConnection(repo.connectionId));
+    if (requests?.get(key) !== hold) continue;
+    const check = next && jobTargetKey(next) === key && verifiedRepo(next) ? next.creationCheck : undefined;
+    const status = check?.requestId === hold.request.requestId ? check.status : undefined;
+    const state = status === 'closed' || status === 'retryable' ? status : 'unknown';
+    requests.set(key, { ...hold, state, checkedHead: next?.syncedHeadSha ?? null });
+  }
   for (const job of result.items) {
     const held = runHolds.get(drafts.forConnection(job.connectionId));
     const request = held?.get(job.id);

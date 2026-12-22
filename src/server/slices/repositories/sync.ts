@@ -117,7 +117,7 @@ const issueUpdateFingerprint = (input: unknown): string =>
 
 function failedIssueUpdate(code: ApiFailure['code']) {
   const failure = new ApiFailure(code);
-  failure.effectFailed = true;
+  failure.effectState = 'failed';
   return failure;
 }
 
