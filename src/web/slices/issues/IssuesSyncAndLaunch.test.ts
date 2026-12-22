@@ -664,7 +664,13 @@ it('rechecks an expired grant on the existing issue even when the shell still th
   } finally { history.replaceState(null, '', previous); }
 });
 
-it.each(['default', 'custom', 'filtered', 'collapsed'])('releases a refused %s start for a fresh choice without republishing the issue', async (kind) => {
+it.each([
+  { kind: 'default' }, { kind: 'custom' }, { kind: 'filtered' }, { kind: 'collapsed' },
+  { kind: 'withdrawn planner', status: 400, problem: { code: 'INVALID_REQUEST', fields: [{ field: 'planner.model', code: 'MODEL_UNAVAILABLE' }] },
+    message: /model is not available/i },
+  { kind: 'invalid options', status: 400, problem: { code: 'INVALID_REQUEST' }, message: /reload options.*models/i },
+  { kind: 'changed issue', status: 409, problem: { code: 'ISSUE_CHANGED' }, message: /issue.*open/i },
+])('releases a refused $kind start for a fresh choice without republishing the issue', async ({ kind, status, problem, message }) => {
   const starts: { startRequestId: string; workMode: string; workItemKey: string }[] = [];
   const admission = Promise.withResolvers<Response>();
   let creates = 0;
@@ -681,6 +687,13 @@ it.each(['default', 'custom', 'filtered', 'collapsed'])('releases a refused %s s
     }
     if (url.includes('/run-options')) {
       reads.push(url);
+      if (reads.length > 1 && kind === 'withdrawn planner') {
+        const remaining = { model: 'claude-sonnet-4' };
+        return Response.json({
+          ...runOptions, defaults: { ...runOptions.defaults, planner: remaining, implementer: remaining },
+          models: { ...runOptions.models, items: runOptions.models.items.slice(1) },
+        });
+      }
       return Response.json(reads.length === 1 ? runOptions : {
         ...runOptions, defaults: { ...runOptions.defaults, workMode: 'factory_managed' },
         workModes: { github_managed: { available: false, reasonCode: 'COPILOT_NOT_ASSIGNABLE' }, factory_managed: { available: true } },
@@ -708,10 +721,10 @@ it.each(['default', 'custom', 'filtered', 'collapsed'])('releases a refused %s s
   await vi.waitFor(() => expect(starts).toHaveLength(1));
   if (kind === 'collapsed') await title.click();
   const hidden = kind === 'filtered' || kind === 'collapsed';
-  const reason = hidden ? /The GitHub App needs more permissions/ : /Copilot can't be assigned/;
-  admission.resolve(Response.json({
+  const reason = message ?? (hidden ? /The GitHub App needs more permissions/ : /Copilot can't be assigned/);
+  admission.resolve(Response.json(problem ?? {
     code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: hidden ? 'PERMISSIONS_MISSING' : 'COPILOT_NOT_ASSIGNABLE' }],
-  }, { status: 409 }));
+  }, { status: status ?? 409 }));
   const reveal = page.getByRole('button', { name: /show work item #42/i });
   if (hidden) {
     await expect.element(page.getByRole('alert')).toMatchTextContent(reason);
@@ -728,16 +741,18 @@ it.each(['default', 'custom', 'filtered', 'collapsed'])('releases a refused %s s
   await expect.element(create).toBeEnabled();
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   const start = page.getByRole('button', { name: 'Start run', exact: true });
-  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
-  await expect.element(factory).not.toBeChecked();
+  const mode = kind === 'withdrawn planner' ? 'github_managed' : 'factory_managed';
+  const choice = page.getByRole('radio', { name: mode === 'github_managed' ? 'GitHub-managed (@copilot)' : 'Factory-managed (local SDK)' });
+  await expect.element(choice).not.toBeChecked();
   await expect.element(start).toBeDisabled();
   expect(starts).toHaveLength(1);
-  await factory.click();
+  await choice.click();
   await start.click();
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/new-run');
   expect(creates).toBe(1);
   expect(reads).toEqual(['/api/connections/c1/run-options', '/api/connections/c1/run-options?refresh=1']);
-  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed', workItemKey: '42' }]);
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: mode, workItemKey: '42' }]);
+  if (kind === 'withdrawn planner') expect(starts[1]).toMatchObject({ planner: { model: 'claude-sonnet-4' } });
   expect(starts[1]!.startRequestId).not.toBe(starts[0]!.startRequestId);
   expect(starts[1]).not.toHaveProperty('customInstructions');
   await title.click();
@@ -752,6 +767,114 @@ const deniedOffer = {
   workModes: { github_managed: missingPermissions, factory_managed: missingPermissions },
   models: { availability: missingPermissions, items: [] },
 };
+
+it.each(['accepted', 'lost', 'refused'])('settles a reconfigured start whose reply is %s while the issue is collapsed', async (reply) => {
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const receipt = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  let publications = 0, reads = 0;
+  const accepted = () => Response.json({ runId: 'late-run', state: 'planning' }, { status: 202 });
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      publications++;
+      return Response.json({ issue: row, description: { format: 'text', content: '' } }, { status: 201 });
+    }
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/run-options')) {
+      reads++;
+      return Response.json(reads === 1 ? runOptions : {
+        ...runOptions, workModes: { ...runOptions.workModes, factory_managed: { available: true } },
+        models: { ...runOptions.models, items: runOptions.models.items.map(model => ({ ...model, workModes: ['factory_managed'] })) },
+      });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      if (starts.length === 1) return Response.json({
+        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'PERMISSIONS_MISSING' }],
+      }, { status: 409 });
+      return starts.length === 2 ? receipt.promise : accepted();
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(row.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4');
+  await page.getByRole('button', { name: 'Start run', exact: true }).click();
+  await expect.poll(() => starts.length).toBe(2);
+  const title = page.getByRole('button', { name: row.title });
+  await title.click();
+  await expect.element(title).toHaveAttribute('aria-expanded', 'false');
+  receipt.resolve(reply === 'accepted' ? accepted() : reply === 'lost'
+    ? Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })
+    : Response.json({ code: 'ISSUE_CHANGED' }, { status: 409 }));
+  if (reply === 'refused') {
+    await vi.waitFor(() => expect(target.textContent).toMatch(/issue changed/i));
+    await page.getByRole('button', { name: 'Show work item #42' }).click();
+    await expect.element(page.getByRole('alert')).toMatchTextContent(/issue changed/i);
+    expect(starts).toHaveLength(2);
+  } else {
+    if (reply === 'lost') {
+      await title.click();
+      await vi.waitFor(() => expect(target.textContent).toContain("Start wasn't confirmed"));
+      await page.getByRole('button', { name: 'Retry start', exact: true }).click();
+      await expect.poll(() => starts.length).toBe(3);
+      expect(starts[2]).toBe(starts[1]);
+    }
+    await vi.waitFor(() => expect(target.querySelector('a.run-link')?.getAttribute('href')).toBe('/runs/late-run'));
+    expect(target.textContent).not.toContain('did not start');
+  }
+  expect(target.textContent).not.toContain('needs more permissions');
+  expect(publications).toBe(1);
+  expect(reads).toBe(2);
+});
+
+it('shows the Team runs refusal after publication and reveal when the issue omits run', async () => {
+  const issue = { ...sampleIssue, run: undefined, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } };
+  const off = { available: false, reasonCode: 'RUNS_DISABLED' };
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues')) return Response.json({ issue, description: { format: 'text', content: '' } }, { status: 201 });
+    if (url.endsWith('/run-options')) return Response.json({
+      ...runOptions, start: off, copilotAccountId: null, defaults: null, models: { availability: off, items: [] },
+      workModes: { github_managed: off, factory_managed: off },
+    });
+    if (url.endsWith('/run-options?refresh=1')) return Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  await create.click();
+  await page.getByLabelText('Title').fill(issue.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  await expect.element(create).toBeEnabled();
+  const settings = page.getByRole('link', { name: 'Open settings' });
+  await vi.waitFor(() => expect(target.textContent).toContain('Team runs are turned off'));
+  await expect.element(settings).toHaveAttribute('href', '/settings#runtimes');
+  await page.getByRole('button', { name: issue.title }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Team runs are turned off/);
+  await page.getByRole('button', { name: 'Show work item #42' }).click();
+  await expect.element(settings).toBeVisible();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Team runs are turned off/);
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/sync/i);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
+  expect(writes).toEqual(['/api/connections/c1/issues']);
+});
 
 it.each([
   { missing: 'model list', offer: {
@@ -829,9 +952,7 @@ it('does not start after creation failure and retries only the run start after i
   await expect.element(page.getByLabelText('Title')).toHaveValue('Retry start');
 
   await start.click();
-  await vi.waitFor(() => expect(target.querySelector('[role="alert"]')?.textContent).toContain(
-    'Work item #92 was created, but its run could not be started. The work item will not be created again.',
-  ));
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/#92 was created.*start is unconfirmed.*same request/i);
   expect(createAttempts).toBe(2);
   expect(startAttempts).toBe(1);
   await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).not.toBeInTheDocument();
@@ -840,6 +961,46 @@ it('does not start after creation failure and retries only the run start after i
   expect(createAttempts).toBe(2);
   expect(startBodies[1]).toEqual(startBodies[0]);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-92');
+});
+
+it.each(['initial start', 'retry', 'owner change', 'connection store'])('does not dispatch a retired %s after the CSRF read', async (phase) => {
+  const session = reactiveComposerState({ owner: createDrafts() });
+  const context = shellContext({ get drafts() { return session.owner; } });
+  const csrf = Promise.withResolvers<Response>();
+  const retry = phase === 'retry';
+  let generation = 1, csrfReads = 0, posts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation }] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/csrf')) return ++csrfReads === (retry ? 3 : 2) ? csrf.promise : Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues') && init?.method === 'POST') return Response.json({
+      issue: { ...sampleIssue, run: null, launch: { available: true } }, description: { format: 'text', content: '' },
+    }, { status: 201 });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      posts++;
+      throw new TypeError('Failed to fetch');
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context });
+  const create = page.getByRole('button', { name: 'New work item' });
+  await create.click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  if (retry) await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.poll(() => csrfReads).toBe(retry ? 3 : 2);
+  if (phase === 'connection store') session.owner.retireConnection('c1');
+  else if (phase === 'owner change') session.owner = createDrafts();
+  else generation++;
+  await page.getByRole('button', { name: 'Closed', exact: true }).click();
+  await expect.element(page.getByText('No closed issues match')).toBeVisible();
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  await expect.element(create).toBeEnabled();
+  expect(posts).toBe(retry ? 1 : 0);
+  expect(target.textContent).not.toContain('Retry starting run');
+  if (phase !== 'connection store') expect(target.textContent).not.toContain('#42');
 });
 
 it.each(['options', 'receipt', 'options with a 401'])('retires a published issue when sign-out interrupts the launch %s', async (phase) => {
@@ -1738,7 +1899,7 @@ it('propagates ui.action.run.launch traceparent across await readRunOptions on p
           issue: { ...sampleIssue, key: '100', run: null, launch: { available: true } },
           requestId: 'req-direct',
           launch: undefined,
-          error: '',
+          retry: false,
         },
         new AbortController().signal,
         () => false,

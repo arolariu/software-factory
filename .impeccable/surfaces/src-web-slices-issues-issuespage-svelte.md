@@ -51,14 +51,18 @@ editing, publication and launch separate.
 
 Retain the full composer, previews, undo, attachment visibility warnings,
 draft cancellation and recovery. Preserve create-only and explicitly
-combined create-and-start choices. Retry an unconfirmed launch with the
-same inputs and request ID. If no default can start or the server refuses
+combined create-and-start choices. Keep an unconfirmed launch in the queue
+across row collapse. Retry it with the same inputs and request ID, even
+after a server error. Recheck the owner and connection after CSRF and before
+dispatch. If no default can start or the server refuses
 the launch, keep the published issue and leave New work item available.
 Explain the failed check in the expanded row. If the row is collapsed or
 filtered out, show the reason once above the queue and offer to reveal
 and focus the issue. Clear filters only on request. Reloading options
 never starts work. Require a fresh runtime choice and keep reload available
-even when neither runtime is ready. Remove the notice after a successful start.
+even when neither runtime is ready. Show the reason when Team runs are off,
+without inferring permission to start from missing data. Remove the notice
+after a successful start, including a reply received while collapsed.
 Recheck expired repository access separately from starting work. Keep notices
 within the checked repository's scope and retire them on sign-out, an owner
 change or a reconnect. Before leaving an unsaved issue edit,

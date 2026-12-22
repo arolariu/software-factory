@@ -5,6 +5,7 @@
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
   import { changeLocalIssue } from '../api.js';
   import { reasonText } from '../../runs/labels.js';
+  import type { RunLaunchControl } from '../../runs/types.js';
   import RunLaunch from '../../runs/components/RunLaunch.svelte';
   import { useShell } from '../../../shell/context.js';
   import { icons } from '../../../shell/ui/icons.js';
@@ -25,12 +26,11 @@
     pageFailed: boolean;
     onRead: (cursor?: string) => Promise<void>;
     startedRunId: string | null;
-    hasPendingStart: boolean;
+    launch: RunLaunchControl | null;
     startRefusal: string | undefined;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
     onSignedOut: () => void;
-    onRunStarted: (runId: string) => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
   }
 
@@ -44,12 +44,11 @@
     pageFailed,
     onRead,
     startedRunId,
-    hasPendingStart,
+    launch,
     startRefusal,
     lifetime,
     remember,
     onSignedOut,
-    onRunStarted,
     onLocalChange,
   }: Props = $props();
 
@@ -126,20 +125,22 @@
       <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
     {:else if issue.run}
       <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
-    {:else if issue.state === 'open' && issue.run === null && !hasPendingStart}
-      <RunLaunch
-        connectionId={entry.connection.id}
-        initialRefusal={startRefusal}
-        {issue}
-        {lifetime}
-        onStarted={(runId) => { onRunStarted(runId); shell.refreshSummary?.(); }}
-        onAccessLost={(error) => {
-          if (accessProblem(error) !== 'AUTH_REQUIRED') return false;
-          onSignedOut();
-          return true;
-        }}
-      />
-    {:else if !issue.launch.available}
+    {:else if issue.state === 'open' && launch && (issue.run === null || startRefusal || launch.state)}
+      {#key startRefusal}
+        <RunLaunch
+          connectionId={entry.connection.id}
+          initialRefusal={startRefusal}
+          control={launch}
+          {issue}
+          {lifetime}
+          onAccessLost={(error) => {
+            if (accessProblem(error) !== 'AUTH_REQUIRED') return false;
+            onSignedOut();
+            return true;
+          }}
+        />
+      {/key}
+    {:else if launch && !issue.launch.available}
       <span class="muted">{reasonText(issue.launch.reasonCode)}</span>
     {/if}
   </div>

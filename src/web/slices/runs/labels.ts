@@ -20,6 +20,7 @@ export function prerequisiteHref(code: string): string | null {
 const REASONS = new Map(
   Object.entries({
     RUNS_DISABLED: 'Team runs are turned off for this Factory.',
+    RUN_NOT_OFFERED: 'Sync issues to check whether this issue can start a run.',
     NOT_GITHUB_COM: 'Team runs need a repository on github.com.',
     APP_NOT_INSTALLED: "The GitHub App isn't installed on this repository.",
     PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
@@ -41,6 +42,8 @@ const REASONS = new Map(
     CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
+    INVALID_RUN_OPTIONS: 'The run options were rejected. Reload options and check the selected models.',
+    ISSUE_CHANGED: 'The issue changed. Check that it is open, then sync issues before starting a run.',
     ISSUE_CLOSED: 'The issue is closed.',
     RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
     RUN_MIRRORED: 'This run is active on another device and is read-only here.',

@@ -2,21 +2,22 @@
   import { onMount } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import type { RunOptionsDto, StartRunDto } from '../../../../shared/slices/runs/schemas.js';
-  import { accessProblem, problemCode, requestVersion } from '../../../shell/http/client.js';
+  import { accessProblem, requestVersion } from '../../../shell/http/client.js';
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, safeRunId, startRun } from '../api.js';
+  import { confirmedRunId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, startRun } from '../api.js';
+  import type { RunLaunch, RunLaunchControl } from '../types.js';
 
   type Options = RunOptionsDto;
   type WorkMode = keyof Options['workModes'];
   type StartRun = StartRunDto;
-  type Launch = Omit<StartRun, 'startRequestId' | 'workItemKey'>;
 
-  let { issue, connectionId, lifetime, onStarted, onAccessLost, initialRefusal }: {
+  let { issue, connectionId, lifetime, onStarted, onAccessLost, initialRefusal, control }: {
     issue: IssueDetailDto['issue']; connectionId: string; lifetime: AbortSignal;
-    onStarted: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
+    onStarted?: (runId: string) => void; onAccessLost: (error: unknown) => boolean;
     initialRefusal?: string | undefined;
+    control?: RunLaunchControl;
   } = $props();
 
   const panel = new AbortController();
@@ -46,6 +47,7 @@
   let reviewerId = $state('');
   let mergerId = $state('');
   let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
+  const status = $derived(control?.state ?? attempt?.state);
   let problem = $state('');
 
   const account = $derived(options?.start.available ? options.copilotAccountId : null);
@@ -60,7 +62,7 @@
   const reviewer = $derived(reviewers.find((model) => model.id === reviewerId));
   const merger = $derived(modeModels.find((model) => model.id === mergerId));
   const sameFamily = $derived(!!implementer && implementer.family === reviewer?.family);
-  const configuredLaunch = $derived<Launch | undefined>(!account || !workMode || !planner || !options?.workModes[workMode]?.available
+  const configuredLaunch = $derived<RunLaunch | undefined>(!account || !workMode || !planner || !options?.workModes[workMode]?.available
     ? undefined
     : workMode === 'github_managed'
       ? {
@@ -95,7 +97,7 @@
   }
 
   async function loadOptions(refresh = false) {
-    if (reading || attempt || panel.signal.aborted || lifetime.aborted) return;
+    if (reading || status || panel.signal.aborted || lifetime.aborted) return;
     const expired = problem === 'ACCESS_UNVERIFIED';
     if (options) requiresChoice = true;
     options = undefined;
@@ -111,6 +113,8 @@
       }
       const loaded = await readRunOptions(requested, refresh ? { refresh: '1' } : {}, signal);
       if (signal.aborted || requested !== connectionId) return;
+      // A connection-level offer cannot establish that this issue is free to start.
+      if (issue.run !== null) return withdraw(loaded.start.available ? 'RUN_NOT_OFFERED' : loaded.start.reasonCode);
       options = loaded;
       if (requiresChoice) configure();
     } catch (error) {
@@ -141,33 +145,42 @@
     gear?.focus();
   }
 
-  function begin(launch: Launch) {
-    void send({ startRequestId: crypto.randomUUID(), workItemKey: issue.key, ...launch });
+  function begin(launch: RunLaunch) {
+    if (control) control.start(launch);
+    else void send({ startRequestId: crypto.randomUUID(), workItemKey: issue.key, ...launch });
+  }
+
+  function retry() {
+    if (control) control.retry();
+    else if (attempt) void send(attempt.input);
   }
 
   async function send(input: StartRun) {
-    const ticket = starts.next();
+    if (attempt?.state === 'starting') return;
+    const id = connectionId, ticket = starts.next(), owner = shell.drafts;
+    const binding = owner.forConnection(id);
+    const current = () => !lifetime.aborted && starts.current(ticket) && id === connectionId && input.workItemKey === issue.key &&
+      owner === shell.drafts && binding === owner.forConnection(id);
     attempt = { input, state: 'starting' };
     problem = '';
     try {
       const receipt = await trackAction('ui.action.run.launch', {
         'ui.component': 'RunLaunch',
-        'connection.id': connectionId,
+        'connection.id': id,
         'run.mode': input.workMode,
-      }, (ctx) => startRun(connectionId, input, lifetime, ctx));
-      if (receipt.state !== 'planning') throw new Error('Unconfirmed receipt');
-      if (!starts.current(ticket)) return;
-      const runId = safeRunId(receipt.runId);
+      }, (ctx) => startRun(id, input, lifetime, ctx, () => {
+        if (!current()) throw new DOMException('Run start retired', 'AbortError');
+      }));
+      if (!current()) return;
+      const runId = confirmedRunId(receipt);
       const message = `Run started · #${issue.key} ${issue.title}`;
-      shell.showToast(message, runId ? () => shell.navigate(`/runs/${encodeURIComponent(runId)}`) : undefined);
-      if (runId) onStarted(runId);
+      shell.showToast(message, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
+      onStarted?.(runId);
     } catch (error) {
-      if (lifetime.aborted || onAccessLost(error) || !starts.current(ticket)) return;
+      if (!current() || onAccessLost(error)) return;
       const refusal = runStartRefusal(error);
-      const code = problemCode(error);
-      attempt = refusal || code ? undefined : { input, state: 'retry' };
+      attempt = refusal ? undefined : { input, state: 'retry' };
       if (refusal) withdraw(refusal);
-      else if (code) problem = code;
     }
   }
 </script>
@@ -183,7 +196,12 @@
 {/snippet}
 
 <div class="run-launch">
-  {#if loadFailed}
+  {#if status === 'starting'}
+    <button class="primary" type="button" disabled>Starting run...</button>
+  {:else if status === 'retry'}
+    <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
+    <button class="primary" type="button" onclick={retry}>Retry start</button>
+  {:else if loadFailed}
     {@const fix = problem && prerequisiteHref(problem)}
     <p role="alert">{problem
       ? reasonText(problem, 'The selected run options are unavailable. Reload them before starting a run.')
@@ -194,12 +212,6 @@
     </button>
   {:else if !options}
     <p class="muted" role="status">Checking run options...</p>
-  {:else if attempt?.state === 'starting'}
-    <button class="primary" type="button" disabled>Starting run...</button>
-  {:else if attempt}
-    {@const input = attempt.input}
-    <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
-    <button class="primary" type="button" onclick={() => void send(input)}>Retry start</button>
   {:else}
     {@const defaultLaunch = requiresChoice ? undefined : defaultRunLaunch(options)}
     {@const mode = options.defaults && isWorkMode(options.defaults.workMode) && options.workModes[options.defaults.workMode]}
@@ -207,7 +219,6 @@
     {@const fix = blocked && prerequisiteHref(blocked)}
     {@const startNote = blocked ? reasonText(blocked) : defaultLaunch ? ''
       : requiresChoice ? 'Choose a runtime in Configure run.' : 'Choose models in Configure run.'}
-    {#if problem}<p class="problem" role="alert">{reasonText(problem)}</p>{/if}
     {#if !configuring}
       {#if defaultLaunch}
         <span class="note" id={`${fieldId}-preview`}>{launchFacts(defaultLaunch, options).slice(0, 2)
@@ -303,7 +314,7 @@
 <style>
   .run-launch { display: flex; flex-wrap: wrap; align-items: center; min-inline-size: 0; gap: var(--space-3); border-block-start: 1px solid var(--line); padding-block-start: var(--space-3); }
   p { margin: 0; overflow-wrap: anywhere; }
-  .problem, .configure, .metadata-notice { flex-basis: 100%; }
+  .configure, .metadata-notice { flex-basis: 100%; }
   .note { color: var(--muted); font-size: var(--text-label); font-weight: 600; line-height: 1.4; overflow-wrap: anywhere; }
   .gear { display: inline-flex; align-items: center; justify-content: center; inline-size: var(--control-roomy); padding: 0; }
   .gear svg { width: 16px; height: 16px; }

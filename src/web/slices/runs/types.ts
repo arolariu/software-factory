@@ -5,6 +5,13 @@ import type { RUN_DETAIL_TABS } from './constants.js';
 /** Launch configuration payload before `startRequestId` and `workItemKey` are attached. */
 export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey'>;
 
+/** The queue owns the command even when its configuration panel is closed. */
+export interface RunLaunchControl {
+  state: 'starting' | 'retry' | undefined;
+  start(launch: RunLaunch): void;
+  retry(): void;
+}
+
 /** Pull-request merge strategy supported by `POST /api/runs/:id/merge`. */
 export type MergeMethod = 'squash' | 'merge' | 'rebase';
 

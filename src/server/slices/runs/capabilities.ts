@@ -91,18 +91,23 @@ function supports(items: readonly Model[], model: string): boolean {
   return items.some(({ id }) => id === model);
 }
 
+type ModelRole = 'planner' | 'implementer' | 'reviewer' | 'merger';
+function unavailableModel(role: ModelRole) {
+  return new ApiFailure('INVALID_REQUEST', undefined, [{ field: `${role}.model`, code: 'MODEL_UNAVAILABLE' }]);
+}
+
 function resolveModelChoice(
+  role: ModelRole,
   items: readonly Model[],
   requested: { model: string; reasoningEffort?: string } | undefined,
   fallbackModel: string | undefined,
 ): ModelChoice {
   const model = requested?.model ?? fallbackModel;
-  if (model === undefined) throw new ApiFailure('INVALID_REQUEST');
   const entry = items.find(({ id }) => id === model);
-  if (!entry) throw new ApiFailure('INVALID_REQUEST');
+  if (!entry) throw unavailableModel(role);
   const effort = requested?.reasoningEffort ?? null;
   if (effort !== null && !entry.supportedEfforts.includes(effort)) throw new ApiFailure('INVALID_REQUEST');
-  return { model, reasoningEffort: effort };
+  return { model: entry.id, reasoningEffort: effort };
 }
 
 /** Finds the active piece matching `issueNumber` or carrying the Software Factory issue marker in `body`. */
@@ -282,20 +287,20 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if (workMode === 'github_managed') {
         const mergerModel = input.merger?.model ?? options.defaults?.merger?.model;
         if (mergerModel === undefined || (mergerModel !== 'auto' && !supports(options.models.items, mergerModel))) {
-          throw new ApiFailure('INVALID_REQUEST');
+          throw unavailableModel('merger');
         }
         const plannerModel = input.planner?.model ?? options.defaults?.planner.model;
         if (plannerModel === undefined || !supports(options.models.items, plannerModel)) {
-          throw new ApiFailure('INVALID_REQUEST');
+          throw unavailableModel('planner');
         }
         planner = { model: plannerModel, reasoningEffort: null };
         implementer = { model: 'auto', reasoningEffort: null };
         reviewer = { model: 'auto', reasoningEffort: null, sameFamily: false };
         merger = { model: mergerModel, reasoningEffort: null };
       } else {
-        planner = resolveModelChoice(options.models.items, input.planner, options.defaults?.planner.model);
-        implementer = resolveModelChoice(options.models.items, input.implementer, options.defaults?.implementer.model);
-        const reviewerChoice = resolveModelChoice(options.models.items, input.reviewer, options.defaults?.reviewer.model);
+        planner = resolveModelChoice('planner', options.models.items, input.planner, options.defaults?.planner.model);
+        implementer = resolveModelChoice('implementer', options.models.items, input.implementer, options.defaults?.implementer.model);
+        const reviewerChoice = resolveModelChoice('reviewer', options.models.items, input.reviewer, options.defaults?.reviewer.model);
         reviewer = {
           ...reviewerChoice,
           sameFamily: modelFamily(reviewerChoice.model) === modelFamily(implementer.model),
@@ -303,6 +308,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
         const rawMergerModel = input.merger?.model ?? options.defaults?.merger?.model ?? implementer.model;
         const resolvedMergerModel = rawMergerModel === 'auto' ? implementer.model : rawMergerModel;
         merger = resolveModelChoice(
+          'merger',
           options.models.items,
           {
             model: resolvedMergerModel,

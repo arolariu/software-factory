@@ -3,6 +3,7 @@
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { reasonText } from '../../runs/labels.js';
+  import type { RunLaunchControl } from '../../runs/types.js';
   import { CollisionReviewError, REVIEW_DUPLICATES, collisionReview, type CollisionGuard } from '../../runs/stop-review.js';
   import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
@@ -24,7 +25,6 @@
     DuplicateRunCollision,
     IssueStateFilter,
     IssueSortKey,
-    PendingRunStart,
     RefusedRunStart,
     ScopedIssue,
   } from '../types.js';
@@ -47,7 +47,7 @@
     discussion,
     currentAccess,
     startedRunId,
-    pendingStarts,
+    launchFor,
     refusedStarts,
     automaticSyncError,
     automaticSyncFailures,
@@ -66,7 +66,6 @@
     onEditIssue,
     onClearFilters,
     onLocalChange,
-    onRunStarted,
     onLoadMore,
     onSyncScope,
     onResolveCollision,
@@ -86,7 +85,7 @@
     discussion: ReturnType<typeof createDiscussion>;
     currentAccess: boolean;
     startedRunId: string | null;
-    pendingStarts: ReadonlyMap<string, PendingRunStart>;
+    launchFor: (entry: ScopedIssue) => RunLaunchControl | null;
     refusedStarts: ReadonlyMap<string, RefusedRunStart>;
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
@@ -105,7 +104,6 @@
     onEditIssue: (entry: ScopedIssue) => void;
     onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
-    onRunStarted: (entry: ScopedIssue, runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
     onResolveCollision: (kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) => Promise<string>;
@@ -332,11 +330,10 @@
                     onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
                     startRefusal={refusedStarts.get(rowKey)?.reason}
-                    hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
+                    launch={launchFor(entry)}
                     {lifetime}
                     {remember}
                     {onSignedOut}
-                    onRunStarted={(runId) => onRunStarted(entry, runId)}
                     {onLocalChange}
                   />
                 </td>

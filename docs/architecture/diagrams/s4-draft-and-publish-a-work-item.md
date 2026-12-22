@@ -132,6 +132,11 @@ sequenceDiagram
         Portal->>Factory: Read available runtimes and models
       end
       opt An actionable launch is available
+        Portal->>Factory: Fetch CSRF
+        Portal->>Portal: Recheck the pending command, owner and connection
+        break Original binding retired
+          Portal-->>Owner: No start sent
+        end
         Portal->>Factory: Start with a separate request ID
       end
       alt No usable offer or a definite refusal
@@ -141,10 +146,11 @@ sequenceDiagram
         end
         Owner->>Portal: Reload options without starting work
         Portal-->>Owner: Require a fresh runtime choice
-      else Start sent but unconfirmed
+      else Start sent but unconfirmed, including a server error
+        Portal->>Portal: Keep the command even if the row closes
         Portal-->>Owner: Offer to retry the same run request only
       else Run confirmed
-        Factory-->>Portal: Link the run to the published issue
+        Factory-->>Portal: Link the run even if the row is collapsed
       end
     end
     opt Confirmed edit conflict

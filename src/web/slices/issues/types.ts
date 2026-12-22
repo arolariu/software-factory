@@ -79,13 +79,13 @@ export interface IssuesData {
   truncated: TruncatedSnapshot[];
 }
 
-/** Retryable run-start state retained when work-item creation succeeds but run launch fails. */
+/** One owner command, retained until a receipt or a definite refusal. */
 export interface PendingRunStart {
   connection: Connection;
   issue: IssueRow;
   requestId: string;
   launch: RunLaunchInput | undefined;
-  error: string;
+  retry: boolean;
 }
 
 /** Publication succeeded, but a new runtime choice is required before starting. */

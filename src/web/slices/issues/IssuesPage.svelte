@@ -9,13 +9,12 @@
 <script lang="ts">
   import type { Context } from '@opentelemetry/api';
   import { untrack } from 'svelte';
-  import { SvelteMap } from 'svelte/reactivity';
   import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
   import { createFilterReset } from '../workbench/queue-filters.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
-  import { runStartRefusal, type RunLaunch as RunLaunchInput } from '../runs/api.js';
+  import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem } from '../../shell/http/client.js';
   import PageHeader from '../../shell/layout/PageHeader.svelte';
@@ -29,12 +28,12 @@
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
   } from '../workbench/scope-sync.js';
   import {
-    fetchMoreIssueSnapshotPages, launchPendingIssueRun, logAutoSyncStartFailed,
-    logIssuesSnapshotFailures, runTracedManualSync, runTracedPendingStart, stopCollidingIssueRun, UnavailableRunOffer,
+    fetchMoreIssueSnapshotPages, logAutoSyncStartFailed, logIssuesSnapshotFailures, runTracedManualSync, stopCollidingIssueRun,
   } from './api.js';
   import { createComposerSession } from './composer-session.svelte.js';
   import { pendingPublications } from './composer-drafts.svelte.js';
   import { createDiscussion } from './discussion.svelte.js';
+  import { checkedBinding, createIssueRunStarts } from './run-starts.svelte.js';
   import IssueComposerPanel from './components/IssueComposerPanel.svelte';
   import IssuesQueueList from './components/IssuesQueueList.svelte';
   import { ISSUES_POLL_MS, OVERVIEW_RUNS_WINDOW } from './constants.js';
@@ -47,7 +46,7 @@
   } from './model.js';
   import type {
     AutomaticSyncFailureEntry, ComposerDraftState, CreatedIssue, EditedIssue, IssueRow, IssuesData,
-    IssueStateFilter, PendingRunStart, RefusedRunStart, ScopedIssue, SyncNote, IssueSortKey,
+    IssueStateFilter, ScopedIssue, SyncNote, IssueSortKey,
   } from './types.js';
 
   const { read }: { read: typeof readIssueQueue } = $props();
@@ -78,14 +77,8 @@
   let createdRows = $state<CreatedIssue[]>([]), editedRows = $state<EditedIssue[]>([]);
   let publishedRows = $state.raw<CreatedIssue[]>([]);
   const unsyncedRows = $derived([...publishedRows, ...createdRows]);
-  let startingConnection = $state<string | null>(null);
-  const runStartBusy = $derived(startingConnection !== null), pendingStarts = new SvelteMap<string, PendingRunStart>();
-  const refusedStarts = new SvelteMap<string, RefusedRunStart>();
-
   let startedRunId = $state<string | null>(null);
   let editing = $state<ScopedIssue | null>(null);
-  const checkedBinding = (connections: readonly Connection[], target: Connection) =>
-    connections.some((current) => current.access === 'checked' && sameConnectionBinding(current, target));
 
   async function resolveCollision(kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) {
     const message = await stopCollidingIssueRun(kind, runId, loader.signal, beforeDispatch);
@@ -101,8 +94,7 @@
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
         const retained = (row: { connection: Connection }) => checkedBinding(data.connections, row.connection);
-        for (const [key, row] of refusedStarts) if (!retained(row)) refusedStarts.delete(key);
-        for (const [id, start] of pendingStarts) if (!retained(start)) pendingStarts.delete(id);
+        starts.retain(data.connections);
         publishedRows = pendingPublications(shell, splitScopeConnections(data.connections, shell.scope).checked, data.rows);
         editedRows = applied.editedRows.filter(retained);
         createdRows = applied.createdRows.filter(retained);
@@ -122,6 +114,8 @@
     },
   );
 
+  const starts = createIssueRunStarts(loader, recordRun);
+  const runStartBusy = $derived(starts.busy);
   const discussion = createDiscussion(loader.signal, () => unsyncedRows, (signedOut) => {
     if (signedOut) loader.markSignedOut();
     else void loader.load(true);
@@ -132,8 +126,8 @@
   const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => checkedBinding(scopeParts.inScope, c);
-  const scopedStarts = $derived([...pendingStarts.values()].filter((pending) => inCheckedScope(pending.connection)));
-  const scopedRefusals = $derived(new Map([...refusedStarts].filter(([, row]) => loader.currentAccess && inCheckedScope(row.connection))));
+  const scopedStarts = $derived(starts.publications.filter((pending) => inCheckedScope(pending.connection)));
+  const scopedRefusals = $derived(new Map([...starts.refused].filter(([, row]) => loader.currentAccess && inCheckedScope(row.connection))));
   const scopeSyncing = $derived(scopeParts.checked.some((connection) => syncingConnections.includes(connection.id)));
   const manualSyncTargets = $derived(scopeParts.checked.filter((connection) =>
     !syncingConnections.includes(connection.id) && !loader.data?.syncing.some((active) => active.id === connection.id)));
@@ -148,7 +142,7 @@
     get checked() { return scopeParts.checked; },
     get signedOut() { return loader.signedOut; },
     get runStartBusy() { return runStartBusy; },
-    get hasPendingStarts() { return pendingStarts.size > 0; },
+    get hasPendingStarts() { return starts.pending; },
     get toggleButton() { return composerToggle; },
     signal: loader.signal, resetTransientState: () => composerPanel?.resetTransientState(),
     clearAiRequest: () => composerPanel?.clearAiRequest(),
@@ -179,7 +173,7 @@
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut || owner !== shell.drafts) {
       discussion.clear();
-      pendingStarts.clear(); refusedStarts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
+      starts.clear(); syncNote = null; createdRows = []; editedRows = []; publishedRows = [];
     }
   });
 
@@ -194,48 +188,17 @@
     if (entry) { linkedIssue = null; untrack(() => void showIssue(entry)); }
   });
 
-  function recordRun({ connection, item }: ScopedIssue, runId: string) {
+  function recordRun({ connection, item }: ScopedIssue, runId: string, published: boolean) {
     const key = issueRowId(connection.id, item.key);
-    refusedStarts.delete(key);
     if (expandedKey === key) startedRunId = runId;
-    createdRows = createdRows.map((row) =>
+    const link = <T extends ScopedIssue>(row: T): T =>
       sameConnectionBinding(row.connection, connection) && row.item.key === item.key
-        ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row);
-  }
-
-  async function runPendingStart(pending: PendingRunStart, traceContext: Context): Promise<void> {
-    if (runStartBusy) return;
-    const id = pending.connection.id;
-    startingConnection = id;
-    pendingStarts.set(id, pending);
-    try {
-      const runId = await launchPendingIssueRun(
-        pending, loader.signal, () => loader.signedOut || loader.signal.aborted || pendingStarts.get(id) !== pending, traceContext,
-      );
-      if (!runId) return;
-      recordRun({ connection: pending.connection, item: pending.issue }, runId);
-      syncNote = { connection: pending.connection, message: `Created work item #${pending.issue.key} in ${pending.connection.name} and started a run.` };
-      pendingStarts.delete(id);
-      shell.refreshSummary?.();
-    } catch (error) {
-      if (loader.signal.aborted || pendingStarts.get(id) !== pending) return;
-      const refusal = error instanceof UnavailableRunOffer ? error.reason : runStartRefusal(error);
-      pendingStarts.delete(id);
-      if (accessProblem(error) === 'AUTH_REQUIRED') loader.markSignedOut();
-      else if (refusal) {
-        refusedStarts.set(issueRowId(id, pending.issue.key), { connection: pending.connection, item: pending.issue, reason: refusal });
-        shell.refreshSummary?.();
-      } else pendingStarts.set(id, {
-        ...pending,
-        error: `Work item #${pending.issue.key} was created, but its run could not be started. The work item will not be created again.`,
-      });
-      throw error;
-    } finally { startingConnection = null; }
-  }
-
-  async function startPendingRun(pending: PendingRunStart) {
-    if (runStartBusy || !scopedStarts.includes(pending)) return;
-    await runTracedPendingStart(pending, (next, ctx) => runPendingStart(next, ctx));
+        ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row;
+    createdRows = createdRows.map(link);
+    editedRows = editedRows.map(link);
+    publishedRows = publishedRows.map(link);
+    rowsOverride = loadedRows.map(link);
+    if (published) syncNote = { connection, message: `Created work item #${item.key} in ${connection.name} and started a run.` };
   }
 
   async function handleIssueCreated(
@@ -249,7 +212,7 @@
     syncNote = { connection, message: `Created work item #${issue.key} in ${connection.name}.` };
     // Reserve a requested start before the expanded row mounts its own launcher.
     if (inCheckedScope(connection)) showIssue({ connection, item: issue }, 'created');
-    if (requestId) await runPendingStart({ connection, issue, requestId, launch, error: '' }, ctx);
+    if (requestId) await starts.afterPublication({ connection, issue, requestId, launch, retry: false }, ctx);
     else shell.refreshSummary?.();
   }
 
@@ -417,12 +380,14 @@
     {#if retryTargets.length}<button type="button" onclick={() => void syncScope(true)}>Retry failed syncs ({retryTargets.length})</button>{/if}
   {/if}
   {#each scopedStarts as pendingRun (pendingRun.requestId)}
-    {@const starting = startingConnection === pendingRun.connection.id}
+    {@const starting = pendingRun.starting}
     <div class="sheet notice sync-banner" role="alert">
       <strong>{pendingRun.connection.name}</strong>
-      <span>{starting ? 'The work item was created. Finishing the run start…' : pendingRun.error}</span>
-      {#if pendingRun.error}
-        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => void startPendingRun(pendingRun)}>
+      <span>{starting ? 'The work item was created. Finishing the run start…'
+        : pendingRun.launch ? `Work item #${pendingRun.issue.key} was created. Its run start is unconfirmed. Retrying uses the same request and will not create the work item again.`
+        : `Work item #${pendingRun.issue.key} was created, but its run could not be started. The work item will not be created again.`}</span>
+      {#if pendingRun.retry}
+        <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => starts.retry(pendingRun)}>
           {starting ? 'Starting…' : 'Retry starting run'}
         </button>
       {/if}
@@ -471,14 +436,14 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
-      {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} {pendingStarts}
+      {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} launchFor={starts.forRow}
       refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={showIssue} onEditIssue={(entry) => { editing = entry; }}
-      onRunStarted={recordRun} onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
+      onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>

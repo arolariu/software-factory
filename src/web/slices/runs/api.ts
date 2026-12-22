@@ -3,7 +3,7 @@ import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
 import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
-import { accessProblem, PortalReadError, problemCode, problemFields, readPortal } from '../../shell/http/client.js';
+import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
 import { isWorkMode } from './constants.js';
 import { workModeLabel } from './labels.js';
@@ -53,12 +53,21 @@ export async function readRunOptions(
   return options;
 }
 
-/** Only a definite prerequisite refusal retires a launch. Unconfirmed writes keep their request ID. */
+/** Admission can fail before the write, but a server error can also follow a committed receipt. */
 export function runStartRefusal(error: unknown): string | undefined {
-  const code = problemCode(error);
-  if (code !== 'CAPABILITY_UNAVAILABLE') return accessProblem(error);
-  const fields = problemFields(error);
-  return (Array.isArray(fields) && fields.find((entry) => entry?.field === 'workMode')?.code) || code;
+  if (!(error instanceof PortalReadError)) return;
+  const { status, code, fields } = error;
+  // This 503 specifically means the access check stopped admission.
+  if (status === 503 && code === 'ACCESS_UNVERIFIED') return code;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return;
+  if (code === 'CAPABILITY_UNAVAILABLE') {
+    return (Array.isArray(fields) && fields.find((entry) => entry?.field === 'workMode')?.code) || code;
+  }
+  if (code === 'INVALID_REQUEST') {
+    return Array.isArray(fields) && fields.some((entry) => entry?.code === 'MODEL_UNAVAILABLE')
+      ? 'MODEL_UNAVAILABLE' : 'INVALID_RUN_OPTIONS';
+  }
+  return accessProblem(error) || code || undefined;
 }
 
 /** Starts a new supervised team run (`POST /api/connections/:id/runs`). */
@@ -67,8 +76,9 @@ export function startRun(
   input: StartRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunAcceptedDto> {
-  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext);
+  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Validates that `runId` is a syntactically safe opaque identifier segment. */

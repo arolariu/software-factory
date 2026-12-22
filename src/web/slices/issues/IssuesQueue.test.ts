@@ -1065,7 +1065,7 @@ it('preserves creation and run recovery when the Open reload fails', async () =>
   await page.getByRole('button', { name: 'Create work item and start agentic run', exact: true }).click();
   await expect.element(page.getByText('Issues are unavailable')).toBeVisible();
   await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api/)).toBeVisible();
-  await expect.element(page.getByText('Work item #98 was created, but its run could not be started. The work item will not be created again.')).toBeVisible();
+  await expect.element(page.getByText(/#98 was created.*start is unconfirmed.*same request/i)).toBeVisible();
   await expect.element(page.getByText('Archived work item')).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Retry starting run' }).click();
   await expect.element(page.getByText(/Created work item #98 in contoso\/catalog-api and started a run/)).toBeVisible();

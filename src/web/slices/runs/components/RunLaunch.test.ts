@@ -4,7 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
 import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
-import { shellContext } from '../../../shell/context.js';
+import { createDrafts, shellContext } from '../../../shell/context.js';
 import ToastHost from '../../../shell/feedback/ToastHost.svelte';
 import { createToastQueue } from '../../../shell/feedback/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
@@ -76,14 +76,15 @@ function launch(options: Options | Response, reply?: Reply, accessLost = false) 
   });
   vi.stubGlobal('fetch', fetcher);
   const toasts = createToastQueue();
+  const drafts = createDrafts();
   const navigate = vi.fn();
   toastApp = mount(ToastHost, { target: toastTarget, props: { toasts } });
   app = mount(RunLaunch, {
     target,
-    context: shellContext({ showToast: toasts.show, navigate }),
+    context: shellContext({ showToast: toasts.show, navigate, drafts }),
     props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
   });
-  return { onStarted, onAccessLost, fetcher, navigate, toasts };
+  return { onStarted, onAccessLost, fetcher, navigate, toasts, drafts };
 }
 
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
@@ -270,7 +271,12 @@ it('notes a same-family reviewer', async () => {
 
 it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a server error after commit', () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })],
+  ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
+  ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
   ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+  ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],
+  ['an unsafe run ID', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
 ])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
   const bodies: string[] = [];
   const { onStarted } = launch(runOptions(), (init) => {
@@ -282,26 +288,13 @@ it.each([
     expect(onStarted).not.toHaveBeenCalled();
     expect(target.textContent).toContain("Start wasn't confirmed. Retrying uses the same request.");
   });
+  expect(toastTarget.textContent).not.toContain('Run started');
+  await expect.element(startButton()).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Retry start' }).click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-3'));
   expect(onStarted).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
-});
-
-it.each([
-  ['missing', undefined],
-  ['null', null],
-  ['numeric', 42],
-  ['unsafe', 'not/a/run'],
-])('shows a non-navigating success toast for a confirmed %s runId', async (_kind, runId) => {
-  const { onStarted, navigate } = launch(runOptions(), () => Response.json({ runId, state: 'planning' }, { status: 202 }));
-  await startButton().click();
-  await expect.element(page.getByText('Run started · #42 Document startup', { exact: true })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
-  expect(onStarted).not.toHaveBeenCalled();
-  expect(navigate).not.toHaveBeenCalled();
-  expect(target.textContent).not.toContain("Start wasn't confirmed");
 });
 
 it.each([
@@ -534,6 +527,24 @@ it('keeps a delayed option retry single-flight and discards its result after the
   await new Promise(requestAnimationFrame);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(onAccessLost).toHaveBeenCalledOnce();
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
+it.each(['panel', 'connection', 'owner'])('does not dispatch a standalone launch if its %s retires during CSRF', async (retired) => {
+  const csrf = Promise.withResolvers<Response>();
+  const { onStarted, fetcher, drafts } = launch(runOptions(), () => Response.json({ runId: 'run-4', state: 'planning' }, { status: 202 }));
+  await expect.element(startButton()).toBeEnabled();
+  fetcher.mockReturnValueOnce(csrf.promise);
+  await startButton().click();
+  await expect.poll(() => fetcher.mock.calls.at(-1)?.[0]).toBe('/api/auth/csrf');
+  if (retired === 'panel') {
+    await unmount(app!);
+    app = undefined;
+  } else if (retired === 'connection') drafts.retireConnection('r.1');
+  else drafts.retire();
+  csrf.resolve(Response.json({ csrfToken: 'token' }));
+  await new Promise(requestAnimationFrame);
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   expect(onStarted).not.toHaveBeenCalled();
 });
 

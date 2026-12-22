@@ -588,6 +588,16 @@ it('admits the requested planner, or else the default one', async () => {
   expect(await planner({})).toEqual({ model: 'gpt-5-mini', reasoningEffort: null });
 });
 
+it.each(['github_managed', 'factory_managed'] as const)('identifies a withdrawn %s planner without substituting another model', async (workMode) => {
+  const { state, capabilities } = world();
+  const { planner } = (await capabilities.options(requester, 'conn', {})).defaults!;
+  state.catalog = [sonnet];
+  await expect(capabilities.admit(requester, 'conn', start({ workMode, planner }))).rejects.toMatchObject({
+    code: 'INVALID_REQUEST', fields: [{ field: 'planner.model', code: 'MODEL_UNAVAILABLE' }],
+  });
+  expect(state.calls).not.toContain('issue:42');
+});
+
 it('admits and pins a valid merger override ahead of the saved default', async () => {
   const { state, capabilities } = world();
   state.defaults = {

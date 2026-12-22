@@ -347,7 +347,7 @@ function defaultIssueLaunch(options: RunOptionsDto): RunLaunchInput {
   return launch;
 }
 
-/** Resolves default or custom run options and starts a run for a newly created work item. */
+/** Resolve the default once. All sends of an admitted command use the same ID and launch inputs. */
 export async function launchPendingIssueRun(
   pending: PendingRunStart,
   signal: AbortSignal,
@@ -357,7 +357,7 @@ export async function launchPendingIssueRun(
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
   const launch = pending.launch ?? defaultIssueLaunch(
-    await readRunOptions(id, pending.error ? { refresh: '1' } : {}, signal, parentCtx),
+    await readRunOptions(id, pending.retry ? { refresh: '1' } : {}, signal, parentCtx),
   );
   if (isCancelled()) return null;
   // Bind the request ID to its exact payload before either the response or its receipt can be lost.
@@ -367,15 +367,19 @@ export async function launchPendingIssueRun(
     { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
     signal,
     parentCtx,
+    () => {
+      signal.throwIfAborted();
+      if (isCancelled()) throw new DOMException('Run start retired', 'AbortError');
+    },
   );
   if (isCancelled()) return null;
   return confirmedRunId(receipt);
 }
 
-/** Wraps `runPendingStart` inside `ui.action.run.launch` telemetry, swallowing handled UI errors. */
+/** Trace an explicit start or retry; the queue reports failures. */
 export async function runTracedPendingStart(
   pending: PendingRunStart,
-  execute: (pending: PendingRunStart, traceContext: Context) => Promise<void>,
+  execute: (traceContext: Context) => Promise<void>,
 ): Promise<void> {
   try {
     await trackAction(
@@ -385,10 +389,10 @@ export async function runTracedPendingStart(
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
       },
-      (ctx) => execute(pending, ctx),
+      execute,
     );
   } catch {
-    // pendingRun.error is already set by runPendingStart.
+    // The attempt has already been settled by the queue.
   }
 }
 

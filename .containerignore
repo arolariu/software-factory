@@ -1125,6 +1125,7 @@ src/web/slices/issues/**
 !src/web/slices/issues/markdown-shortcuts.ts
 !src/web/slices/issues/model.test.ts
 !src/web/slices/issues/model.ts
+!src/web/slices/issues/run-starts.svelte.ts
 !src/web/slices/issues/types.ts
 !src/web/slices/issues/work-pages.test-helper.ts
 !src/web/slices/issues/components/
