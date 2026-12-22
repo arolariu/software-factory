@@ -173,13 +173,14 @@ function fixture(settings: TeamRunSettings = offered, seams: { access?: false; c
   };
   const state = {
     settings,
+    access: 'valid' as 'valid' | 'denied' | 'unverified',
     entitlement: 'verified' as CopilotAccountsDto['items'][number]['entitlement'],
     catalog: { models: [catalogModel('gpt-5', 'enabled', ['low', 'high']), catalogModel('claude-sonnet-4', 'enabled'),
       catalogModel('gemini-2.5-pro', 'disabled')], quota: null, credits: null } as CopilotCatalogDto,
   };
   const identity = {
     repositoryContext: (connectionId: string) => connectionId === 'conn' ? connection : undefined,
-    readGrant: (connectionId: string) => connectionId === 'conn' ? 'valid' as const : 'denied' as const,
+    readGrant: (connectionId: string) => connectionId === 'conn' ? state.access : 'denied' as const,
     readTokens: () => Promise.reject(new Error('The fake ports need no tokens.')),
     readCopilotToken: () => Promise.reject(new Error('The fake ports need no tokens.')),
     copilotLaunchAccount: () => undefined,
@@ -392,6 +393,28 @@ it.each([
   expect(enqueued).toEqual([]);
   expect(ports.state.issues[0]?.assignment).toBeNull();
   expect(await runs.port.start(alice, 'conn', input)).toMatchObject({ state: 'planning' });
+});
+
+it.each([
+  ['github_managed', 'denied', 'ACCESS_DENIED'],
+  ['factory_managed', 'unverified', 'ACCESS_UNVERIFIED'],
+] as const)('rechecks %s access when the grant becomes %s during the final issue read', async (workMode, access, code) => {
+  const { runs, ports, state, db } = fixture();
+  const input = startRun({ workMode, expectedConnectionGeneration: 1 });
+  const read = ports.github.issue;
+  vi.spyOn(ports.github, 'issue').mockImplementationOnce(async (number) => {
+    const result = await read(number);
+    state.access = access;
+    return result;
+  });
+  await expect(runs.port.start(alice, 'conn', input)).rejects.toMatchObject({ code });
+  expect(db.prepare('SELECT id FROM runs').all()).toEqual([]);
+  expect(db.prepare('SELECT request_id FROM run_requests').all()).toEqual([]);
+
+  state.access = 'valid';
+  const accepted = await runs.port.start(alice, 'conn', input);
+  state.access = access;
+  expect(await runs.port.start(alice, 'conn', input)).toEqual(accepted);
 });
 
 it('admits a still-allowed runtime and replays its receipt even after Team runs turns off', async () => {

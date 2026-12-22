@@ -209,6 +209,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     }
   }
 
+  function requireAccess(connectionId: string, requester: Requester) {
+    const access = deps.access(connectionId, requester);
+    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
+    if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
+  }
+
   // The first failing check names the reason. A missing connection or a failed access check is an error instead.
   async function check(
     requester: Requester,
@@ -226,9 +232,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     }
     const supported = supportedModes(connection);
     if (!supported.length) return { accountId: null, reason: 'NOT_GITHUB_COM' };
-    const access = deps.access(connectionId, requester);
-    if (access === 'denied') throw new ApiFailure('ACCESS_DENIED');
-    if (access === 'unverified') throw new ApiFailure('ACCESS_UNVERIFIED');
+    requireAccess(connectionId, requester);
     const accounts = deps.copilotAccounts(requester);
     const account = accounts.items.find(({ id }) => id === (query.copilotAccountId ?? accounts.defaultAccountId));
     if (!account) return { accountId: null, reason: 'COPILOT_ACCOUNT_REQUIRED', supported };
@@ -339,6 +343,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       if (issue.state !== 'open') throw new ApiFailure('ISSUE_CHANGED');
       const { connection } = offer;
       if (deps.connection(requester, connectionId)?.generation !== connection.generation) throw refused('GENERATION_ADVANCED');
+      requireAccess(connectionId, requester);
       // The repository is found by name, so it must still be the connected one by its immutable ID.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
       if (!repository.canPush) throw refused('WRITE_ACCESS_REQUIRED');
