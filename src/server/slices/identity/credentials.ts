@@ -10,6 +10,7 @@ import { statSync } from 'node:fs';
 import type SQLite from 'better-sqlite3';
 import { openDatabase } from '../../core/persistence/open.js';
 import { sha256Hex } from '../../core/security/digest.js';
+import { logEvent } from '../../core/telemetry/logger.js';
 import {
   VAULT_CIPHER_ALGORITHM,
   VAULT_GCM_NONCE_BYTES,
@@ -196,7 +197,8 @@ export function openApplicationVault(db: SQLite.Database, path: string, material
       }
     }
     return vault;
-  } catch {
+  } catch (error) {
+    logEvent('error', retired.length ? 'CREDENTIAL_CLEANUP_FAILED' : 'VAULT_ERROR', {}, error);
     vault?.close();
     throw retired.length ? new CredentialCleanupError() : new CredentialRestoreError();
   }

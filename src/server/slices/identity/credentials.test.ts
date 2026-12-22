@@ -2,6 +2,8 @@ import { randomBytes } from 'node:crypto';
 import { existsSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { logs } from '@opentelemetry/api';
+import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
@@ -35,7 +37,19 @@ describe('openCredentialVault and withVaultCompensation', () => {
       expect(pending()).toEqual([retiredRef]);
       db.exec(`CREATE TRIGGER interrupt_ack BEFORE DELETE ON identity_retired_credentials
         BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
-      expect(() => openApplicationVault(db, path, key).close()).toThrow('Credential cleanup failed');
+      const exporter = new InMemoryLogRecordExporter();
+      logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+      try {
+        expect(() => openApplicationVault(db, path, key).close()).toThrow('Credential cleanup failed');
+        const record = exporter.getFinishedLogRecords().find((event) => event.body === 'CREDENTIAL_CLEANUP_FAILED');
+        expect(record?.attributes).toMatchObject({
+          'error.code': 'SQLITE_CONSTRAINT_TRIGGER',
+          'error.frames': expect.arrayContaining([expect.stringMatching(/credentials\.ts:/)]),
+        });
+        const output = JSON.stringify(record?.attributes);
+        expect(output).not.toContain('interrupted');
+        expect(output).not.toContain(retiredRef);
+      } finally { logs.disable(); }
       expect(vault.get(retiredRef, 'retired')).toBeNull();
       expect(pending()).toEqual([retiredRef]);
       vault.close();

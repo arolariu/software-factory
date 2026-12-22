@@ -153,6 +153,7 @@ it('preserves a same-named owner server, its secret and a supported default', ()
 it.each([
   ['run', "UPDATE runs SET work_mode='byoc', runner_id='machine'"],
   ['session', "UPDATE run_sessions SET work_mode='byoc'"],
+  ['session on a different supported runtime', "UPDATE run_sessions SET work_mode='github_managed'"],
   ['activity', "UPDATE run_activity_events SET runtime_source='byoc'"],
   ['job', "UPDATE job_records SET runtime='byoc'"],
   ['job version', `UPDATE job_versions SET contract_json='{"runtime":"byoc"}'`],
@@ -161,13 +162,16 @@ it.each([
   ['completion', `UPDATE job_pending_completions SET run_doc_json='{"runtime":"byoc"}'`],
   ['outstanding write', "UPDATE artifact_effects SET state='uncertain'"],
   ['reserved write', "UPDATE artifact_effects SET state='reserved'"],
-])('leaves v53 intact on an unexpected retired %s', (_, change) => {
+])('blocks the upgrade and leaves v53 intact: %s', (_, change) => {
   const db = previousInstallation();
   try {
     db.exec(change);
+    const history = db.prepare('SELECT r.work_mode AS run, s.work_mode AS session FROM runs r JOIN run_sessions s ON s.run_id=r.id');
+    const original = history.all();
     expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
     expect(db.pragma('user_version', { simple: true })).toBe(53);
     expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(history.all()).toEqual(original);
     expect(db.prepare('SELECT gateway_key_ref FROM byoc_settings').pluck().get()).toBe('gateway-ref');
     expect(db.prepare('SELECT work_mode FROM run_defaults').pluck().get()).toBe('byoc');
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='identity_retired_credentials'").all()).toEqual([]);

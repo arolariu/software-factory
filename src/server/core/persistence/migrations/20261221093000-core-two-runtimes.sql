@@ -8,7 +8,8 @@ INSERT INTO execution_upgrade_checks
 SELECT
   NOT EXISTS (
     SELECT 1 FROM runs WHERE work_mode = 'byoc' OR runner_id IS NOT NULL
-    UNION ALL SELECT 1 FROM run_sessions WHERE work_mode = 'byoc'
+    UNION ALL SELECT 1 FROM run_sessions s JOIN runs r ON r.id = s.run_id
+      WHERE s.work_mode = 'byoc' OR s.work_mode <> r.work_mode
     UNION ALL SELECT 1 FROM run_activity_events WHERE runtime_source = 'byoc'
     UNION ALL SELECT 1 FROM byoc_leases
     UNION ALL SELECT 1 FROM byoc_questions
