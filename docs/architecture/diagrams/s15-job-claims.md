@@ -23,21 +23,29 @@ sequenceDiagram
   A->>Branch: Save the active definition and first instruction version
   opt Creation response lost or verification failed
     A-->>Owner: Keep the original request and block a second creation
-    Owner->>A: Sync with the pending job name and request ID
+    Owner->>A: Sync
+    alt Original request still in this tab
+      A->>A: Match the job name and request ID
+    else Tab reloaded
+      A->>A: Find the owner's uncertain job write in the local ledger
+    end
     A->>Branch: Verify the head and read jobs
     alt Job found
       A-->>Owner: View saved job
     else No matching job
       A->>A: Check the original write and any candidate commit
-      A->>Branch: Verify write access, head and absence of the entire job directory
-      alt Reusable request and verified absence
+      A->>Branch: Verify push permission, head and absence of the entire job directory
+      alt Original inputs retained and absence verified
         A-->>Owner: Offer to retry the original request
-        Owner->>A: Retry original request
-        A->>Branch: Write the same inputs at the checked head using the same request ID
+        Owner->>A: Retry with the original request ID and checked head
+        A->>Branch: Commit only at that head
+        opt Projection changed or Git rejects the expected head
+          A-->>Owner: Sync again before retrying
+        end
       else Cannot rule out a write
         A-->>Owner: Keep the request pending and offer Sync
-      else Original request closed
-        A-->>Owner: Require confirmation before starting a separate job
+      else Absence verified but original request lost or closed
+        A-->>Owner: Unblock other jobs without submitting a schedule
       end
     end
   end

@@ -327,18 +327,23 @@ does not move a run to another runtime. See the [runtime comparison](architectur
 
 If a run is refused, fix the prerequisite, then **Retry loading options**.
 Use **Reload options** to check again without reopening the issue, or
-**Check repository access** if verification expired. Choose a runtime and
-start again. If you published the issue at the same time, it stays published.
+**Check repository access** if verification expired. Choose a runtime again
+even in **Custom agentic run**. If the repository was reconnected, use
+**Refresh connections**, reopen the issue and review the launch. Refreshing
+does not start a run. If you published the issue, it stays published.
 If the queue hides that issue, use **Show work item** in the refusal notice.
 The action says when it will also clear filters. You can still publish other
 work items while a prerequisite is unavailable.
 If a model was withdrawn, reload options and choose an available model.
 If the issue changed, sync and check that it is open. With Team runs off,
 use **Open settings** and sync issues after changing the policy.
-Collapsing a row does not cancel a start. Reopen the row to see a late
-confirmation or retry the same request.
-For an unconfirmed start, retry the original request rather than creating a
-second issue or choosing another runtime.
+
+Collapsing a row in Issues or Workbench does not cancel a submitted start.
+Reopen it to see a late confirmation or **Retry start**. A Classic Git
+checkpoint can fail after the run was saved. If the artifact branch is
+checked out, switch every worktree off that branch before retrying.
+Use the original request rather than creating a second issue or choosing
+another runtime.
 
 Open **Files** on a run to inspect the current PR head. The explorer offers up to
 100 changed paths. Source and provider patch are each limited to 256 KiB; a
@@ -371,11 +376,16 @@ even after a rate limit. Use **Sync** in the same signed-in tab. Choose
 **View saved job** if it appears. An empty list is not enough to retry.
 When the server confirms that the original request can be retried, **Retry
 original request** resends the original schedule and instructions, not
-later edits. If verification fails, check access and the artifact branch,
-then sync again. If the request can no longer be retried, review the saved
-jobs before choosing **Start a separate job**. That choice does not submit
-or cancel anything. After a reload, check the saved jobs before creating
-another schedule.
+later edits. If the branch changed or verification failed, check write
+access and the artifact branch, then sync again. If the request can no
+longer be retried, review the saved jobs before choosing **Start a separate
+job**. That choice does not submit or cancel anything.
+
+After a full reload, use **Sync** even if the list is empty. It checks
+outstanding writes without creating a job. If it can verify that nothing
+was written, other schedules can proceed. A reload loses the original form,
+and a server restart can close a reserved request. Check the saved jobs
+before creating another schedule.
 
 Visual evidence is off by default. When required for frontend work on either runtime,
 describe the previous state and the intended result in a `## Before and after`
@@ -424,13 +434,13 @@ Listing a server's tools does not authorize any session to invoke them.
   previous version if there is unsupported run or job history. Stopping runs
   or deleting jobs does not remove that history. If only pending writes block
   the upgrade, reconcile them in the previous version and retry. Do not force
-  a version change. If [vault cleanup](architecture/data-model.md#migrations)
-  fails after migration (`CREDENTIAL_CLEANUP_FAILED`), check write access to
-  both databases. A pending cleanup requires an existing, initialized vault
-  and its original key. If either is missing, unreadable or invalid, stop
-  the factory, restore both databases
-  from the same backup and use the matching vault key. Do not create an empty
-  vault. Restart the new build to retry cleanup.
+  a version change.
+- **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
+  access to both databases. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
+  both require an initialized vault and its original key. If either is missing,
+  unreadable or invalid, stop the factory and restore both databases from the
+  same backup with the matching key. Do not create an empty vault, even if
+  you still have the key. Restart the new build to retry any pending cleanup.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

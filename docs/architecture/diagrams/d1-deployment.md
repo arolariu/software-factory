@@ -17,11 +17,13 @@ flowchart TB
 ```
 
 The three deployments are alternatives, not replicas sharing a database.
+All three check for credential references and pending cleanup under the
+instance lock. Either requires the original initialized vault and matching
+key, even if the key survived a partial restore.
 
 If only the application database is present, the supervisor waits for the
-sidecar to check that database under the instance lock before creating a
-native key. A partial restore with pending cleanup or other credential
-references requires the original vault and key. No key travels over HTTP.
+sidecar to check that database before creating a native key. No key travels
+over HTTP.
 
 [Deployment](../README.md#deployment) ·
 [ADR 0036](../../adr/0036-serve-a-static-sveltekit-portal-from-fastify.md)

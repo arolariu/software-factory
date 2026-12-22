@@ -51,16 +51,21 @@ unverified, not confirmed unavailable. It does not disqualify local execution.
 to bypass both the offer and host Git caches. Ordinary reads retain their
 60-second cache. An expired access check instead offers **Check repository
 access** before reloading. None of these actions starts a run. After a
-refusal the owner must select a runtime again. A withdrawn model is identified
+refusal or access recovery the owner must select a runtime again.
+Reloading options in **Custom agentic run** does not restore a default
+while that choice is pending. A withdrawn model is identified
 in the corresponding role's `model` field. If Team runs are off, a published
 issue may omit `run`. The portal can still explain the refusal and check
 options, but a repository-level offer alone cannot authorize that issue.
 
-A start receipt may already exist when a server error arrives. The portal
-reuses the original inputs and request ID after an unconfirmed write, not
-after a definite admission refusal. The Issues queue retains that attempt
-while its row is collapsed and checks the original connection again before
-dispatching any retry.
+A start receipt may already exist when a server error arrives. For example,
+Classic Git can return `409 LOCAL_GIT_CHECKED_OUT` while publishing a
+checkpoint after admission. `X-Effect-State: uncertain` distinguishes this
+from a refusal. **Retry start** uses the original inputs and request ID, not
+new defaults. Issues and Workbench retain the attempt while its row is
+collapsed and check the original connection again before dispatch. If the
+queue and portal disagree after a reconnect, refresh connections before
+starting new work. The old command cannot cross that boundary.
 
 | Requirement | Factory-managed | GitHub-managed |
 |---|---|---|

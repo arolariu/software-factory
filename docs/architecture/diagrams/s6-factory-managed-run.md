@@ -15,6 +15,13 @@ sequenceDiagram
   break Prerequisite failed
     Engine-->>Owner: Explain why and require a fresh choice
   end
+  Engine->>Engine: Commit the run and start receipt
+  opt Classic Git
+    Engine->>Repo: Publish the tracker checkpoint
+    break Checkpoint not confirmed
+      Engine-->>Owner: Retry with the same request ID, not a second start
+    end
+  end
   Engine->>Workspace: Prepare private branch and checkout
   Engine->>SDK: Start planner with bundled planner package
   SDK->>Workspace: Write plan and ADR

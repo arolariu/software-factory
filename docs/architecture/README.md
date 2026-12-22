@@ -175,9 +175,10 @@ shared schema does not by itself make a capability available.
   A mutation and its CSRF read share the action's trace and cancellation signal.
   The slices own their endpoints, validation and error messages.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
-  older database before migrating it and checks the schema. With [credential
-  cleanup pending](data-model.md#migrations), the portal must open and verify the
-  existing vault before serving. It cannot substitute an empty vault. Workers
+  older database before migrating it and checks the schema. If [credential
+  references remain or cleanup is pending](data-model.md#migrations), the portal
+  must open and verify the existing vault before serving. Having the key is
+  not enough to initialize a replacement. Workers
   start after the listener binds. Shutdown drains requests and workers before
   closing the stores and releasing the lock.
 
@@ -345,17 +346,19 @@ an existing issue. A failed options read can be retried without a write.
 If a start fails its availability check, the portal explains why and withdraws
 the stale offer. The owner can recheck expired repository access or
 [reload options](runtime-capability-matrix.md#admission-and-defaults) without
-starting work. After a refusal, the owner must choose a runtime again.
+starting work. After a refusal or an expired access check, the owner must
+choose a runtime again, including in **Custom agentic run**.
 This also applies [after publishing an issue](diagrams/s4-draft-and-publish-a-work-item.md):
 an unavailable offer or refused start leaves **New work item** available.
 If a filter hides the issue or its row is collapsed, the checked repository
 gets a notice with the reason and an action to reveal the issue. The portal
-clears filters only on request. The [queue](../../src/web/slices/issues/run-starts.svelte.ts)
-keeps the command when the row collapses. It checks the owner and connection
-binding after fetching CSRF, links a late receipt and retains an unconfirmed
-request for exact retry. A reconnect retires that request. A withdrawn model
-or changed issue is a refusal, not an uncertain write. None of these paths
-repeats publication.
+clears filters only on request. Issues and Workbench [keep the command](../../src/web/slices/issues/run-starts.svelte.ts)
+outside the expanded row. They check the owner and connection after fetching
+CSRF, link a late receipt and retain an unconfirmed request for exact retry.
+A reconnect retires the old request. If Issues sees the new connection before
+the portal does, **Refresh connections** updates the portal without starting work.
+A withdrawn model or changed issue is a refusal, not an uncertain write.
+None of these paths repeats publication.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -553,9 +556,11 @@ the schedule may already be active. The
 name, settings, instructions and request ID in memory for that owner and
 repository across navigation. A poll or **Sync** can offer **View saved job**.
 An empty job list does not authorize a retry. **Sync** asks the server to
-[check the original request](data-model.md#sync-and-ownership). **Retry
-original request** requires a matching reply for the current head. It
-reuses the original inputs, not later edits. Starting a separate job
+[check the original request](data-model.md#sync-and-ownership). After a full
+reload the server can still reconcile a blocked write, but cannot recover
+the form. **Retry original request** reuses the submitted inputs, not later
+edits. It sends the checked branch head in `If-Match`. A newer head requires
+another Sync, even if the change was unrelated. Starting a separate job
 requires confirmation and does not submit it.
 
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)

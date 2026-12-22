@@ -128,6 +128,9 @@ sequenceDiagram
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
+      break Queue and portal see different generations of the connection
+        Portal-->>Owner: Refresh connections and reopen the published issue
+      end
       opt Default launch
         Portal->>Factory: Read available runtimes and models
       end
@@ -146,8 +149,8 @@ sequenceDiagram
         end
         Owner->>Portal: Reload options without starting work
         Portal-->>Owner: Require a fresh runtime choice
-      else Start sent but unconfirmed, including a server error
-        Portal->>Portal: Keep the command even if the row closes
+      else Start sent but unconfirmed, including a failed Classic Git checkpoint
+        Portal->>Portal: Keep the command in Issues or Workbench even if the row closes
         Portal-->>Owner: Offer to retry the same run request only
       else Run confirmed
         Factory-->>Portal: Link the run even if the row is collapsed
