@@ -154,6 +154,12 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     JSON.stringify([requester.id, connectionId, accountId]);
   const probes = new Map<string, { generation: number; allowGitHub: boolean; probe: Probe; expiresAt: number }>();
 
+  function policyRefusal(workMode?: WorkMode) {
+    const { mode } = deps.settings();
+    if (mode === 'off') return 'RUNS_DISABLED';
+    return workMode !== undefined && mode !== 'all' && mode !== workMode ? 'MODE_DISABLED' : null;
+  }
+
   // Lost access is a reason the run can't start, not a failed request.
   async function open(requester: Requester, connectionId: string, accountId: string): Promise<RunPorts | string> {
     try {
@@ -336,6 +342,8 @@ export function createRunCapabilities(deps: CapabilityDeps) {
       // The repository is found by name, so it must still be the connected one by its immutable ID.
       if (repository.id !== connection.repositoryId) throw new ApiFailure('ACCESS_DENIED');
       if (!repository.canPush) throw refused('WRITE_ACCESS_REQUIRED');
+      const reason = policyRefusal(workMode);
+      if (reason) throw refused(reason);
       // An issue that already has a nonterminal run is refused as the run is created, by the one active run per issue.
       if (pieceOfActiveRun(deps.activePieces(connection.repoId), issue.number, issue.body)) throw new ApiFailure('PIECE_OF_ACTIVE_RUN');
       return {
@@ -351,8 +359,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     // Runs are offered on a connection to a GitHub.com repository while team runs are on; a work mode, only while the owner
     // enables it too. The engine holds a run that is no longer offered.
     offered(requester: Requester, connectionId: string, workMode?: WorkMode): boolean {
-      const { mode } = deps.settings();
-      if (mode === 'off' || (workMode === 'github_managed' && mode !== 'all')) return false;
+      if (policyRefusal(workMode)) return false;
       const connection = deps.connection(requester, connectionId);
       if (!connection) return false;
       const supported = supportedModes(connection);

@@ -980,7 +980,7 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
       attempts: 1, retryGuidance: 'Untrusted piece guidance', closedPrs: [], updatedAt: '2026-12-10T11:58:00.000Z',
     }],
     sessions: [{
-      id: 'sess-fm-1', pieceId: 'p1', role: 'implementer' as const, workMode: 'factory_managed' as const,
+      id: 'sess-fm-1', pieceId: 'p1', role: 'implementer' as const, workMode: overrides.workMode ?? 'factory_managed',
       model: 'gpt-5', reasoningEffort: null, sessionId: 'local-sdk-1', sessionUrl: null, headSha: null,
       pendingTurnId: null, providerState: 'in_progress' as const, observedAt: '2026-12-10T11:58:00.000Z',
       active: true, usageSource: null, usage: null, createdAt: '2026-12-10T11:50:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
@@ -1136,10 +1136,22 @@ it('executes takeover with CAS commit, idempotent replay, stale epoch check, cle
   expect(hydratedCalls).toEqual([mirroredId]);
   expect(commits).toHaveLength(0);
 
-  // Successful factory_managed resume with clearGuidance: true
   const resumeInput = {
     requestId: 'req-resume-1', expectedEpoch: 1, expectedBlobSha: 'c'.repeat(40), copilotAccountId: 'copilot', intent: 'resume' as const, clearGuidance: true,
   };
+  const original = snapshots.get(mirroredId)!;
+  const switched = makeSnapshot({ version: 3, workMode: 'github_managed' });
+  for (const conflict of [switched, { ...original, sessions: switched.sessions }]) {
+    snapshots.set(mirroredId, conflict);
+    await expect(commands.takeover(alice, mirroredId, resumeInput)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+    await expect(commands.takeoverPreview(alice, mirroredId)).rejects.toThrow('TAKEOVER_UNAVAILABLE');
+    expect(commits).toHaveLength(0);
+    expect(store.getTakeoverIntent(mirroredId)).toBeUndefined();
+    expect(store.run(mirroredId)).toMatchObject({ workMode: 'factory_managed', syncMode: 'mirrored', ownershipEpoch: 1 });
+  }
+
+  // Successful factory_managed resume with clearGuidance: true
+  snapshots.set(mirroredId, original);
   await commands.takeover(alice, mirroredId, resumeInput);
   expect(commits).toHaveLength(1);
   expect(commits[0]!.expectedHeadSha).toBe('d'.repeat(40));
@@ -2286,10 +2298,10 @@ it('covers takeover intent reconciliation variants, commitSnapshot error cleanup
         active: true, usageSource: null, usage: null, createdAt: '2026-12-10T11:50:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
       },
       {
-        id: 'sess-inactive-keep', pieceId: 'p1', role: 'reviewer', workMode: 'github_managed',
-        model: 'claude-sonnet-4', reasoningEffort: null, sessionId: 'gh-p1', sessionUrl: null, headSha: null,
-        pendingTurnId: null, providerState: 'in_progress', observedAt: '2026-12-10T11:58:00.000Z',
-        active: true, usageSource: null, usage: null, createdAt: '2026-12-10T11:50:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
+        id: 'sess-inactive-keep', pieceId: 'p1', role: 'reviewer', workMode: 'factory_managed',
+        model: 'claude-sonnet-4', reasoningEffort: null, sessionId: 'sdk-p1', sessionUrl: null, headSha: null,
+        pendingTurnId: null, providerState: 'completed', observedAt: '2026-12-10T11:58:00.000Z',
+        active: false, usageSource: null, usage: null, createdAt: '2026-12-10T11:50:00.000Z', updatedAt: '2026-12-10T11:58:00.000Z',
       },
     ],
     effects: [

@@ -326,6 +326,46 @@ it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
   expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
 });
 
+function changeTeamRunsOnIssueRead(mode: TeamRunSettings['mode']) {
+  const world = fixture();
+  const { ports, state } = world;
+  const readIssue = ports.github.issue;
+  vi.spyOn(ports.github, 'issue').mockImplementationOnce(async (number) => {
+    const issue = await readIssue(number);
+    state.settings = { mode };
+    return issue;
+  });
+  return world;
+}
+
+it.each([
+  ['factory_managed', 'off', 'RUNS_DISABLED'],
+  ['github_managed', 'off', 'RUNS_DISABLED'],
+  ['github_managed', 'factory_managed', 'MODE_DISABLED'],
+] as const)('refuses %s when Team runs changes to %s during the final issue read', async (workMode, mode, code) => {
+  const { runs, db, state, ports, enqueued } = changeTeamRunsOnIssueRead(mode);
+  const input = startRun({ workMode, expectedConnectionGeneration: 1 });
+  await expect(runs.port.start(alice, 'conn', input)).rejects.toMatchObject({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code }],
+  });
+  expect(db.prepare('SELECT id FROM runs').all()).toEqual([]);
+  expect(db.prepare('SELECT request_id FROM run_requests').all()).toEqual([]);
+
+  state.settings = offered;
+  await runs.runNext();
+  expect(enqueued).toEqual([]);
+  expect(ports.state.issues[0]?.assignment).toBeNull();
+});
+
+it('admits a still-allowed runtime and replays its receipt even after Team runs turns off', async () => {
+  const { runs, state } = changeTeamRunsOnIssueRead('factory_managed');
+  const input = startRun({ workMode: 'factory_managed', expectedConnectionGeneration: 1 });
+  const accepted = await runs.port.start(alice, 'conn', input);
+  expect(accepted.state).toBe('planning');
+  state.settings = { mode: 'off' };
+  expect(await runs.port.start(alice, 'conn', input)).toEqual(accepted);
+});
+
 it('holds active runs while team runs are off for them, and resumes them once they are back on', async () => {
   const world = fixture();
   const { runs, state, ports, clock, enqueued } = world;
@@ -1866,17 +1906,26 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
   expect(observedSignal!.aborted).toBe(false);
 
   const remoteSnapshot = stepDownRuns.serializeRunForBranch(cleanId)!.snapshot;
-  const stepDownOutcome = stepDownRuns.hydrateRunSnapshot({
-    snapshot: {
-      ...remoteSnapshot,
-      ownership: {
-        ...remoteSnapshot.ownership,
-        deviceId: 'remote-device-99',
-        deviceName: 'Remote-Box',
-        epoch: remoteSnapshot.ownership.epoch + 1,
-      },
-      snapshotVersion: remoteSnapshot.snapshotVersion + 1,
+  const takeover = {
+    ...remoteSnapshot,
+    ownership: {
+      ...remoteSnapshot.ownership,
+      deviceId: 'remote-device-99',
+      deviceName: 'Remote-Box',
+      epoch: remoteSnapshot.ownership.epoch + 1,
     },
+    snapshotVersion: remoteSnapshot.snapshotVersion + 1,
+  };
+  const switched = { ...takeover, config: { ...takeover.config, workMode: 'factory_managed' as const } };
+  expect(stepDownRuns.wouldStepDownOwnedRun({ snapshot: switched, connection, requesterId: 'alice' })).toBe(false);
+  expect(stepDownRuns.hydrateRunSnapshot({
+    snapshot: switched, blobSha: 'd'.repeat(40), connection, requesterId: 'alice',
+  })).toBe('invalid');
+  expect(observedSignal!.aborted).toBe(false);
+  expect(store.run(cleanId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, workMode: 'github_managed' });
+
+  const stepDownOutcome = stepDownRuns.hydrateRunSnapshot({
+    snapshot: takeover,
     blobSha: 'c'.repeat(40),
     connection,
     requesterId: 'alice',

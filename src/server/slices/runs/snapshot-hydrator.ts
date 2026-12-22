@@ -1,6 +1,7 @@
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import {
+  matchesRunRuntime,
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RunBranchSnapshot,
   type WorkItemBranchMetadata,
@@ -675,6 +676,7 @@ function hydrateProjection(input: Projection): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
   const local = input.store.run(bundle.run.id);
+  if (!matchesRunRuntime(input.snapshot, local?.workMode)) return 'invalid';
   if (
     local
     && (
@@ -905,7 +907,8 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     if (
       local.repoId !== input.connection.repoId ||
       local.requesterId !== input.requesterId ||
-      local.providerRepoId !== input.connection.repositoryId
+      local.providerRepoId !== input.connection.repositoryId ||
+      !matchesRunRuntime(input.snapshot, local.workMode)
     ) {
       return false;
     }

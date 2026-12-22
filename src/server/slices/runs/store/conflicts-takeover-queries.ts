@@ -69,7 +69,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
       repo_owner=@repoOwner,repo_name=@repoName,provider_repo_id=@providerRepoId,default_branch=@defaultBranch,
       requester_login=@requesterLogin,requester_github_id=@requesterGithubId,
       work_item_key=@workItemKey,parent_issue_number=@parentIssueNumber,title=@title,issue_url=@issueUrl,
-      work_mode=@workMode,custom_instructions=@customInstructions,
+      custom_instructions=@customInstructions,
       planner_model=@plannerModel,planner_effort=@plannerEffort,implementer_model=@implementerModel,implementer_effort=@implementerEffort,
       reviewer_model=@reviewerModel,reviewer_effort=@reviewerEffort,reviewer_same_family=@reviewerSameFamily,
       merger_model=@mergerModel,merger_effort=@mergerEffort,conflict_max_attempts=@conflictMaxAttempts,conflict_stage_ms=@conflictStageMs,
@@ -351,6 +351,7 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
   }
 
   function applyHydratedRun(input: HydratedRunBundle): HydrateRunResult {
+    if (input.sessions.some((session) => session.workMode !== input.run.workMode)) return 'invalid';
     const local = load(input.run.id);
     if (!local) {
       writeHydratedBundle(input, false);
@@ -359,7 +360,8 @@ export function createConflictsAndTakeoverQueries(ctx: RunStoreContext) {
     if (
       local.repoId !== input.run.repoId ||
       local.requesterId !== input.run.requesterId ||
-      local.providerRepoId !== input.run.providerRepoId
+      local.providerRepoId !== input.run.providerRepoId ||
+      local.workMode !== input.run.workMode
     ) {
       return 'invalid';
     }

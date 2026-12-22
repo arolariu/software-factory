@@ -1436,6 +1436,9 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
 
   // 1. Insert full mirrored run across all 10 tables
   const bundleV2 = makeHydratedBundle('run-remote-1', { workItemKey: '42', ownershipEpoch: 1, snapshotVersion: 2 });
+  expect(store.hydrateMirroredRun({
+    ...bundleV2, sessions: [{ ...bundleV2.sessions[0]!, workMode: 'factory_managed' }, bundleV2.sessions[1]!],
+  })).toBe('invalid');
   expect(store.hydrateMirroredRun(bundleV2)).toBe('inserted');
 
   expect(store.run('run-remote-1')).toMatchObject({
@@ -1485,7 +1488,7 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
   expect(store.conflictStage('run-remote-1')).toBeUndefined();
 
   // 4. Local owned run ignores same-epoch/same-device snapshot, but steps down on higher epoch while keeping run_requests
-  const ownedId = store.createRun(newRun(50, { ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
+  const ownedId = store.createRun(newRun(50, { workMode: 'github_managed', ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
   const startReceipt = store.recordRequest('alice', 'start-owned', 'start', 'fp-owned', ownedId);
   expect(store.hydrateMirroredRun(makeHydratedBundle(ownedId, {
     workItemKey: '50', ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop', ownershipEpoch: 1, snapshotVersion: 5,
@@ -1513,7 +1516,7 @@ it('hydrateMirroredRun atomically upserts all 10 tables, ignores stale snapshots
   expect(store.receipt('alice', 'start-owned', 'start', 'fp-owned')).toEqual(startReceipt);
 
   // 5. stepDownToMirrored returns undefined when not stepped down, and updated RunRecord when stepped down
-  const owned2 = store.createRun(newRun(51, { ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
+  const owned2 = store.createRun(newRun(51, { workMode: 'github_managed', ownerDeviceId: 'dev-local', ownerDeviceName: 'Alex-Desktop' }));
   expect(store.stepDownToMirrored('missing-run', makeHydratedBundle('missing-run'))).toBeUndefined();
   expect(store.stepDownToMirrored(owned2, makeHydratedBundle('different-id'))).toBeUndefined();
   expect(store.stepDownToMirrored(owned2, makeHydratedBundle(owned2, {
@@ -1725,7 +1728,7 @@ it('costHydrationCandidates skips sessions belonging to mirrored runs', () => {
   expect(candidates.map((s) => s.id)).toEqual([ownedSession1.id, ownedSession2.id]);
 });
 
-it('hydrateMirroredRun and stepDownToMirrored reject run IDs owned by another repo, requester, or providerRepoId without altering the existing run', () => {
+it('hydrateMirroredRun and stepDownToMirrored reject a change to the repository, requester or runtime of an existing run', () => {
   const { db, store } = fixture();
   db.exec(`
     INSERT INTO users VALUES ('charlie');
@@ -1736,7 +1739,7 @@ it('hydrateMirroredRun and stepDownToMirrored reject run IDs owned by another re
     INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('conn-charlie','repo','charlie','id-charlie',1);
   `);
 
-  const existingId = store.createRun(newRun(80));
+  const existingId = store.createRun(newRun(80, { workMode: 'github_managed' }));
   const before = store.run(existingId)!;
 
   // Conflicting repoId (even with higher ownershipEpoch)
@@ -1754,6 +1757,10 @@ it('hydrateMirroredRun and stepDownToMirrored reject run IDs owned by another re
   const diffRequester = makeHydratedBundle(existingId, { ownershipEpoch: 5, snapshotVersion: 10, includeChildren: false });
   diffRequester.run = { ...diffRequester.run, requesterId: 'charlie', connectionId: 'conn-charlie', identityId: 'id-charlie' };
   expect(store.hydrateMirroredRun(diffRequester)).toBe('invalid');
+
+  const switched = makeHydratedBundle(existingId, { workItemKey: '80', ownershipEpoch: 5, workMode: 'factory_managed' });
+  expect(store.stepDownToMirrored(existingId, switched)).toBeUndefined();
+  expect(store.hydrateMirroredRun(switched)).toBe('invalid');
 
   // Existing run was never modified or stepped down
   expect(store.run(existingId)).toEqual(before);

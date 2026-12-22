@@ -634,6 +634,14 @@ export function parseWorkItemBranchMetadata(
   return parsed;
 }
 
+/** All sessions, including completed ones, belong to the runtime selected at start. */
+export function matchesRunRuntime(
+  snapshot: Pick<RunBranchSnapshot, 'config' | 'sessions'>,
+  expected = snapshot.config.workMode,
+): boolean {
+  return snapshot.config.workMode === expected && snapshot.sessions.every((session) => session.workMode === expected);
+}
+
 /** Parses and validates `rawText` as an expected `RunBranchSnapshot` document, returning `null` on mismatch. */
 export function parseRunBranchSnapshot(
   rawText: string,
@@ -650,7 +658,8 @@ export function parseRunBranchSnapshot(
   if (
     parsed.provider !== expected.provider ||
     parsed.repository.repositoryId !== expected.repositoryId ||
-    parsed.runId !== expected.runId
+    parsed.runId !== expected.runId ||
+    !matchesRunRuntime(parsed)
   ) {
     return null;
   }

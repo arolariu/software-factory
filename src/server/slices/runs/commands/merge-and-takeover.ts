@@ -3,6 +3,7 @@ import type { CopilotAccountsDto } from '../../../../shared/slices/identity/sche
 import type { TakeoverPreviewDto, TakeoverRunDto } from '../../../../shared/slices/runs/schemas.js';
 import type { Requester } from '../../../../shared/core/types.js';
 import {
+  matchesRunRuntime,
   parseRunBranchSnapshot,
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RUN_SNAPSHOT_MAX_BYTES,
@@ -285,6 +286,12 @@ export interface TakeoverCommandsDeps {
 export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
   const { store, owned, fingerprint, now } = deps;
 
+  async function readTakeoverSnapshot(port: RunTakeoverPort, requester: Requester, run: RunRecord) {
+    const remote = await port.readRemoteSnapshot(requester, run);
+    if (!remote || !matchesRunRuntime(remote.snapshot, run.workMode)) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+    return remote;
+  }
+
   function reconcilePendingTakeover(
     takeoverPort: RunTakeoverPort,
     requester: Requester,
@@ -370,8 +377,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         throw new ApiFailure('TAKEOVER_UNAVAILABLE');
       }
       const existingIntent = store.getTakeoverIntent(runId);
-      const remote = await port.readRemoteSnapshot(requester, run);
-      if (!remote) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+      const remote = await readTakeoverSnapshot(port, requester, run);
       const localInstance = deps.instance?.get();
       if (
         existingIntent &&
@@ -488,8 +494,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         }
       }
       const existingIntent = store.getTakeoverIntent(runId);
-      const remote = await takeoverPort.readRemoteSnapshot(requester, initial);
-      if (!remote) throw new ApiFailure('TAKEOVER_UNAVAILABLE');
+      const remote = await readTakeoverSnapshot(takeoverPort, requester, initial);
       if (store.receipt(requester.id, input.requestId, 'takeover', signed)) return;
       const localInstance = deps.instance.get();
       if (existingIntent) {
@@ -710,7 +715,7 @@ export function createTakeoverCommands(deps: TakeoverCommandsDeps) {
         });
       } catch (error) {
         if (error instanceof ApiFailure && error.code === 'RUN_STATE_CHANGED') {
-          const afterError = await takeoverPort.readRemoteSnapshot(requester, initial).catch(() => null);
+          const afterError = await readTakeoverSnapshot(takeoverPort, requester, initial).catch(() => null);
           if (
             afterError &&
             afterError.snapshot.ownership.deviceId === localInstance.instanceId &&

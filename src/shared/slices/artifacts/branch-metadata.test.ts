@@ -521,6 +521,8 @@ describe('branch metadata schemas and parsers', () => {
     for (const invalid of [
       { ...valid, config: { ...valid.config, workMode: 'byoc' } },
       { ...valid, sessions: valid.sessions.map((session) => ({ ...session, workMode: 'byoc' })) },
+      { ...valid, config: { ...valid.config, workMode: 'factory_managed' } },
+      { ...valid, sessions: valid.sessions.map((session) => ({ ...session, workMode: 'factory_managed' })) },
     ]) {
       expect(parseRunBranchSnapshot(JSON.stringify(invalid), expected)).toBeNull();
     }
