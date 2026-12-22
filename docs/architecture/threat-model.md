@@ -161,7 +161,10 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   verifies a GitHub-signed owner commit (`verified === true`,
   `author.id === ownerGithubId`, and `committer.id === ownerGithubId` or
   `committer.login === 'web-flow'`) at the hydrated commit SHA—preserving local
-  state and flagging `drifted` (`EXTERNAL_COMMITS_DETECTED`) if unverified.
+  state and flagging `drifted` (`EXTERNAL_COMMITS_DETECTED`) if unverified
+  or if the claim changes the run's runtime. Rechecking an unchanged manifest
+  cannot resolve that conflict. The outbox hydrates the current head before
+  serializing queued runs and checks that head under the write lock.
   Pre-upgrade legacy runs (`legacy_free_text_redacted = 1`) omit private
   free-text guidance during automatic historical backfill. Before an owned run
   makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or
@@ -171,8 +174,8 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   takeover or remote stop (zero primary quota on `304 Not Modified`), cancels
   in-flight run contexts, and re-checks live ownership/epoch at every
   external-effect boundary (`effects-runner.ts` and `executeMerge`) before
-  issuing any write (failing open locally if the branch is unavailable or
-  drifted). Clicking **Take over on this device** calls
+  issuing any write. The engine can proceed locally on an unavailable branch
+  but not on recorded drift. Clicking **Take over on this device** calls
   `GET /api/runs/:id/takeover-preview`, which lazily inspects the latest commit
   touching `runs/<run-id>.json` at the exact reviewed commit SHA
   (`GET /repos/{owner}/{repo}/commits?sha=<headSha>&path=runs/<run-id>.json&per_page=1`)

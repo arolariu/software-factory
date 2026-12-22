@@ -75,7 +75,9 @@ shared schema does not by itself make a capability available.
   retires all buffers; a failed or malformed account read does not.
   Losing repository access or observing a new connection generation retires
   that connection's drafts, private views and shared queue snapshots without
-  remounting unrelated settings editors.
+  remounting unrelated settings editors. A temporary **unchecked** result
+  closes Workbench details but keeps a dispatched run request or refusal
+  for the same owner and connection. It does not authorize a retry.
   See the [portal map](diagrams/x1-portal-sitemap.md).
 - [Shell banners](../../src/web/shell/layout/ShellBanners.svelte) put recovery
   for an unconfirmed write first, then connection health, then build updates.
@@ -178,9 +180,10 @@ shared schema does not by itself make a capability available.
   older database before migrating it and checks the schema. If [credential
   references remain or cleanup is pending](data-model.md#migrations), the portal
   must open and verify the existing vault before serving. A missing retired
-  entry needs a deletion receipt in that vault, not just a matching key. Workers
-  start after the listener binds. Shutdown drains requests and workers before
-  closing the stores and releasing the lock.
+  entry needs a deletion receipt in that vault, not just a matching key.
+  Startup keeps recovery messages separate from [sanitized diagnostics](diagrams/t2-telemetry-flow.md)
+  for the underlying storage failure. Workers start after the listener binds.
+  Shutdown drains requests and workers before closing the stores and releasing the lock.
 
 ## How work moves
 
@@ -358,8 +361,9 @@ CSRF, link a late receipt and retain an unconfirmed request for exact retry.
 Each current Workbench page, including **Load more**, can replace receipts
 that existed when its read began. An older read cannot erase a late receipt.
 If Sync exposes an issue before its publication reply arrives, a later row
-start takes precedence even after the owner changes filters. A failed access
-refresh leaves the row available for inspection, not for starting another run.
+start takes precedence even after a filter change or a cancelled CSRF read.
+The delayed reply cannot revive the original choice. A failed access refresh
+leaves the row available for inspection, not for starting or retrying a run.
 A reconnect retires the old request. If Issues sees the new connection before
 the portal does, **Refresh connections** updates the portal without starting work.
 A withdrawn model or changed issue is a refusal, not an uncertain write.
@@ -382,7 +386,9 @@ Operational warnings use neutral labels, reserving amber for decisions.
    policy after the final provider reads and before recording a new run. GitHub.com
    supports `github_managed` and `factory_managed`. Classic Git offers only
    `factory_managed`. The [run store](../../src/server/slices/runs/store/store.ts)
-   records the selection and starts the run in `planning`.
+   records the selection and starts the run in `planning`. Identical overlapping
+   [start requests](../../src/server/slices/runs/commands/start.ts) share the
+   admission result. A different request cannot take the pending ID.
 2. Both runtimes use one draft pull request. The planner writes
    `plan.md` and `adr.md` under `docs/plans/issue-<number>/` in the **target repository**.
    The owner approves a revision, asks for changes or rejects it. [Instruction validators](../../src/server/slices/runs/instructions/)
@@ -524,6 +530,9 @@ uses a separate Git branch, not a shared data directory. [Metadata sync](../../s
 coalesces writes, checks remote changes and hydrates run snapshots. A mirrored run is
 read-only. **Take over** verifies ownership and advances the ownership epoch with a
 conditional write; the prior instance checks ownership before further writes.
+An unchanged manifest is not proof that a disputed run was repaired. The
+[outbox](diagrams/s13-artifact-sync.md) also checks ownership when Jobs Sync
+has advanced the branch ahead of the local run data.
 See [artifact data and recovery](data-model.md#artifact-branch).
 
 Classic Git keeps full issues and discussion in Git. Its [checkpoints](../../src/server/slices/runs/local-checkpoint.ts)

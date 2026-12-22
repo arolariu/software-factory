@@ -19,7 +19,17 @@ sequenceDiagram
       Store-->>Outbox: Defer update and hold dependent work
     end
   else GitHub
-    Outbox->>Store: Publish coalesced run and work-item updates
+    opt Queued runs and a head not yet hydrated
+      Outbox->>Store: Hydrate the current head before serializing
+      break Ownership unverified or hydration failed
+        Store-->>Outbox: Hold pending updates
+      end
+      Store->>DB: Cancel updates for runs now owned elsewhere
+    end
+    Outbox->>Store: Publish remaining updates against the checked head
+    break Head changed while waiting for the write lock
+      Store-->>Outbox: Defer and recheck
+    end
     Store->>Repo: Commit against expected head
     alt Confirmed
       Repo-->>Store: New commit
@@ -56,8 +66,9 @@ reordered arrays do. Only the current schema validates run records.
 The parser rejects sessions that disagree with the run's runtime. Hydration
 also rejects a different runtime for a known run before replacing local history.
 If a conflicting snapshot claims a newer owner, the branch enters drift.
-The factory keeps the previous hydration watermark and holds local writes,
-including queued snapshots, until the branch is repaired and verified.
+**Jobs Sync** cannot clear that conflict by verifying the manifest and root
+tree again. The factory keeps the previous hydration watermark and holds
+queued snapshots until it can verify run ownership on a repaired branch.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous

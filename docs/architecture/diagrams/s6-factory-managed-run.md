@@ -10,16 +10,20 @@ sequenceDiagram
   participant SDK as Copilot SDK supervisor
   participant Repo as Hosted or Classic Git repository
   Owner->>Engine: Start factory-managed run
-  Engine->>Workspace: Check host Git without using a cached result
-  Engine->>Repo: Verify issue and write access
-  break Prerequisite failed
-    Engine-->>Owner: Explain why and require a fresh choice
+  alt Same request pending or already accepted
+    Engine->>Engine: Wait for the first admission or read its receipt
+  else New start
+    Engine->>Workspace: Check host Git without using a cached result
+    Engine->>Repo: Verify issue and write access
+    break Prerequisite failed
+      Engine-->>Owner: Explain why and require a fresh choice
+    end
+    Engine->>Engine: Commit the run and start receipt
   end
-  Engine->>Engine: Commit the run and start receipt
   opt Classic Git
     Engine->>Repo: Publish the tracker checkpoint
     break Checkpoint not confirmed
-      Engine-->>Owner: Retry with the same request ID, not a second start
+      Engine-->>Owner: Restore access and retry with the same request ID, not a second start
     end
   end
   Engine->>Workspace: Prepare private branch and checkout

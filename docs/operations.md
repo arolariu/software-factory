@@ -333,6 +333,10 @@ even in **Custom agentic run**. If the repository was reconnected, use
 does not start a run. If you published the issue, it stays published.
 If a refresh failed, wait for a successful access check before starting
 from the retained queue. A previous refusal still requires a fresh choice.
+If a newly published issue appeared in Sync and you started from that
+row, the late publication response will not start the original choice.
+If your newer start was cancelled before it was sent, reopen the issue
+and review the runtime again.
 If the queue hides that issue, use **Show work item** in the refusal notice.
 The action says when it will also clear filters. You can still publish other
 work items while a prerequisite is unavailable.
@@ -341,7 +345,10 @@ If the issue changed, sync and check that it is open. With Team runs off,
 use **Open settings** and sync issues after changing the policy.
 
 Collapsing a row in Issues or Workbench does not cancel a submitted start.
-Reopen it to see a late confirmation or **Retry start**. A Classic Git
+Reopen it to see a late confirmation or **Retry start**. If Workbench
+temporarily cannot verify access, use **Sync** and reopen the same issue.
+A retry keeps the original request and settings. A definite refusal instead
+requires you to choose a runtime again. A Classic Git
 checkpoint can fail after the run was saved. If the artifact branch is
 checked out, switch every worktree off that branch before retrying.
 Use the original request rather than creating a second issue or choosing
@@ -438,12 +445,15 @@ Listing a server's tools does not authorize any session to invoke them.
 - **When upgrading to schema v54**, upgrade installations sharing an artifact
   branch together. Older builds may reject the new run schema. If the upgrade
   reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
-  previous version if there is unsupported run or job history. Stopping runs
+  previous version if there is unsupported run or job history. This includes
+  an inactive session whose runtime differs from its parent run. Stopping runs
   or deleting jobs does not remove that history. If only pending writes block
   the upgrade, reconcile them in the previous version and retry. Do not force
   a version change.
 - **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
-  access to both databases. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
+  access to both databases. If telemetry is enabled, check the matching
+  [diagnostic event](architecture/diagrams/t2-telemetry-flow.md) for a storage
+  error code before restoring a backup. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
   both require an initialized vault and its original key. If either is missing,
   unreadable or invalid, or a live entry is missing, stop the factory.
   Restore both databases from the same backup with the matching key. Do not

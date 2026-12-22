@@ -33,7 +33,11 @@ sequenceDiagram
     else Shared hosted branch
       A->>GH: Check ownership before further writes
       GH-->>A: New owner and epoch
-      A->>A: Step down to mirrored state
+      alt Verified claim for the same runtime
+        A->>A: Step down to mirrored state and cancel queued snapshots
+      else Untrusted or conflicting claim
+        A->>A: Keep local history and hold writes pending verified repair
+      end
     end
   end
 ```

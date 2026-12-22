@@ -53,6 +53,9 @@ to bypass both the offer and host Git caches. Ordinary reads retain their
 access** before reloading. None of these actions starts a run. After a
 refusal or access recovery the owner must select a runtime again.
 If an Issues refresh fails, retained rows cannot start runs or bypass that choice.
+This also applies to a delayed **Create work item and start** response.
+Choosing a run from the newly visible row cancels the older launch intent,
+even if the newer choice never reaches the server.
 Reloading options in **Custom agentic run** does not restore a default
 while that choice is pending. A withdrawn model is identified
 in the corresponding role's `model` field. If Team runs are off, a published
@@ -65,12 +68,17 @@ checkpoint after admission. `X-Effect-State: uncertain` distinguishes this
 from a refusal. **Retry start** uses the original inputs and request ID, not
 new defaults. A CSRF failure before receipt lookup cannot settle an earlier
 request. Issues and Workbench retain the attempt while its row is collapsed.
+Workbench also retains it through a temporary **unchecked** result for the
+same connection. Restore access before retrying. A refusal instead requires
+a new runtime choice; checking access never selects a replacement.
 
 The portal sends `expectedConnectionGeneration` on starts and retries when
 the connection lists a generation. Admission checks it before reading the
 target and checks the binding and Team runs policy again after the final
 provider reads. A newly disallowed start creates neither a run nor a receipt.
-An existing receipt can still answer the original request. If the queue and
+Identical starts that overlap share one admission result. Once committed,
+the receipt answers the original request. Different inputs or another target
+with the same ID return `REQUEST_ID_REUSED` in either case. If the queue and
 portal disagree after a reconnect, refresh connections before starting new
 work. The old command cannot cross that boundary.
 

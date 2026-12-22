@@ -119,7 +119,11 @@ expire. Protect backups separately: pruning the database does not edit them.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
-- `run_requests` records command receipts. [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
+- `run_requests` records command receipts. Before a start receipt exists,
+  [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
+  admission only if the owner, request ID and fingerprint match. A refusal
+  releases the pending ID without creating a receipt.
+  [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
   deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
@@ -206,6 +210,11 @@ A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
 the request to an ownership epoch and, for resume, the reviewed snapshot blob.
 `run_takeover_intents` preserves the pending handoff across a lost response.
 The old installation checks ownership before further external writes.
+Jobs Sync can advance `last_factory_commit_sha` without reading runs. Before
+serializing queued runs, the outbox hydrates that head if it differs from
+`last_hydrated_commit_sha`. It checks the head again under the write lock.
+An unresolved ownership conflict keeps the prior watermark and the queued
+update; a verified takeover cancels the previous owner's update.
 
 ## Files and backups
 
@@ -228,8 +237,11 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 
 [Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
 restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
-It clears an unsupported default without changing model selections. Incompatible
-work or unresolved writes block the transaction, leaving the prior version intact.
+It clears an unsupported default without changing model selections. Every
+session, including an inactive one, must match its parent run's runtime.
+The upgrade rejects a mismatch even when both modes are supported, rather
+than rewriting history or leaving a run that cannot be published.
+Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
 Only a pending write can be reconciled and retried. Unsupported run or job
 history requires the [previous build](../operations.md#recovery-and-backups).
 

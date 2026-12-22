@@ -128,8 +128,8 @@ sequenceDiagram
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
-      break Sync already exposed the issue and the owner started it
-        Portal-->>Owner: Keep the newer choice even if the row is now filtered out
+      break Sync exposed the issue and the owner chose a start on its row
+        Portal-->>Owner: Do not revive the older launch even if the newer CSRF read was cancelled
       end
       break Queue and portal see different generations of the connection
         Portal-->>Owner: Refresh connections and reopen the published issue
@@ -139,11 +139,14 @@ sequenceDiagram
       end
       opt An actionable launch is available
         Portal->>Factory: Fetch CSRF
-        Portal->>Portal: Recheck the pending command, owner and connection
+        Portal->>Portal: Recheck the pending command, owner, connection and current access
         break Row access stale or original binding retired
           Portal-->>Owner: No start sent
         end
         Portal->>Factory: Start with a separate request ID and the reviewed connection generation
+        opt Overlapping retry with identical inputs
+          Factory->>Factory: Share the first admission instead of probing again
+        end
         Factory->>Factory: Recheck the binding and Team runs policy after provider reads
       end
       alt No usable offer or a definite refusal
@@ -155,7 +158,7 @@ sequenceDiagram
         Portal-->>Owner: Require a fresh runtime choice
       else Start sent but unconfirmed, including a failed Classic Git checkpoint
         Portal->>Portal: Keep the command in Issues or Workbench even if the row closes
-        Portal-->>Owner: Offer to retry the same run request only
+        Portal-->>Owner: Offer the exact retry only with current access to the same connection
       else Run confirmed
         Factory-->>Portal: Link the run even if the row is collapsed
       end

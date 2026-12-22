@@ -9,6 +9,9 @@ sequenceDiagram
   participant GitHub
   participant Agent as Copilot cloud agent
   Owner->>Factory: Start GitHub-managed run
+  break Same request pending or already accepted
+    Factory-->>Owner: Share the pending result or return the receipt without a second admission
+  end
   Factory->>GitHub: Recheck assignment, issue and repository access
   break Prerequisite failed
     Factory-->>Owner: Explain why and require a fresh choice
