@@ -9,17 +9,82 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-22T09:45:23.183Z
 startedAt: 2026-12-22T09:00:23.183Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-22T09:01:06.121Z
+durationSec: 43
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.647
+outcome: needs_decision
+summary: "Desktop and BYOC Runner failed together on seven commits, including the supplied main head. Keep that work in
+  #163. One new draft targets brainstorming retry logic for inspection; no source-level duplication was verified."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (d8893bd): 20 open PRs, 18 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 0bb26b31ecb44addf810b254248fa475d308d3936d14b88ddd497c478fb69d4f
+output:
+  reportMarkdown: >-
+    # Daily groomer — 2026-12-22
+
+
+    **Scope:** I reviewed the snapshot at `d8893bded4c2`. I could not pull `main` or inspect project files or workflow
+    logs, so the findings below distinguish observed failures from refactoring candidates.
+
+
+    | Area | Evidence | Recommended action |
+
+    |---|---|---|
+
+    | CI reliability | Desktop and BYOC Runner both failed on seven distinct commits. At the supplied head, both
+    [Desktop](https://github.com/arolariu/software-factory/actions/runs/50799759999) and [BYOC
+    Runner](https://github.com/arolariu/software-factory/actions/runs/50799759990) failed. | Keep diagnosis in #163 and
+    its draft plan #164. Record the first failing step from each log before deciding whether the causes are related.
+    BYOC retirement in #177 would not by itself resolve Desktop. |
+
+    | Runtime scope | Open PR #177 proposes retiring BYOC, while #152 requests pause/resume for three runtimes and #120
+    explicitly includes BYOC. | If #177 merges, revise the acceptance criteria in #152 and #120. Compare the remaining
+    factory-managed MCP work in #120 with #118 before scheduling both. No new issue is needed. |
+
+    | Core and tooling | #167 already covers replacement of custom diff, YAML, cache, queue and cron logic; #175 covers
+    coverage performance and batched Git reads. | Review those PRs rather than opening parallel refactoring issues. |
+
+    | Brainstorming recovery | Recent commits address stage recovery, worker-stop checks, retry context and receipt
+    preservation. They identify a specific path to inspect, but do not establish that its rules are duplicated. | Draft
+    one bounded investigation for @​arolariu. Extract shared logic only if multiple paths enforce the same rule. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Check whether brainstorming retry and recovery enforce the same rules in multiple places
+    summary: "Trace retry eligibility and completed-stage reuse through the recovery changes merged in #176. Consolidate
+      only rules that are demonstrably duplicated."
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      **Why this path:** `8c44ba85b15a` addresses recovery without replaying the team, `27b3cb93bf8c` checks worker
+      shutdown and context before retry, and `61a1e138f94e` preserves progress and receipts. These changes concern
+      related decisions, but worker lifecycle and stage reuse may belong in different places.
+
+
+      **Work:** Trace a retry from the request to worker start and stage selection. Identify the file and symbol that
+      decides whether the prior worker has stopped, whether the retry context is valid, and which completed stages can
+      be reused. Compare those decisions with failed-stage recovery.
+
+
+      **Done when:** If two paths independently implement the same decision, cite both call sites and consolidate that
+      decision without changing behavior. Use focused cases to show that a still-running worker blocks a replacement and
+      that an eligible retry reuses completed-stage receipts. If each rule already has one owner, record the relevant
+      symbols and close without a code change.
+    labels:
+      - backend
+      - agentic-run
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
