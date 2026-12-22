@@ -83,6 +83,9 @@ Use the [native CI prerequisites](../.github/workflows/desktop-ci.yml) and
 the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
+Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
+does not require Rust. The native smoke tests, development shell and package
+build still require the pinned Rust toolchain.
 Treat the [packager's](../scripts/package-desktop-sidecar.sh) unsigned development
 artifacts as test builds.
 
@@ -329,6 +332,11 @@ start again. If you published the issue at the same time, it stays published.
 If the queue hides that issue, use **Show work item** in the refusal notice.
 The action says when it will also clear filters. You can still publish other
 work items while a prerequisite is unavailable.
+If a model was withdrawn, reload options and choose an available model.
+If the issue changed, sync and check that it is open. With Team runs off,
+use **Open settings** and sync issues after changing the policy.
+Collapsing a row does not cancel a start. Reopen the row to see a late
+confirmation or retry the same request.
 For an unconfirmed start, retry the original request rather than creating a
 second issue or choosing another runtime.
 
@@ -358,12 +366,15 @@ over them. **Jobs** reopens unsaved instructions and their note on the
 original version. Review the latest version in **History** before saving a
 new one. Save before reloading the browser or signing out.
 
-If **Jobs** cannot confirm creation, the schedule may already be active.
-Use **Sync** in the same signed-in tab. Choose **View saved job** if it
-appears. If Sync verifies the repository and finds no matching job,
-**Retry original request** resends the original schedule and instructions,
-not later edits. **Start a separate job** stops tracking the old request
-without cancelling it. After a reload, check the saved jobs before creating
+If **Jobs** cannot confirm creation, the schedule may already be active,
+even after a rate limit. Use **Sync** in the same signed-in tab. Choose
+**View saved job** if it appears. An empty list is not enough to retry.
+When the server confirms that the original request can be retried, **Retry
+original request** resends the original schedule and instructions, not
+later edits. If verification fails, check access and the artifact branch,
+then sync again. If the request can no longer be retried, review the saved
+jobs before choosing **Start a separate job**. That choice does not submit
+or cancel anything. After a reload, check the saved jobs before creating
 another schedule.
 
 Visual evidence is off by default. When required for frontend work on either runtime,
@@ -415,8 +426,9 @@ Listing a server's tools does not authorize any session to invoke them.
   the upgrade, reconcile them in the previous version and retry. Do not force
   a version change. If [vault cleanup](architecture/data-model.md#migrations)
   fails after migration (`CREDENTIAL_CLEANUP_FAILED`), check write access to
-  both databases. A pending cleanup requires an existing, initialized vault.
-  If the vault is missing or invalid, stop the factory, restore both databases
+  both databases. A pending cleanup requires an existing, initialized vault
+  and its original key. If either is missing, unreadable or invalid, stop
+  the factory, restore both databases
   from the same backup and use the matching vault key. Do not create an empty
   vault. Restart the new build to retry cleanup.
 - **After an interrupted write**, inspect the linked issue, pull request or

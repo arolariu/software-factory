@@ -175,6 +175,16 @@ verified owner fast-forward can advance local state. Unexpected changes can
 put the branch in drift: inspect the diff before acknowledging it. Do not
 force-push or use the branch as a database backup.
 
+For [job creation](diagrams/s15-job-claims.md), a failed verification read
+can return a provider error such as HTTP 429 with `X-Effect-State: uncertain`.
+The status alone does not say whether the write happened. **Sync** checks the
+original owner, connection, job and request ID. Under the repository lock,
+the adapter verifies write access, the head and the absence of all files for
+that job before releasing an uncertain write for an explicit retry. A
+candidate commit must be reconciled, not released on a list miss. Sync
+never submits the job. A spent request or a lost in-memory timestamp for a
+reserved write cannot be replayed.
+
 Manifest v2 adds work-item and run metadata to the v1 namespaces. The
 [hydrator](../../src/server/slices/artifacts/metadata-sync/hydrator.ts) reads
 changed blobs, processing work items before runs. Sibling `schema.json` files
@@ -222,8 +232,12 @@ server or plugin deletion still removes its history.
 Only obsolete credential references are queued in the application database.
 With cleanup pending, [Identity](../../src/server/slices/identity/credentials.ts)
 requires an existing vault and verifies its stored marker against the key.
-A missing, uninitialized or mismatched vault stops startup without clearing
-the queue. Each deletion uses `synchronous = FULL` before the application
+A missing, uninitialized or mismatched vault or an unreadable key stops
+startup without clearing the queue. If a desktop data directory contains
+only the application database, the sidecar checks it after migration and
+before native key creation. Pending cleanup or surviving credential
+references require the matched backup. Each deletion uses
+`synchronous = FULL` before the application
 acknowledges the reference. If the process stops between those commits, the
 next start can safely repeat the deletion in the verified vault.
 

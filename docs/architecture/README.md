@@ -188,8 +188,11 @@ shared schema does not by itself make a capability available.
 The [management runtime](../../src/server/core/composition/management-runtime.ts) registers GitHub.com
 with one device-flow GitHub App. The owner claims the instance with an operator code and
 GitHub approval. Sign-in, repository access and Copilot linking have **separate grants**.
-The desktop supervisor supplies the native setup and vault-key channel. The normal CLI
-rejects legacy file-configured identity.
+The [desktop supervisor](diagrams/d1-deployment.md) supplies the native setup
+and vault-key channel. When an existing application database has neither a
+vault nor a native key, the sidecar checks for credential references under
+the instance lock before requesting a new key. The normal CLI rejects legacy
+file-configured identity.
 
 The shared [repository URL inspector](../../src/shared/slices/repo-connectors/url-parser.ts)
 recognizes GitHub.com, single-label GHE cloud hosts and complete Azure DevOps Services
@@ -347,8 +350,12 @@ This also applies [after publishing an issue](diagrams/s4-draft-and-publish-a-wo
 an unavailable offer or refused start leaves **New work item** available.
 If a filter hides the issue or its row is collapsed, the checked repository
 gets a notice with the reason and an action to reveal the issue. The portal
-clears filters only on request. An unconfirmed start retains the exact request
-for retry. None of these paths repeats publication.
+clears filters only on request. The [queue](../../src/web/slices/issues/run-starts.svelte.ts)
+keeps the command when the row collapses. It checks the owner and connection
+binding after fetching CSRF, links a late receipt and retains an unconfirmed
+request for exact retry. A reconnect retires that request. A withdrawn model
+or changed issue is a refusal, not an uncertain write. None of these paths
+repeats publication.
 [Run inputs](../../src/web/slices/runs/run-inputs.svelte.ts) bind plan feedback to
 its revision and conflict instructions to an attempt. While access or scope is
 unverified, retained run data is for inspection only. Plan decisions, retries,
@@ -535,17 +542,21 @@ portal keeps the draft and requires a new selection. It [checks the target
 again before dispatch](diagrams/s15-job-claims.md) and locks the form while
 creation is pending. Both creation paths wait for the model lookup. Only
 enabled models are offered for new jobs. If none are available, the form
-shows **Runtime default** and explains why. Loading a new catalog never
+shows **Runtime default** and explains why. If inspection discovers expired
+access, the form directs the owner to reconnect. Loading a new catalog never
 changes a saved model. **Stale Issue Hygiene** reports only on timestamped
 open issues in the supplied repository snapshot.
 
-If a creation response is lost, the schedule may already be active. The
+If a creation response is lost or verification fails after the Git write,
+the schedule may already be active. The
 [portal](../../src/web/slices/jobs/job-confirmations.ts) keeps the submitted
 name, settings, instructions and request ID in memory for that owner and
 repository across navigation. A poll or **Sync** can offer **View saved job**.
-Only a successful **Sync** that verifies the branch and finds no matching job
-allows **Retry original request**. It reuses the original inputs, not later
-edits. Starting a separate job requires confirmation and does not send it.
+An empty job list does not authorize a retry. **Sync** asks the server to
+[check the original request](data-model.md#sync-and-ownership). **Retry
+original request** requires a matching reply for the current head. It
+reuses the original inputs, not later edits. Starting a separate job
+requires confirmation and does not submit it.
 
 The [schedule preview](../../src/web/slices/jobs/components/CronSchedulePresets.svelte)
 formats the same three occurrences in job and browser time, including each
