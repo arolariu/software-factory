@@ -6,6 +6,8 @@ import { ApiFailure } from '../../../../../core/http/problems.js';
 import type { PlanV2 } from '../../../instructions/plan-v2.js';
 import { verdictProblemNote, type VerdictV2 } from '../../../instructions/verdict-v2.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
+import { createActivityEventBus } from '../../../activity/bus.js';
+import { createActivityIngest } from '../../../activity/ingest.js';
 import { createRunEffects } from '../../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../../store/store.js';
 import { createEffectsRunner } from '../../../effects-runner.js';
@@ -384,6 +386,7 @@ function fixture(options: FixtureOptions = {}) {
 
   const onAllPiecesReady = vi.fn(async (_ctx: LocalPhaseContext, _pull: PullInfo) => undefined);
 
+  const activityIngest = createActivityIngest({ store, bus: createActivityEventBus(), now });
   const ctx = (): LocalPhaseContext => {
     const latestRun = store.run(run.id)!;
     const phaseCtx: PhaseContext = {
@@ -391,6 +394,7 @@ function fixture(options: FixtureOptions = {}) {
       ports: strictPorts,
       store,
       effects: runner,
+      activityIngest,
       now,
       newId: () => 'id-1',
       signal: options.signal,
@@ -1614,7 +1618,7 @@ describe('factoryPieces — end-to-end sequential multi-piece flow', () => {
       status: 'completed',
       failureCategory: 'validation',
     });
-    expect(f.store.localSessionEvents(f.run.id).some((e) => e.kind === 'error')).toBe(true);
+    expect(f.store.activityEvents(f.run.id).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
   });
 
   it('wires phase agent, bundledScripts, toolContext on implement/review/fix and surfaces AGENT_QUESTION errorNote on needs_attention', async () => {

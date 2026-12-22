@@ -4,7 +4,8 @@ import { validatePlanDocuments } from '../../instructions/plan-v2.js';
 import { escapeJsonUntrusted, fenceUntrusted, isSafeRepoRelativePath } from '../../instructions/primitives.js';
 import { validateReviewDocument } from '../../instructions/verdict-v2.js';
 import { documentPaths, reviewPath } from '../github-managed/documents.js';
-import type { LocalPassKind, LocalSessionEventKind } from '../../types.js';
+import type { LocalPassKind } from '../../types.js';
+import type { SupervisorEventKind } from './sessions/types.js';
 import { redactSecrets } from '../../../../core/security/activity-redact.js';
 import type { HeadlessToolResult, LocalSdkTool } from './windows-shell-tool.js';
 
@@ -208,7 +209,7 @@ export function createLocalFactoryTools(options: {
   workspacePath: string;
   toolContext: LocalToolContextInput;
   recordActivity: (label: string) => void;
-  recordConsoleEvent: (kind: LocalSessionEventKind, summary: string, data?: Record<string, unknown>) => void;
+  recordConsoleEvent: (kind: SupervisorEventKind, summary: string, data?: Record<string, unknown>) => void;
   recordFinding?: (finding: RecordedFindingInput) => RecordedFindingOutcome;
   onAskRequester: (escalation: AgentQuestionEscalation) => void;
   now?: () => number;
@@ -325,12 +326,6 @@ export function createLocalFactoryTools(options: {
       });
 
       if (!validation.ok) {
-        recordConsoleEvent('tool_result', `submit_plan rejected: ${validation.problem}`, {
-          tool: 'submit_plan',
-          accepted: false,
-          problem: validation.problem,
-          diagnosticCount: validation.diagnostics.length,
-        });
         return jsonSuccess({
           accepted: false,
           problem: validation.problem,
@@ -342,12 +337,6 @@ export function createLocalFactoryTools(options: {
       const pieceCount = validation.plan.pieces.length;
       const pieceLabel = `${pieceCount} ${pieceCount === 1 ? 'piece' : 'pieces'}`;
       recordActivity(`Validated plan (${pieceLabel})`);
-      recordConsoleEvent('tool_result', `submit_plan accepted (${pieceLabel})`, {
-        tool: 'submit_plan',
-        accepted: true,
-        pieceCount,
-        issueNumber: validation.plan.issueNumber,
-      });
       return jsonSuccess(
         {
           accepted: true,
@@ -440,11 +429,6 @@ export function createLocalFactoryTools(options: {
             message: 'Review target context (pieceId, round, headSha, acceptanceCheckCount) is unavailable.',
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics });
       }
 
@@ -458,11 +442,6 @@ export function createLocalFactoryTools(options: {
             message: `Expected headSha ${expectedHeadSha}, got ${providedHeadSha}.`,
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics });
       }
 
@@ -479,13 +458,6 @@ export function createLocalFactoryTools(options: {
       });
 
       if (!validation.ok) {
-        recordConsoleEvent('tool_result', `submit_review rejected: ${validation.problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem: validation.problem,
-          diagnosticCount: validation.diagnostics.length,
-          path: relReviewPath,
-        });
         return jsonSuccess({
           accepted: false,
           problem: validation.problem,
@@ -503,23 +475,10 @@ export function createLocalFactoryTools(options: {
             message: `Provided verdict "${providedVerdict}" does not match review document verdict "${validation.verdict.verdict}".`,
           },
         ];
-        recordConsoleEvent('tool_result', `submit_review rejected: ${problem}`, {
-          tool: 'submit_review',
-          accepted: false,
-          problem,
-          path: relReviewPath,
-        });
         return jsonSuccess({ accepted: false, problem, diagnostics, path: relReviewPath });
       }
 
       recordActivity(`Validated review (${validation.verdict.verdict})`);
-      recordConsoleEvent('tool_result', `submit_review accepted (${validation.verdict.verdict})`, {
-        tool: 'submit_review',
-        accepted: true,
-        verdict: validation.verdict.verdict,
-        findingCount: validation.verdict.findings.length,
-        path: relReviewPath,
-      });
       return jsonSuccess({
         accepted: true,
         verdict: validation.verdict.verdict,

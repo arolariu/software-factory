@@ -10,7 +10,7 @@ import {
   recordSessionStarted,
 } from '../../../../../core/telemetry/domain.js';
 import { sanitizeAttributes } from '../../../../../core/telemetry/sanitize.js';
-import { createSdkEventNormalizer, type SdkEventNormalizer } from '../../../activity/normalize.js';
+import { createSdkEventNormalizer } from '../../../activity/normalize.js';
 import type { ActivityIngestPort } from '../../../activity/types.js';
 import { captureCost, costObservationMarker } from '../../../costs.js';
 import type { RunStore } from '../../../store/store.js';
@@ -79,7 +79,7 @@ export function executeSupervisedTurn(deps: {
   entry: RunningTurn;
   store: RunStore;
   createClient: LocalClientFactory;
-  activityIngest: ActivityIngestPort | undefined;
+  activityIngest: ActivityIngestPort;
   timeoutLimitMs: number;
   stallLimitMs: number;
   metricsLimitMs: number;
@@ -87,7 +87,6 @@ export function executeSupervisedTurn(deps: {
   retryBackoffMs: readonly number[];
   maxToolFailures: number;
   maxPermissionDenials: number;
-  maxEventsLimit: number;
   platform: NodeJS.Platform;
   now: () => number;
   emitLog: (entry: Record<string, unknown>) => void;
@@ -96,7 +95,7 @@ export function executeSupervisedTurn(deps: {
   const {
     input, entry, store, createClient, activityIngest, timeoutLimitMs, stallLimitMs,
     metricsLimitMs, maxRetries, retryBackoffMs, maxToolFailures, maxPermissionDenials,
-    maxEventsLimit, platform, now, emitLog, onSettled,
+    platform, now, emitLog, onSettled,
   } = deps;
   const outerController = entry.controller;
   const role = roleForPass(input.passKind);
@@ -127,10 +126,8 @@ export function executeSupervisedTurn(deps: {
 
       const bridge = createTurnConsoleBridge({
         input,
-        store,
         activityIngest,
         knownSecrets,
-        maxEventsLimit,
         now,
       });
 
@@ -298,16 +295,14 @@ export function executeSupervisedTurn(deps: {
           let questionEscalation: AgentQuestionEscalation | null = null;
           const guardRejectedToolCallIds = new Set<string>();
 
-          const normalizer: SdkEventNormalizer | null = activityIngest
-            ? createSdkEventNormalizer({
-                runId: input.runId,
-                sessionRowId: input.sessionRowId,
-                pieceId: input.pieceId,
-                runtimeSource: 'factory_managed',
-                knownSecrets: () => knownSecrets,
-                now,
-              })
-            : null;
+          const normalizer = createSdkEventNormalizer({
+            runId: input.runId,
+            sessionRowId: input.sessionRowId,
+            pieceId: input.pieceId,
+            runtimeSource: 'factory_managed',
+            knownSecrets: () => knownSecrets,
+            now,
+          });
 
           let shellFlushTimer: ReturnType<typeof setTimeout> | undefined;
           const clearShellFlushTimer = (): void => {
@@ -317,7 +312,6 @@ export function executeSupervisedTurn(deps: {
             }
           };
           const scheduleShellFlush = (): void => {
-            if (!normalizer) return;
             const delay = normalizer.nextFlushDelayMs();
             if (delay === null) {
               clearShellFlushTimer();
@@ -326,7 +320,6 @@ export function executeSupervisedTurn(deps: {
             if (shellFlushTimer !== undefined) return;
             shellFlushTimer = setTimeout(() => {
               shellFlushTimer = undefined;
-              if (!normalizer) return;
               try {
                 bridge.safeRecordActivityMany(normalizer.flushExpired());
               } catch {
@@ -337,7 +330,6 @@ export function executeSupervisedTurn(deps: {
           };
           const flushNormalizer = (): void => {
             clearShellFlushTimer();
-            if (!normalizer) return;
             try {
               bridge.safeRecordActivityMany(normalizer.flush());
             } catch {
@@ -454,7 +446,6 @@ export function executeSupervisedTurn(deps: {
             const sessionConfig = buildLocalSessionConfig({
               input,
               store,
-              activityIngest,
               bridge,
               knownSecrets,
               env,
@@ -505,7 +496,6 @@ export function executeSupervisedTurn(deps: {
               session,
               input,
               store,
-              activityIngest,
               normalizer,
               scheduleShellFlush,
               resetStallTimer,

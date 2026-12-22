@@ -89,6 +89,8 @@ const { createPermissionGuard } = await importModule('server/slices/runs/runtime
 const { createLocalSessionSupervisor } = await importModule('server/slices/runs/runtimes/factory-managed/sessions/supervisor');
 const { migrate } = await importModule('server/core/persistence/migrations');
 const { createRunStore } = await importModule('server/slices/runs/store/store');
+const { createActivityEventBus } = await importModule('server/slices/runs/activity/bus');
+const { createActivityIngest } = await importModule('server/slices/runs/activity/ingest');
 const { inspectCatalogWithSdk } = await importModule('server/slices/identity/copilot-catalog');
 
 function runBareGit(cwd, args, extraEnv = {}) {
@@ -304,6 +306,7 @@ try {
 
   const supervisor = createLocalSessionSupervisor({
     store,
+    activityIngest: createActivityIngest({ store, bus: createActivityEventBus() }),
     turnTimeoutMs: 120_000,
   });
 
@@ -346,9 +349,9 @@ try {
   const content = readFileSync(liveProofFile, 'utf8').trim();
   assert.ok(content.includes('live-sdk-ok'), 'Expected live-proof.txt to contain live-sdk-ok.');
 
-  const consoleEvents = store.localSessionEvents(liveRunId, { limit: 200 });
-  assert.ok(consoleEvents.length > 0, 'Expected redacted local session console events to be recorded.');
-  assert.equal(JSON.stringify(consoleEvents).includes(liveToken), false, 'Live token MUST never appear in persisted console events.');
+  const activityEvents = store.activityEvents(liveRunId, { sessionRowId: sessionRow.id, limit: 200 });
+  assert.ok(activityEvents.length > 0, 'Expected redacted local session activity events to be recorded.');
+  assert.equal(JSON.stringify(activityEvents).includes(liveToken), false, 'Live token MUST never appear in persisted activity events.');
 
   const validation = await workspace.validateChanges(ws.workspacePath);
   assert.equal(validation.ok, true, 'Expected workspace changes from live session to pass validation.');
@@ -358,7 +361,7 @@ try {
   const premiumRequests = updatedSession?.usage?.premiumRequests ?? null;
   const activityCategories = store.activity(liveRunId, 50).map((item) => `${item.kind}:${item.label}`);
 
-  console.log(`[ok] live @github/copilot-sdk session completed (model=${model}, events=${consoleEvents.length}, toolCalls=${turn.toolCallCount})`);
+  console.log(`[ok] live @github/copilot-sdk session completed (model=${model}, events=${activityEvents.length}, toolCalls=${turn.toolCallCount})`);
   console.log(`[metrics] aiCredits=${aiCredits ?? 'unavailable'} premiumRequests=${premiumRequests ?? 'unavailable'}`);
   console.log(`[activity] ${activityCategories.length > 0 ? activityCategories.join(', ') : 'none'}`);
 

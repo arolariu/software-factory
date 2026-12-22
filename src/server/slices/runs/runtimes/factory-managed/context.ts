@@ -168,19 +168,6 @@ export function recordPostTurnValidationFailure(
         },
         occurredAt: at,
       });
-    } else {
-      ctx.store.appendLocalSessionEvent({
-        runId: ctx.run.id,
-        sessionRowId,
-        kind: 'error',
-        payload: {
-          failureCategory: 'validation',
-          errorCode: input.code,
-          summary: safeShortSummary,
-          ...(safeDetail !== null ? { detail: safeDetail } : {}),
-        },
-        occurredAt: at,
-      });
     }
   });
 }

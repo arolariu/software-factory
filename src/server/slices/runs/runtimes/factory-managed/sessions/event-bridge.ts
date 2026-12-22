@@ -2,11 +2,10 @@ import { recordCircuitBreak, recordLocalToolCall } from '../../../../../core/tel
 import type { SdkEventNormalizer } from '../../../activity/normalize.js';
 import type { ActivityEventInput, ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
-import type { ActivityKind, LocalSessionEventKind } from '../../../types.js';
+import type { ActivityKind } from '../../../types.js';
 import { redactAndTruncate } from '../../../../../core/security/activity-redact.js';
 import { stringifyCompact } from './client-pool.js';
 import {
-  BOUNDED_LIFECYCLE_EVENT_KINDS,
   HEARTBEAT_THROTTLE_MS,
   MAX_DETAIL_CHARS,
   MAX_EXCERPT_CHARS,
@@ -18,7 +17,13 @@ import {
   TOOL_LABELS,
   UNSAFE_CONSOLE_OBJECT_KEYS,
 } from './constants.js';
-import type { CircuitBreakFailure, LocalSdkEvent, LocalSdkSession, QueuedTurnLaunch } from './types.js';
+import type {
+  CircuitBreakFailure,
+  LocalSdkEvent,
+  LocalSdkSession,
+  QueuedTurnLaunch,
+  SupervisorEventKind,
+} from './types.js';
 
 function shrinkFieldToFit(
   payload: Record<string, unknown>,
@@ -44,7 +49,7 @@ function shrinkFieldToFit(
 }
 
 /**
- * Guarantees serialized `payload_json` satisfies migration v37's `length(payload_json) <= 16384` CHECK
+ * Guarantees serialized `payload_json` satisfies the `run_activity_events` `length(payload_json) <= 16384` CHECK
  * even when control/NUL characters expand 6x under JSON escaping.
  */
 export function fitConsolePayload(payload: Record<string, unknown>): Record<string, unknown> {
@@ -146,31 +151,20 @@ function extractToolErrorInfo(error: unknown): { code: string | null; message: s
   return { code: null, message: stringifyCompact(error) };
 }
 
-function extractToolStartDetail(data: NonNullable<LocalSdkEvent['data']>): string | null {
-  const candidate = data.command ?? data.path ?? data.arguments ?? data.input;
-  const text = stringifyCompact(candidate).trim();
-  return text.length > 0 ? text : null;
-}
-
-/** Creates the per-turn console/activity event bridge with secret redaction and bounded event caps. */
+/** Creates the per-turn supervisor activity bridge with secret redaction and bounded payloads. */
 export function createTurnConsoleBridge(deps: {
   input: QueuedTurnLaunch;
-  store: RunStore;
-  activityIngest: ActivityIngestPort | undefined;
+  activityIngest: ActivityIngestPort;
   knownSecrets: readonly string[];
-  maxEventsLimit: number;
   now: () => number;
 }) {
-  const { input, store, activityIngest, knownSecrets, maxEventsLimit, now } = deps;
-  let eventCount = store.countLocalSessionEvents(input.sessionRowId);
-  let truncatedEmitted = false;
+  const { input, activityIngest, knownSecrets, now } = deps;
   let supervisorEventSeq = 0;
 
   const safeRedact = (text: string, maxChars: number): string =>
     redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
   const safeRecordActivity = (event: ActivityEventInput): void => {
-    if (!activityIngest) return;
     try {
       activityIngest.record(event);
     } catch {
@@ -179,7 +173,7 @@ export function createTurnConsoleBridge(deps: {
   };
 
   const safeRecordActivityMany = (events: readonly ActivityEventInput[]): void => {
-    if (!activityIngest || events.length === 0) return;
+    if (events.length === 0) return;
     try {
       activityIngest.recordMany(events);
     } catch {
@@ -220,7 +214,7 @@ export function createTurnConsoleBridge(deps: {
   };
 
   const recordConsoleEvent = (
-    kind: LocalSessionEventKind,
+    kind: SupervisorEventKind,
     summary: string,
     opts?: {
       toolName?: string | null;
@@ -230,102 +224,70 @@ export function createTurnConsoleBridge(deps: {
       at?: number;
     },
   ): void => {
-    if (activityIngest) {
-      supervisorEventSeq += 1;
-      const at = opts?.at ?? now();
-      const payload = buildConsolePayload(summary, opts);
-      const redactedSummary =
-        typeof payload['summary'] === 'string'
-          ? payload['summary']
-          : safeRedact(summary, MAX_SUMMARY_CHARS);
-      const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
-      if (kind === 'prompt') {
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.prompt',
-          category: 'message', level: 3, status: 'info',
-          title: redactedSummary.slice(0, 300) || 'Prompt submitted', payload, occurredAt: at,
-        });
-      } else if (kind === 'permission') {
-        const decision = opts?.extra?.['decision'];
-        const rejected = decision === 'reject';
-        const deferred = decision === 'no-result';
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed',
-          eventId: opts?.toolCallId ? `perm:guard:${opts.toolCallId}` : eventIdBase,
-          sdkType: 'permission.guard', category: 'permission', level: rejected ? 1 : 3,
-          status: rejected ? 'denied' : deferred ? 'info' : 'succeeded',
-          title: redactedSummary.slice(0, 300) || 'Permission decision',
-          payload: { ...payload, decisionSource: 'local_guard' }, occurredAt: at,
-        });
-      } else if (kind === 'retry') {
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.retry',
-          category: 'lifecycle', level: 2, status: 'running',
-          title: redactedSummary.slice(0, 300) || 'Retrying local session', payload, occurredAt: at,
-        });
-      } else if (kind === 'usage') {
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.usage',
-          category: 'usage', level: 4, status: 'info',
-          title: redactedSummary.slice(0, 300) || 'Recorded SDK usage metrics.', payload, occurredAt: at,
-        });
-      } else if (kind === 'error') {
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.error',
-          category: 'error', level: 1, status: 'failed',
-          title: redactedSummary.slice(0, 300) || 'Local session error', payload, occurredAt: at,
-        });
-      } else if (kind === 'status') {
-        const lower = summary.toLowerCase();
-        const status = lower.includes('completed')
-          ? 'succeeded'
-          : lower.includes('aborted')
-            ? 'cancelled'
-            : lower.includes('starting')
-              ? 'running'
-              : 'info';
-        safeRecordActivity({
-          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-          runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.status',
-          category: 'lifecycle', level: 3, status,
-          title: redactedSummary.slice(0, 300) || 'Session status', payload, occurredAt: at,
-        });
-      }
-      return;
-    }
-
-    try {
-      const isLifecycle = BOUNDED_LIFECYCLE_EVENT_KINDS.has(kind);
-      if (!isLifecycle && eventCount >= maxEventsLimit) {
-        if (!truncatedEmitted) {
-          truncatedEmitted = true;
-          store.appendLocalSessionEvent({
-            runId: input.runId,
-            sessionRowId: input.sessionRowId,
-            kind: 'truncated',
-            payload: {
-              summary: 'Console event limit reached for this session turn; earlier events are preserved.',
-            },
-            occurredAt: opts?.at ?? now(),
-          });
-        }
-        return;
-      }
-      if (!isLifecycle) eventCount += 1;
-      store.appendLocalSessionEvent({
-        runId: input.runId,
-        sessionRowId: input.sessionRowId,
-        kind,
-        payload: buildConsolePayload(summary, opts),
-        occurredAt: opts?.at ?? now(),
+    supervisorEventSeq += 1;
+    const at = opts?.at ?? now();
+    const payload = buildConsolePayload(summary, opts);
+    const redactedSummary =
+      typeof payload['summary'] === 'string'
+        ? payload['summary']
+        : safeRedact(summary, MAX_SUMMARY_CHARS);
+    const eventIdBase = `supervisor:${input.sessionRowId}:${kind}:${supervisorEventSeq}`;
+    if (kind === 'prompt') {
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.prompt',
+        category: 'message', level: 3, status: 'info',
+        title: redactedSummary.slice(0, 300) || 'Prompt submitted', payload, occurredAt: at,
       });
-    } catch {
-      // Never let console event persistence crash the SDK session emitter.
+    } else if (kind === 'permission') {
+      const decision = opts?.extra?.['decision'];
+      const rejected = decision === 'reject';
+      const deferred = decision === 'no-result';
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed',
+        eventId: opts?.toolCallId ? `perm:guard:${opts.toolCallId}` : eventIdBase,
+        sdkType: 'permission.guard', category: 'permission', level: rejected ? 1 : 3,
+        status: rejected ? 'denied' : deferred ? 'info' : 'succeeded',
+        title: redactedSummary.slice(0, 300) || 'Permission decision',
+        payload: { ...payload, decisionSource: 'local_guard' }, occurredAt: at,
+      });
+    } else if (kind === 'retry') {
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.retry',
+        category: 'lifecycle', level: 2, status: 'running',
+        title: redactedSummary.slice(0, 300) || 'Retrying local session', payload, occurredAt: at,
+      });
+    } else if (kind === 'usage') {
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.usage',
+        category: 'usage', level: 4, status: 'info',
+        title: redactedSummary.slice(0, 300) || 'Recorded SDK usage metrics.', payload, occurredAt: at,
+      });
+    } else if (kind === 'error') {
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.error',
+        category: 'error', level: 1, status: 'failed',
+        title: redactedSummary.slice(0, 300) || 'Local session error', payload, occurredAt: at,
+      });
+    } else {
+      const lower = summary.toLowerCase();
+      const status = lower.includes('completed')
+        ? 'succeeded'
+        : lower.includes('aborted')
+          ? 'cancelled'
+          : lower.includes('starting')
+            ? 'running'
+            : 'info';
+      safeRecordActivity({
+        runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+        runtimeSource: 'factory_managed', eventId: eventIdBase, sdkType: 'supervisor.status',
+        category: 'lifecycle', level: 3, status,
+        title: redactedSummary.slice(0, 300) || 'Session status', payload, occurredAt: at,
+      });
     }
   };
 
@@ -349,8 +311,7 @@ export function attachSdkSessionObserver(deps: {
   session: LocalSdkSession;
   input: QueuedTurnLaunch;
   store: RunStore;
-  activityIngest: ActivityIngestPort | undefined;
-  normalizer: SdkEventNormalizer | null;
+  normalizer: SdkEventNormalizer;
   scheduleShellFlush: () => void;
   resetStallTimer: () => void;
   addSessionEvent: (name: string, attrs?: Record<string, unknown>) => void;
@@ -371,7 +332,7 @@ export function attachSdkSessionObserver(deps: {
   };
 }) {
   const {
-    session, input, store, activityIngest, normalizer, scheduleShellFlush, resetStallTimer,
+    session, input, store, normalizer, scheduleShellFlush, resetStallTimer,
     addSessionEvent, bridge, guardRejectedToolCallIds, maxToolFailures, attemptController, now, counters,
   } = deps;
 
@@ -396,14 +357,12 @@ export function attachSdkSessionObserver(deps: {
           errInfo.code === 'denied';
       }
 
-      if (normalizer) {
-        const eventForNormalizer =
-          guardRejectedForEvent && data['guardRejected'] === undefined
-            ? { ...event, data: { ...data, guardRejected: true } }
-            : event;
-        bridge.safeRecordActivityMany(normalizer.ingest(eventForNormalizer));
-        scheduleShellFlush();
-      }
+      const eventForNormalizer =
+        guardRejectedForEvent && data['guardRejected'] === undefined
+          ? { ...event, data: { ...data, guardRejected: true } }
+          : event;
+      bridge.safeRecordActivityMany(normalizer.ingest(eventForNormalizer));
+      scheduleShellFlush();
 
       if (isDeltaEvent(event.type)) return;
 
@@ -412,13 +371,6 @@ export function attachSdkSessionObserver(deps: {
         counters.incrementTotalToolCalls();
         addSessionEvent('tool.start', { 'session.tool_name': toolName });
         nextActivity = { kind: 'tool', label: mapToolLabel(toolName) };
-        if (!activityIngest) {
-          bridge.recordConsoleEvent('tool_start', `Tool ${toolName} started`, {
-            toolName,
-            toolCallId,
-            detail: extractToolStartDetail(data),
-          });
-        }
       } else if (event.type === 'tool.execution_complete') {
         const succeeded = data.success === true;
         const errInfo = extractToolErrorInfo(data.error);
@@ -430,28 +382,7 @@ export function attachSdkSessionObserver(deps: {
         recordLocalToolCall(label, succeeded);
         if (succeeded) {
           consecutiveToolFailures = 0;
-          if (!activityIngest) {
-            const resultText = stringifyCompact(data.result);
-            bridge.recordConsoleEvent('tool_result', `Tool ${label} succeeded`, {
-              toolName,
-              toolCallId,
-              detail: resultText || null,
-              extra: { success: true },
-            });
-          }
         } else {
-          if (!activityIngest) {
-            bridge.recordConsoleEvent(
-              'tool_result',
-              guardRejectedForEvent ? `Tool ${label} blocked by guard` : `Tool ${label} failed`,
-              {
-                toolName,
-                toolCallId,
-                detail: errInfo.message || null,
-                extra: { success: false, guardRejected: guardRejectedForEvent },
-              },
-            );
-          }
           if (!guardRejectedForEvent) {
             counters.incrementTotalFailedTools();
             consecutiveToolFailures += 1;
@@ -484,18 +415,6 @@ export function attachSdkSessionObserver(deps: {
             }
           }
         }
-      } else if (event.type === 'session.error') {
-        if (!activityIngest) {
-          const errInfo = extractToolErrorInfo(data.error ?? data);
-          const errText =
-            errInfo.message ||
-            stringifyCompact(data['message'] ?? data) ||
-            'Copilot SDK session reported an error.';
-          bridge.recordConsoleEvent('error', errText, {
-            detail: errText,
-            extra: { ...(errInfo.code ? { errorCode: errInfo.code } : {}) },
-          });
-        }
       } else if (isRootEvent(event)) {
         if (event.type === 'assistant.turn_start' && !turnStartedRecorded) {
           turnStartedRecorded = true;
@@ -504,9 +423,6 @@ export function attachSdkSessionObserver(deps: {
           const content = typeof data.content === 'string' ? data.content.trim() : '';
           if (content.length > 0) {
             counters.setLastOutputExcerpt(bridge.safeRedact(content, MAX_EXCERPT_CHARS));
-            if (!activityIngest) {
-              bridge.recordConsoleEvent('assistant_message', content, { detail: content });
-            }
           }
           if (!turnEndedRecorded && isConcludingAssistantMessage(event)) {
             turnEndedRecorded = true;

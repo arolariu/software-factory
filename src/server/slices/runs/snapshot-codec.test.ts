@@ -1506,7 +1506,7 @@ describe('serializeRunSnapshot', () => {
       }),
     ).toEqual(snapshot);
     const jsonText = bytes.toString('utf8');
-    for (const localOnlyKey of ['localSessionEvents', 'errorDetail', 'lastOutputExcerpt', 'statusHistory']) {
+    for (const localOnlyKey of ['errorDetail', 'lastOutputExcerpt', 'statusHistory']) {
       expect(jsonText).not.toContain(localOnlyKey);
     }
   });

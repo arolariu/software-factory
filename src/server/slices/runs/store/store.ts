@@ -9,8 +9,7 @@ import type {
 } from '../types.js';
 import { createConflictsAndTakeoverQueries } from './conflicts-takeover-queries.js';
 import {
-  LOCAL_SESSION_EVENT_RETENTION_MS,
-  localSessionEventRetentionMs,
+  ACTIVITY_EVENT_RETENTION_MS,
   MAX_ACTIVITY_EVENT_TITLE_CHARS,
   MAX_ACTIVITY_LABEL_CHARS,
 } from './constants.js';
@@ -38,7 +37,6 @@ import {
   type InsightsScope,
   type LocalTurnPatch,
   type NewConflictAttempt,
-  type NewLocalSessionEvent,
   type NewLocalTurn,
   type NewRun,
   type NewSession,
@@ -62,9 +60,8 @@ import {
 } from './telemetry-costs-queries.js';
 
 export {
+  ACTIVITY_EVENT_RETENTION_MS,
   insightsMaterialSql,
-  LOCAL_SESSION_EVENT_RETENTION_MS,
-  localSessionEventRetentionMs,
   rescheduleVisualEvidenceHeldRuns,
   type ClaimTakeoverPatch,
   type ClosedPr,
@@ -79,7 +76,6 @@ export {
   type InsightsScope,
   type LocalTurnPatch,
   type NewConflictAttempt,
-  type NewLocalSessionEvent,
   type NewLocalTurn,
   type NewRun,
   type NewSession,

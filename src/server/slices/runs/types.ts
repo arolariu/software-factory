@@ -3,7 +3,6 @@ import {
   EFFECT_KINDS,
   LOCAL_FAILURE_CATEGORIES,
   LOCAL_PASS_KINDS,
-  LOCAL_SESSION_EVENT_KINDS,
   LOCAL_TURN_STATUSES,
   PIECE_BLOCKERS,
   PIECE_STATES,
@@ -91,19 +90,6 @@ export interface LocalTurnStatusTransition {
   status: string;
   at: number;
   note?: string;
-}
-
-/** Backward-compatible camelCase alias for {@link LOCAL_SESSION_EVENT_KINDS}. */
-export const localSessionEventKinds = LOCAL_SESSION_EVENT_KINDS;
-export type LocalSessionEventKind = (typeof localSessionEventKinds)[number];
-
-export interface LocalSessionEventRecord {
-  seq: number;
-  runId: string;
-  sessionRowId: string;
-  kind: LocalSessionEventKind;
-  payload: Record<string, unknown>;
-  occurredAt: number;
 }
 
 export interface LocalTurnRecord {

@@ -44,20 +44,6 @@ export const EFFECT_KINDS = [
 /** Local Git workspace lifecycle states persisted in `run_workspaces`. */
 export const WORKSPACE_STATES = ['provisioning', 'ready', 'busy', 'retained', 'cleaned'] as const;
 
-/** Legacy/console event kinds recorded in `run_local_session_events`. */
-export const LOCAL_SESSION_EVENT_KINDS = [
-  'status',
-  'prompt',
-  'assistant_message',
-  'tool_start',
-  'tool_result',
-  'permission',
-  'retry',
-  'error',
-  'usage',
-  'truncated',
-] as const;
-
 /** Subject prefix for GitHub PR `@copilot` comments requesting before/after visual evidence. */
 export const VISUAL_EVIDENCE_PREFIX = 'mention:visual-evidence:';
 

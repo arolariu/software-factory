@@ -2,7 +2,6 @@ import { addAbortListener } from 'node:events';
 import { readCopilotUsage } from '../../../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { recordCircuitBreak, recordPermissionDecision } from '../../../../../core/telemetry/domain.js';
-import type { ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
 import type { LocalPassKind, SessionUsage } from '../../../types.js';
 import { buildPhaseSessionAgentConfig } from '../agent-binding.js';
@@ -454,7 +453,6 @@ function buildFallbackToolContext(store: RunStore, input: LocalTurnLaunch): Loca
 export function buildLocalSessionConfig(deps: {
   input: QueuedTurnLaunch;
   store: RunStore;
-  activityIngest: ActivityIngestPort | undefined;
   bridge: ReturnType<typeof createTurnConsoleBridge>;
   knownSecrets: readonly string[];
   env: NodeJS.ProcessEnv;
@@ -470,7 +468,7 @@ export function buildLocalSessionConfig(deps: {
   now: () => number;
 }): LocalSdkSessionConfig {
   const {
-    input, store, activityIngest, bridge, knownSecrets, env, platform, maxPermissionDenials,
+    input, store, bridge, knownSecrets, env, platform, maxPermissionDenials,
     attemptController, resetStallTimer, addSessionEvent, guardRejectedToolCallIds,
     getCircuitBreak, setCircuitBreak, setQuestionEscalation, now,
   } = deps;
@@ -595,24 +593,17 @@ export function buildLocalSessionConfig(deps: {
             },
           },
         );
-        if (activityIngest) {
-          const seq = bridge.nextSupervisorSeq();
-          const title =
-            typeof findingPayload['summary'] === 'string'
-              ? findingPayload['summary'].slice(0, 300)
-              : 'Out-of-scope finding reported';
-          bridge.safeRecordActivity({
-            runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
-            runtimeSource: 'factory_managed', eventId: `supervisor:${input.sessionRowId}:status:${seq}`,
-            sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
-            title, payload: findingPayload, occurredAt: at,
-          });
-        } else {
-          store.appendLocalSessionEvent({
-            runId: input.runId, sessionRowId: input.sessionRowId, kind: 'status',
-            payload: findingPayload, occurredAt: at,
-          });
-        }
+        const seq = bridge.nextSupervisorSeq();
+        const title =
+          typeof findingPayload['summary'] === 'string'
+            ? findingPayload['summary'].slice(0, 300)
+            : 'Out-of-scope finding reported';
+        bridge.safeRecordActivity({
+          runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
+          runtimeSource: 'factory_managed', eventId: `supervisor:${input.sessionRowId}:status:${seq}`,
+          sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+          title, payload: findingPayload, occurredAt: at,
+        });
         return { recorded: true as const, count: nextCount };
       }),
     onAskRequester: (escalation) => {

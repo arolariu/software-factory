@@ -1127,7 +1127,7 @@ describe('factoryPlanning', () => {
         errorCode: 'PLAN_INVALID',
       });
 
-      // Complete planner_fix still missing plan.md -> holds PLAN_INVALID with local wording + validation telemetry + console error event
+      // Complete planner_fix still missing plan.md -> holds PLAN_INVALID with local wording + validation telemetry + validation activity event
       const s2 = f.planner()!;
       f.mockSup.liveIds.delete(s2.id);
       f.store.updateLocalTurn(s2.id, { status: 'completed', endedAt: f.clock.now });
@@ -1145,7 +1145,6 @@ describe('factoryPlanning', () => {
         errorCode: 'PLAN_INVALID',
       });
       expect(f.store.activityEvents(f.run.id, { minLevel: 'error' }).some((e) => e.sdkType === 'supervisor.validation_error')).toBe(true);
-      expect(f.store.localSessionEvents(f.run.id)).toEqual([]);
       expect(published.length).toBeGreaterThan(0);
 
       // Thread 9 regression: WORKSPACE_ESCAPE from ensureDirectory holds WORKSPACE_ERROR and retains workspace

@@ -1,4 +1,3 @@
-import type { LocalSessionEventKind } from '../../../types.js';
 import { MAX_CONSOLE_INLINE_CHARS } from '../../../../../core/security/activity-redact.js';
 
 /** Default maximum concurrent factory-managed local Copilot SDK sessions (`2`). */
@@ -35,11 +34,6 @@ export const defaultMaxConsecutiveToolFailures = DEFAULT_MAX_CONSECUTIVE_TOOL_FA
 export const DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS = 5;
 /** Backward-compatible camelCase alias for {@link DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS}. */
 export const defaultMaxConsecutivePermissionDenials = DEFAULT_MAX_CONSECUTIVE_PERMISSION_DENIALS;
-
-/** Default legacy console-event cap per local turn (`500`). */
-export const DEFAULT_MAX_EVENTS_PER_TURN = 500;
-/** Backward-compatible camelCase alias for {@link DEFAULT_MAX_EVENTS_PER_TURN}. */
-export const defaultMaxEventsPerTurn = DEFAULT_MAX_EVENTS_PER_TURN;
 
 /** Bounded teardown timeout (`5` seconds) when disconnecting or force-stopping an SDK client. */
 export const CLEANUP_TIMEOUT_MS = 5_000;
@@ -118,14 +112,6 @@ export const TRANSIENT_STARTUP_ERROR = /\bspawn\b/i;
 export const PROCESS_EXIT_ERROR =
   /exited unexpectedly|process exited|child process exited|sigkill|sigterm|sigsegv/i;
 
-/** Console event kinds exempt from per-turn non-lifecycle truncation caps. */
-export const BOUNDED_LIFECYCLE_EVENT_KINDS = new Set<LocalSessionEventKind>([
-  'status',
-  'retry',
-  'usage',
-  'error',
-]);
-
 /** Tool-name regex patterns mapped to compact legacy run-activity labels. */
 export const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
   [/^(?:apply_patch|create|edit)$/, 'Edited files'],
@@ -133,13 +119,13 @@ export const TOOL_LABELS: readonly (readonly [RegExp, string])[] = [
   [/^(?:glob|grep|rg)$|search/, 'Searched'],
 ];
 
-/** Maximum serialized `JSON.stringify(payload).length` (`16,000`) for `run_local_session_events`. */
+/** Maximum serialized `JSON.stringify(payload).length` (`16,000`) for supervisor activity events. */
 export const MAX_PAYLOAD_JSON_CHARS = 16_000;
 
 /** Suffix appended when shrinking oversized console payload fields. */
 export const PAYLOAD_TRUNCATION_SUFFIX = '\n… [truncated]';
 
-/** Reserved envelope keys preserved on `run_local_session_events` payloads during truncation. */
+/** Reserved envelope keys preserved on supervisor activity payloads during truncation. */
 export const RESERVED_CONSOLE_ENVELOPE_KEYS: ReadonlySet<string> = new Set([
   'summary',
   'detail',

@@ -1131,7 +1131,7 @@ it('persists local turns, returns active turns in FIFO order, and cascades delet
   expect(store.localTurn(s3.id)?.sessionRowId).toBe(t3.sessionRowId);
 });
 
-it('persists local turn telemetry and ordered local session console events with filtering and cascade delete', () => {
+it('persists local turn telemetry in order and cascades on run delete', () => {
   const { db, store, clock } = fixture();
   const runId = store.createRun(newRun(81));
   const otherRunId = store.createRun(newRun(82));
@@ -1220,29 +1220,8 @@ it('persists local turn telemetry and ordered local session console events with 
   expect(turns[1]?.agentSkills.length).toBeLessThan(120);
   expect(store.localTurnsForRun(otherRunId)).toEqual([]);
 
-  const e1 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'status', payload: { status: 'running', attempt: 1 }, occurredAt: 1_200,
-  });
-  const e2 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'tool_start', payload: { toolName: 'create', category: 'Edited files' }, occurredAt: 1_300,
-  });
-  const e3 = store.appendLocalSessionEvent({
-    runId, sessionRowId: s2.id, kind: 'assistant_message', payload: { text: 'Fixing plan', truncated: false, concluding: true },
-  });
-  expect(e1.seq).toBeLessThan(e2.seq);
-  expect(e2.seq).toBeLessThan(e3.seq);
-  expect(e3.occurredAt).toBe(2_000);
-  expect(store.countLocalSessionEvents(s1.id)).toBe(2);
-  expect(store.countLocalSessionEvents(s2.id)).toBe(1);
-
-  expect(store.localSessionEvents(runId).map((e) => e.seq)).toEqual([e1.seq, e2.seq, e3.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
-  expect(store.localSessionEvents(runId, { afterSeq: e1.seq, limit: 1 }).map((e) => e.seq)).toEqual([e2.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, afterSeq: e1.seq }).map((e) => e.seq)).toEqual([e2.seq]);
-
   db.prepare('DELETE FROM runs WHERE id=?').run(runId);
-  expect(store.localSessionEvents(runId)).toEqual([]);
-  expect(store.countLocalSessionEvents(s1.id)).toBe(0);
+  expect(store.localTurnsForRun(runId)).toEqual([]);
 });
 
 const remoteSha = (ch: string) => ch.repeat(40);
@@ -1930,57 +1909,37 @@ it('persists, lists, deletes, and auto-clears run_takeover_intents and marks fac
   expect(store.getTakeoverIntent('takeover-delete-intent')).toBeUndefined();
 });
 
-it('preserves run_local_session_events across ownership hydration session replacement while still cascading on run delete', () => {
-  const { db, store } = fixture();
-  const bundle = makeHydratedBundle('takeover-keep-console', {
-    workItemKey: '97',
-    ownershipEpoch: 1,
-    snapshotVersion: 1,
-    includeChildren: true,
+it('preserves run_activity_events across ownership hydration session replacement', () => {
+  const { store } = fixture();
+  const runId = 'takeover-keep-activity';
+  const patch = { workItemKey: '97', ownershipEpoch: 1, snapshotVersion: 1, includeChildren: true };
+  expect(store.hydrateMirroredRun(makeHydratedBundle(runId, patch))).toBe('inserted');
+  const sessionRowId = store.sessions(runId)[0]!.id;
+  store.appendActivityEvent({
+    runId, sessionRowId, runtimeSource: 'factory_managed', eventId: 'supervisor:kept',
+    sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+    title: 'Preserved event', payload: { summary: 'Preserved event' },
   });
-  expect(store.hydrateMirroredRun(bundle)).toBe('inserted');
-  const originalSessionId = store.sessions('takeover-keep-console')[0]!.id;
 
-  store.appendLocalSessionEvent({
-    runId: 'takeover-keep-console',
-    sessionRowId: originalSessionId,
-    kind: 'status',
-    payload: { summary: 'Preserved transcript event' },
-  });
-  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
-
-  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; console transcript MUST survive.
-  expect(store.hydrateMirroredRun(makeHydratedBundle('takeover-keep-console', {
-    workItemKey: '97',
-    ownershipEpoch: 2,
-    snapshotVersion: 2,
-    includeChildren: true,
-  }))).toBe('updated');
-  expect(store.localSessionEvents('takeover-keep-console')).toHaveLength(1);
-  expect(store.localSessionEvents('takeover-keep-console')[0]?.payload['summary']).toBe('Preserved transcript event');
-
-  // Deleting the run itself cascades and cleans up its console transcript.
-  db.prepare('DELETE FROM runs WHERE id = ?').run('takeover-keep-console');
-  expect(store.localSessionEvents('takeover-keep-console')).toEqual([]);
-
-  // Thread 1 (ADR 0004 30-day retention): purgeExpiredLocalSessionEvents removes only terminal runs older than cutoff.
-  const { clock } = fixture();
-  expect(clock).toBeDefined();
-  const oldTerminal = store.createRun(newRun(98));
-  store.transition(oldTerminal, ['planning'], 'completed');
-  store.appendLocalSessionEvent({
-    runId: oldTerminal, sessionRowId: 's-old', kind: 'status', payload: { summary: 'Old terminal' }, occurredAt: 1_000,
-  });
-  const activeRun = store.createRun(newRun(99));
-  store.appendLocalSessionEvent({
-    runId: activeRun, sessionRowId: 's-act', kind: 'status', payload: { summary: 'Still active' }, occurredAt: 1_000,
-  });
-  expect(store.purgeExpiredLocalSessionEvents(5_000)).toBe(1);
-  expect(store.localSessionEvents(oldTerminal)).toEqual([]);
-  expect(store.localSessionEvents(activeRun)).toHaveLength(1);
+  // Re-hydrating a newer epoch deletes and recreates run_sessions rows; session activity must survive.
+  expect(store.hydrateMirroredRun(makeHydratedBundle(runId, { ...patch, ownershipEpoch: 2, snapshotVersion: 2 }))).toBe('updated');
+  expect(store.activityEvents(runId, { sessionRowId }).map((e) => e.title)).toEqual(['Preserved event']);
 });
 
-it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq, countRunFindings, and deterministic cost-checkpoint ordering', () => {
+it('counts findings from unified activity', () => {
+  const { store } = fixture();
+  const runId = store.createRun(newRun(98));
+  for (const [index, toolName] of ['report_finding', 'report_progress', 'report_finding'].entries()) {
+    store.appendActivityEvent({
+      runId, runtimeSource: 'factory_managed', eventId: `supervisor:status:${index}`,
+      sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
+      title: toolName, payload: { toolName },
+    });
+  }
+  expect(store.countRunFindings(runId)).toBe(2);
+});
+
+it('covers activity counts, insightsRevision, countRunFindings, and deterministic cost-checkpoint ordering', () => {
   const { store } = fixture();
   const runId = store.createRun(newRun(105));
   store.createPieces(runId, plan);
@@ -2027,13 +1986,6 @@ it('covers activity counts, insightsRevision, localSessionEvents tail/beforeSeq,
     apiReviewRequestedAt: 100, apiReviewCompletedAt: 200, apiReviewReason: 'ok', apiReviewFindingCount: 2,
   });
   expect(store.countRunFindings(runId)).toBeGreaterThanOrEqual(0);
-
-  // localSessionEvents tail & beforeSeq queries for both run-wide and session-scoped views
-  const e1 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '1' }, occurredAt: 10 });
-  const e2 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '2' }, occurredAt: 20 });
-  const e3 = store.appendLocalSessionEvent({ runId, sessionRowId: s1.id, kind: 'status', payload: { summary: '3' }, occurredAt: 30 });
-  expect(store.localSessionEvents(runId, { tail: true, limit: 2 }).map((e) => e.seq)).toEqual([e2.seq, e3.seq]);
-  expect(store.localSessionEvents(runId, { sessionRowId: s1.id, beforeSeq: e3.seq, limit: 2 }).map((e) => e.seq)).toEqual([e1.seq, e2.seq]);
 
   // upsertWorkspace preserves pushedSha when omitted on subsequent update
   store.upsertWorkspace({ runId, workspacePath: '/tmp/ws', branchName: 'feat/1', baseSha: 'b'.repeat(40), headSha: 'h'.repeat(40), pushedSha: 'p'.repeat(40), state: 'ready' });
@@ -2180,6 +2132,7 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   expect(store.activityEvents(runId, { beforeSeq: ev5.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev3.seq, ev4.seq]);
   expect(store.activityEvents(runId, { tail: true, limit: 3 }).map((e) => e.seq)).toEqual([ev5.seq, ev6.seq, ev7.seq]);
   expect(store.activityEvents(runId, { tail: true, beforeSeq: ev6.seq, limit: 2 }).map((e) => e.seq)).toEqual([ev4.seq, ev5.seq]);
+  expect(store.activityEvents(runId, { sessionRowId: s1.id, beforeSeq: ev5.seq }).map((e) => e.seq)).toEqual([ev1!.seq]);
 
   // 3. activityLevelCounts returns exact counts per tier, scoped optionally by sessionRowId and/or pieceId
   expect(store.activityLevelCounts(runId)).toEqual({ error: 1, warn: 1, info: 3, debug: 1, trace: 1 });
@@ -2211,10 +2164,7 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
   expect(store.run(otherRunId)?.activityFinalizedAt).toBe(3_500);
   expect(store.runsPendingActivityFinalization()).toEqual([]);
 
-  // 5. pruneOldActivityEvents deletes only level >= 4 rows (and legacy run_local_session_events) for terminal runs <= cutoff
-  store.appendLocalSessionEvent({
-    runId, sessionRowId: s1.id, kind: 'status', payload: { summary: 'legacy old' }, occurredAt: 1_100,
-  });
+  // 5. pruneOldActivityEvents deletes only level >= 4 rows for terminal runs <= cutoff
   store.appendActivityEvent({
     runId: otherRunId, runtimeSource: 'github_managed', eventId: 'gh:dbg',
     sdkType: 'github.usage_observed', category: 'usage', level: 4, status: 'info',
@@ -2228,12 +2178,11 @@ it('persists, deduplicates, filters, counts, finalizes, and prunes unified run_a
 
   // Cutoff 2_500 covers runId (updated_at=2_000), NOT otherRunId (updated_at=3_000) and NOT activeRunId (non-terminal)
   const pruned = store.pruneOldActivityEvents(2_500);
-  expect(pruned).toBe(3); // ev6 (level 4) + ev7 (level 5) + 1 legacy run_local_session_events row
+  expect(pruned).toBe(2); // ev6 (level 4) + ev7 (level 5)
   // level <= 3 rows on runId remain intact (including the atomic engine.state_changed row from transition to completed)
   const kept = store.activityEvents(runId, {});
   expect(kept.slice(0, 5).map((e) => e.seq)).toEqual([ev1!.seq, ev2.seq, ev3.seq, ev4.seq, ev5.seq]);
   expect(kept.slice(5).map((e) => e.sdkType)).toEqual(['engine.state_changed']);
-  expect(store.localSessionEvents(runId)).toEqual([]);
   // newer terminal run and active run keep their debug/trace events
   expect(store.activityEvents(otherRunId, {}).filter((e) => e.sdkType !== 'engine.state_changed')).toHaveLength(2);
   expect(store.activityEvents(activeRunId, {})).toHaveLength(1);

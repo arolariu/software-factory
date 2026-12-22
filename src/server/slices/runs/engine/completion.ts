@@ -16,7 +16,7 @@ import {
 } from '../runtimes/github-managed/copilot-sessions.js';
 import { verifiedSessionUrl } from '../session-url.js';
 import { isTerminal, isVisualEvidenceSession } from '../states.js';
-import { localSessionEventRetentionMs } from '../store/store.js';
+import { ACTIVITY_EVENT_RETENTION_MS } from '../store/store.js';
 import {
   RunAccessLost,
   type EffectKind,
@@ -65,7 +65,7 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
     const current = now();
     if (!force && current - lastEventPurgeAt < EVENT_PURGE_INTERVAL_MS) return;
     lastEventPurgeAt = current;
-    store.pruneOldActivityEvents(current - localSessionEventRetentionMs);
+    store.pruneOldActivityEvents(current - ACTIVITY_EVENT_RETENTION_MS);
   }
 
   async function sweepExpiredWorkspaces(): Promise<void> {
