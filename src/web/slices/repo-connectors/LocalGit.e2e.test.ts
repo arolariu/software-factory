@@ -52,13 +52,13 @@ test('connects a registered Classic Git project, publishes a discussion and leav
       INSERT INTO identities(id,user_id,provider,issuer,subject,login,display_name)
         VALUES ('actor','owner','github','portal:github.com','42','fixture','Factory owner')`);
     db.prepare("INSERT INTO management_owner VALUES(1,'github','github.com','42',?)").run(binding);
+    let hostedCalls = 0;
+    const management = openManagementRuntime(db, data, { publicOrigin: origin, githubClientId: client },
+      async () => { hostedCalls++; throw new Error('No provider request expected'); });
     db.prepare(`INSERT INTO delegated_grants(id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
       VALUES ('portal','owner','actor','github.com','portal',?,'unused')`).run(binding);
     db.prepare("INSERT INTO portal_sessions VALUES (?,?,'owner','actor','github.com',?,?)")
       .run(sha256Hex(session), randomUUID(), binding, Date.now() + 300_000);
-    let hostedCalls = 0;
-    const management = openManagementRuntime(db, data, { publicOrigin: origin, githubClientId: client },
-      async () => { hostedCalls++; throw new Error('No provider request expected'); });
     const app = await buildApp({ db, management, portal: management.portal, staticRoot: resolve('dist', 'web'),
       build: { revision: null, builtAt: null, runUrl: null } });
     try {

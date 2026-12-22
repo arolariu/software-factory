@@ -2355,9 +2355,8 @@ it('keeps a dispatched create through navigation and reconciles a late confirmat
   const retry = page.getByRole('button', { name: 'Retry original request' });
   expect(retry.elements()).toHaveLength(0);
   response.resolve();
-  await expect.poll(() => state.jobs.length).toBe(1);
-  await new Promise(requestAnimationFrame);
-  expect(page.getByText(/confirmed.*delayed.*Sync/i).elements()).toHaveLength(1);
+  await expect.element(page.getByText(/confirmed.*delayed.*Sync/i)).toBeVisible();
+  expect(state.jobs).toHaveLength(1);
   await sync.click();
   await page.getByRole('button', { name: 'View saved job' }).click();
   await expect.element(page.getByRole('heading', { name: 'delayed' })).toBeVisible();
