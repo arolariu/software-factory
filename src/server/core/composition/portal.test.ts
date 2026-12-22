@@ -5270,7 +5270,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
-it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
+it.each(['schema', 'runtime', 'provider', 'missing blob'] as const)('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
   try {
@@ -5379,6 +5379,7 @@ it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydratio
     const manifestSha = gitBlobSha(manifest);
     const mergeCalls: string[] = [];
     let metadataWrites = 0;
+    let missingBlob = conflict === 'missing blob';
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
       const method = (init?.method ?? 'GET').toUpperCase();
@@ -5426,6 +5427,7 @@ it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydratio
       }
       if (url.pathname === `/repos/me/disposable/git/blobs/${takeoverSha}` && method === 'GET') {
         if (conflict === 'provider' && currentHead === commit2) return new Response(null, { status: 503 });
+        if (missingBlob) return new Response(null, { status: 404 });
         return Response.json({
           sha: takeoverSha,
           size: takeoverBytes.length,
@@ -5449,6 +5451,12 @@ it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydratio
     });
 
     auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runId, 1, { urgent: true });
+    if (missingBlob) {
+      // Jobs can observe the head before any run operation has tried to hydrate its claim.
+      await auth.portal.slices.jobs!.sync(requester, { connectionId: connection.id });
+      await auth.metadataSync.flushDueOutbox();
+      expect(metadataWrites).toBe(0);
+    }
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       for (const requestId of ['req-rejected-snapshot-1', 'req-rejected-snapshot-2']) {
@@ -5478,13 +5486,26 @@ it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydratio
     await auth.metadataSync.flushDueOutbox();
     expect(metadataWrites).toBe(0);
     if (conflict === 'runtime') expect(jobs.repositories[0]?.syncErrorCode).toBe('EXTERNAL_COMMITS_DETECTED');
-    const deferred = { runtime: 'ARTIFACT_BRANCH_DRIFTED', schema: 'METADATA_SCHEMA_INVALID', provider: 'PROVIDER_ERROR' };
+    const deferred = {
+      runtime: 'ARTIFACT_BRANCH_DRIFTED', schema: 'METADATA_SCHEMA_INVALID',
+      provider: 'PROVIDER_ERROR', 'missing blob': 'TEMPORARILY_UNAVAILABLE',
+    };
     expect(data.prepare(
       "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
     ).get(connection.id, runId)).toEqual({ last_error_code: deferred[conflict] });
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
     ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit1 });
+
+    if (missingBlob) {
+      missingBlob = false;
+      await auth.metadataSync.pollBranches();
+      expect(runStore.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+      expect(data.prepare('SELECT entity_key FROM artifact_metadata_outbox WHERE entity_key = ?').get(runId)).toBeUndefined();
+      expect(data.prepare('SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?')
+        .get(connection.id)).toEqual({ last_hydrated_commit_sha: commit2 });
+      return;
+    }
 
     moved = true;
     const refresh = vi.spyOn(auth.metadataSync, 'refreshConnection').mockImplementationOnce(async () => {

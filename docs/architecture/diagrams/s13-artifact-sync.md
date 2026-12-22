@@ -69,6 +69,8 @@ If a conflicting snapshot claims a newer owner, the branch enters drift.
 **Jobs Sync** cannot clear that conflict by verifying the manifest and root
 tree again. The factory keeps the previous hydration watermark and holds
 queued snapshots until it can verify run ownership on a repaired branch.
+If the tree lists a run but the blob cannot be read, the factory retries
+hydration even when the next poll reports an unchanged head.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous

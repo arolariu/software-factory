@@ -11,6 +11,7 @@ import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
@@ -159,6 +160,8 @@ export function createMetadataHydrator(deps: {
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
       if (!bytes) {
+        // The tree lists a run, but until its blob is readable we cannot rule out a takeover.
+        if (isRun) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
         skippedInvalid += 1;
         logEvent('warn', 'ARTIFACT_METADATA_BLOB_UNREADABLE');
         return;
