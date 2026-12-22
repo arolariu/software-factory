@@ -34,7 +34,6 @@ const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
-const active = { state: 'active' } as const;
 const offered: TeamRunSettings = { mode: 'all' };
 const plan: Plan = {
   schemaVersion: 2,
@@ -94,16 +93,6 @@ const connection: RunConnection = {
   id: 'conn', repoId: 'repo', generation: 1, grantId: 'grant', provider: 'github', repositoryId: '7', scope: '5',
   target: { host: 'github.com', scope: 'org', project: null, name: 'repo' }, identityId: 'identity',
 };
-
-function problem(read: () => unknown): string | undefined {
-  try {
-    read();
-  } catch (error) {
-    if (error instanceof ApiFailure) return error.code;
-    throw error;
-  }
-  return undefined;
-}
 
 // The runs module over a real store and the fake GitHub, agent tasks, local workspace and local supervisor of alice's org/repo.
 function fixture(settings: TeamRunSettings = offered, seams: { access?: false; catalog?: false } = {}) {
@@ -256,12 +245,9 @@ it('takes a factory-managed run from planning to awaiting approval, cleans works
     },
     actions: { approve: { available: true }, requestChanges: { available: true }, reject: { available: true } },
   });
-  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId, state: 'awaiting_approval' }], nextCursor: null });
-  expect(runs.activeSessions(alice)).toEqual([expect.objectContaining({
-    sessionId: `${runId}:plan`, owner: { kind: 'run', runId, pieceId: null, role: 'planner' }, connectionId: 'conn', repoId: 'repo',
-    state: 'waiting_input', blocker: 'plan_approval',
-  })]);
-  expect(runs.statistics(alice)).toMatchObject({ active: 1, completed: 0, deliveredPrs: 0 });
+  expect(await runs.port.overview!(alice, {})).toMatchObject({
+    runs: [{ runId, state: 'awaiting_approval' }], summary: { runsInFlight: 1, needsYouRuns: 1, needsYouHasDecision: true },
+  });
 
   await runs.port.decide(alice, runId, { requestId: 'reject-1', revision: 1, decision: 'reject' });
   await vi.waitFor(() => expect(cleanedPaths).toContain(join(workspacesRoot, runId)));
@@ -312,19 +298,14 @@ it('moves a factory-managed run straight to working on approval and stops cleanl
   expect(cleanedPaths).toContain(join(workspacesRoot, runId));
 });
 
-it('lists CAPABILITY_UNAVAILABLE when runs are not offered', async () => {
-  const world = fixture({ mode: 'off' });
+it('keeps a run listed and decidable once runs are turned off', async () => {
+  const world = fixture();
   const { runs, state } = world;
-  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
-  state.settings = offered;
-  expect(problem(() => runs.port.list(alice, 'gone', active))).toBe('CAPABILITY_UNAVAILABLE');
-  expect(await runs.port.list(alice, 'conn', active)).toEqual({ items: [], nextCursor: null });
   const runId = await awaitingApproval(world);
-  // The requester's own runs stay listed, so they can still be stopped once runs are turned off.
   state.settings = { mode: 'off' };
-  expect(await runs.port.list(alice, 'conn', active)).toMatchObject({ items: [{ runId }] });
+  expect(await runs.port.overview!(alice, {})).toMatchObject({ runs: [{ runId, state: 'awaiting_approval' }] });
   await runs.port.decide(alice, runId, { requestId: 'decision-1', revision: 1, decision: 'reject' });
-  expect(problem(() => runs.port.list(alice, 'conn', active))).toBe('CAPABILITY_UNAVAILABLE');
+  expect(await runs.port.detail(alice, runId)).toMatchObject({ run: { state: 'rejected' } });
 });
 
 function changeTeamRunsOnIssueRead(mode: TeamRunSettings['mode']) {
@@ -565,7 +546,7 @@ it("refuses a start on a piece of an active run, by the run's records and by the
   store.updatePiece(runId, 'p1', { issueNumber: 51, issueId: '100051', issueUrl: 'https://github.com/org/repo/issues/51' });
   expect(await start('start-3', '51')).toMatchObject({ code: 'PIECE_OF_ACTIVE_RUN' });
   expect(await start('start-4', '42')).toMatchObject({ code: 'RUN_ALREADY_ACTIVE' });
-  expect((await runs.port.list(alice, 'conn', active)).items.map(({ runId: id }) => id)).toEqual([runId]);
+  expect((await runs.port.overview!(alice, {})).runs.map(({ runId: id }) => id)).toEqual([runId]);
   // A piece of a run that ended is free to start its own run.
   await runs.port.stop(alice, runId);
   store.transition(runId, ['stopping'], 'stopped');
@@ -1335,7 +1316,7 @@ it('integrates directly with MetadataSyncService to refresh work-items/<key>.jso
     resolveOwnerAlias: async () => ({ ownerAlias: 'alice' }),
     runSerializer: (_conn, _userId, runId) => runsRef?.serializeRunForBranch(runId)?.snapshot ?? null,
     listWorkItemRuns: (connectionId, workItemKey) =>
-      store.runs('alice', { connectionId, active: false }, null, 50)
+      store.runs('alice', { connectionId, active: false })
         .filter((run) => run.workItemKey === workItemKey)
         .map((run) => ({
           runId: run.id,

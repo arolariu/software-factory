@@ -93,12 +93,6 @@ export const unavailable = strictObject({ available: Type.Literal(false), reason
 /** Discriminated availability union (`{ available: true } | { available: false, reasonCode }`). */
 export const availability = Type.Union([available, unavailable]);
 
-/** Wraps an item schema in a paginated collection gated by an `availability` discriminated union. */
-export const availablePage = <T extends TSchema>(item: T) => Type.Union([
-  strictObject({ availability: available, items: Type.Array(item), nextCursor: nullable(cursorSchema) }),
-  strictObject({ availability: unavailable, items: Type.Null(), nextCursor: Type.Null() }),
-]);
-
 /** Closed empty JSON object schema (`{}`). */
 export const EmptySchema = strictObject({});
 
@@ -107,9 +101,6 @@ export const ByIdParams = strictObject({ id });
 
 /** Route parameter schema for nested endpoints addressed by `:id` and `:key` segments. */
 export const ByKeyParams = strictObject({ id, key: id });
-
-/** Query-string schema for standard cursor-paginated endpoints (`{ cursor?, limit? }`). */
-export const PagingQuery = strictObject(pagination);
 
 /** Response schema for `/healthz` readiness probes. */
 export const HealthSchema = strictObject({ status: names('ok', 'unavailable') });

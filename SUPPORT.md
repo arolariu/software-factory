@@ -21,7 +21,6 @@ below. Use [local setup](README.md#quick-start) for a checkout and
 existing run. If you see “Task launch is unavailable for this issue,” check
 **Team runs** in **Settings → Managed Runtimes → GitHub**. Choose
 **Factory-managed only** or **All runtimes** and select **Save team runs**.
-The separate **Start task** button is for the [development trial](docs/live-proofs.md#single-session-trials).
 
 **Start run is disabled.** Open **Configure run** to see the reason for
 each runtime. Verify the default Copilot account and [installation permissions](docs/architecture/runtime-capability-matrix.md#admission-and-defaults).

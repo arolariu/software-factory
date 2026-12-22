@@ -103,8 +103,6 @@ export interface IdentityConnectionSummary {
 export interface CopilotLaunchAccount {
   id: string;
   identityId: string;
-  subject: string;
-  credentialVersion: string;
 }
 
 /** Result of resolving the owner's sanitized GitHub login alias for artifact-branch naming. */

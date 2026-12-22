@@ -18,7 +18,6 @@ const databases: SQLite.Database[] = [];
 afterEach(() => { for (const db of databases.splice(0)) db.close(); });
 
 const alice = { id: 'alice' };
-const cursorKey = new Uint8Array(32).fill(5);
 const plan: Plan = {
   summary: 'Ship cursor pagination.',
   pieces: [
@@ -76,7 +75,6 @@ function fixture(verbose?: () => void) {
         },
       ],
     }),
-    cursorKey,
     now: () => clock.now,
   });
   return { db, clock, store, grants, reads };

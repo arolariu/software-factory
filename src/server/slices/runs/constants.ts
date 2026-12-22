@@ -103,7 +103,7 @@ export const COST_HYDRATION_SOURCE_TIMEOUT_MS = 5_000;
 /** HTTP route path for connection run options (`GET /api/connections/:id/run-options`). */
 export const CONNECTION_RUN_OPTIONS_ROUTE_PATH = '/api/connections/:id/run-options';
 
-/** HTTP route path for connection active runs list and start (`GET|POST /api/connections/:id/runs`). */
+/** HTTP route path for starting a run (`POST /api/connections/:id/runs`). */
 export const CONNECTION_RUNS_ROUTE_PATH = '/api/connections/:id/runs';
 
 /** HTTP route path for cross-repository runs overview (`GET /api/runs`). */
@@ -175,9 +175,6 @@ export const LIVE_PULL_CACHE_TTL_MS = 15_000;
 
 /**Replay page size (`500` events) when streaming SQLite activity events over SSE. */
 export const ACTIVITY_REPLAY_PAGE_SIZE = 500;
-
-/** Default page limit (`50`) for `GET /api/connections/:id/runs`. */
-export const DEFAULT_RUNS_LIST_LIMIT = 50;
 
 /** Maximum legacy lifecycle activity entries (`30`) included on `GET /api/runs/:id`. */
 export const DETAIL_ACTIVITY_LIMIT = 30;

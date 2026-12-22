@@ -282,7 +282,7 @@ function isAllowedCrossSliceTarget(subpath: string): boolean {
 function isStandaloneSliceEntrypoint(sliceName: string, subpath: string): boolean {
   if (sliceName === 'settings' && subpath === 'desktop-sidecar.ts') return true;
   if (sliceName === 'identity' && subpath === 'copilot-access.ts') return true;
-  return subpath.startsWith('trials/') || subpath.startsWith('proofs/');
+  return subpath.startsWith('proofs/');
 }
 
 function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boolean {
@@ -300,7 +300,7 @@ function isAllowedCoreOrShellImporter(tierPath: string, fileName: string): boole
  * 2. Pass-through `index.ts` barrel files are forbidden.
  * 3. `src/web/**` (excluding `*.e2e.test.ts`) must never import `src/server/**`.
  * 4. `core/` and `shell/` (excluding `server/core/composition/**`, `web/shell/AppShell.*`, and `web/shell/** -> import type ... from shared/slices/**`) must never import `slices/`.
- * 5. `server/slices/<A>/**` (excluding tests and standalone CLI/proof/trial entrypoints) importing from `server/slices/<B>/**` may only target `<B>/module.js` or `<B>/types.js`.
+ * 5. `server/slices/<A>/**` (excluding tests and standalone CLI/proof entrypoints) importing from `server/slices/<B>/**` may only target `<B>/module.js` or `<B>/types.js`.
  */
 export function scanArchitectureViolations(options: ScanArchitectureOptions): ArchitectureViolation[] {
   const absRoot = resolve(options.rootDir);

@@ -45,7 +45,7 @@ it('serves readiness while startup hydration is waiting, and starts only one pas
   }]);
   const vault: CredentialVault = { get: () => null, put: () => 'unused', delete: () => {}, close: () => {} };
   const auth = createConfiguredPortal(db, { origin: 'https://factory.example', registry },
-    vault, randomBytes(32), innerFetch, async () => ({ models: [], quota: [], credits: null }), undefined,
+    vault, randomBytes(32), innerFetch, async () => ({ models: [], quota: [], credits: null }),
     { settings: () => ({ mode: 'all' }) });
   const app = await buildApp({ db, portal: auth.portal, staticRoot: 'node_modules/playwright-core/lib/vite/traceViewer',
     build: { revision: null, builtAt: null, runUrl: null } });
@@ -78,9 +78,9 @@ it('cancels pending startup hydration on immediate stop and logs safe errors whe
   const exporter = new InMemoryLogRecordExporter();
   logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
   const cancelled = createConfiguredPortal(db, { origin: 'https://factory.example', registry },
-    vault, randomBytes(32), fetch, undefined, undefined, { settings: () => ({ mode: 'all' }) });
+    vault, randomBytes(32), fetch, undefined, { settings: () => ({ mode: 'all' }) });
   const failing = createConfiguredPortal(db, { origin: 'https://factory.example', registry },
-    vault, randomBytes(32), fetch, undefined, undefined, { settings: () => ({ mode: 'all' }) });
+    vault, randomBytes(32), fetch, undefined, { settings: () => ({ mode: 'all' }) });
   try {
     cancelled.start();
     cancelled.stop();

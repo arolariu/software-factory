@@ -21,10 +21,8 @@ import {
   RunPullFileResponse,
   RunPullResponse,
   RunPulseResponse,
-  RunQuery,
   RunsOverviewQuery,
   RunsOverviewResponse,
-  RunsResponse,
   StartRunRequest,
   TakeoverPreviewResponse,
   TakeoverRunRequest,
@@ -42,8 +40,6 @@ import {
   type RunPullFileDto,
   type RunPullFileQueryDto,
   type RunPulseDto,
-  type RunQueryDto,
-  type RunsDto,
   type RunsOverviewDto,
   type RunsOverviewQueryDto,
   type StartRunDto,
@@ -83,7 +79,6 @@ export type { RunActivityStreamHandle };
 export interface RunRoutesPort {
   options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): MaybePromise<RunOptionsDto>;
   start(requester: Requester, connectionId: string, input: StartRunDto): MaybePromise<RunAcceptedDto>;
-  list(requester: Requester, connectionId: string, query: RunQueryDto): MaybePromise<RunsDto>;
   overview?: ((requester: Requester, query: RunsOverviewQueryDto) => MaybePromise<RunsOverviewDto>) | undefined;
   pulse?(requester: Requester): MaybePromise<RunPulseDto>;
   detail(requester: Requester, runId: string): MaybePromise<RunDetailDto>;
@@ -182,21 +177,6 @@ export function registerRunRoutes(app: FastifyInstance, options: RunRoutesOption
         200,
         RunOptionsResponse,
         await requireRuns().options(requester, request.params.id, request.query),
-      );
-    },
-  );
-
-  registrar.route(
-    'GET',
-    CONNECTION_RUNS_ROUTE_PATH,
-    { params: ByIdParams, querystring: RunQuery },
-    async (request, reply) => {
-      const { requester } = await guards.requireRead(request);
-      return registrar.sendJson(
-        reply,
-        200,
-        RunsResponse,
-        await requireRuns().list(requester, request.params.id, request.query),
       );
     },
   );

@@ -344,12 +344,12 @@ describe('tooling scripts', () => {
     }
   });
 
-  it.skipIf(process.platform === 'win32')('lets the trial finish its one-shot Ctrl+C cleanup without a second SIGINT', async () => {
+  it.skipIf(process.platform === 'win32')('lets the entrypoint finish its one-shot Ctrl+C cleanup without a second SIGINT', async () => {
     const root = mkdtempSync(join(tmpdir(), 'sf-entry-int-'));
     tempDirs.push(root);
     mkdirSync(join(root, 'dist'));
     writeFileSync(join(root, 'package.json'), '{"type":"module"}\n');
-    writeFileSync(join(root, 'dist', 'trial.js'), `
+    writeFileSync(join(root, 'dist', 'entry.js'), `
       import { writeFileSync } from 'node:fs';
       process.once('SIGINT', () => {
         console.log('stopping');
@@ -357,7 +357,7 @@ describe('tooling scripts', () => {
       });
       process.emit('SIGINT');
     `);
-    const wrapper = spawn(process.execPath, [runTsEntryPath, '--dist', 'trial'], {
+    const wrapper = spawn(process.execPath, [runTsEntryPath, '--dist', 'entry'], {
       cwd: root, env: { ...process.env, FACTORY_REPO_ROOT: root },
     });
     const closed = once(wrapper, 'close');

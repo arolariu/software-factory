@@ -436,13 +436,11 @@ it('lists runs in every state unless only active runs are asked for', () => {
   const tied = [inRepo, create(43, 3_000, { connectionId: 'conn-other', repoId: 'other' })].sort();
   create(44, 4_000, bob);
   store.transition(rejected, ['planning'], 'rejected');
-  const ids = (filter: { connectionId?: string; active: boolean }, after: { createdAt: number; id: string } | null = null, limit = 10) =>
-    store.runs('alice', filter, after, limit).map(({ id }) => id);
+  const ids = (filter: { connectionId?: string; active: boolean }) => store.runs('alice', filter).map(({ id }) => id);
 
   expect(ids({ active: false })).toEqual([...tied, planning, rejected]);
   expect(ids({ active: true })).toEqual([...tied, planning]);
   expect(ids({ connectionId: 'conn', active: false })).toEqual([inRepo, planning, rejected]);
-  expect(ids({ active: false }, { createdAt: 3_000, id: tied[0] ?? '' }, 2)).toEqual([tied[1], planning]);
 });
 
 it('nextDue skips runs waiting on the requester', () => {

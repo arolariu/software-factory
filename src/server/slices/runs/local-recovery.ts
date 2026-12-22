@@ -158,7 +158,7 @@ export function createLocalRecovery(
     takeover: (owner: Requester, run: RunRecord) => connector.resolve(run.connectionId, owner) ? port : undefined,
     async sync(owner: Requester, connectionId: string) {
       const binding = await connector.verify(connectionId, owner);
-      for (const run of store.runs(owner.id, { connectionId, active: true }, null, -1)) {
+      for (const run of store.runs(owner.id, { connectionId, active: true })) {
         if (run.syncMode === 'mirrored') {
           if (store.getTakeoverIntent(run.id)) {
             const archive = await connector.checkpoints(binding).read(run.id);

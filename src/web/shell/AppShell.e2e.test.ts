@@ -1308,7 +1308,6 @@ test('hydrates a Factory-created work item and mirrored active run across device
         randomBytes(32),
         github,
         async () => ({ models: [], quota: [], credits: null }),
-        undefined,
         { settings: () => ({ mode: 'all' }) },
       );
       const server = await buildApp({

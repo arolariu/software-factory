@@ -6,7 +6,7 @@ import {
   shutdownBackendTelemetry,
 } from './core/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
-import { accessSync, constants, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, mkdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
@@ -47,7 +47,6 @@ import {
 import { parseRepositoryAutoSyncPolicy } from './slices/repositories/module.js';
 import { registerLocalRepository } from './slices/repo-connectors/module.js';
 import { ApiFailure } from './core/http/problems.js';
-import { cloudTrialOrigin, type TrialTarget } from './slices/tasks/module.js';
 
 await backendTelemetryReady;
 
@@ -61,7 +60,6 @@ interface StartupOptions {
   identity?: IdentityFiles;
   management?: ManagementOptions;
   desktop?: { channelToken: string; requestVaultKey?: () => Promise<void> };
-  cloudTrial?: TrialTarget;
   telemetry?: BackendTelemetry;
   attachTelemetryFile?: boolean;
 }
@@ -205,24 +203,16 @@ function withSpan<T>(
 /** Locks the data directory, migrates SQLite, composes the Factory runtime, and binds the HTTP listener. */
 export async function startServer(options: StartupOptions) {
   const { port, artifactDir, logger = false } = options;
-  const { desktop, cloudTrial, management: managed } = options;
+  const { desktop, management: managed } = options;
   if (desktop && (port !== 0 || options.container || options.identity ||
     options.management?.publicOrigin !== desktopOrigin || !options.management.loadVaultKey ||
     !channelPattern.test(desktop.channelToken))) {
     throw new Error('Desktop runtime requires ephemeral loopback, a native channel and a native vault key.');
   }
-  if (cloudTrial && (port !== 0 || desktop || options.container || options.identity ||
-    !managed?.githubClientId || !managed.inspectCopilot || managed.publicOrigin !== cloudTrialOrigin)) {
-    throw new Error('The Cloud trial requires isolated loopback and managed GitHub authorization.');
-  }
-  const expectedHost = cloudTrial && new URL(cloudTrialOrigin).host;
-  const allowRequest = desktop ? desktopChannel(desktop.channelToken)
-    : expectedHost ? ((request) => request.headers.host === expectedHost) satisfies NonNullable<BuildAppOptions['allowRequest']>
-      : undefined;
+  const allowRequest = desktop && desktopChannel(desktop.channelToken);
   const dataDir = resolve(options.dataDir);
   if (!Number.isInteger(port) || port < (options.container ? 1 : 0) || port > 65535) throw new Error(invalidPort);
   verifyDataDirectory(dataDir, options.container);
-  if (cloudTrial && readdirSync(dataDir).length !== 0) throw new Error('The Cloud trial requires an empty data directory.');
 
   const release = lockDataDirectory(dataDir);
   const telemetry = options.telemetry ?? backendTelemetry;
@@ -282,7 +272,7 @@ export async function startServer(options: StartupOptions) {
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',
-      }, undefined, cloudTrial);
+      });
       if (options.identity) auth = openIdentityPortal(db, dataDir, options.identity);
       const portal = auth?.portal ?? management?.portal;
       const app = await buildApp({
@@ -294,7 +284,7 @@ export async function startServer(options: StartupOptions) {
       // Bind the TCP listener and recurring background workers under ROOT_CONTEXT so incoming HTTP
       // requests and timers never inherit the transient server.startup AsyncLocalStorage span.
       const address = await context.with(ROOT_CONTEXT, () =>
-        app.listen({ host: desktop || cloudTrial || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
+        app.listen({ host: desktop || options.loopback ? '127.0.0.1' : '0.0.0.0', port }),
       );
       context.with(ROOT_CONTEXT, () => {
         auth?.start();

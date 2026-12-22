@@ -155,14 +155,6 @@ export interface IssuesModuleOptions {
   readonly decorateIssueRow?:
     | ((requester: Requester, connectionId: string, row: IssueRowDto) => IssueRowDto)
     | undefined;
-  readonly decorateIssueDetailRow?:
-    | ((
-        requester: Requester,
-        connectionId: string,
-        key: string,
-        row: IssueRowDto,
-      ) => IssueRowDto)
-    | undefined;
   readonly authorizeClose?:
     | ((requester: Requester, connectionId: string, workItemKey: string) => MaybePromise<void>)
     | undefined;
@@ -308,13 +300,7 @@ export function createIssuesModule(options: IssuesModuleOptions): IssuesModule {
     query: IssueDetailQueryDto,
   ): Promise<IssueDetailDto> {
     const result = await repositories.issue(requester, connectionId, key, query);
-    const withDetail = options.decorateIssueDetailRow
-      ? options.decorateIssueDetailRow(requester, connectionId, key, result.issue)
-      : result.issue;
-    const decorated = options.decorateIssueRow
-      ? options.decorateIssueRow(requester, connectionId, withDetail)
-      : withDetail;
-    return { ...result, issue: decorated };
+    return { ...result, issue: options.decorateIssueRow?.(requester, connectionId, result.issue) ?? result.issue };
   }
 
   const createIssue: IssueMutations['createIssue'] = async (requester, id, input) => {

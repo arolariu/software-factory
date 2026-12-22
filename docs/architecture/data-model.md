@@ -32,7 +32,7 @@ directly.
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
 | [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
-| [Single-session tasks](../../src/server/slices/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
+| Single-session tasks (retired, no longer read or written) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
 The vault contains `credential_entries`, `vault_marker` and, after the first
 credential retirement, `credential_deletion_receipts`. It has its own lifecycle
@@ -64,10 +64,6 @@ with images, the attachment batch is reserved, released or confirmed in the
 same SQLite transactions as its local operation receipt. Migration v50
 adds `run_local_history`: a plan, owner decision or verdict is recorded in the
 same transaction as its run change, keyed by run and immutable artifact path.
-
-The legacy `task_controls` table remains part of the schema. The portal does not
-queue new answer or stop commands there, but [task outcome recording](../../src/server/slices/tasks/store/outcomes.ts)
-still checks for pending controls on existing tasks.
 
 ## Work-item brainstorming
 

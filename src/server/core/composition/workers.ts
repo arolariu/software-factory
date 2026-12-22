@@ -74,7 +74,7 @@ export function resolvePortalOwnerRequester(db: SQLite.Database): Requester | nu
 
 /**
  * Supervises portal startup recovery, artifact-branch initialization/hydration tasks, pre-write
- * run ownership verification, recurring worker ticks (`runs`, `tasks`, `repositories`, `jobs`),
+ * run ownership verification, recurring worker ticks (`runs`, `repositories`, `jobs`),
  * and deterministic drain on shutdown.
  */
 export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorkers {
@@ -85,7 +85,6 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
   let timer: ReturnType<typeof setInterval> | undefined;
   let jobsTimer: ReturnType<typeof setInterval> | undefined;
   let running: Promise<void> | undefined;
-  let launching: Promise<void> | undefined;
   let advancing: Promise<void> | undefined;
   let hydrating: Promise<void> | undefined;
   let jobsRecovering: Promise<void> | undefined;
@@ -221,13 +220,11 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
     verifyOwnershipBeforeWrite,
     start() {
       if (timer || context.signal.aborted) return;
-      const tasksModule = deps.getTasks();
       const teamRuns = deps.getRuns();
       const jobsModule = deps.getJobs();
       factoryInstance.get();
       repositories.recoverInterrupted();
       deps.getIssues().brainstorms.recoverInterrupted();
-      tasksModule.recoverInterrupted();
       teamRuns?.recoverInterrupted();
       try { metadataSync.enqueueWorkItemBackfill(); }
       catch { recordSafeFailure('WORK_ITEM_METADATA_BACKFILL_FAILED'); }
@@ -256,11 +253,6 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
         }).unref();
       }
       timer = setInterval(() => {
-        if (tasksModule.hasLauncher && !launching) {
-          launching = context.runWithSignal(context.signal, () => tasksModule.runNext(context.signal)!)
-            .catch(() => { recordSafeFailure('SUPERVISED_TASK_WORKER_FAILED'); })
-            .finally(() => { launching = undefined; });
-        }
         if (teamRuns && !advancing) {
           advancing = context.runWithSignal(context.signal, () => teamRuns.runNext(context.signal))
             .catch(() => { recordSafeFailure('TEAM_RUN_WORKER_FAILED'); })
@@ -286,7 +278,7 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
       const teamRuns = deps.getRuns();
       const jobsModule = deps.getJobs();
       await Promise.all([
-        jobsModule.close(), deps.getIssues().brainstorms.close(), running, launching, advancing, hydrating,
+        jobsModule.close(), deps.getIssues().brainstorms.close(), running, advancing, hydrating,
         jobsRecovering, jobsTicking, metadataSync.stop(), ...pendingArtifactInits,
       ]);
       await teamRuns?.close?.();

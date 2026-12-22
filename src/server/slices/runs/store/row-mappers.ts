@@ -235,7 +235,7 @@ export type TakeoverIntentRow = {
   clear_guidance: number; factory_managed_transfer: number; created_at: number; updated_at: number;
 };
 export type ListQuery = {
-  requesterId: string; connectionId: string | null; active: number; createdAt: number | null; id: string | null; limit: number;
+  requesterId: string; connectionId: string | null; active: number;
 };
 export type InsightsRow = SessionRow & {
   insight_repo_id: string; insight_connection_id: string; insight_repo_owner: string; insight_repo_name: string;

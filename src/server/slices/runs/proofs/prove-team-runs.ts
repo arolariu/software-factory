@@ -102,8 +102,8 @@ async function readAccount(rest: GitHubRest, github: GitHubPort, owner: string, 
   };
 }
 
-// One device approval yields the requester's token for both GitHub and Copilot, since they are the same user. Like the
-// cloud trial, the proofs run only in a personal repository of that user, who must also be able to push to it for Proof 10's
+// One device approval yields the requester's token for both GitHub and Copilot, since they are the same user. The
+// proofs run only in a personal repository of that user, who must also be able to push to it for Proof 10's
 // approvals. Returns why access was refused, or the access.
 async function verifiedAccess({ clientId, owner, name, repoId, userId }: ProofOptions, io: ProofIo) {
   let token: string;

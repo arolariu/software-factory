@@ -44,7 +44,6 @@ import {
   type RunsOptions,
 } from '../../slices/runs/module.js';
 import { createFactoryInstanceStore } from '../../slices/settings/module.js';
-import { createTasksModule } from '../../slices/tasks/module.js';
 import { ApiFailure } from '../http/problems.js';
 import { createGitHubRest } from '../provider/github-rest.js';
 import {
@@ -57,7 +56,6 @@ import {
 import type {
   GatedEffect,
   IdentityFiles,
-  PortalLaunchOptions,
   PortalOptions,
   PortalSlicePorts,
 } from './types.js';
@@ -66,7 +64,6 @@ import { createPortalWorkerContext, createPortalWorkers, type PortalWorkers } fr
 export {
   createArtifactVisualUploader,
   type IdentityFiles,
-  type PortalLaunchOptions,
   type PortalOptions,
   type PortalSlicePorts,
 };
@@ -79,7 +76,6 @@ export function openIdentityPortal(
   dataDir: string,
   files: IdentityFiles,
   fetcher: typeof fetch = fetch,
-  launch?: PortalLaunchOptions,
 ) {
   let setup: ReturnType<typeof parseIdentityConfig>;
   try {
@@ -102,12 +98,12 @@ export function openIdentityPortal(
       key.fill(0);
     }
   })();
-  return createConfiguredPortal(db, setup, vault, cursorKey, fetcher, undefined, launch);
+  return createConfiguredPortal(db, setup, vault, cursorKey, fetcher);
 }
 
 /**
  * Composes every server vertical slice (`identity`, `artifacts`, `repositories`, `pull-requests`,
- * `issues`, `tasks`, `runs`, `insights`, `jobs`) and their background worker supervisor.
+ * `issues`, `runs`, `insights`, `jobs`) and their background worker supervisor.
  */
 export function createConfiguredPortal(
   db: SQLite.Database,
@@ -116,7 +112,6 @@ export function createConfiguredPortal(
   cursorKey: Buffer,
   fetcher: typeof fetch = fetch,
   inspectCopilot?: CatalogInspection,
-  launch?: PortalLaunchOptions,
   runs?: RunsOptions,
   automaticSync: RepositoryAutoSyncPolicy = defaultRepositoryAutoSyncPolicy,
   draftWorkItem?: WorkItemDrafter,
@@ -164,7 +159,6 @@ export function createConfiguredPortal(
 
   const factoryInstance = createFactoryInstanceStore(db);
   let teamRuns: ReturnType<typeof createRuns> | undefined;
-  let tasksModule!: ReturnType<typeof createTasksModule>;
   let jobsModule!: ReturnType<typeof createJobsModule>;
   let workers!: PortalWorkers;
 
@@ -317,7 +311,6 @@ export function createConfiguredPortal(
     metadataSync,
     repositories,
     checkAccess,
-    getTasks: () => tasksModule,
     getRuns: () => teamRuns,
     getJobs: () => jobsModule,
     getIssues: () => issuesModule,
@@ -360,66 +353,14 @@ export function createConfiguredPortal(
       })
     : undefined;
 
-  tasksModule = createTasksModule({
-    db,
-    cursorKey,
-    identity,
-    fetcher: request,
-    resolveRuns: () => teamRuns,
-    ...(launch && {
-      launch:
-        'approvedTarget' in launch
-          ? {
-              approvedTarget: launch.approvedTarget,
-              ...(launch.probe && { probe: launch.probe }),
-              async verify(connection, account, requester) {
-                const registration = setup.registry.registration('github.com', 'copilot');
-                const token = await identity.readCopilotToken(account.id, requester);
-                const [copilot] = await Promise.all([
-                  transport.verifyIdentity(
-                    registration,
-                    { accessToken: token, refreshToken: null, expiresAt: null },
-                    connection.target,
-                  ),
-                  verifyConnection(connection, requester),
-                ]);
-                const { host, scope, name } = connection.target;
-                const matchingUrl = `https://${host}/${encodeURIComponent(scope)}/${encodeURIComponent(name)}`;
-                if (
-                  copilot.subject !== account.subject ||
-                  copilot.repo?.id !== connection.repositoryId ||
-                  copilot.repo.scope !== connection.scope ||
-                  copilot.repo.url !== matchingUrl
-                ) {
-                  throw new ApiFailure('ACCESS_UNVERIFIED');
-                }
-                return { token, login: scope };
-              },
-              async issue(id, key, requester) {
-                return (await repositories.issue(requester, id, key, { limit: '1' })).issue;
-              },
-              ...(catalog && {
-                async models(requester: Requester, accountId: string) {
-                  return (await catalog(requester, accountId)).models;
-                },
-              }),
-            }
-          : launch,
-    }),
-  });
-
   const disabled = (): never => {
     throw new ApiFailure('CAPABILITY_UNAVAILABLE');
   };
 
   function authorizeEffect(requester: Requester, effect: GatedEffect): void {
-    if (
-      !('connectionId' in effect) ||
-      !identity.connections(requester).items.some(({ id }) => id === effect.connectionId)
-    ) {
+    if (!identity.connections(requester).items.some(({ id }) => id === effect.connectionId)) {
       throw new ApiFailure('NOT_FOUND');
     }
-    if (effect.kind === 'start' && tasksModule.hasLauncher) return;
     disabled();
   }
 
@@ -452,8 +393,6 @@ export function createConfiguredPortal(
     draftWorkItem,
     draftWorkItemField,
     decorateIssueRow: (requester, connectionId, row) => withRuns(requester, connectionId)(row),
-    decorateIssueDetailRow: (requester, connectionId, key, row) =>
-      tasksModule.decorateIssueDetailRow(requester, connectionId, key, row),
     authorizeClose: (requester, connectionId, workItemKey) =>
       authorizeEffect(requester, { kind: 'close', connectionId, workItemKey }),
     closeIssue: disabled,
@@ -582,17 +521,6 @@ export function createConfiguredPortal(
         pullRequests: pullRequestsModule.pullRequests,
       },
       issues: issuesModule.routesPort,
-      tasks: {
-        ...tasksModule.port,
-        authorizeStart: (requester, connectionId, input) =>
-          authorizeEffect(requester, { kind: 'start', connectionId, input }),
-        authorizeInput: (requester, taskId) =>
-          authorizeEffect(requester, { kind: 'input', taskId }),
-        input: disabled,
-        authorizeArchive: (requester, taskId) =>
-          authorizeEffect(requester, { kind: 'archive', taskId }),
-        archive: disabled,
-      },
       ...(teamRuns && { runs: teamRuns.port }),
       ...(insightsModule && { insights: insightsModule.port }),
       jobs: jobsModule.port,

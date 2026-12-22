@@ -91,7 +91,7 @@ The [script](../scripts/prove-factory-managed.sh) also runs a live SDK turn
 if `COPILOT_TOKEN` or `GITHUB_TOKEN` is present. `COPILOT_MODEL` can select
 the model. A live turn can run commands on this host.
 
-## GitHub and Copilot trials
+## GitHub and Copilot proofs
 
 Use an interactive development terminal and set `FACTORY_GITHUB_CLIENT_ID` to
 the public client ID of a GitHub App with device flow enabled. Build first.
@@ -109,38 +109,13 @@ This [CLI check](../src/server/slices/identity/copilot-access.ts) uses a fresh
 device approval and reports authentication and model counts, not a subscription
 name. It sends no prompt. The production container omits this CLI.
 
-The trial and team-run proof wrappers execute TypeScript entrypoints directly
+The team-run proof wrapper executes its TypeScript entrypoint directly
 from `src/` by default (pass `--dist` or set `FACTORY_USE_DIST=1` to run
 compiled `dist/` files). The standalone access check above is also linked from
 the [setup guide](../README.md#check-copilot-access).
 
-For the following trials, install the app on the disposable repository and
+For the following proofs, install the app on the disposable repository and
 replace the example owner, name and immutable numeric IDs.
-
-### Single-session trials
-
-These entry points test the earlier SDK cloud handshake, not the
-[issue-run runtimes](architecture/runtime-capability-matrix.md). Use a repository
-with a non-sensitive README and Issues and Pull requests read access. Start with
-the [CLI trial](../src/server/slices/tasks/trials/copilot-cloud-trial.ts):
-
-```bash
-bash scripts/check-copilot-cloud.sh https://github.com/OWNER/REPOSITORY REPOSITORY_ID GITHUB_USER_ID
-```
-
-Confirm the repository, then approve the fresh device code. This requests one
-billable README summary. A returned message ID alone does not confirm delivery.
-If delivery is ambiguous, inspect the session on GitHub before trying again.
-Missing usage is not zero usage.
-
-For the [portal trial](../src/server/slices/tasks/trials/copilot-portal-trial.ts) on the same
-repository, run `bash scripts/start-copilot-portal-trial.sh REPOSITORY_ID GITHUB_USER_ID`.
-Set up a trusted local TLS proxy for `https://factory-trial.localhost:3444`,
-bound only to loopback, preserving `Host` and forwarding to the printed backend.
-Visit `/setup`, pair, sign in, connect the repository and link Copilot. The
-trial can launch a task from an open issue. Reading GitHub task status requires
-Agent tasks read permission. Press Ctrl+C once and wait for the trial to close
-the server and remove its temporary data. This does not stop upstream sessions.
 
 ### Team run proofs
 

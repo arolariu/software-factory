@@ -75,7 +75,7 @@ it('distinguishes a blocked first checkpoint from refused admission and settles 
   await expect(runs.port.start(owner, connectionId, input)).rejects.toMatchObject({
     code: 'LOCAL_GIT_CHECKED_OUT', effectState: 'uncertain',
   });
-  const { items } = await runs.port.list(owner, connectionId, { state: 'active' });
+  const { runs: items } = await runs.port.overview!(owner, {});
   expect(items).toMatchObject([{ workItemKey: '1', state: 'planning' }]);
   await expect(runs.port.start(owner, connectionId, { ...input, startRequestId: 'different' }))
     .rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE', effectState: undefined });

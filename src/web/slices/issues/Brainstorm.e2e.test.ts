@@ -118,7 +118,7 @@ test(`recover a ${agents}-agent draft, review the recap and publish one ${destin
       async () => ({
         models: ['gpt-5', 'claude-sonnet'].map(id => ({ id, name: id, policy: 'enabled', reasoning: ['high'], defaultReasoning: 'high' })),
         quota: [], credits: null,
-      }), undefined, undefined, undefined, undefined, undefined, workers,
+      }), undefined, undefined, undefined, undefined, workers,
     );
     const app = await buildApp({ db, telemetry, portal: factory.portal, staticRoot: resolve('dist', 'web'),
       build: { revision: null, builtAt: null, runUrl: null } });

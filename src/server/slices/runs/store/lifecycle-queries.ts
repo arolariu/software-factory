@@ -58,8 +58,7 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
   const listed = db.prepare<ListQuery, RunRow>(
     `SELECT * FROM runs WHERE requester_id=@requesterId
       AND (@connectionId IS NULL OR connection_id=@connectionId) AND (@active=0 OR ${NONTERMINAL_RUN_SQL})
-      AND (@createdAt IS NULL OR created_at<@createdAt OR (created_at=@createdAt AND id>@id))
-    ORDER BY created_at DESC,id LIMIT @limit`,
+    ORDER BY created_at DESC,id`,
   );
   const due = db.prepare<[number, number], RunRow>(
     `SELECT * FROM runs WHERE sync_mode='owned' AND ${NONTERMINAL_RUN_SQL}
@@ -329,20 +328,12 @@ export function createLifecycleQueries(ctx: RunStoreContext) {
       const row = activeForIssue.get(repoId, workItemKey);
       return row && toRun(row);
     },
-    runs(
-      requesterId: string,
-      filter: { connectionId?: string; active: boolean },
-      after: { createdAt: number; id: string } | null,
-      limit: number,
-    ): RunRecord[] {
+    runs(requesterId: string, filter: { connectionId?: string; active: boolean }): RunRecord[] {
       return listed
         .all({
           requesterId,
           connectionId: filter.connectionId ?? null,
           active: Number(filter.active),
-          createdAt: after?.createdAt ?? null,
-          id: after?.id ?? null,
-          limit,
         })
         .map(toRun);
     },

@@ -603,18 +603,15 @@ it('leaves interrupted work recoverable and does not claim new work during shutd
   expect(api.read(requester, op.operationId).state).toBe('completed');
 });
 
-  it('uses the exact task publication key for Factory provenance and indexes merged PRs with closed PRs', async () => {
+  it('keeps the provider origin and indexes merged PRs with closed PRs', async () => {
     const api = service();
-    db.exec(`INSERT INTO tasks (id,connection_id,repo_id,requester_id,repo_identity_id,copilot_identity_id,work_item_key,
-      start_request_id,runtime_kind,runtime_scope,state,created_at,updated_at,draft_pr_key)
-      VALUES ('task','conn','repo','user','identity','identity','42','req','github_cloud','github.com','completed',0,0,'test-pr')`);
     pullRequests.mockResolvedValueOnce([{
       key: 'test-pr', state: 'merged', origin: 'mine', title: 'PR', url: 'https://github.com/org/repo/pull/1',
       sourceBranch: 'topic', targetBranch: 'main', draft: false, author: null, session: null,
     }]);
     api.sync(requester, 'conn');
     await api.runNextOperation();
-    expect(api.pullRequests(requester, 'conn', { state: 'closed' }).items?.[0]).toMatchObject({ state: 'merged', origin: 'factory' });
+    expect(api.pullRequests(requester, 'conn', { state: 'closed' }).items?.[0]).toMatchObject({ state: 'merged', origin: 'mine' });
     expect(api.pullRequests(requester, 'conn', { state: 'active' }).items).toEqual([]);
   });
 

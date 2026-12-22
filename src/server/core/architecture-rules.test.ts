@@ -208,7 +208,7 @@ describe('scanArchitectureViolations', () => {
       ].join('\n'),
       'src/server/slices/alpha/integration.test.ts': "import { createBetaStore } from '../beta/store.js';\nexport const t = createBetaStore;\n",
       'src/server/slices/runs/proofs/prove-team-runs.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
-      'src/server/slices/tasks/trials/copilot-cloud-trial.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
+      'src/server/slices/alpha/proofs/prove-alpha.ts': "import { createBetaStore } from '../../beta/store.js';\nexport const p = createBetaStore;\n",
       'src/server/slices/identity/copilot-access.ts': "import { createBetaStore } from '../beta/store.js';\nexport const p = createBetaStore;\n",
       'src/server/slices/settings/desktop-sidecar.ts': "import { registerBetaRoutes } from '../beta/routes.js';\nexport const p = registerBetaRoutes;\n",
     });
@@ -462,22 +462,8 @@ describe('scanArchitectureViolations', () => {
     expect(
       readFileSync(resolve(repoRoot, 'src/web/slices/jobs/JobsPage.svelte'), 'utf8').split(/\r?\n/).length,
     ).toBeLessThan(500);
-    expect(existsSync(resolve(repoRoot, 'src/shared/slices/tasks/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/shared/slices/tasks/schemas.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/reads.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/start.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/usage.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/outcomes.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/supervised-launch.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-launch.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-task-status.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/github-cloud-admission.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/launch-preferences.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/trials/copilot-cloud-trial.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/trials/copilot-portal-trial.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/module.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/routes.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/shared/slices/tasks'))).toBe(false);
+    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/tasks'))).toBe(false);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/runs/schemas.ts'))).toBe(true);

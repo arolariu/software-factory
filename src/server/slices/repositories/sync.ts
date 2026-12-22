@@ -423,7 +423,6 @@ export function createRepositoryService({
 
   function save(
     active: RepositoryAccess,
-    requester: Requester,
     kind: Source,
     rows: IssueRow[] | PullRequestRow[],
   ) {
@@ -436,17 +435,6 @@ export function createRepositoryService({
       kind,
     );
     const insert = db.prepare('INSERT INTO repository_rows VALUES (?,?,?,?,?)');
-    const factoryKeys =
-      kind === 'pull_requests'
-        ? new Set(
-            db
-              .prepare<[string, string], { key: string }>(
-                'SELECT draft_pr_key AS key FROM tasks WHERE requester_id=? AND connection_id=? AND draft_pr_key IS NOT NULL',
-              )
-              .all(requester.id, active.id)
-              .map(({ key }) => key),
-          )
-        : new Set<string>();
     rows.forEach((row, index) => {
       const viewState =
         kind === 'work_items'
@@ -459,7 +447,7 @@ export function createRepositoryService({
         kind,
         viewState,
         index,
-        JSON.stringify(factoryKeys.has(row.key) ? { ...row, origin: 'factory' } : row),
+        JSON.stringify(row),
       );
     });
   }
@@ -580,7 +568,7 @@ export function createRepositoryService({
               fetchedAt: new Date(now()).toISOString(),
             })
           ) {
-            save(active, requester, kind, result.value);
+            save(active, kind, result.value);
             completed++;
             outcomes.push({ name: kind, state: 'updated' });
           } else {

@@ -373,19 +373,4 @@ describe('SQLite foundation', () => {
     expect(() => connect.run('cross-owner', 'i2')).toThrow(/FOREIGN KEY/);
     expect(() => connect.run('replacement', 'i1')).not.toThrow();
   });
-
-  it('rejects a second active task for the same canonical item even across connections', () => {
-    migrate(db);
-    seedConnections();
-    const reserve = db.prepare(`
-      INSERT INTO tasks(id, connection_id, repo_id, requester_id, repo_identity_id, copilot_identity_id,
-                        work_item_key, start_request_id, runtime_kind, runtime_scope, state, created_at, updated_at)
-      VALUES (?, ?, 'r1', ?, ?, ?, '23', ?, 'github_cloud', 'github.com', 'queued', 1, 1)
-    `);
-    expect(() => reserve.run('t0', 'c2', 'u1', 'i1', 'i1', 'foreign')).toThrow(/FOREIGN KEY/);
-    reserve.run('t1', 'c1', 'u1', 'i1', 'i1', 'req1');
-    expect(() => reserve.run('t2', 'c2', 'u2', 'i2', 'i2', 'req2')).toThrow(/UNIQUE/);
-    db.exec("UPDATE tasks SET state = 'completed' WHERE id = 't1'");
-    expect(() => reserve.run('t2', 'c2', 'u2', 'i2', 'i2', 'req2')).not.toThrow();
-  });
 });
