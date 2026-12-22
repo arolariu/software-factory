@@ -10,6 +10,7 @@ import { classifyStartupFailureCode, DataDirectoryUnavailableError, runCli, star
 import { InstanceLockError, lockDataDirectory } from './core/persistence/instance-lock.js';
 import { ManagementVaultError, OwnerAppError } from './slices/settings/types.js';
 import { openDatabase } from './core/persistence/open.js';
+import { prepareUpgradeFailure } from './core/persistence/test-db.test-helper.js';
 import { startBackendTelemetry } from './core/telemetry/sdk.js';
 
 let root: string;
@@ -78,6 +79,33 @@ it('records a safe startup failure in telemetry and writes a sanitized failure c
     expect(span?.signal).toBe('trace');
     if (span?.signal === 'trace') {
       expect(span.error?.code).toBe('INVALID_PORT');
+    }
+  } finally {
+    process.exitCode = previous;
+    await telemetry.shutdown();
+  }
+});
+
+it.each([
+  ['upgrade', 'UPGRADE_BLOCKED', 'Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.'],
+  ['cleanup', 'CREDENTIAL_CLEANUP_FAILED', 'restore both databases from the same backup and use the matching vault key'],
+] as const)('reports safe recovery instructions for a failed %s', async (failure, code, remedy) => {
+  prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), failure);
+  const previous = process.exitCode;
+  const telemetry = startBackendTelemetry({ NODE_ENV: 'test' }, { instrumentations: [] });
+  let message = '';
+  try {
+    const server = await runCli({ FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() }, ['node', 'factory'], artifactDir, {
+      telemetry, stderr: { write: (chunk) => { message += String(chunk); return true; } },
+    });
+    await server?.close();
+    expect(process.exitCode).toBe(1);
+    expect(message).toContain(`Factory startup failed: ${code}\n`);
+    expect(message).toContain(remedy);
+    expect(message).not.toMatch(/private cleanup failure|pending-ref|SQLITE|job_pending/);
+    if (failure === 'cleanup') {
+      expect(existsSync(join(dataDir, 'management-vault.key'))).toBe(false);
+      expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
     }
   } finally {
     process.exitCode = previous;

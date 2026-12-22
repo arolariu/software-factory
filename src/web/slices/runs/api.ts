@@ -2,12 +2,13 @@ import { context, type Context } from '@opentelemetry/api';
 import { opaqueIdSegment } from '../../../shared/core/opaque-id.js';
 import type { CopilotAccountsDto, CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { OperationAcceptedDto } from '../../../shared/slices/repositories/schemas.js';
-import type { ByocQuestionDto, MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import type { MergeRunDto, PlanDecisionDto, RunAcceptedDto, RunActionDto, RunDetailDto, RunOptionsDto, RunOptionsQueryDto, RunPullDto, RunPullFileDto, RunPullFileQueryDto, RunsDto, StartRunDto, TakeoverPreviewDto, TakeoverRunDto } from '../../../shared/slices/runs/schemas.js';
+import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { RunLaunch } from './types.js';
+import { isWorkMode } from './constants.js';
 import { workModeLabel } from './labels.js';
 
-export type { RunLaunch };
+export { isWorkMode, type RunLaunch };
 
 const connectionPath = (connectionId: string) => `/api/connections/${encodeURIComponent(connectionId)}`;
 const runPath = (runId: string) => `/api/runs/${encodeURIComponent(runId)}`;
@@ -36,15 +37,45 @@ async function post<T>(
 }
 
 /** Reads run options (`GET /api/connections/:id/run-options`) for `connectionId`. */
-export function readRunOptions(
+export async function readRunOptions(
   connectionId: string,
-  copilotAccountId: string | null,
+  query: RunOptionsQueryDto,
   signal: AbortSignal,
   traceContext?: Context,
 ): Promise<RunOptionsDto> {
   const parentCtx = traceContext ?? context.active();
-  const query = copilotAccountId ? `?${new URLSearchParams({ copilotAccountId })}` : '';
-  return readPortal(`${connectionPath(connectionId)}/run-options${query}`, signal, undefined, parentCtx);
+  const params = new URLSearchParams(query);
+  const path = `${connectionPath(connectionId)}/run-options${params.size ? `?${params}` : ''}`;
+  const options = await readPortal<RunOptionsDto>(path, signal, undefined, parentCtx);
+  if (!options?.start || !options.workModes?.github_managed || !options.workModes.factory_managed ||
+      !options.models?.availability || !Array.isArray(options.models.items)) throw new Error('Incomplete run options');
+  if (options.defaults && !isWorkMode(options.defaults.workMode)) throw new Error('Unsupported default runtime');
+  return options;
+}
+
+/** Admission can fail before the write, but a server error can also follow a committed receipt. */
+export function runStartRefusal(error: unknown, retry = false): string | undefined {
+  if (!(error instanceof PortalReadError) || error.effectUncertain) return;
+  const { status, code, fields } = error;
+  // A CSRF rejection happens before receipt lookup, not before the original start.
+  if (retry && code === 'CSRF_INVALID') return;
+  // This 503 specifically means the access check stopped admission.
+  if (status === 503 && code === 'ACCESS_UNVERIFIED') return code;
+  if (status < 400 || status >= 500 || status === 408 || status === 429) return;
+  if (code === 'CAPABILITY_UNAVAILABLE') {
+    return (Array.isArray(fields) && fields.find((entry) => entry?.field === 'workMode')?.code) || code;
+  }
+  if (code === 'INVALID_REQUEST') {
+    return Array.isArray(fields) && fields.some((entry) => entry?.code === 'MODEL_UNAVAILABLE')
+      ? 'MODEL_UNAVAILABLE' : 'INVALID_RUN_OPTIONS';
+  }
+  return accessProblem(error) || code || undefined;
+}
+
+export function runStartRetryHint(error: unknown): string | undefined {
+  return error instanceof PortalReadError && error.effectUncertain && error.code === 'LOCAL_GIT_CHECKED_OUT'
+    ? 'Switch every worktree away from the artifact branch before retrying.'
+    : undefined;
 }
 
 /** Starts a new supervised team run (`POST /api/connections/:id/runs`). */
@@ -53,8 +84,9 @@ export function startRun(
   input: StartRunDto,
   signal: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
 ): Promise<RunAcceptedDto> {
-  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext);
+  return post(`${connectionPath(connectionId)}/runs`, input, signal, traceContext, beforeDispatch);
 }
 
 /** Validates that `runId` is a syntactically safe opaque identifier segment. */
@@ -70,28 +102,6 @@ export function confirmedRunId(receipt: RunAcceptedDto): string {
 }
 
 type WorkMode = keyof RunOptionsDto['workModes'];
-export const isWorkMode = (mode: string | undefined): mode is WorkMode =>
-  mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc';
-
-/** Selects the default online and engine-ready BYOC runner ID from `runners`. */
-export function defaultByocRunnerId(runners: RunOptionsDto['byocRunners']): string | undefined {
-  const ready = (runners ?? []).filter((runner) => runner.online && runner.engineAvailable);
-  return (ready.find((runner) => runner.isDefault) ?? ready[0])?.id;
-}
-
-/** Formats a BYOC runner option label with link path, session capacity, and engine readiness. */
-export function byocRunnerOptionLabel(
-  runner: NonNullable<RunOptionsDto['byocRunners']>[number],
-): string {
-  const link = runner.linkPath ?? (runner.online ? 'direct' : 'offline');
-  const tags = [
-    runner.isDefault ? 'default' : null,
-    link,
-    `${runner.runningSessions}/${runner.capacity}`,
-    runner.online && !runner.engineAvailable ? 'engine unavailable' : null,
-  ].filter(Boolean);
-  return `${runner.name} (${tags.join(' · ')})`;
-}
 
 /** Computes the one-click default {@link RunLaunch} configuration from `options`, or `undefined` when unavailable. */
 export function defaultRunLaunch(options: RunOptionsDto): RunLaunch | undefined {
@@ -106,21 +116,15 @@ export function defaultRunLaunch(options: RunOptionsDto): RunLaunch | undefined 
       ...(defaults.merger && { merger: defaults.merger }),
     };
   }
-  if (defaults.workMode === 'byoc') {
-    const runnerId = defaultByocRunnerId(options.byocRunners);
-    if (!runnerId) return undefined;
-    return { copilotAccountId: options.copilotAccountId, ...defaults, runnerId };
-  }
   return { copilotAccountId: options.copilotAccountId, ...defaults };
 }
 
-/** Builds a custom {@link RunLaunch} payload from dialog overrides (`plannerModel`, `customInstructions`, `workModeOverride`, `runnerIdOverride`). */
+/** Builds a custom {@link RunLaunch} payload from dialog overrides (`plannerModel`, `customInstructions`, `workModeOverride`). */
 export function customRunLaunch(
   options: RunOptionsDto,
   plannerModel: string,
   customInstructions: string,
   workModeOverride?: WorkMode,
-  runnerIdOverride?: string,
 ): RunLaunch | undefined {
   if (!options.start.available || !options.copilotAccountId || !options.defaults) return undefined;
   const defaults = options.defaults;
@@ -146,15 +150,6 @@ export function customRunLaunch(
       ...(instructions && { customInstructions: instructions }),
     };
   }
-  let runnerId: string | undefined;
-  if (workMode === 'byoc') {
-    const candidateId = runnerIdOverride ?? defaultByocRunnerId(options.byocRunners);
-    const runner = (options.byocRunners ?? []).find(
-      (entry) => entry.id === candidateId && entry.online && entry.engineAvailable,
-    );
-    if (!runner) return undefined;
-    runnerId = runner.id;
-  }
   const effort = defaults.planner.reasoningEffort;
   const planner =
     effort && selected.supportedEfforts.includes(effort)
@@ -170,7 +165,6 @@ export function customRunLaunch(
   return {
     copilotAccountId: options.copilotAccountId,
     workMode,
-    ...(runnerId && { runnerId }),
     planner,
     implementer,
     reviewer,
@@ -186,8 +180,6 @@ export function launchFacts(input: RunLaunch, options: RunOptionsDto): readonly 
     { label: 'Runtime', value: isWorkMode(input.workMode) ? workModeLabel[input.workMode] : input.workMode },
     { label: 'Planner', value: describe(input.planner) },
   ];
-  const runner = options.byocRunners?.find((item) => item.id === input.runnerId);
-  if (runner) facts.push({ label: 'Runner', value: runner.name });
   for (const [role, label] of [['implementer', 'Implementer'], ['reviewer', 'Reviewer'], ['merger', 'Conflict resolution']] as const) {
     const choice = input[role];
     const saved = options.defaults?.[role];
@@ -302,24 +294,6 @@ export function stopRun(
   beforeDispatch?: () => void,
 ): Promise<OperationAcceptedDto> {
   return post(`${runPath(runId)}/stop`, { confirmed: true }, signal, traceContext, beforeDispatch);
-}
-
-/** Sends an owner answer to an open BYOC runner question (`POST /api/runs/:id/questions/:questionId/answer`). */
-export function answerRunQuestion(
-  runId: string,
-  questionId: string,
-  answer: string,
-  signal: AbortSignal,
-  traceContext?: Context,
-  beforeDispatch?: () => void,
-): Promise<ByocQuestionDto> {
-  return post(
-    `${runPath(runId)}/questions/${encodeURIComponent(questionId)}/answer`,
-    { answer },
-    signal,
-    traceContext,
-    beforeDispatch,
-  );
 }
 
 /** Reads connected Copilot accounts (`GET /api/copilot/accounts`). */

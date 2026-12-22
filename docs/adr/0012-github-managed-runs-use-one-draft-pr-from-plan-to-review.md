@@ -17,8 +17,8 @@ A GitHub-managed run lives on one draft pull request that GitHub's Copilot cloud
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) settles this runtime's shape (a draft pull request whose first commit holds the plan, approval in the portal, `@copilot` on the same pull request, Copilot code review) and leaves the details here, including who approves held workflow runs.
-- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0010 rule 9 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
+- [ADR 0037](0037-two-execution-runtimes.md) requires GitHub-managed execution through GitHub APIs, with one run contract and explicit owner confirmation for merge.
+- PRs #17 and #22 built an earlier design ([ADR 0001](0001-github-runs-github-managed-or-factory-managed.md), superseded) whose planner and reviewer were factory-created SDK cloud sessions. The SDK refuses them, so every run failed at its first step; ADR 0037 rule 4 keeps the SDK out of this runtime. PR #22's polling, effect ledger and text neutralization still fit.
 - The [GitHub-managed phases](../../src/server/slices/runs/runtimes/github-managed/) use issue
   assignment for planning and mentions for later work. Assignment and visibility
   of a task do not guarantee a usable PR, approved workflows or a valid verdict.
@@ -75,7 +75,7 @@ Run states, Needs you kinds and effect kinds are proposed in [ADR 0018](0018-run
 ## Considered options
 
 - **Start through the agent tasks API.** `POST` on `/agents/repos/{owner}/{repo}/tasks`. Not chosen: no link to the issue, a preview, and harder for the team to follow.
-- **Plan and review in factory-created SDK sessions (ADR 0001).** Rejected: the SDK refuses them (PR #22), and ADR 0010 rule 9.
+- **Plan and review in factory-created SDK sessions (ADR 0001).** Rejected: the SDK refuses them (PR #22), and ADR 0037 rule 4 requires GitHub APIs.
 - **A temporary instructions file on the head branch, so the review sees the topics.** Rejected: it changes the repository's configuration and can merge by accident.
 - **Separate plan and implementation pull requests.** Not chosen: one pull request per run keeps the plan next to the change.
 - **Leaving every held workflow run to the owner.** Not chosen: the run would stall at each push. The owner keeps the call when an approved run would execute the pull request's own workflows.

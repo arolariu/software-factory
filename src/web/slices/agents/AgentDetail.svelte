@@ -354,7 +354,7 @@
       </div>
 
       <details class="group">
-        <summary>Definition &amp; Loadout</summary>
+        <summary>Definition</summary>
         <dl class="facts">
           <dt>Description</dt><dd>{version.frontmatter.description}</dd>
           <dt>Run phase</dt><dd><span class="chip phase">{phaseBadge[version.frontmatter.phase]}</span></dd>
@@ -375,7 +375,7 @@
             {#if version.frontmatter.skills.length > 0}
               {#each version.frontmatter.skills as skill (skill)}<span class="chip mono">{skill}</span>{/each}
             {:else}
-              <span class="muted">None specified (uses phase default loadout)</span>
+              <span class="muted">None specified</span>
             {/if}
           </dd>
           <dt>Tools</dt>

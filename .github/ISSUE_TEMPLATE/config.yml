@@ -5,7 +5,7 @@ contact_links:
     about: Find the private contact and what to include. Do not open a public issue.
   - name: Troubleshoot setup, access and runs
     url: https://github.com/arolariu/software-factory/blob/main/SUPPORT.md
-    about: Check setup codes, GitHub permissions, runner readiness and interrupted writes.
+    about: Check setup codes, GitHub permissions, runtime availability and interrupted writes.
   - name: Read the documentation
     url: https://github.com/arolariu/software-factory/blob/main/docs/README.md
     about: Find deployment guides, runtime comparisons, architecture decisions and open proposals.

@@ -84,7 +84,6 @@ export function starterPluginFiles(name: string, description: string, options: S
           name,
           description: description.trim() || 'Authored in Software Factory',
           schema: 'agent-plugins/1.0',
-          runtimes: ['byoc', 'factory-managed'],
         },
         null,
         2,

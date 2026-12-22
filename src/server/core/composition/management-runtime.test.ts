@@ -1,14 +1,12 @@
-import { EventEmitter } from 'node:events';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PassThrough } from 'node:stream';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { afterEach, expect, it, vi } from 'vitest';
-import type { ChildProcessLike } from '../../slices/runners/module.js';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { openDatabase } from '../persistence/open.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { ManagementVaultError, openManagementRuntime } from './management-runtime.js';
 
@@ -27,6 +25,34 @@ function workspace() {
   });
   return { root, db };
 }
+
+it.each(['missing key', 'blank', 'unmarked', 'missing entries table', 'wrong key'])(
+  'requires a complete matching hosted vault for a saved setup flow (%s)',
+  async (failure) => {
+    const { root, db } = workspace();
+    db.exec("INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)");
+    const path = join(root, 'credentials.sqlite');
+    const keyPath = join(root, 'management-vault.key');
+    const key = Buffer.alloc(32, 1);
+    if (failure !== 'missing key') writeFileSync(keyPath, key, { mode: 0o600 });
+    if (failure !== 'blank') {
+      openCredentialVault(path, failure === 'wrong key' ? Buffer.alloc(32, 2) : key).close();
+    }
+    const vault = openDatabase(path);
+    try {
+      if (failure === 'unmarked') vault.exec('DELETE FROM vault_marker');
+      if (failure === 'missing entries table') vault.exec('DROP TABLE credential_entries');
+      const start = async () => openManagementRuntime(db, root, { publicOrigin: 'https://factory.example' }).close();
+      await expect(start()).rejects.toThrow('restore both databases from the same backup');
+      if (failure === 'missing key') expect(existsSync(keyPath)).toBe(false);
+      if (failure === 'blank') expect(vault.prepare("SELECT 1 FROM sqlite_schema WHERE type='table'").get()).toBeUndefined();
+      if (failure === 'unmarked') expect(vault.prepare('SELECT 1 FROM vault_marker').get()).toBeUndefined();
+      if (failure === 'missing entries table') {
+        expect(vault.prepare("SELECT 1 FROM sqlite_schema WHERE name='credential_entries'").get()).toBeUndefined();
+      }
+    } finally { vault.close(); }
+  },
+);
 
 it('propagates hosted key/vault errors directly and wraps native loadVaultKey failures', () => {
   const { root, db } = workspace();
@@ -160,60 +186,6 @@ it('skips overlapping authorization polls and logs worker errors when polling fa
       attributes: expect.objectContaining({ 'error.code': 'AUTHORIZATION_WORKER_FAILED' }),
     }));
   } finally {
-    logs.disable();
-    await runtime.close();
-  }
-});
-
-it('routes BYOC gateway diagnostics through structured OTel logEvent without console output', async () => {
-  const { root, db } = workspace();
-  const emitter = new EventEmitter();
-  const stdin = new PassThrough();
-  const stdout = new PassThrough();
-  const stderr = new PassThrough();
-  const child: ChildProcessLike = {
-    stdin,
-    stdout,
-    stderr,
-    exitCode: null,
-    kill: () => true,
-    on(event, listener) {
-      emitter.on(event, listener);
-      return this;
-    },
-  };
-  stdin.on('data', (chunk: Buffer | string) => {
-    const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8');
-    if (text.includes('"shutdown"')) {
-      queueMicrotask(() => {
-        emitter.emit('exit', 0, null);
-        emitter.emit('close', 0, null);
-      });
-    }
-  });
-
-  const exporter = new InMemoryLogRecordExporter();
-  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
-  const consoleWarn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const runtime = openManagementRuntime(db, root, {
-    publicOrigin: 'https://factory.example',
-    githubClientId: 'client-1',
-    gatewayBin: process.execPath,
-    gatewaySpawn: () => child,
-  });
-  try {
-    runtime.start();
-    stdout.write('{malformed-json\n');
-    expect(consoleWarn).not.toHaveBeenCalled();
-    expect(exporter.getFinishedLogRecords()).toContainEqual(expect.objectContaining({
-      severityText: 'WARN',
-      body: 'BYOC_GATEWAY_MALFORMED_STDOUT',
-      attributes: expect.objectContaining({ 'byoc.event': 'malformed_json' }),
-    }));
-    expect(runtime.portal?.slices.runs?.answerQuestion).toBeDefined();
-    expect(runtime.stores?.runLoadouts).toBeDefined();
-  } finally {
-    consoleWarn.mockRestore();
     logs.disable();
     await runtime.close();
   }

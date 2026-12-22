@@ -2,7 +2,7 @@
 
 **Status:** Proposed for review, 29 November 2026. Details [ADR 0020](../../adr/0020-the-factory-polls-platforms-and-pushes-events-to-the-portal.md) (proposed). Builds on [ADR 0005](../../adr/0005-how-the-parts-connect.md) points 6 and 7, the [runtime contract](2026-11-29-runtime-contract-design.md), the [connectors and Azure DevOps design](2026-11-29-connectors-and-azure-devops-design.md), [ADR 0018](../../adr/0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) and [PR #20](https://github.com/arolariu/software-factory/pull/20)'s control room.
 
-Factory-side names (modules, tables, columns, routes, event and notice kinds, codes, limits) are proposed. Run states and Needs you kinds are ADR 0018's, piece states [ADR 0019](../../adr/0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md)'s, grants and portal sessions [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s, and tables follow [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md).
+Factory-side names (modules, tables, columns, routes, event and notice kinds, codes, limits) are proposed. Run states and Needs you kinds are ADR 0018's, grants and portal sessions [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)'s, and tables follow [ADR 0021](../../adr/0021-each-module-owns-its-tables-and-migrations-are-timestamped.md).
 
 ## Intent
 
@@ -12,7 +12,7 @@ and [telemetry](../../telemetry.md). There is no factory-wide `/api/events`
 endpoint. ADR 0020 proposes one resumable stream per tab, shared poll budgets
 and change notices that tell a page which records to read again.
 
-**Done when** a change on GitHub or Azure DevOps reaches every open tab within one poll interval, and a change the factory makes (a run event, a draft turn, a runner going offline) within a second; a tab that loses its connection for a minute resumes without re-reading; and with streaming blocked the portal still works on 15-second reads and says so.
+**Done when** a change on GitHub or Azure DevOps reaches every open tab within one poll interval, and a change the factory makes (a run event, a draft turn or a grant renewal) within a second; a tab that loses its connection for a minute resumes without re-reading; and with streaming blocked the portal still works on 15-second reads and says so.
 
 ## Goals and non-goals
 
@@ -66,18 +66,16 @@ allows gaps between sequence values.
 
 | Group | Kinds |
 |---|---|
-| Run | `run.queued`, `run.started`, `run.state_changed`, `run.phase_changed`; `run.runner_changed` (ADR 0019: the owner moved the run to another runner) |
+| Run | `run.queued`, `run.started`, `run.state_changed`, `run.phase_changed` |
 | Plan | `plan.ready`, `plan.decided` |
-| Sessions | `session.started`, `session.progress`, `session.ended`, `session.usage`; `session.queued` (ADR 0019: a ready BYOC session waits for room, before its `session.started`) |
+| Sessions | `session.queued`, `session.started`, `session.progress`, `session.ended`, `session.usage` |
 | Talk | `question.asked`, `question.answered`, `question.closed`, `steer.sent` |
 | Pull requests | `pr.opened`, `pr.head_changed`, `pr.checks_changed`, `pr.state_changed` |
 | Review | `review.requested`, `review.completed`, `fix.requested` |
 | Workflows | `workflow.approval_needed`, `workflow.approved` |
-| Pieces (BYOC) | `piece.filed`, `piece.state_changed` (ADR 0019) |
-| Tools | `tool.called` (ADR 0017, metadata only) |
+| Pieces | `piece.state_changed` |
 
-`session.queued` comes before its session's `session.started`. The piece-filing
-and runner movement events depend on the [BYOC extensions](2026-11-29-byoc-runs-and-dispatch-design.md).
+`session.queued` precedes `session.started` when a local turn waits for capacity. A new event kind requires an update to this table.
 
 **Change notices** record every other change the portal shows. Illustrative:
 
@@ -97,14 +95,13 @@ interface ChangeNotice<K extends NoticeKind = NoticeKind> {
 | `work_items.changed` | `connectors`: a poll or Sync changed the work-item snapshot | `connectionId`, `keys` (at most 100), `more` |
 | `pull_requests.changed` | `connectors`: the same, for pull requests | `connectionId`, `keys`, `more` |
 | `run.listed` | `runs`: a run is created, or its list row changes (state, phase, Needs you count, pieces, pull requests, checks, usage) | `runId`, `connectionId`, `workItem`, `changed` |
-| `run_options.changed` | The module whose precondition changed: a grant (`identity`), a runner (`byoc`), the task-session slot (`runs`), a setting (`management`) | `connectionId?` (none: every connection), `cause` |
-| `needs_you.changed` | `runs` for run-scoped items; `identity`, `customizations` and `mcp-gateway` for factory-scoped ones | `itemId`, `kind` (ADR 0018's), `runId?`, `change` (`opened`, `resolved`, `closed`) |
+| `run_options.changed` | The module whose precondition changed: a grant (`identity`), the task-session slot (`runs`), a setting (`management`) | `connectionId?` (none: every connection), `cause` |
+| `needs_you.changed` | `runs` for run-scoped items; `identity` for factory-scoped ones | `itemId`, `kind` (ADR 0018's), `runId?`, `change` (`opened`, `resolved`, `closed`) |
 | `draft.changed` | `drafts`: created; a version or a message stored; a turn started or ended; the state changed | `draftId`, `connectionId`, `change` |
 | `draft.published` | `drafts`: `create_work_item` confirmed | `draftId`, `connectionId`, `workItem` (key, URL) |
 | `draft.discarded` | `drafts` | `draftId`, `connectionId` |
-| `runner.changed` | `byoc`: paired, online, offline, lost, capacity, default, update required, unpaired | `runnerId`, `change` |
-| `grant.changed` | `identity`: a grant is created, renewed, needs renewal or is revoked | `grantId`, `grantKind` (`owner`, `runner`, `organization`), `state` (ADR 0022's) |
-| `customization.changed` | `customizations`, `mcp-gateway`: a skill, plugin, MCP server or default loadout changes | `type`, `id`, `change` |
+| `grant.changed` | `identity`: a grant is created, renewed, needs renewal or is revoked | `grantId`, `grantKind` (`owner`, `organization`), `state` (ADR 0022's) |
+| `customization.changed` | Owner libraries: an agent, skill, plugin or MCP server changes | `type`, `id`, `change` |
 | `settings.changed` | `management`: Settings › Factory, Copilot or defaults change | `section` |
 
 Notices never carry titles, bodies, comments, message or draft text. A factory with 10 connections writes about 120 `connection.synced` an hour plus one notice per real change, so 7 days stay well under 100,000 rows (EV5 measures).
@@ -194,7 +191,6 @@ Compaction leaves gaps in `seq`, but never under a live stream: only runs that e
 |---|---|
 | A GitHub-managed run: an active task, a pending review or an effect in flight; otherwise | 30 s; 60 s ([ADR 0012](../../adr/0012-github-managed-runs-use-one-draft-pr-from-plan-to-review.md)) |
 | A factory-managed run with an open pull request | 60 s (proposed here; ADR 0013 sets none) |
-| A BYOC run's open piece pull requests: while the run is `working`; otherwise | 30 s; 60 s ([BYOC runs and dispatch design](2026-11-29-byoc-runs-and-dispatch-design.md)) |
 | A connection, in the background | 5 minutes after its last check, with ±10 % jitter |
 | A connection the factory just wrote to, or whose work item or pull request a run saw change | At once, folded into one poll |
 | The owner's **Sync** | At once, as a full read |
@@ -215,7 +211,7 @@ A 304 changes no snapshot row, and an incremental read that reaches `main`'s 20-
 
 **Access.** Every successful platform read with a connection's grant (a poll's 200 or 304, a Sync, a run's read) records `access_verified_at`. `main`'s rule stays: lists verified more than 15 minutes ago read as `ACCESS_UNVERIFIED`, and reading a page never renews access (PR #20); the 5-minute cadence gives three chances inside the window. A 403 or 404 on the repository records `denied_at`: reads answer `ACCESS_DENIED`, and run options show `ACCESS_LOST` (ADR 0015). As PR #20 decides, such a repository drops out of cross-repository summaries with **Check access** instead of failing them ("2 of 3 repositories").
 
-**Rate budgets.** One budget per platform host and account: GitHub per host (github.com or a `<tenant>.ghe.com`) and per `x-ratelimit-resource`; Azure DevOps per organization. GitHub's limit belongs to the user across all their tokens and apps, so this replaces the connectors design's "one limiter per grant"; reading the remaining quota from every answer also accounts for runners and the owner's other tools.
+**Rate budgets.** One budget per platform host and account: GitHub per host (github.com or a `<tenant>.ghe.com`) and per `x-ratelimit-resource`; Azure DevOps per organization. GitHub's limit belongs to the user across all their tokens and apps, so this replaces the connectors design's "one limiter per grant"; reading the remaining quota from every answer also accounts for the owner's other tools.
 
 | Signal | Effect |
 |---|---|
@@ -242,14 +238,13 @@ A waiting caller is busy with `RATE_LIMITED` and a resume time (ADR 0015 rule 10
 | Shell, on every page | Notices | `needs_you.changed`: the pill (`GET /api/needs-you`); `connection.*`: the scope picker and freshness (`GET /api/connections`) |
 | Overview | Notices | `run.listed`, `needs_you.changed`, `pull_requests.changed`, `connection.synced` |
 | Runs | Notices | `run.listed`, `needs_you.changed` |
-| Run page | Notices and its run | Every `run` frame joins Activity, and any but `session.progress` and `tool.called` re-reads the run (`GET /api/runs/{id}`); `needs_you.changed` for the run; `runner.changed` for its Capacity panel |
+| Run page | Notices and its run | Every `run` frame joins Activity, and any but `session.progress` re-reads the run (`GET /api/runs/{id}`); `needs_you.changed` for the run |
 | Issues, with open drafts | Notices | `work_items.changed`, `connection.synced`, `run.listed` (the "Run 43 in flight" chip), `draft.*` |
 | Draft editor | Notices | `draft.changed`, `draft.published`, `draft.discarded` for its draft |
 | Pull requests | Notices | `pull_requests.changed`, `run.listed`, `connection.synced` |
 | Insights | Notices | `run.listed`, at most once a minute |
-| Configure run | Notices | `run_options.changed`, `runner.changed`, `grant.changed`: `GET /api/connections/{id}/run-options` |
-| Skills, Plugins, MCP servers, Default loadouts | Notices | `customization.changed` |
-| Settings › Runners | Notices | `runner.changed`, `grant.changed` |
+| Configure run | Notices | `run_options.changed`, `grant.changed`: `GET /api/connections/{id}/run-options` |
+| Agents, Skills, Plugins, MCP servers | Notices | `customization.changed` |
 | Settings › Account, Connections, Copilot, Factory | Notices | `connection.changed`, `grant.changed`, `settings.changed` |
 
 While a run is active, its page also re-reads the run every 60 s, the only timed read of a live page, so "Status from GitHub, 12 s ago" stays true.

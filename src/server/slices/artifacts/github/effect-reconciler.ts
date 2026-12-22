@@ -72,7 +72,6 @@ export interface ArtifactEffectReconciler {
     connection: ArtifactRepositoryAccess,
     token: string,
     requester: Requester,
-    options?: { releaseOnAbsence?: boolean },
   ): Promise<ArtifactEffect>;
   reconcilePriorUnsettled(
     requester: Requester,
@@ -80,7 +79,6 @@ export interface ArtifactEffectReconciler {
     token: string,
     excludeEffectId?: string,
     targetNamespace?: ArtifactEffectNamespace,
-    targetScopeId?: string,
   ): Promise<void>;
   readArtifactBlob(requester: Requester, connectionId: string, effect: ArtifactEffect): Promise<Buffer>;
   recheckEffect(
@@ -177,7 +175,7 @@ export function createArtifactEffectReconciler(deps: {
   }
 
   function isImmutableNamespace(namespace: ArtifactEffect['namespace']): boolean {
-    return namespace === 'attachments' || namespace === 'manifest' || namespace === 'workers';
+    return namespace === 'attachments' || namespace === 'manifest';
   }
 
   async function observeEffect(
@@ -238,7 +236,6 @@ export function createArtifactEffectReconciler(deps: {
     connection: ArtifactRepositoryAccess,
     token: string,
     requester: Requester,
-    options?: { releaseOnAbsence?: boolean },
   ): Promise<ArtifactEffect> {
     if (effect.state !== 'uncertain' && effect.state !== 'in_flight' && effect.state !== 'failed') {
       return effect;
@@ -289,22 +286,7 @@ export function createArtifactEffectReconciler(deps: {
       }
 
       const found = await observeEffect(effect, api, remote.sha);
-      if (!found) {
-        if (options?.releaseOnAbsence) {
-          const existing = await api.pathBlob(effect.repositoryPath, remote.sha);
-          if (existing === null) {
-            return effects.releaseAfterAbsence(effect.id, {
-              kind: 'path_absent',
-              providerRef: `${effect.branchName}@${remote.sha}`,
-              path: effect.repositoryPath,
-              blobSha: null,
-              commitSha: null,
-              observedAt: now(),
-            }) ?? effect;
-          }
-        }
-        return effect;
-      }
+      if (!found) return effect;
 
       const branch = branches.getForUser(connection.id, requester.id);
       if (!branch || branch.ownerAlias === null) return effect;
@@ -364,11 +346,8 @@ export function createArtifactEffectReconciler(deps: {
     token: string,
     excludeEffectId?: string,
     targetNamespace?: ArtifactEffectNamespace,
-    targetScopeId?: string,
   ): Promise<void> {
     const blocksTarget = (item: ArtifactEffect): boolean => {
-      if (targetNamespace === 'workers') return false;
-      if (item.namespace === 'workers') return false;
       if (targetNamespace === 'attachments' || targetNamespace === 'manifest') {
         return item.namespace === 'manifest' || item.namespace === 'attachments';
       }
@@ -380,29 +359,12 @@ export function createArtifactEffectReconciler(deps: {
       .filter((item) => item.id !== excludeEffectId);
 
     for (const item of prior) {
-      let reconciled: ArtifactEffect = item;
-      let conflicted = false;
       try {
-        reconciled = await reconcileEffectLocked(item, connection, token, requester);
+        await reconcileEffectLocked(item, connection, token, requester);
       } catch (error) {
-        if (error instanceof ApiFailure && error.code === 'ATTACHMENT_CONFLICT' && !blocksTarget(item)) {
-          conflicted = true;
-        } else {
-          throw error;
-        }
-      }
-      if (
-        targetNamespace === 'workers'
-        && item.namespace === 'workers'
-        && targetScopeId !== undefined
-        && item.scopeId === targetScopeId
-        && (conflicted || reconciled.state === 'in_flight' || reconciled.state === 'uncertain')
-      ) {
-        effects.abandon(item.id);
+        if (!(error instanceof ApiFailure && error.code === 'ATTACHMENT_CONFLICT' && !blocksTarget(item))) throw error;
       }
     }
-
-    if (targetNamespace === 'workers') return;
 
     const remaining = effects
       .listUnsettled(connection.id)

@@ -1,3 +1,4 @@
+import { opaqueIdSegment } from '../../../../shared/core/opaque-id.js';
 import { JOB_RUN_YAML_MAX_BYTES } from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
   MAX_DRIFT_DIFF_FILES as SHARED_MAX_DRIFT_DIFF_FILES,
@@ -32,6 +33,9 @@ export const MAX_CAS_ATTEMPTS = 3;
 /** Anchored regex validating canonical `attachments/<uuid>.<ext>` paths during metadata-only fast-forward checks. */
 export const SAFE_ATTACHMENT_PATH =
   /^attachments\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(?:png|jpg|gif|webp)$/u;
+
+/** Read-only compatibility for immutable metadata published before v54. */
+export const LEGACY_WORKER_METADATA_PATH = new RegExp(`^workers/${opaqueIdSegment}/meta-[1-9][0-9]*\\.json$`, 'u');
 
 /** Maximum drifted job files returned per page by `getDriftDiff`. */
 export const MAX_DRIFT_DIFF_FILES = SHARED_MAX_DRIFT_DIFF_FILES;

@@ -41,7 +41,7 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 
 7. Every change MUST be persisted, as a run event or a change notice, in the transaction that makes it, and announced only after the commit. _[default]_
 8. Run events and change notices MUST NOT carry tokens, secrets, prompts or transcripts (ADR 0005, proposed; the runtime contract). _[default]_
-9. Run events MUST be per run, with a `seq` that is gapless when written, in the runtime contract's envelope and catalog, which this record adopts with ADR 0019's kinds for pieces, queued sessions and a moved run. Change notices MUST cover every other change the portal shows: factory-wide, with a global id that grows in commit order, and carrying only ids, keys, codes and counts. _[proposed]_
+9. Run events MUST be per run, with a `seq` that is gapless when written, in the runtime contract's envelope and catalog. Change notices MUST cover every other change the portal shows: factory-wide, with a global id that grows in commit order, and carrying only ids, keys, codes and counts. _[proposed]_
 10. Drafts belong to no run, so their events MUST be change notices: `draft.changed`, `draft.published` and `draft.discarded`. _[proposed]_
 
 ### Live updates
@@ -68,7 +68,7 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 
 ## Consequences
 
-- **Good:** one live path for every page and runtime, drafts and runners included; a dropped connection resumes without re-reading; a GitHub poll that finds nothing costs no primary quota; a page is still correct with no stream at all.
+- **Good:** one live path for every page and runtime, drafts included; a dropped connection resumes without re-reading; a GitHub poll that finds nothing costs no primary quota; a page is still correct with no stream at all.
 - **Cost:** two tables (`change_notices`, `poll_cursors`), an in-process hub and a poll scheduler; every module that changes what the portal shows writes a notice in its transaction; every page needs re-read rules; each factory restart resets every open stream once.
 - **Risk:** changes the factory didn't make appear up to 5 minutes late; background polls spend the owner's rate limits around the clock, shared with their other tools; an ingress that buffers turns the portal into 15-second polling.
 - **Open work:** cross-run change notices, replay and retention for a factory-wide stream.
@@ -80,5 +80,5 @@ The [events and live updates design](../superpowers/specs/2026-11-29-events-and-
 ## References
 
 - [Events and live updates design](../superpowers/specs/2026-11-29-events-and-live-updates-design.md) · [Runtime contract](../superpowers/specs/2026-11-29-runtime-contract-design.md) · [Connectors and Azure DevOps design](../superpowers/specs/2026-11-29-connectors-and-azure-devops-design.md) · [Glossary](../../GLOSSARY.md)
-- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
+- [ADR 0005](0005-how-the-parts-connect.md) · [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) · [ADR 0018](0018-runs-follow-one-state-machine-and-write-through-one-effect-ledger.md) · [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)
 - Platform facts, checked 29 November 2026, and the assumptions behind this record, each with its spike, are in the design.

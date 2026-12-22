@@ -16,7 +16,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Device identity** | An instance ID and device label that distinguish installations owned by the same person. |
 | **Portal session** | An authenticated browser session. Not a Copilot session or a GitHub grant. |
 | **Linked authorization** | Authorizing another repository or Copilot principal without changing the portal owner. |
-| **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. Runner Copilot grants are separate again. |
+| **Grant** | Delegated access for a purpose. The same GitHub App supports separate sign-in, repository and Copilot grants. |
 | **Owner grant** | **Proposed:** one grant serving the first three purposes ([ADR 0022](docs/adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md)). |
 | **Organization grant** | **Proposed:** delegated Entra access to an Azure DevOps organization. |
 | **Vault** | The separate SQLite store for encrypted credentials and secrets. Its key lives outside the databases. |
@@ -49,11 +49,12 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | **Publish** | An explicit action to create a work item on the platform, including from a staged job result. |
 | **Visual evidence** | Labeled before and after images showing a frontend change. A capture placeholder in a draft is not completion evidence. |
 | **Artifact branch** | The owner-scoped orphan branch `software-factory-artifacts-<owner-alias>` in a connected repository. It shares that repository's visibility. |
-| **Artifact store** | The factory operations for the branch manifest, attachments, metadata, jobs and workers. |
+| **Artifact store** | The factory operations for the branch manifest, attachments, metadata and jobs. The manifest reserves `workers` but the factory does not publish there. |
 | **Branch drift** | A difference from the expected artifact-branch history that the factory cannot accept automatically. |
+| **Ownership hold** | A pause on writes to an **artifact branch** while the factory cannot verify who owns a **run**. An unrelated change to the branch does not resolve the dispute. |
 | **Owner-verified fast-forward** | Advancing to a descendant branch head after verifying its provenance, without rewriting history. |
 | **Scheduled job** | A recurring or on-demand Copilot workflow attached to a repository. It is distinct from an issue run. |
-| **Job contract** | The job's runtime, output policy and requested resources. |
+| **Job contract** | The job's schedule, target branch, model, runtime and output policy. |
 | **Slot claim** | A conditional Git write reserving one scheduled occurrence across installations. |
 
 ## Runs
@@ -61,7 +62,7 @@ of API fields, stored values and UI labels when referring to them. Terms marked
 | Term | Meaning |
 |---|---|
 | **Run** | One attempt to resolve a work item on one runtime. Earlier single-session **tasks** still have their own records and development trials. |
-| **Plan** | The proposed approach, pieces, dependencies and acceptance checks. All three launchable runtimes plan before implementation. |
+| **Plan** | The proposed approach, pieces, dependencies and acceptance checks. Both runtimes plan before implementation. |
 | **Plan revision**, **plan commit** | A version of the plan presented for an owner decision, and the PR head that identifies it. |
 | **Plan files** | `docs/plans/issue-<number>/plan.md` and `adr.md` in the target repository. These are run artifacts, not numbered architecture decisions of Software Factory. |
 | **Piece** | One unit of an approved plan. Multiple pieces can share a branch and PR. |
@@ -101,8 +102,7 @@ permissions, limits and model selection.
 | **Runtime** | Where and how agents do a run's work. The wire field is still `workMode`. No automatic fallback after start. |
 | **GitHub-managed** | GitHub's Copilot cloud agent on GitHub-hosted compute, coordinated through GitHub APIs and PR mentions. |
 | **Factory-managed** | Multi-phase local Copilot SDK sessions on the factory host. The factory manages the workspace, Git writes and PR. |
-| **BYOC** | Bring your own compute. Paired Rust `factory-runner` on the owner's compute over `iroh 1.5.0` QUIC running hardened session containers. Live in v1 with single-PR parity; multi-PR per-piece swarm and session parking remain deferred. |
-| **Runtime contract**, **runtime adapter** | The shared expectations for capabilities, availability, lifecycle and events, and the integration for one runtime. [ADR 0010](docs/adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) describes the target. |
+| **Runtime contract**, **runtime adapter** | The shared expectations for capabilities, availability, lifecycle and events, and the integration for one runtime. See [ADR 0037](docs/adr/0037-two-execution-runtimes.md). |
 | **Capability**, **availability** | What an integration can do, and whether it can do so now for this repository and owner. |
 | **Copilot SDK**, **Copilot runtime** | The library a host uses to manage Copilot sessions, and the process it drives. |
 | **Local session** | The agent loop runs locally. Model calls still go to GitHub's Copilot service. |
@@ -111,24 +111,16 @@ permissions, limits and model selection.
 | **Agent task** | GitHub's API resource for cloud agent work. Not a factory run. |
 | **Copilot code review** | GitHub's native PR review service, distinct from a mention asking an agent to review a piece. |
 
-## Customizations and runners
+## Customizations
 
 | Term | Meaning |
 |---|---|
-| **Customization** | Owner-managed agent, skill, plugin or MCP definition. Pinned skills, plugins and remote HTTPS MCP tools reach BYOC sessions only; GitHub-managed and factory-managed runs never receive owner customizations. |
+| **Customization** | An agent, skill, plugin or MCP definition in the owner's library. Saving one does not add it to a run. |
 | **Skill** | A `SKILL.md` instruction package, optionally with supporting files. |
-| **Plugin** | A versioned bundle of agent configuration and resources delivered to BYOC sessions in `/loadout/plugin` (hooks and LSPs stripped). The factory also ships its own read-only role packages in [agents/](agents/). |
+| **Plugin** | A versioned bundle of agent configuration and resources, separate from the factory's bundled role packages. |
 | **Built-in** | Content supplied by the release rather than edited by the owner. |
-| **MCP server** | A Model Context Protocol tool provider. Remote HTTPS MCP tools execute in BYOC runs through the Factory MCP Gateway (`src/server/slices/mcp-gateway/`) with vault secrets; local stdio MCP servers return `SANDBOX_UNAVAILABLE` pending the ADR 0023 sandbox proof. |
-| **Loadout** | The selection of skills, plugins and tools for a role. The factory pins them per BYOC run (`run_loadouts`, `run_loadout_items`, `run_loadout_blobs`); the runner mounts plugin files read-only under `/loadout/plugin` and registers tools separately ([diagram](docs/architecture/diagrams/l5-plugin-install-to-session.md)). |
-| **Tool budget** | An advisory count of distinct **MCP server** and tool pairs in a role's **loadout**. Required and unresolved selections count too. |
-| **Factory MCP gateway**, **MCP shim** | The factory-side tool broker (`src/server/slices/mcp-gateway/`) and runner-side Rust SDK tool shim described in [ADR 0017](docs/adr/0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md). Live for remote HTTPS MCP servers (`<server>__<tool>`, schema-hash verification, `byoc_tool_audit`); distinct from `factory-gateway`. |
-| **Runner** | `factory-runner`, the Rust program installed on the owner's compute. |
-| **Gateway**, **runner link** | `factory-gateway` bridges private stdio pipes to the runner's `iroh 1.5.0` QUIC connection. A relay (`n0` or self-hosted `iroh-relay`) carries traffic when a direct path is unavailable. |
-| **Pairing** | Registering a runner with the factory using a pairing ticket. Runner Copilot authorization is separate. |
-| **Session container** | The isolated container (`copilot-cli 1.0.117`, `bollard`) the runner starts per BYOC pass, with `/workspace` (rw), `/loadout` (ro) and `/copilot-home`. |
-| **Lease**, **epoch** | A durable grant of a BYOC session pass (`byoc_leases`) to one runner and its monotonic generation. Distinct from a run ownership epoch. |
-| **Swarm**, **filing** | **Proposed:** parallel per-piece draft PRs and platform sub-issue filing (`blocked_by`, `waiting_for_merge`) within one BYOC issue run; deferred past v1 single-PR parity. |
+| **MCP server** | A Model Context Protocol tool provider. Its definition can include declared tools and secret references. |
+| **Tool listing** | The tools a public HTTPS **MCP server** describes for owner review. Accepting a listing does not grant access to those tools. |
 
 ## Data, trust and documentation
 
@@ -149,7 +141,7 @@ permissions, limits and model selection.
 ## Retired words
 
 In prose use **runtime** instead of *work mode*, **owner** instead of *requester*,
-**run** instead of *task* for issue work, **Copilot cloud agent** instead of
-*Copilot coding agent*, and **session container** instead of *microVM*. Keep existing
+**run** instead of *task* for issue work and **Copilot cloud agent** instead of
+*Copilot coding agent*. Keep existing
 identifiers and labels such as `workMode`, `requesterId` and **Team runs** when
 describing the actual interface.

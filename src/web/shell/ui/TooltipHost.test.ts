@@ -158,11 +158,11 @@ it('preserves field guidance when right-aligned help opens, is hovered and close
 });
 
 it('dismisses a glossary popover before the parent dialog', async () => {
-  const app = mount(GlossaryTerm, { target: dialog, props: { term: 'loadout' } });
+  const app = mount(GlossaryTerm, { target: dialog, props: { term: 'reviewed_head' } });
   const trigger = dialog.querySelector<HTMLButtonElement>('[aria-haspopup]')!;
   trigger.click();
   await tick();
-  expect(dialog.querySelector('[role=dialog]')?.textContent).toContain('BYOC');
+  expect(dialog.querySelector('[role=dialog]')?.textContent).toContain('exact commit');
   await userEvent.keyboard('{Escape}');
   expect(trigger.getAttribute('aria-expanded')).toBe('false');
   expect(dialog.open).toBe(true);

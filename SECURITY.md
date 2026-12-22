@@ -11,7 +11,7 @@ sensitive details or attachments.
 In the first message, include only:
 
 - The affected commit or build, if known, and whether you use the local
-  server, Linux container, desktop app or a separate runner.
+  server, Linux container or desktop app.
 - The affected workflow and runtime, what you expected to stay private or
   require confirmation, and the impact you observed.
 - A minimal description using synthetic data. Say whether a credential or
@@ -36,7 +36,7 @@ report. Do not reproduce the incident against another person's instance.
 |---|---|
 | Instance | One GitHub account owns the instance. Protect setup codes and only approve device flows you initiated. Keep development on loopback. Use [HTTPS ingress and private storage](docs/operations.md#linux-container) for hosting. |
 | Factory host | Factory-managed runs can execute repository shell commands **as the service account**. A workspace is not a sandbox. Use trusted repositories and keep unrelated credentials off the host. Tool-less drafting still sends context to Copilot. |
-| Runner | Pair only machines you control. A BYOC container is not a separate VM. The runner handles repository access and the session uses Copilot access. Review pinned content and remote tool destinations before starting work. |
+| Owner libraries | Saving a definition does not add it to a run. [Listing HTTPS tools](docs/operations.md#customizations) sends configured headers to the selected server. Verify its destination before confirming secrets. |
 | Repository | The [artifact branch](docs/architecture/data-model.md#artifact-branch) has the repository's visibility. Screenshots, instructions, feedback and job results can remain in Git history. Review attachments before uploading, even for drafts. |
 | Local data | Protect [both databases, backups and the vault key](docs/architecture/data-model.md#files-and-backups). Escrow the key separately. Treat diagnostics and [telemetry exports](docs/telemetry.md) as private. |
 

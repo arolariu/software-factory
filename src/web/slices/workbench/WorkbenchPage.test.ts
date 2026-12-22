@@ -1,4 +1,5 @@
 import { mount, tick, unmount } from 'svelte';
+import { SvelteMap } from 'svelte/reactivity';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import type {
@@ -51,7 +52,7 @@ afterEach(async () => {
   }
 });
 
-const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
+const repo = { id: 'r.1', repoId: 'factory', generation: 1, name: 'Factory', provider: 'github', state: 'connected', access: 'checked' };
 const issue = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' },
   createdAt: builtAt, assignees: [], launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
@@ -539,6 +540,533 @@ const runIssue = (key: string, run: { runId: string; relation: 'parent' | 'piece
   return { ...detail, issue: { ...detail.issue, key, run, ...(code && { launch: { available: false, reasonCode: code } }) } };
 };
 
+it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run start with the original workbench issue', async (result) => {
+  const receipt = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  const accepted = () => Response.json({ runId: 'late-run', state: 'planning' }, { status: 202 });
+  const other = { ...issue, key: '43', title: 'Index search' };
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue, other]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', result === 'blocked checkpoint' && starts.length
+      ? { runId: 'late-run', relation: 'parent' } : null));
+    if (url.endsWith('/issues/43')) return Response.json(runIssue('43', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      if (result === 'blocked checkpoint' && starts.length === 2) {
+        return Response.json({ code: 'CSRF_INVALID' }, { status: 403 });
+      }
+      return starts.length === 1 ? receipt.promise : accepted();
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4.5');
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  await press(issue.title);
+  await press(other.title);
+  receipt.resolve(result === 'accepted' ? accepted() : result === 'blocked checkpoint'
+    ? Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409, headers: { 'X-Effect-State': 'uncertain' } })
+    : new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toMatch(/Run started|Retry start/);
+  await press(issue.title);
+  if (result !== 'accepted') {
+    if (result === 'blocked checkpoint') await vi.waitFor(() => expect(target.textContent).toMatch(/switch.*artifact branch/i));
+    await press('Retry start');
+    await expect.poll(() => starts.length).toBe(2);
+    if (result === 'blocked checkpoint') {
+      await press('Retry start');
+      await expect.poll(() => starts.length).toBe(3);
+      expect(starts[2]).toBe(starts[0]);
+    }
+    expect(JSON.parse(starts[0]!)).toMatchObject({
+      workItemKey: '42', startRequestId: expect.any(String), planner: { model: 'claude-sonnet-4.5' },
+    });
+    expect(starts[1]).toBe(starts[0]);
+  }
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=late-run');
+  expect(target.textContent).not.toContain('Start run');
+  expect(starts).toHaveLength(result === 'accepted' ? 1 : result === 'blocked checkpoint' ? 3 : 2);
+});
+
+it.each(['before', 'during'])('keeps the exact Classic Git start if the checkpoint fails %s an unchecked refresh', async (timing) => {
+  const local = {
+    ...repo, provider: 'local_git', host: 'local', accountLabel: 'Classic Git',
+    repositoryId: 'local-factory', repositoryUrl: '/issues?repo=factory', targetBranch: 'main',
+  };
+  const receipt = Promise.withResolvers<Response>();
+  const uncertain = Response.json({ code: 'LOCAL_GIT_DRIFT' }, { status: 409, headers: { 'X-Effect-State': 'uncertain' } });
+  const starts: string[] = [];
+  let checked = true;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...local, access: checked ? 'checked' : 'unchecked' }] });
+    if (url.endsWith('?state=open')) return checked ? Response.json(snapshot([issue]))
+      : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', starts.length ? { runId: 'local-run', relation: 'parent' } : null));
+    if (url.endsWith('/run-options')) return Response.json({
+      ...runOptions, workModes: { github_managed: { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' }, factory_managed: { available: true } },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : Response.json({ runId: 'local-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4.5');
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  if (timing === 'before') {
+    receipt.resolve(uncertain);
+    await expect.element(retry).toBeEnabled();
+  }
+  checked = false;
+  await press('Refresh list');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+  if (timing === 'during') {
+    receipt.resolve(uncertain);
+    await expect.poll(() => uncertain.bodyUsed).toBe(true);
+  }
+  expect(retry.query()).toBeNull();
+  checked = true;
+  await press('Refresh list');
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(starts).toHaveLength(1);
+  expect(retry.query()).not.toBeNull();
+  await retry.click();
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=local-run');
+  expect(starts).toHaveLength(2);
+  expect(JSON.parse(starts[0]!)).toMatchObject({
+    startRequestId: expect.any(String), expectedConnectionGeneration: 1, workItemKey: '42',
+    workMode: 'factory_managed', planner: { model: 'claude-sonnet-4.5' },
+  });
+  expect(starts[1]).toBe(starts[0]);
+});
+
+it.each(['unchanged', 'replaced', 'denied'])('withholds launches on readable unverified rows while the binding is %s', async (binding) => {
+  let reads = 0;
+  const starts: string[] = [];
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') {
+      reads++;
+      return Response.json({ items: [{
+        ...repo, access: reads !== 2 ? 'checked' : binding === 'denied' ? 'denied' : 'unchecked',
+        accountLabel: reads > 2 && binding === 'replaced' ? 'new account' : 'original account',
+      }] });
+    }
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'confirmed', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await expect.element(page.getByRole('button', { name: 'Retry start' })).toBeEnabled();
+  const refresh = page.getByRole('button', { name: 'Refresh list' });
+  await press('Refresh list');
+  await expect.poll(() => reads).toBe(2);
+  await expect.element(refresh).toBeEnabled();
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(target.textContent).toMatch(binding === 'denied' ? /was denied/ : /could not be verified.*Sync/);
+  expect(target.textContent).not.toMatch(/Retry start|Start run/);
+  await press('Refresh list');
+  await expect.poll(() => reads).toBe(3);
+  await expect.element(refresh).toBeEnabled();
+  await press(issue.title);
+  expect(starts).toHaveLength(1);
+  await press(binding === 'unchanged' ? 'Retry start' : 'Start run');
+  await expect.element(page.getByText('Run started.')).toBeVisible();
+  expect(starts).toHaveLength(2);
+  if (binding === 'unchanged') expect(starts[1]).toBe(starts[0]);
+  else expect(JSON.parse(starts[1]!).startRequestId).not.toBe(JSON.parse(starts[0]!).startRequestId);
+});
+
+it('offers a read-only connection refresh when the shell has an older Workbench binding', async () => {
+  const connected = {
+    ...repo, host: 'github.com', accountLabel: 'Owner', provider: 'github', repositoryUrl: 'https://github.com/org/repo',
+    state: 'connected', access: 'checked', generation: 2,
+  } as const;
+  const versions = new SvelteMap([['shell', 1]]);
+  const writes: string[] = [];
+  history.replaceState(null, '', '/connections/r.1/issues');
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: [connected] });
+    if (url.includes('/runs?')) return runsUnavailable();
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    return new Response(null, { status: 404 });
+  });
+  app = mount(Workbench, { target, props, context: shellContext({
+    get connections() { return [{ ...connected, generation: versions.get('shell')! }]; },
+    refreshSession() { versions.set('shell', 2); },
+  }) });
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  expect(start.query()).toBeNull();
+  await press('Refresh connections');
+  await expect.element(start).toBeEnabled();
+  expect(writes).toEqual([]);
+});
+
+it.each(['refused', 'uncertain'])('recovers the %s start after Sync rechecks Workbench access', async (result) => {
+  const starts: string[] = [], offers: string[] = [];
+  let checks = 0;
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') { checks++; return Response.json({ items: [repo] }); }
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.includes('/run-options')) { offers.push(url); return Response.json(runOptions); }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? Response.json({ code: 'ACCESS_UNVERIFIED' }, {
+        status: 503, ...(result === 'uncertain' && { headers: { 'X-Effect-State': 'uncertain' } }),
+      }) : Response.json({ runId: 'recovered', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified.*Sync/);
+  expect(target.textContent).not.toContain(issue.title);
+  await press('Sync');
+  await expect.element(page.getByText('Sync complete.')).toBeVisible();
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  expect(checks).toBe(3);
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  expect(offers).toEqual(['/api/connections/r.1/run-options']);
+  expect(page.getByRole('button', { name: 'Start run', exact: true }).query()).toBeNull();
+  if (result === 'uncertain') {
+    await press('Retry start');
+  } else {
+    await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+    await press('Check repository access');
+    const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+    await expect.element(github).not.toBeChecked();
+    await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).not.toBeChecked();
+    await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeDisabled();
+    expect(offers.at(-1)).toBe('/api/connections/r.1/run-options?refresh=1');
+    expect(starts).toHaveLength(1);
+    await github.click();
+    await press('Start run');
+  }
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=recovered');
+  expect(starts).toHaveLength(2);
+  if (result === 'uncertain') expect(starts[1]).toBe(starts[0]);
+  else {
+    expect(JSON.parse(starts[1]!).startRequestId).not.toBe(JSON.parse(starts[0]!).startRequestId);
+    expect(JSON.parse(starts[1]!).workMode).toBe('github_managed');
+  }
+});
+
+it('requires a new runtime choice across Workbench remounts when Reload options loses verification', async () => {
+  let offers = 0;
+  const starts: string[] = [];
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.includes('/run-options')) return ++offers === 2
+      ? Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 })
+      : Response.json({ ...runOptions, defaults: { ...runOptions.defaults, workMode: 'github_managed' } });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)).workMode);
+      return Response.json({ runId: 'chosen', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  async function expectNoDefault() {
+    await expect.element(start).toBeDisabled();
+    await expect.element(github).not.toBeChecked();
+    await expect.element(factory).not.toBeChecked();
+  }
+  async function reopen() {
+    await press(issue.title);
+    await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+    expect(start.query()).toBeNull();
+    await press('Check repository access');
+    await expectNoDefault();
+  }
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await expect.element(github).toBeChecked();
+  await factory.click();
+  await press('Reload options');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified.*Sync/);
+  await press('Sync');
+  await reopen();
+  await press('Reload options');
+  await expectNoDefault();
+  await press(issue.title);
+  await reopen();
+  expect(starts).toEqual([]);
+  await factory.click();
+  await press('Start run');
+  await expect.element(page.getByText('Run started.')).toBeVisible();
+  expect(starts).toEqual(['factory_managed']);
+});
+
+it('retires an unconfirmed start when Refresh list finds a reconnected repository', async () => {
+  let generation = 1, lists = 0;
+  const starts: string[] = [];
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...repo, generation }] });
+    if (url.endsWith('?state=open')) { lists++; return Response.json(snapshot([issue])); }
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return new Response(null, { status: 503 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  await expect.element(retry).toBeVisible();
+  generation++;
+  await press('Refresh list');
+  await expect.poll(() => lists).toBe(2);
+  await press(issue.title);
+  await expect.element(page.getByText('Issue details')).toBeVisible();
+  await press('Start run');
+  await expect.element(retry).toBeVisible();
+  expect(starts.map(body => JSON.parse(body).expectedConnectionGeneration)).toEqual([1, 2]);
+  expect(JSON.parse(starts[0]!).startRequestId).not.toBe(JSON.parse(starts[1]!).startRequestId);
+});
+
+it.each(['confirmed', 'late', 'pending', 'reopening'])('reconciles an open Workbench issue after Sync with a %s start', async (timing) => {
+  const operation = Promise.withResolvers<Response>(), next = Promise.withResolvers<Response>();
+  const receipt = Promise.withResolvers<Response>(), reopened = Promise.withResolvers<Response>();
+  const accepted = () => Response.json({ runId: 'started', state: 'planning' }, { status: 202 });
+  const detail = runIssue('42', null);
+  const starts: string[] = [];
+  let reads = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return ++reads === 1 ? Response.json(snapshot([detail.issue])) : next.promise;
+    if (url.endsWith('/issues/42')) return starts.length ? reopened.promise : Response.json(detail);
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return operation.promise;
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : accepted();
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press('Sync');
+  await press(issue.title);
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  if (timing === 'confirmed' || timing === 'reopening') {
+    receipt.resolve(accepted());
+    await expect.element(page.getByText('Run started.')).toBeVisible();
+  }
+  if (timing === 'reopening') {
+    await press(issue.title);
+    await press(issue.title);
+    await expect.element(page.getByText('Loading issue details...')).toBeVisible();
+  }
+  operation.resolve(Response.json({ state: 'completed' }));
+  await expect.poll(() => reads).toBe(2);
+  if (timing === 'late') {
+    receipt.resolve(accepted());
+    await expect.element(page.getByText('Run started.')).toBeVisible();
+  }
+  const updated = timing === 'late' ? detail : runIssue('42', { runId: 'started', relation: 'parent' });
+  next.resolve(Response.json(snapshot([updated.issue])));
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  if (timing === 'reopening') {
+    reopened.resolve(Response.json(detail));
+    await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  }
+  if (timing === 'pending') {
+    await expect.element(page.getByRole('button', { name: 'Starting run...' })).toBeDisabled();
+    receipt.resolve(new Response(null, { status: 500 }));
+    await press('Retry start');
+    await expect.poll(() => starts.length).toBe(2);
+    expect(starts[1]).toBe(starts[0]);
+  }
+  await expect.poll(() => target.querySelector('.evidence .run-notice a')?.getAttribute('href'))
+    .toBe('/connections/r.1/runs?run=started');
+  expect(target.textContent).not.toContain('Start run');
+});
+
+it.each(['stopped', 'replaced'])('does not mask a %s run after the owner refreshes the Workbench', async (change) => {
+  let refreshed = false, writes = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42',
+      refreshed && change === 'replaced' ? { runId: 'replacement', relation: 'parent' } : null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      writes++;
+      return Response.json({ runId: `started-${writes}`, state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  const link = page.getByRole('link', { name: 'View run' });
+  await expect.element(link).toHaveAttribute('href', '/connections/r.1/runs?run=started-1');
+  refreshed = true;
+  await press('Refresh list');
+  await expect.element(page.getByRole('button', { name: 'Refresh list' })).toBeEnabled();
+  await press(issue.title);
+  if (change === 'stopped') await press('Start run');
+  const expected = change === 'stopped' ? 'started-2' : 'replacement';
+  await expect.element(link).toHaveAttribute('href', `/connections/r.1/runs?run=${expected}`);
+  expect(writes).toBe(change === 'stopped' ? 2 : 1);
+});
+
+it.each([
+  { freshness: 'current', timing: 'before refresh', restart: true },
+  { freshness: 'current', timing: 'between pages', restart: true },
+  { freshness: 'current', timing: 'during Load more', restart: false },
+  { freshness: 'stale', timing: 'before refresh', restart: false },
+])('reconciles a receipt received $timing against a $freshness Workbench page two', async ({ freshness, timing, restart }) => {
+  const receipt = Promise.withResolvers<Response>();
+  const secondPage = Promise.withResolvers<Response>();
+  const rows = snapshot([{ ...issue, run: null, launch: { available: true } }]);
+  let pages = 0, writes = 0;
+  const accepted = () => Response.json({ runId: `started-${writes}`, state: 'planning' }, { status: 202 });
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([{ ...issue, key: '41', title: 'Index search' }], 'more'));
+    if (url.endsWith('&cursor=more')) return ++pages === 1 ? Response.json(rows) : secondPage.promise;
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') return ++writes === 1 ? receipt.promise : accepted();
+    return new Response(null, { status: 404 });
+  });
+  await press('Load more');
+  await press(issue.title);
+  await press('Start run');
+  await expect.poll(() => writes).toBe(1);
+  const link = page.getByRole('link', { name: 'View run' });
+  if (timing === 'before refresh') {
+    receipt.resolve(accepted());
+    await expect.element(link).toHaveAttribute('href', '/connections/r.1/runs?run=started-1');
+  }
+  await press('Refresh list');
+  if (timing === 'between pages') {
+    await expect.element(page.getByRole('button', { name: 'Load more' })).toBeEnabled();
+    receipt.resolve(accepted());
+    await new Promise(requestAnimationFrame);
+  }
+  await press('Load more');
+  await expect.poll(() => pages).toBe(2);
+  if (timing === 'during Load more') {
+    receipt.resolve(accepted());
+    await new Promise(requestAnimationFrame);
+  }
+  secondPage.resolve(Response.json({ ...rows, freshness }));
+  await press(issue.title);
+  await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  if (restart) {
+    expect(link.query()).toBeNull();
+    await press('Start run');
+  }
+  const expected = restart ? 2 : 1;
+  await expect.element(link).toHaveAttribute('href', `/connections/r.1/runs?run=started-${expected}`);
+  expect(writes).toBe(expected);
+});
+
+it.each(['start', 'retry'])('cancels a workbench %s closed during CSRF without losing an earlier request', async (phase) => {
+  const csrf = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  let waiting = false;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) {
+      if (phase === 'retry' && !starts.length) return Response.json({ csrfToken: 'ok' });
+      waiting = true;
+      return csrf.promise;
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return new Response(null, { status: 500 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  if (phase === 'retry') await press('Retry start');
+  await vi.waitFor(() => expect(waiting).toBe(true));
+  await press(issue.title);
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  await press(issue.title);
+  await expect.element(page.getByRole('button', { name: phase === 'retry' ? 'Retry start' : 'Start run', exact: true })).toBeEnabled();
+  expect(starts).toHaveLength(phase === 'retry' ? 1 : 0);
+});
+
+it('retires a dispatched run when workbench access is lost before the receipt', async () => {
+  const receipt = Promise.withResolvers<Response>();
+  let denied = false, posted = false;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return denied
+      ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }) : Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      posted = true;
+      return receipt.promise;
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await vi.waitFor(() => expect(posted).toBe(true));
+  denied = true;
+  await press('Refresh list');
+  await expect.element(page.getByText(/Repository access was denied/)).toBeVisible();
+  receipt.resolve(Response.json({ runId: 'retired-run', state: 'planning' }, { status: 202 }));
+  denied = false;
+  await press('Refresh list');
+  await press(issue.title);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toMatch(/Run started|Retry start/);
+});
+
 it('shows Start run when the issue offers runs', async () => {
   const taskOptions = vi.fn();
   browse('/', (url) => {
@@ -570,6 +1098,50 @@ it('clears repository evidence when run options lose access', async () => {
   await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
   expect(target.textContent).not.toContain('Document startup');
   expect(target.textContent).not.toContain('Could not check run options');
+});
+
+it.each(['reopen', 'Sync'])('keeps run refusal recovery when Workbench loses issue eligibility on %s', async (action) => {
+  const operation = Promise.withResolvers<Response>();
+  let starts = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([starts ? issue : runIssue('42', null).issue]));
+    if (url.endsWith('/issues/42')) return Response.json(starts ? issueDetail(false) : runIssue('42', null));
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return operation.promise;
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts++;
+      return Response.json({
+        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'RUNS_DISABLED' }],
+      }, { status: 409 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  if (action === 'Sync') await press('Sync');
+  await press(issue.title);
+  await press('Start run');
+  const settings = page.getByRole('link', { name: 'Open settings' });
+  await expect.element(settings).toHaveAttribute('href', '/settings#runtimes');
+  if (action === 'Sync') {
+    await press('Retry loading options');
+    await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
+    await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+    operation.resolve(Response.json({ state: 'completed' }));
+    await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  } else {
+    await press(issue.title);
+    await press(issue.title);
+    await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  }
+  expect(target.textContent).not.toContain('Start run');
+  expect(target.textContent).toContain('Team runs are turned off');
+  await expect.element(settings).toHaveAttribute('href', '/settings#runtimes');
+  await press('Retry loading options');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Sync issues/);
+  expect(target.textContent).not.toMatch(/Task launch|Start run/);
+  expect(starts).toBe(1);
 });
 
 it('keeps the task launcher when runs are not offered', async () => {

@@ -1,8 +1,6 @@
-import type { RunLoadoutRole } from '../../loadouts/module.js';
 import type { ActivityIngestPort } from '../activity/types.js';
 import type { EffectsRunner } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
-import type { ByocPhaseContext, ByocRuntimePort } from '../runtimes/byoc/context.js';
 import type { LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import type { LocalSessionSupervisor } from '../runtimes/factory-managed/sessions/supervisor.js';
 import type { VisualEvidenceUploader } from '../runtimes/factory-managed/visual-evidence.js';
@@ -17,14 +15,6 @@ export interface LocalEngineDeps {
   supervisor: LocalSessionSupervisor;
   workspacesRoot: string;
   visualUploader?: VisualEvidenceUploader | null;
-}
-
-/** BYOC runner runtime dependencies injected into {@link createRunEngine}. */
-export interface ByocEngineDeps {
-  byoc: ByocRuntimePort;
-  loadoutDigest: (runId: string, role: RunLoadoutRole) => string;
-  onTerminal?: (runId: string) => void;
-  timeoutSecs?: number;
 }
 
 /** Input payload for `engine.mergeRun(...)`. */
@@ -49,14 +39,11 @@ export type LocalPhaseName =
   | 'factoryConflicts'
   | 'recoverFactoryVisual';
 export type LocalPhase = (ctx: LocalPhaseContext) => Promise<void>;
-export type ByocPhaseName = 'byocPlanning' | 'byocWatch' | 'byocPieces' | 'byocConflicts';
-export type ByocPhase = (ctx: ByocPhaseContext) => Promise<void>;
 
 /** Opened phase contexts and settlement status returned when opening provider grants for a run. */
 export interface OpenedRunContext {
   ctx: PhaseContext;
   localCtx?: LocalPhaseContext;
-  byocCtx?: ByocPhaseContext;
   settled: boolean;
 }
 
@@ -91,7 +78,6 @@ export interface RunEngineDeps {
   visualEvidenceEnabled?: () => boolean;
   activityIngest?: ActivityIngestPort;
   local?: LocalEngineDeps;
-  byoc?: ByocEngineDeps;
   onRunChanged?: (
     runId: string,
     change: { urgent: boolean; stateChanged: boolean; versionBumped?: boolean },
@@ -105,7 +91,6 @@ export interface RunEngineDeps {
   newId?: () => string;
   phases?: Partial<Record<PhaseName, Phase>>;
   localPhases?: Partial<Record<LocalPhaseName, LocalPhase>>;
-  byocPhases?: Partial<Record<ByocPhaseName, ByocPhase>>;
 }
 
 /** Public run-engine controller interface. */
@@ -135,7 +120,6 @@ export interface EngineSharedState {
   readonly visualEvidenceEnabled: () => boolean;
   readonly activityIngest: ActivityIngestPort | undefined;
   readonly local: LocalEngineDeps | undefined;
-  readonly byoc: ByocEngineDeps | undefined;
   readonly onRunChanged: RunEngineDeps['onRunChanged'];
   readonly verifyOwnershipBeforeWrite: RunEngineDeps['verifyOwnershipBeforeWrite'];
   readonly requestKey: Uint8Array;
@@ -143,7 +127,6 @@ export interface EngineSharedState {
   readonly newId: () => string;
   readonly phases: Record<PhaseName, Phase>;
   readonly localPhase: Record<LocalPhaseName, LocalPhase>;
-  readonly byocPhase: Record<ByocPhaseName, ByocPhase>;
   readonly activeRunControllers: Map<string, Set<AbortController>>;
   readonly localWorkspaceFailures: Map<string, number>;
   readonly pendingImmediateFinalize: Set<string>;

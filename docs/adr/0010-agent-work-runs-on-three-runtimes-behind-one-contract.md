@@ -1,8 +1,8 @@
 ---
-status: accepted
-date: 2026-11-29
+status: superseded
+date: 2026-12-21
 supersedes: ["0001"]
-superseded_by: []
+superseded_by: ["0037"]
 amends: ["0005 point 4", "0005 point 5"]
 amended_by: ["0018", "0030"]
 ---
@@ -125,6 +125,8 @@ interface RuntimeAdapter {
 - **Follow-ups:** ADRs 0012–0019 and 0024; the runtime contract spec; diagrams S4–S9 and L1–L5.
 
 ## Amendments
+
+- 2026-12-21: [ADR 0037](0037-two-execution-runtimes.md) supersedes this record.
 
 Proposed with Wave 3; each takes effect when the ADR it cites is accepted.
 

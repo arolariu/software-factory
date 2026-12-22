@@ -9,32 +9,34 @@ repository's artifact branch. See [E1](diagrams/e1-data-model.md) for the core r
 ## Application tables
 
 The [migration registry](../../src/server/core/persistence/migrations.ts) (currently schema
-**`v53`**) and registered SQL are the source of truth for columns, constraints and
+**`v55`**) and registered SQL are the source of truth for columns, constraints and
 indexes. Use the owning module's operations rather than writing another module's tables
 directly.
 
 | Responsibility | Tables in `factory.sqlite` |
 |---|---|
-| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims`, `runner_copilot_grants` |
+| [Identity](../../src/server/slices/identity/) and sessions | `users`, `identities`, `portal_sessions`, `oauth_intents`, `delegated_grants`, `copilot_defaults`, `legacy_portal_claims` |
 | Connection identity and access | `repositories`, `repo_connections`, `connection_access` |
 | [Identity grant bindings](../../src/server/slices/identity/grant-bindings.ts) | `identity_grant_bindings` |
 | [Linked authorization](../../src/server/slices/identity/linked-authorization.ts) | `identity_linked_flows` |
+| [Pending vault cleanup](../../src/server/slices/identity/credentials.ts) | `identity_retired_credentials` |
 | [Hosted connector profiles and authorization](../../src/server/slices/repo-connectors/profiles-store.ts) | `connector_profiles`, `repo_connector_bindings` |
 | [Classic Git](../../src/server/slices/repo-connectors/local-git/) | `local_git_selections`, `local_git_bindings`, `local_git_operations` |
 | [Settings](../../src/server/slices/settings/) and device flows | `management_owner`, `management_pairing`, `management_claims`, `management_pair_attempts`, `management_flows`, `management_flow_admission`, `management_settings`, `management_audit`, `factory_instance` |
 | [Repository snapshots](../../src/server/slices/repositories/) and [issue edits](../../src/server/slices/issues/) | `repo_snapshots`, `repository_sources`, `repository_rows`, `repository_sync`, `repository_issue_updates` |
 | [Private brainstorms](../../src/server/slices/issues/brainstorming/store.ts) | `issue_brainstorms`, `issue_brainstorm_posts`, `issue_brainstorm_rounds`, `issue_brainstorm_steps`, `issue_brainstorm_versions`, `issue_brainstorm_votes`, `issue_brainstorm_requests`, `issue_brainstorm_publications` |
-| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
-| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs` (includes `work_mode IN ('github_managed', 'factory_managed', 'byoc')` and `runner_id` for BYOC), `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
-| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events` (unified across `github_managed`, `factory_managed`, `byoc`), `run_cost_checkpoints` |
+| [Artifact storage and metadata sync](../../src/server/slices/artifacts/) | `artifact_branches`, `artifact_ownership_holds`, `artifact_effects`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, `artifact_metadata_outbox` |
+| [Runs](../../src/server/slices/runs/store/store.ts) | `run_defaults`, `runs`, `run_plan_revisions`, `run_pieces`, `run_sessions`, `run_review_rounds`, `run_conflict_stages`, `run_conflict_attempts`, `run_takeover_intents` |
+| Commands, effects and observations | `run_requests`, `run_effects`, `run_activity`, `run_activity_events`, `run_cost_checkpoints` |
 | Factory-managed execution | `run_workspaces`, `run_local_turns`, `run_local_session_events`, `run_local_history` |
 | [Scheduled jobs](../../src/server/slices/jobs/store/store.ts) | `job_instance_meta`, `job_branch_sync`, `job_records`, `job_versions`, `job_runs`, `job_draft_publish_effects`, `job_github_launch_effects`, `job_pending_completions` |
 | [Agent](../../src/server/slices/agents/), [skill](../../src/server/slices/skills/) and [plugin](../../src/server/slices/plugins/) stores | `agents`, `agent_versions`, `skills`, `skill_versions`, `skill_files`, `plugins`, `plugin_versions`, `plugin_files` |
-| [MCP definitions](../../src/server/slices/mcp-servers/) and [pinned run loadouts](../../src/server/slices/loadouts/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings`, `default_loadout_settings`, `default_loadout_skills`, `default_loadout_plugins`, `default_loadout_tools`, `run_loadouts`, `run_loadout_items`, `run_loadout_blobs` |
-| [BYOC runners, leases, questions and MCP audit](../../src/server/slices/runners/store/store.ts) | `byoc_settings`, `runners` (includes `engine_available`, `copilot_token_lent`), `runner_pairings`, `runner_copilot_flows`, `runner_artifact_publications`, `runner_artifact_snapshots`, `byoc_leases`, `byoc_questions`, `byoc_tool_audit` |
+| [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
 | [Single-session tasks](../../src/server/slices/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
-The vault contains `credential_entries` and `vault_marker`, not application tables.
+The vault contains `credential_entries`, `vault_marker` and, after the first
+credential retirement, `credential_deletion_receipts`. It has its own lifecycle
+independent of the application schema version.
 AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
@@ -117,19 +119,19 @@ expire. Protect backups separately: pruning the database does not edit them.
 - `one_active_run_per_issue` applies to an **owned** run on `(repo_id, work_item_key)`,
   excluding `stopping` and terminal states. Mirrored rows can coexist. Only one plan
   revision per run can have decision `approve`.
-- `run_requests` records command receipts. [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
+- `run_requests` records command receipts. Before a start receipt exists,
+  [overlapping starts](../../src/server/slices/runs/commands/start.ts) share one
+  admission only if the owner, request ID and fingerprint match. A refusal
+  releases the pending ID without creating a receipt.
+  [`run_effects`](../../src/server/slices/runs/store/run-effects.ts)
   deduplicates `(run_id, kind, subject)`. States are `reserved`, `in_flight`, `confirmed`,
   `uncertain` and `failed`. Abandoning an unresolved effect currently records `failed`
   with a problem code, not a separate `abandoned` state.
 - `run_activity` holds lifecycle entries. `run_activity_events` adds normalized events
   with sequence, category, level, [runtime source](../../src/shared/slices/runs/constants.ts)
-  (`engine`, `github_managed`, `factory_managed`, `byoc`) and optional source version for
+  (`engine`, `github_managed`, `factory_managed`) and optional source version for
   deduplication. Its sequence is not a gapless counter per run. The server notifies
   listeners after commit.
-- [BYOC loadouts](diagrams/l5-plugin-install-to-session.md) pin role versions and
-  content hashes at start. [Leases](diagrams/m4-runner-and-lease-states.md) have
-  their own state and epoch, separate from run ownership. `byoc_tool_audit` stores
-  call metadata, not arguments, results or secrets.
 - The [engine](../../src/server/slices/runs/engine/engine.ts) prunes local session events and activity
   events at level 4 or higher for terminal runs last updated at least 30 days ago.
   This is not a general expiry policy for run history or cost checkpoints.
@@ -145,7 +147,13 @@ It has **repository visibility**, not vault privacy. It can contain:
 | `attachments/` | Validated issue screenshots and run evidence. References are pinned to the uploaded content. Unused uploads can remain in Git. |
 | `work-items/<key>.json` and `runs/<run-id>.json` | Work-item provenance (64 KiB) and [run snapshots](../../src/server/slices/runs/snapshot-codec.ts) (512 KiB), including instructions, feedback and retry guidance. |
 | `jobs/<job-id>/` | `job.yaml` holds the contract, `versions/v<N>.yaml` immutable instructions and `runs/<key>.yaml` [execution records](diagrams/s15-job-claims.md). SQLite holds a local projection and outstanding operations. |
-| `workers/` | [Runner metadata](../../src/server/slices/runners/worker-artifacts.ts), not runner credentials. |
+| `workers/` | Reserved by both manifest versions. [Owner-verified sync](diagrams/s13-artifact-sync.md) can pass historical additions without reading or publishing their contents. |
+
+The [schema reader](../../src/server/slices/artifacts/github/manifest-ops.ts) recognizes the
+previously published run schema by its complete JSON value, ignoring whitespace
+and object key order but not array order. This exception is read-only. The
+current validator checks both run and session modes. Normal metadata writes publish the current schema.
+Upgrade cooperating installations together: older builds can reject it.
 
 For [Classic Git](../operations.md#classic-git), a distinct [local format](../../src/shared/slices/artifacts/local-records.ts)
 stores complete `work-items/`, `comments/`, `pull-requests/`, `local/counters.json`
@@ -173,6 +181,25 @@ verified owner fast-forward can advance local state. Unexpected changes can
 put the branch in drift: inspect the diff before acknowledging it. Do not
 force-push or use the branch as a database backup.
 
+For [job creation](diagrams/s15-job-claims.md), a failed verification read
+can return a provider error such as HTTP 429 with `X-Effect-State: uncertain`.
+The status alone does not say whether the write happened. **Sync** checks the
+original owner, connection, job and request ID. If the tab lost the request,
+explicit Sync can find an uncertain definition write in `artifact_effects`.
+The adapter requires affirmative push permission and verifies the remote
+head and absence of the entire job directory under the repository lock.
+A candidate commit must be reconciled, not released on a list miss.
+Verified absence unblocks other jobs without submitting anything. If
+another installation used the same slug for different content, the saved
+job is visible but the original write still needs recovery.
+
+Retrying a reserved write requires the original in-memory fingerprint and
+timestamp. The [Jobs service](../../src/server/slices/jobs/crud.ts) checks
+for an existing write before allocating a new timestamp, even if the clock
+has not advanced. A retry uses the head checked by Sync. If the local
+projection or Git compare-and-swap detects a different head, the owner must
+sync again. Ordinary first submissions retain their normal conflict handling.
+
 Manifest v2 adds work-item and run metadata to the v1 namespaces. The
 [hydrator](../../src/server/slices/artifacts/metadata-sync/hydrator.ts) reads
 changed blobs, processing work items before runs. Sibling `schema.json` files
@@ -182,8 +209,16 @@ or [size limits](../../src/shared/slices/artifacts/constants.ts).
 A mirrored run is read-only. [Takeover](diagrams/s14-run-takeover.md) binds
 the request to an ownership epoch and, for resume, the reviewed snapshot blob.
 `run_takeover_intents` preserves the pending handoff across a lost response.
-The old installation checks ownership before further external writes. This
-epoch is not the epoch of an individual BYOC lease.
+The old installation checks ownership before further external writes.
+Jobs Sync can advance `last_factory_commit_sha` without reading runs. Before
+serializing queued runs, the outbox hydrates that head if it differs from
+`last_hydrated_commit_sha`. It checks the head again under the write lock.
+An unresolved ownership conflict keeps the prior watermark and the queued
+update. `artifact_ownership_holds` records the connection and each disputed
+run path, not the rejected payload. A verified fast-forward can change the
+head without making the branch writable. Only verification of every held
+path at that head clears the holds and advances the watermark in one
+transaction. A verified takeover cancels the previous owner's update.
 
 ## Files and backups
 
@@ -203,6 +238,54 @@ On desktop the [vault-key crate](../../src-tauri/vault-key/) uses the native key
 `desktop-vault-key.lock` coordinate processes.
 
 ## Migrations
+
+[Version 54](../../src/server/core/persistence/migrations/20261221093000-core-two-runtimes.sql)
+restricts execution to the [two supported runtimes](runtime-capability-matrix.md).
+It clears an unsupported default without changing model selections. Every
+session, including an inactive one, must match its parent run's runtime.
+The upgrade rejects a mismatch even when both modes are supported, rather
+than rewriting history or leaving a run that cannot be published.
+Incompatible work or unresolved writes block the transaction, leaving the prior version intact.
+Only a pending write can be reconciled and retried. Unsupported run or job
+history requires the [previous build](../operations.md#recovery-and-backups).
+
+The migration removes tool listings only for the retired built-in server.
+It keeps owner and plugin listings in place: the [MCP store](../../src/server/slices/mcp-servers/store.ts)
+uses insertion order, not wall-clock time, to find the latest accepted tools
+for the current target. The original source, schema and acceptance time survive.
+Database triggers prevent inserting or editing historical listings. Explicit
+server or plugin deletion still removes its history.
+
+Only obsolete credential references are queued in the application database.
+On every start, [Identity](../../src/server/slices/identity/credentials.ts)
+checks for pending cleanup and surviving grant, authorization flow or MCP
+secret references. Either requires an existing vault with a stored marker
+matching the key. Before deleting anything, Identity checks each live entry
+by ID without decrypting its contents. A different vault initialized with
+the same key cannot substitute for missing entries. A completed authorization
+flow's cleanup target may already have been deleted.
+
+A missing or mismatched vault, a missing live entry or an unreadable key
+stops startup without clearing the queue, creating a key or initializing a
+marker. An application database with no references or pending cleanup can
+still initialize a new vault.
+
+For pending upgrade cleanup, Identity deletes the retired entries and records
+the SHA-256 digest of each deleted reference in one vault transaction with
+`synchronous = FULL`. A missing entry requires a matching deletion receipt.
+If either proof is missing, the transaction rolls back and the application
+queue remains intact. Only after the vault commit does Identity acknowledge
+the references in the application database. If startup stops between commits,
+the receipts let the next start finish without guessing whether a replacement
+vault was empty or the deletion already succeeded.
+
+[Version 55](../../src/server/core/persistence/migrations/20261222183300-artifacts-run-ownership-holds.sql)
+adds durable ownership holds. A previous build could mark a head hydrated
+despite a missing run blob. For connections with locally owned runs, the
+upgrade clears only the hydration watermark, preserving the Git head, ETag
+and outbox. The next poll or queued run write rechecks that head even if
+GitHub reports no change. If an earlier build recorded drift on the verified
+head without recording the disputed paths, Sync checks that head first.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

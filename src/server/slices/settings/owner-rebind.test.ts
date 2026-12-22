@@ -4,10 +4,12 @@ import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
 import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } from '@opentelemetry/sdk-logs';
 import { expect, it, vi } from 'vitest';
+import { openCredentialVault } from '../identity/credentials.js';
 import { createRegistry } from '../identity/github-hosts.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { openDatabase } from '../../core/persistence/open.js';
 import { rebindManagedOwner } from './owner-rebind.js';
+import { loadOrInitializeVaultKey } from './vault-key.js';
 import { openManagementRuntime } from '../../core/composition/management-runtime.js';
 import { runCli, startServer } from '../../main.js';
 
@@ -35,18 +37,23 @@ function fixture() {
 it('rebinds the existing owner only after fresh approval of the replacement app', async () => {
   const f = fixture();
   try {
+    const key = loadOrInitializeVaultKey(join(f.directory, 'management-vault.key'), false);
+    const vault = openCredentialVault(join(f.directory, 'credentials.sqlite'), key);
+    key.fill(0);
+    const ref = vault.put('management-flow:old-flow', { fixture: true });
+    vault.close();
     f.db.prepare('INSERT INTO portal_sessions VALUES (?,?,?,?,?,?,?)')
       .run('anonymous','csrf',null,null,null,null,Date.now() + 60_000);
     f.db.prepare('INSERT INTO management_flows VALUES (?,?,?,?,?,?,?,?)')
       .run('old-flow','anonymous','ready',JSON.stringify({ host: 'github.com', binding: binding('old-app') }),
-        'vault-ref',Date.now() + 60_000,0,5000);
+        ref,Date.now() + 60_000,0,5000);
     const approve = vi.fn(async () => '42');
     await rebindManagedOwner(f.directory, origin, 'old-app', 'new-app', true, vi.fn(), approve);
     expect(approve).toHaveBeenCalledWith(expect.objectContaining({ clientId: 'new-app' }), expect.any(Function));
     expect(f.readBinding()).toBe(binding('new-app'));
     expect(f.db.prepare('SELECT count(*) AS n FROM portal_sessions').get()).toEqual({ n: 0 });
     expect(f.db.prepare('SELECT expires_at,credential_ref FROM management_flows').get())
-      .toEqual({ expires_at: 0, credential_ref: 'vault-ref' });
+      .toEqual({ expires_at: 0, credential_ref: ref });
     expect(f.db.prepare('SELECT actor,action FROM management_audit').get()).toEqual({ actor: 'owner', action: 'GITHUB_OWNER_REBOUND' });
     expect(() => openManagementRuntime(f.db, f.directory, { publicOrigin: origin, githubClientId: 'old-app' })).toThrow('does not match');
     const restarted = openManagementRuntime(f.db, f.directory, { publicOrigin: origin, githubClientId: 'new-app' });

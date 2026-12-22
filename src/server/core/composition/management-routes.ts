@@ -1,10 +1,8 @@
 import type { FastifyInstance } from 'fastify';
 import { registerAgentRoutes } from '../../slices/agents/routes.js';
 import type { IdentityPort } from '../../slices/identity/types.js';
-import { registerLoadoutRoutes } from '../../slices/loadouts/routes.js';
 import { registerMcpServerRoutes } from '../../slices/mcp-servers/routes.js';
 import { registerPluginRoutes } from '../../slices/plugins/routes.js';
-import { registerRunnersRoutes } from '../../slices/runners/routes.js';
 import { registerLocalGitRoutes } from '../../slices/repo-connectors/routes.js';
 import { registerSettingsRoutes } from '../../slices/settings/routes.js';
 import { registerSkillRoutes } from '../../slices/skills/routes.js';
@@ -15,7 +13,7 @@ export type { ManagementRoutes };
 
 /**
  * Registers managed setup, device-authorization, instance settings, customization store
- * (`skills`, `agents`, `mcp-servers`, `plugins`, `loadouts`), and `runners` HTTP routes on `app`.
+ * (`skills`, `agents`, `mcp-servers`, `plugins`) HTTP routes on `app`.
  */
 export function registerManagementRoutes(
   app: FastifyInstance,
@@ -54,7 +52,7 @@ export function registerManagementRoutes(
   }
 
   if (management.stores) {
-    const { assertOwner, skills, agents, servers, plugins, loadouts, listTools } =
+    const { assertOwner, skills, agents, servers, plugins, listTools } =
       management.stores;
     if (management.localGit) {
       registerLocalGitRoutes(app, {
@@ -83,12 +81,5 @@ export function registerManagementRoutes(
       plugins,
       guards,
     });
-    registerLoadoutRoutes(app, {
-      loadouts,
-      guards,
-    });
-  }
-  if (management.byoc) {
-    registerRunnersRoutes(app, { runners: management.byoc, guards });
   }
 }

@@ -4,7 +4,7 @@ import { page, userEvent } from 'vitest/browser';
 import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
 import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
 import { accessProblem } from '../../../shell/http/client.js';
-import { shellContext } from '../../../shell/context.js';
+import { createDrafts, shellContext } from '../../../shell/context.js';
 import ToastHost from '../../../shell/feedback/ToastHost.svelte';
 import { createToastQueue } from '../../../shell/feedback/toasts.svelte.js';
 import RunLaunch from './RunLaunch.svelte';
@@ -76,14 +76,15 @@ function launch(options: Options | Response, reply?: Reply, accessLost = false) 
   });
   vi.stubGlobal('fetch', fetcher);
   const toasts = createToastQueue();
+  const drafts = createDrafts();
   const navigate = vi.fn();
   toastApp = mount(ToastHost, { target: toastTarget, props: { toasts } });
   app = mount(RunLaunch, {
     target,
-    context: shellContext({ showToast: toasts.show, navigate }),
+    context: shellContext({ showToast: toasts.show, navigate, drafts }),
     props: { issue, connectionId: 'r.1', lifetime: new AbortController().signal, onStarted, onAccessLost },
   });
-  return { onStarted, onAccessLost, fetcher, navigate, toasts };
+  return { onStarted, onAccessLost, fetcher, navigate, toasts, drafts };
 }
 
 const optionNames = (select: Element) => [...select.querySelectorAll('option')].map((option) => option.textContent);
@@ -92,8 +93,7 @@ const configureButton = () => page.getByRole('button', { name: 'Configure run' }
 
 it('shows only eligible work modes for Classic Git and submits the factory-managed choice', async () => {
   const bodies: unknown[] = [];
-  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED'),
-    byoc: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
+  launch(runOptions({ workModes: { factory_managed: available, github_managed: unavailable('PLATFORM_UNSUPPORTED') } }), (init) => {
     bodies.push(JSON.parse(String(init.body)));
     return Response.json({ runId: 'local', state: 'planning' }, { status: 202 });
   });
@@ -142,25 +142,22 @@ it('disables Start run with the reason runs cannot start', async () => {
   await expect.element(startButton()).toHaveAccessibleDescription('Team runs are turned off for this Factory.');
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
   await configureButton().click();
-  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeChecked();
+  await expect.element(page.getByRole('radio', { name: 'GitHub-managed (@copilot)' })).toBeDisabled();
+  await expect.element(page.getByRole('radio', { name: 'Factory-managed (local SDK)' })).toBeDisabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(page.getByLabelText('Planner model')).not.toBeInTheDocument();
   await expect.element(startButton()).toBeDisabled();
 });
 
-it.each([
-  ['BYOC_NO_RUNNER', '/settings/runners'], ['BYOC_RUNNER_OFFLINE', '/settings/runners'],
-  ['BYOC_RUNNER_NEEDS_COPILOT', '/settings/runners'], ['BYOC_ENGINE_UNAVAILABLE', '/settings/runners'],
-  ['MODE_DISABLED', '/settings#runtimes'], ['BYOC_LOADOUT_INVALID', '/settings#agentic'],
-] as const)(
-  'links to the blocked default mode prerequisite without switching mode: %s', async (reasonCode, href) => {
-    const { fetcher } = launch(runOptions({
-      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(reasonCode) },
-      defaults: { ...runOptions().defaults!, workMode: 'byoc' },
-    }));
-    await expect.element(startButton()).toBeDisabled();
-    await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
-    expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
-  },
-);
+it('links to a disabled saved runtime without starting on the other host', async () => {
+  const { fetcher } = launch(runOptions({
+    workModes: { github_managed: unavailable('MODE_DISABLED'), factory_managed: available },
+    defaults: { ...runOptions().defaults!, workMode: 'github_managed' },
+  }));
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
 
 it('asks for models in Configure run when there are no defaults', async () => {
   launch(runOptions({ models: { availability: unavailable('MODELS_UNAVAILABLE'), items: [] }, defaults: null }));
@@ -274,7 +271,16 @@ it('notes a same-family reviewer', async () => {
 
 it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
+  ['a server error after commit', () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })],
+  ['a checkpoint conflict after commit', () => Response.json({ code: 'RUN_STATE_CHANGED' }, {
+    status: 409, headers: { 'X-Effect-State': 'uncertain' },
+  })],
+  ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
+  ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
+  ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],
   ['a receipt that is not planning', () => Response.json({ runId: 'run-3', state: 'queued' }, { status: 202 })],
+  ['a receipt without a run ID', () => Response.json({ state: 'planning' }, { status: 202 })],
+  ['an unsafe run ID', () => Response.json({ runId: 'not/a/run', state: 'planning' }, { status: 202 })],
 ])('retries with the same startRequestId after %s', async (_outcome, unconfirmed: () => Response | Promise<Response>) => {
   const bodies: string[] = [];
   const { onStarted } = launch(runOptions(), (init) => {
@@ -286,26 +292,13 @@ it.each([
     expect(onStarted).not.toHaveBeenCalled();
     expect(target.textContent).toContain("Start wasn't confirmed. Retrying uses the same request.");
   });
+  expect(toastTarget.textContent).not.toContain('Run started');
+  await expect.element(startButton()).not.toBeInTheDocument();
   await page.getByRole('button', { name: 'Retry start' }).click();
   await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-3'));
   expect(onStarted).toHaveBeenCalledOnce();
   expect(bodies).toHaveLength(2);
   expect(bodies[1]).toBe(bodies[0]);
-});
-
-it.each([
-  ['missing', undefined],
-  ['null', null],
-  ['numeric', 42],
-  ['unsafe', 'not/a/run'],
-])('shows a non-navigating success toast for a confirmed %s runId', async (_kind, runId) => {
-  const { onStarted, navigate } = launch(runOptions(), () => Response.json({ runId, state: 'planning' }, { status: 202 }));
-  await startButton().click();
-  await expect.element(page.getByText('Run started · #42 Document startup', { exact: true })).toBeVisible();
-  await expect.element(page.getByRole('button', { name: 'Run started · #42 Document startup' })).not.toBeInTheDocument();
-  expect(onStarted).not.toHaveBeenCalled();
-  expect(navigate).not.toHaveBeenCalled();
-  expect(target.textContent).not.toContain("Start wasn't confirmed");
 });
 
 it.each([
@@ -375,6 +368,107 @@ it.each([
   expect(onStarted).not.toHaveBeenCalled();
 });
 
+it('requires fresh options and an explicit runtime choice after GitHub assignment is refused', async () => {
+  const starts: unknown[] = [];
+  const { fetcher, onStarted } = launch(runOptions(), (init) => {
+    starts.push(JSON.parse(String(init.body)));
+    return starts.length === 1 ? Response.json({
+      code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'COPILOT_NOT_ASSIGNABLE' }],
+    }, { status: 409 }) : Response.json({ runId: 'run-2', state: 'planning' }, { status: 202 });
+  });
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  await configureButton().click();
+  await github.click();
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent("Copilot can't be assigned issues in this repository.");
+  await expect.element(startButton()).not.toBeInTheDocument();
+
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({
+    workModes: { github_managed: unavailable('COPILOT_NOT_ASSIGNABLE'), factory_managed: available },
+  })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(github).toBeDisabled();
+  await expect.element(factory).toBeEnabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(startButton()).toBeDisabled();
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect.element(startButton()).toBeDisabled();
+  await expect.element(startButton()).toHaveAccessibleDescription('Choose a runtime in Configure run.');
+  await configureButton().click();
+  await factory.click();
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }]);
+  expect(onStarted).not.toHaveBeenCalled();
+  await startButton().click();
+  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-2'));
+  expect(starts).toMatchObject([{ workMode: 'github_managed' }, { workMode: 'factory_managed' }]);
+});
+
+it('can recheck a still-unavailable offer without starting or silently choosing a runtime', async () => {
+  const unverified = 'COPILOT_ASSIGNMENT_UNVERIFIED';
+  const { fetcher } = launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: unverified }],
+  }, { status: 409 }));
+  await configureButton().click();
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await github.click();
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not verify.*Copilot/i);
+  fetcher.mockResolvedValueOnce(Response.json(runOptions({
+    start: unavailable(unverified), defaults: null,
+    workModes: { github_managed: unavailable(unverified), factory_managed: unavailable('GIT_UNAVAILABLE') },
+  })));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(github).toBeDisabled();
+  await expect.element(github).toHaveAccessibleDescription(/could not verify.*Copilot/i);
+  await expect.element(startButton()).toBeDisabled();
+  fetcher.mockResolvedValueOnce(Response.json(runOptions()));
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(github).toBeEnabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  await expect.element(startButton()).toBeDisabled();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs',
+    '/api/connections/r.1/run-options?refresh=1', '/api/connections/r.1/run-options?refresh=1',
+  ]);
+});
+
+it('removes a quick start when write access is lost, even if the next options read fails', async () => {
+  const { fetcher } = launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'WRITE_ACCESS_REQUIRED' }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('You need write access to this repository.');
+  await expect.element(startButton()).not.toBeInTheDocument();
+  fetcher.mockResolvedValueOnce(new Response(null, { status: 502 }));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  await expect.element(startButton()).not.toBeInTheDocument();
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual([
+    '/api/connections/r.1/run-options', '/api/auth/csrf', '/api/connections/r.1/runs', '/api/connections/r.1/run-options?refresh=1',
+  ]);
+});
+
+it('points to Settings when the selected account needs authorization at start', async () => {
+  launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'REAUTH_REQUIRED' }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(target.textContent).toContain('Reconnect your GitHub or Copilot authorization');
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
+});
+
+it.each([undefined, 'NEW_BLOCKER'])('offers a safe read-only retry for an unrecognized launch refusal (%s)', async (code) => {
+  launch(runOptions(), () => Response.json({
+    code: 'CAPABILITY_UNAVAILABLE', fields: code && [{ field: 'workMode', code }],
+  }, { status: 409 }));
+  await startButton().click();
+  await expect.element(page.getByRole('alert')).toHaveTextContent('The selected run options are unavailable. Reload them before starting a run.');
+  await expect.element(page.getByRole('button', { name: 'Retry loading options' })).toBeVisible();
+  expect(target.textContent).not.toMatch(/NEW_BLOCKER|CAPABILITY_UNAVAILABLE|Retry start/);
+});
+
 it.each(['loading run options', 'starting'] as const)('hands an access problem while %s to onAccessLost', async (phase) => {
   const denied = () => Response.json({ code: 'ACCESS_DENIED' }, { status: 403 });
   const { onAccessLost, onStarted } = launch(phase === 'starting' ? runOptions() : denied(), denied, true);
@@ -392,8 +486,33 @@ it('retries an option read without starting work and links the unmet prerequisit
   await page.getByRole('button', { name: 'Retry loading options' }).click();
   await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings/copilot');
   await expect.element(startButton()).toBeDisabled();
-  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(Array(2).fill('/api/connections/r.1/run-options'));
+  expect(fetcher.mock.calls.map(([url]) => url)).toEqual(['/api/connections/r.1/run-options', '/api/connections/r.1/run-options?refresh=1']);
   expect(onAccessLost).toHaveBeenCalledOnce();
+});
+
+it('withdraws a valid offer while refreshing and rejects an incomplete response', async () => {
+  const { fetcher } = launch(runOptions());
+  await expect.element(startButton()).toBeEnabled();
+  const reload = Promise.withResolvers<Response>();
+  fetcher.mockReturnValueOnce(reload.promise);
+  await page.getByRole('button', { name: 'Reload options' }).click();
+  await expect.element(startButton()).not.toBeInTheDocument();
+  reload.resolve(Response.json({ items: [], nextCursor: null }));
+  await expect.element(page.getByRole('alert')).toHaveTextContent('Could not check run options.');
+  fetcher.mockResolvedValueOnce(Response.json(runOptions()));
+  await page.getByRole('button', { name: 'Retry loading options' }).click();
+  await expect.element(startButton()).toBeDisabled();
+  expect(target.querySelector('input[type="radio"]:checked')).toBeNull();
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
+});
+
+it.each([
+  [401, 'AUTH_REQUIRED', '/settings'],
+  [403, 'ACCESS_DENIED', '/settings/repository'],
+] as const)('offers recovery rather than Start if a %s access error is not handled by the page', async (status, code, href) => {
+  launch(Response.json({ code }, { status }));
+  await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', href);
+  await expect.element(startButton()).not.toBeInTheDocument();
 });
 
 it('keeps a delayed option retry single-flight and discards its result after the launcher is closed', async () => {
@@ -412,6 +531,24 @@ it('keeps a delayed option retry single-flight and discards its result after the
   await new Promise(requestAnimationFrame);
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(onAccessLost).toHaveBeenCalledOnce();
+  expect(onStarted).not.toHaveBeenCalled();
+});
+
+it.each(['panel', 'connection', 'owner'])('does not dispatch a standalone launch if its %s retires during CSRF', async (retired) => {
+  const csrf = Promise.withResolvers<Response>();
+  const { onStarted, fetcher, drafts } = launch(runOptions(), () => Response.json({ runId: 'run-4', state: 'planning' }, { status: 202 }));
+  await expect.element(startButton()).toBeEnabled();
+  fetcher.mockReturnValueOnce(csrf.promise);
+  await startButton().click();
+  await expect.poll(() => fetcher.mock.calls.at(-1)?.[0]).toBe('/api/auth/csrf');
+  if (retired === 'panel') {
+    await unmount(app!);
+    app = undefined;
+  } else if (retired === 'connection') drafts.retireConnection('r.1');
+  else drafts.retire();
+  csrf.resolve(Response.json({ csrfToken: 'token' }));
+  await new Promise(requestAnimationFrame);
+  expect(fetcher.mock.calls.some(([, init]) => init?.method === 'POST')).toBe(false);
   expect(onStarted).not.toHaveBeenCalled();
 });
 
@@ -546,82 +683,4 @@ it('quick-launches and configures Factory-managed (local SDK) when GitHub-manage
   const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
   await expect.element(factory).toBeDisabled();
   await expect.element(factory).toHaveAccessibleDescription('Git (2.38 or newer) is not available on the factory host.');
-});
-
-it('selects BYOC mode, defaults to the default online ready runner showing linkPath and capacity, posts runnerId, and explains BYOC preconditions', async () => {
-  const runnerDefault = '11111111-1111-4111-8111-111111111111';
-  const runnerRelay = '22222222-2222-4222-8222-222222222222';
-  const runnerOffline = '33333333-3333-4333-8333-333333333333';
-  const byocModels: Options['models']['items'] = [
-    { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: ['low', 'high'], workModes: ['github_managed', 'factory_managed', 'byoc'] },
-    { id: 'claude-sonnet-4.5', name: 'Claude Sonnet 4.5', family: 'anthropic', supportedEfforts: [], workModes: ['github_managed', 'factory_managed', 'byoc'] },
-  ];
-  const bodies: unknown[] = [];
-  const { onStarted } = launch(runOptions({
-    workModes: { github_managed: available, factory_managed: available, byoc: available },
-    byocRunners: [
-      { id: runnerOffline, name: 'sleep-box', online: false, linkPath: null, capacity: 2, runningSessions: 0, engineAvailable: true, isDefault: false },
-      { id: runnerRelay, name: 'mac-relay', online: true, linkPath: 'relay', capacity: 4, runningSessions: 1, engineAvailable: true, isDefault: false },
-      { id: runnerDefault, name: 'dev-box', online: true, linkPath: 'direct', capacity: 3, runningSessions: 2, engineAvailable: true, isDefault: true },
-    ],
-    models: { availability: available, items: byocModels },
-    defaults: {
-      workMode: 'byoc', planner: { model: 'gpt-5' }, implementer: { model: 'gpt-5' },
-      reviewer: { model: 'claude-sonnet-4.5' }, merger: { model: 'claude-sonnet-4.5' },
-    },
-  }), (init) => {
-    bodies.push(JSON.parse(String(init.body)));
-    return Response.json({ runId: 'run-byoc-1', state: 'planning' }, { status: 202 });
-  });
-
-  await expect.element(startButton()).toHaveAccessibleDescription(/Runner: dev-box/);
-  await configureButton().click();
-  await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
-  const byocRadio = page.getByRole('radio', { name: 'BYOC (paired runner)' });
-  await expect.element(byocRadio).toBeEnabled();
-  await byocRadio.click();
-
-  const runnerSelect = page.getByLabelText('BYOC runner');
-  await expect.element(runnerSelect).toHaveValue(runnerDefault);
-  const labels = optionNames(runnerSelect.element());
-  expect(labels.some((text) => text?.includes('dev-box') && text.includes('direct') && text.includes('2/3'))).toBe(true);
-  expect(labels.some((text) => text?.includes('mac-relay') && text.includes('relay') && text.includes('1/4'))).toBe(true);
-  const offlineOpt = [...runnerSelect.element().querySelectorAll('option')].find((o) => o.value === runnerOffline);
-  expect(offlineOpt?.disabled).toBe(true);
-
-  await runnerSelect.selectOptions(runnerRelay);
-  await startButton().click();
-  await vi.waitFor(() => expect(onStarted).toHaveBeenCalledWith('run-byoc-1'));
-  expect(bodies).toEqual([{
-    startRequestId: expect.any(String),
-    workItemKey: '42',
-    copilotAccountId: 'copilot-1',
-    workMode: 'byoc',
-    runnerId: runnerRelay,
-    planner: { model: 'gpt-5' },
-    implementer: { model: 'gpt-5' },
-    reviewer: { model: 'claude-sonnet-4.5' },
-    merger: { model: 'claude-sonnet-4.5' },
-  }]);
-  await unmount(app!);
-  app = undefined;
-
-  for (const [code, expected] of [
-    ['BYOC_NO_RUNNER', 'No BYOC runner is paired. Pair a runner in Settings → Runners.'],
-    ['BYOC_RUNNER_OFFLINE', 'No paired BYOC runner is online right now.'],
-    ['BYOC_RUNNER_NEEDS_COPILOT', 'Approve Copilot on a paired BYOC runner in Settings → Runners.'],
-    ['BYOC_ENGINE_UNAVAILABLE', 'The Copilot engine is unavailable on online BYOC runners.'],
-    ['BYOC_LOADOUT_INVALID', 'Fix default loadout problems in Settings before starting a BYOC run.'],
-    ['BYOC_LOCAL_MCP_UNSUPPORTED', 'Local MCP servers in default loadouts are not supported on BYOC.'],
-  ] as const) {
-    launch(runOptions({
-      workModes: { github_managed: available, factory_managed: available, byoc: unavailable(code) },
-    }));
-    await configureButton().click();
-    const disabledByoc = page.getByRole('radio', { name: 'BYOC (paired runner)' });
-    await expect.element(disabledByoc).toBeDisabled();
-    await expect.element(disabledByoc).toHaveAccessibleDescription(expected);
-    await unmount(app!);
-    app = undefined;
-  }
 });

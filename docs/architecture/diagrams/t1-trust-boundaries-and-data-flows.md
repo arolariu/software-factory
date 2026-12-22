@@ -12,7 +12,7 @@ flowchart TB
   App -->|Issue edits, plan and review files, PR updates| Repo["Target repository"]
   App -->|Approved directory, verified refs| Local["Same-host Git repository"]
   Local -->|Committed source and untrusted tracker records| App
-  App -->|Attachments, metadata, jobs and worker records| Branch["Artifact branch"]
+  App -->|Attachments, metadata and jobs| Branch["Artifact branch"]
   Repo -->|Untrusted text and code| App
   App -->|Fenced context| SDK["Local Copilot runtime"]
   SDK -->|Model requests| Copilot["Copilot"]
@@ -20,12 +20,7 @@ flowchart TB
   App -->|Fenced brief, context and stage-specific posts| Peers["B4 · Tool-free brainstorming peers"]
   Peers -->|Independent model requests| Copilot
   Peers -->|Untrusted JSON checked by Issues| App
-  App <-->|Private stdio| Gateway["Runner gateway"]
-  Gateway <-->|Leases, tokens, events and tools over iroh| Runner["Owner's runner"]
-  Runner <-->|Clone and push| GitHub
-  Runner <-->|Workspace, read-only loadout and SDK| Session["BYOC session container"]
-  Session -->|Model requests| Copilot
-  App <-->|Tool requests with resolved headers| MCP["Remote HTTPS MCP server"]
+  App <-->|Owner-approved HTTPS tool discovery| MCP["Public MCP server"]
   App -->|Sanitized operational records| Sink["Telemetry outputs"]
 ```
 
@@ -34,8 +29,8 @@ accepts a host-approved folder, not a path supplied by the web page.
 The artifact branch has repository visibility. Instructions, feedback or screenshots
 can disclose information even when no credential is present. Factory-managed shell
 commands run as the service account, not in an OS sandbox. Do not run untrusted code
-on a sensitive host. The [runner](c3b-runner-components.md) receives access tokens
-for its work, not refresh tokens or [MCP server credentials](s9-mcp-tool-call.md).
+on a sensitive host. [Listing tools](../../operations.md#customizations) can send
+configured headers to the selected server. Neither runtime invokes those tools.
 [T2](t2-telemetry-flow.md) shows the diagnostic path.
 
 Peer sessions have no checkout or tools. Sessions on a shared process

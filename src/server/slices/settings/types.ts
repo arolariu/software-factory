@@ -84,6 +84,8 @@ export interface SettingsIdentityAuthPort {
 export interface DesktopSidecarOptions {
   dataDir: string;
   artifactDir: string;
+  /** The supervisor needs permission to create a first key for an existing application DB. */
+  vaultKeyPreflight?: boolean;
   githubClientId?: string | undefined;
   env?: NodeJS.ProcessEnv | undefined;
   signal?: AbortSignal | undefined;

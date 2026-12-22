@@ -1,9 +1,8 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
-  import type { ReferenceKind } from './api.js';
 
-  let { id, kind, lookup, value = $bindable(), disabled }: {
-    id: string; kind: ReferenceKind; lookup: (kind: ReferenceKind) => Promise<string[]>;
+  let { id, lookup, value = $bindable(), disabled }: {
+    id: string; lookup: () => Promise<string[]>;
     value: string; disabled: boolean;
   } = $props();
   let input: HTMLInputElement;
@@ -33,7 +32,7 @@
     if (loading || failed || names) return;
     loading = true;
     try {
-      const result = await lookup(kind);
+      const result = await lookup();
       if (!retired) names = result;
     } catch {
       if (!retired) failed = true;
@@ -77,12 +76,12 @@
 </script>
 
 <input {id} type="text" role="combobox" bind:this={input} bind:value {disabled} autocomplete="off" spellcheck="false"
-  placeholder={kind === 'skills' ? 'threat-model, vault-audit' : 'get_run_context, submit_review'}
+  placeholder="threat-model, vault-audit"
   aria-autocomplete="list" aria-expanded={expanded} aria-controls={`${id}-names`} aria-describedby={`${id}-help`}
   aria-activedescendant={expanded && choices[active] ? `${id}-option-${active}` : undefined}
   onfocus={focus} onblur={() => open = false} oninput={locate} onclick={locate} onkeydown={keys}
   onkeyup={(event) => { if (['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) locate(); }} />
-<div id={`${id}-names`} role="listbox" aria-label={`Known ${kind}`} hidden={!expanded}>
+<div id={`${id}-names`} role="listbox" aria-label="Known skills" hidden={!expanded}>
   {#if expanded}
     {#each choices as name, i (name)}
       <button type="button" tabindex="-1" role="option" aria-selected={active === i} id={`${id}-option-${i}`}
@@ -96,7 +95,7 @@
   {:else if loading}
     Loading suggestions…
   {:else}
-    {kind === 'skills' ? 'Suggestions from the first page of skills.' : 'Suggestions from saved loadouts. Names do not grant access.'}
+    Suggestions from the first page of skills.
   {/if}
   {#if unknown.length}<div>Unverified: {unknown.join(', ')}</div>{/if}
 </div>

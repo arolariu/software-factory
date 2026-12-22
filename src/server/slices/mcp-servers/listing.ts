@@ -19,7 +19,7 @@ export {
   type ListingReason,
 } from '../../core/security/network-guard.js';
 
-/** MCP Streamable HTTP protocol versions accepted by `listRemoteTools` and the Factory MCP gateway. */
+/** MCP Streamable HTTP protocol versions accepted by `listRemoteTools`. */
 export const supportedProtocolVersions = SUPPORTED_MCP_PROTOCOL_VERSIONS;
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>

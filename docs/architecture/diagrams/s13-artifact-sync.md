@@ -19,7 +19,25 @@ sequenceDiagram
       Store-->>Outbox: Defer update and hold dependent work
     end
   else GitHub
-    Outbox->>Store: Publish coalesced run and work-item updates
+    opt Ownership hold after branch inspection
+      Store->>DB: Read disputed run paths
+      Store->>Repo: Recheck snapshots and provenance at the verified head
+      break Missing, invalid or unverified claim
+        Store-->>Outbox: Keep branch writes blocked, including Jobs
+      end
+      Store->>DB: Clear holds and mark that head hydrated atomically
+    end
+    opt Queued runs and a head not yet hydrated
+      Outbox->>Store: Hydrate the current head before serializing
+      break Ownership unverified or hydration failed
+        Store-->>Outbox: Hold pending updates
+      end
+      Store->>DB: Cancel updates for runs now owned elsewhere
+    end
+    Outbox->>Store: Publish remaining updates against the checked head
+    break Head changed while waiting for the write lock
+      Store-->>Outbox: Defer and recheck
+    end
     Store->>Repo: Commit against expected head
     alt Confirmed
       Repo-->>Store: New commit
@@ -28,8 +46,14 @@ sequenceDiagram
     else Head changed
       Store->>Repo: Read changes and verify provenance and contents
       Store->>Store: Validate metadata records and any committed schemas
+      opt Known previous run schema
+        Store->>Store: Match the entire JSON value and apply the current record validator
+      end
+      opt Historical workers metadata
+        Store->>Store: Allow owner-verified additions only, never import or publish
+      end
       alt Verified fast-forward
-        Store->>DB: Apply remote changes
+        Store->>DB: Apply remote changes only to matching run identities and runtimes
         Store-->>Outbox: Re-evaluate pending local updates
       else Drift
         Store->>DB: Record drift and hold writes
@@ -43,9 +67,23 @@ writes full issues and comments directly. The outbox cannot overwrite them with
 hosted metadata. Coalescing run updates retains every plan, decision and verdict.
 
 The [schema verifier](../../../src/shared/slices/artifacts/branch-metadata.ts)
-checks size and UTF-8 on every read. Only an exact match with a previously
-verified local schema reuses its validator. Reordered object keys still pass
-full verification; array order matters.
+checks size and UTF-8. The [compatibility check](../../../src/server/slices/artifacts/github/manifest-ops.ts)
+compares a canonical digest of the entire v53 run schema. JSON whitespace
+and object key order do not matter, but changed values, added fields and
+reordered arrays do. Only the current schema validates run records.
+The parser rejects sessions that disagree with the run's runtime. Hydration
+also rejects a different runtime for a known run before replacing local history.
+An invalid record at a locally owned run path puts the branch in drift
+even if parsing fails before the factory can read the ownership epoch.
+**Jobs Sync** cannot clear that conflict by verifying the manifest, root
+tree or a later signed attachment. The factory keeps the previous hydration
+watermark and rechecks disputed paths even if their blob IDs are unchanged.
+If the tree lists a run but the blob cannot be read, the factory retries
+hydration even when the next poll reports an unchanged head.
+
+The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
+can advance past an added `workers/<id>/meta-<revision>.json` from a previous
+release. An edit, deletion or unverified addition still causes drift.
 
 An installation must not force-push through drift. Inspect the diff before
 acknowledging it. Adopting a higher ownership epoch can make a previously queued

@@ -14,8 +14,6 @@ export const PLUGIN_PROBLEM_MESSAGES: Record<string, string> = {
   INVALID_PLUGIN: 'The plugin could not be saved. Fix the reported problems and try again.',
   PLUGIN_NAME_TAKEN: 'A plugin with this name already exists. Choose another name or update the existing plugin.',
   PLUGIN_CHANGED: 'This plugin changed while you were editing. Reload or inspect the latest version before saving.',
-  PLUGIN_IN_USE:
-    "One of this plugin's MCP servers is still in a default loadout. Remove it there before deleting.",
   SERVER_NAME_TAKEN: "One of this plugin's MCP server names is already used by another server.",
   INVALID_SERVER: 'The MCP secret or server setting is invalid. Fix the problem and try again.',
   SECRET_NOT_READY: 'Set and confirm all required secrets before listing tools.',

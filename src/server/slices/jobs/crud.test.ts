@@ -40,13 +40,6 @@ const baseContract: JobContractDocument = {
   outputPolicy: 'draft_issues',
 };
 
-const byocContract: JobContractDocument = {
-  ...baseContract,
-  runtime: 'byoc',
-  skills: ['triage', 'diagnostics'],
-  mcpServers: ['github-ci'],
-};
-
 const defaultConnections: JobConnectionInfo[] = [
   { id: 'c1', repoId: 'r1', name: 'org/repo-one', provider: 'github', host: 'github.com' },
   { id: 'c2', repoId: 'r2', name: 'org/ado-repo', provider: 'azure_devops', host: 'dev.azure.com' },
@@ -121,7 +114,7 @@ function seedJob(
     createdAt: '2026-12-10T07:00:00.000Z',
     updatedAt: '2026-12-10T07:00:00.000Z',
     deletedAt: null,
-    contract: byocContract,
+    contract: baseContract,
     ...overrides,
   };
   const v1: JobVersionYamlDocument = {
@@ -177,7 +170,7 @@ describe('toJobDto and slugifyJobName', () => {
       startedAt: '2026-12-10T07:30:02.000Z',
       finishedAt: '2026-12-10T07:31:02.000Z',
       durationSec: 60,
-      runtime: 'byoc',
+      runtime: 'factory_managed',
       model: 'claude-sonnet-4.5',
       reasoningEffort: 'medium',
       outputPolicy: 'draft_issues',
@@ -252,7 +245,7 @@ describe('createJobCrudService', () => {
     const sync: JobSyncService = { syncConnection, syncAll };
 
     const crud = createJobCrudService({
-      artifacts: { commitArtifacts, getBranchStatus },
+      artifacts: { commitArtifacts, getBranchStatus, hasArtifactWrite: () => false, checkJobCreation: async () => 'missing' },
       store,
       sync,
       getConnection: (_req, connectionId) => defaultConnections.find((c) => c.id === connectionId),
@@ -341,7 +334,7 @@ describe('createJobCrudService', () => {
     ).rejects.toMatchObject({ code: 'JOB_NAME_TAKEN' });
   });
 
-  it('createJob rejects invalid slug, cron, timezone, non-byoc loadout, secrets, and previously deleted slugs', async () => {
+  it('createJob rejects invalid slug, cron, timezone, unsupported resources, secrets, and previously deleted slugs', async () => {
     const { store, crud, commitArtifacts } = setup();
     store.setBranchSync({
       connectionId: 'c1',
@@ -394,11 +387,10 @@ describe('createJobCrudService', () => {
       }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 
-    // Non-BYOC runtime with skills/mcpServers rejected on createJob
     await expect(
       crud.createJob(requester, 'c1', {
         ...baseInput,
-        requestId: 'req-loadout',
+        requestId: 'req-resources',
         contract: { ...baseContract, runtime: 'factory_managed', skills: ['triage'] },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
@@ -423,7 +415,20 @@ describe('createJobCrudService', () => {
     expect(commitArtifacts).not.toHaveBeenCalled();
   });
 
-  it('updateContract enforces expectedUpdatedAt, clears skills/mcpServers when runtime !== byoc, and keeps currentVersion unchanged', async () => {
+  it('refuses unsupported selections on edit without a commit', async () => {
+    const { store, crud, commitArtifacts } = setup();
+    seedJob(store, { contract: baseContract });
+    for (const resources of [{ skills: ['triage'] }, { mcpServers: ['tracker'] }]) {
+      await expect(crud.updateContract(requester, 'c1', 'nightly-ci', {
+        requestId: 'edit',
+        expectedUpdatedAt: '2026-12-10T07:00:00.000Z',
+        contract: { ...baseContract, ...resources },
+      })).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
+    }
+    expect(commitArtifacts).not.toHaveBeenCalled();
+  });
+
+  it('updateContract enforces expectedUpdatedAt and keeps currentVersion unchanged', async () => {
     const { store, crud, commitArtifacts } = setup(Date.parse('2026-12-10T09:00:00.000Z'));
     seedJob(store);
 
@@ -436,12 +441,11 @@ describe('createJobCrudService', () => {
       }),
     ).rejects.toMatchObject({ code: 'JOB_CHANGED' });
 
-    // Switching from byoc to github_managed clears skills and mcpServers without bumping currentVersion
     const updated = await crud.updateContract(requester, 'c1', 'nightly-ci', {
       requestId: 'req-upd-1',
       expectedUpdatedAt: '2026-12-10T07:00:00.000Z',
       contract: {
-        ...byocContract,
+        ...baseContract,
         runtime: 'github_managed',
         cron: '0 8 * * *',
         timezone: 'Europe/Bucharest',
@@ -747,7 +751,7 @@ describe('createJobCrudService', () => {
       crud.updateContract(requester, 'c1', 'nightly-ci', {
         requestId: 'req-upd-same-ts',
         expectedUpdatedAt: current.updatedAt,
-        contract: byocContract,
+        contract: baseContract,
       }),
     ).rejects.toMatchObject({ code: 'JOB_CHANGED' });
 
@@ -852,11 +856,11 @@ describe('createJobCrudService', () => {
       requestId: 'req-initial-sync',
       name: 'Fresh Job',
       description: 'First job on unsynced repo',
-      contract: byocContract,
+      contract: baseContract,
       instructions: '# Fresh',
     });
     expect(syncConnection).toHaveBeenCalledWith(requester, 'c1');
-    expect(created.contract.skills).toEqual(['triage', 'diagnostics']);
+    expect(created.contract).toEqual(baseContract);
 
     // Unavailable / needs_recovery branch states fail before committing
     getBranchStatus.mockReturnValueOnce(makeBranch('c1', { state: 'unavailable', reasonCode: 'RULESET_BLOCKED' }));
@@ -925,7 +929,7 @@ describe('createJobCrudService', () => {
       crud.updateContract(requester, 'c1', 'fresh-job', {
         requestId: 'req-secret-skill',
         expectedUpdatedAt: created.updatedAt,
-        contract: { ...byocContract, skills: ['ghp_1234567890abcdef'] },
+        contract: { ...baseContract, skills: ['ghp_1234567890abcdef'] },
       }),
     ).rejects.toMatchObject({ code: 'INVALID_REQUEST' });
 
@@ -1018,7 +1022,7 @@ describe('createJobCrudService', () => {
 
     // Default clock (omitted now) emits valid ISO UTC timestamps
     const defaultClockCrud = createJobCrudService({
-      artifacts: { commitArtifacts, getBranchStatus },
+      artifacts: { commitArtifacts, getBranchStatus, hasArtifactWrite: () => false, checkJobCreation: async () => 'missing' },
       store,
       sync: { syncConnection },
       getConnection: (_req, connectionId) => defaultConnections.find((c) => c.id === connectionId),

@@ -19,7 +19,6 @@ import type { BrainstormWorkerFactory, IssuesModule } from '../../slices/issues/
 import type { createJobsModule } from '../../slices/jobs/module.js';
 import type { JobRoutesPort } from '../../slices/jobs/routes.js';
 import type { LocalGitConnector } from '../../slices/repo-connectors/module.js';
-import type { LoadoutStore, RunLoadoutStore } from '../../slices/loadouts/module.js';
 import type { McpServerStore } from '../../slices/mcp-servers/module.js';
 import type { PluginStore } from '../../slices/plugins/module.js';
 import type { PullRequestRoutesPort } from '../../slices/pull-requests/routes.js';
@@ -28,7 +27,6 @@ import type {
   RepositoryAutoSyncPolicy,
 } from '../../slices/repositories/module.js';
 import type { RepositoryRoutesPort } from '../../slices/repositories/routes.js';
-import type { GatewaySpawnFn, RunnersModule } from '../../slices/runners/module.js';
 import type { createRuns } from '../../slices/runs/module.js';
 import type { RunRoutesPort } from '../../slices/runs/routes.js';
 import type { RunRecord } from '../../slices/runs/types.js';
@@ -101,8 +99,6 @@ export interface ManagementCapabilityStores {
   readonly agents: AgentStore;
   readonly servers: McpServerStore;
   readonly plugins: PluginStore;
-  readonly loadouts: LoadoutStore;
-  readonly runLoadouts: RunLoadoutStore;
   readonly listTools: (requester: Requester, serverId: string) => Promise<ToolListing>;
 }
 
@@ -117,12 +113,6 @@ export interface ManagementOptions {
   /** Native vault-key loader; the runtime zeroes the returned buffer immediately after opening the vault. */
   readonly loadVaultKey?: ((vaultExists: boolean) => Buffer) | undefined;
   readonly inspectCopilot?: CatalogInspection | undefined;
-  readonly artifactDir?: string | undefined;
-  readonly container?: boolean | undefined;
-  readonly gatewayBin?: string | undefined;
-  readonly gatewayPort?: number | null | undefined;
-  readonly gatewayAdvertiseAddr?: string | undefined;
-  readonly gatewaySpawn?: GatewaySpawnFn | undefined;
 }
 
 /** Management HTTP route dependencies wired into `buildApp` and `registerManagementRoutes`. */
@@ -141,7 +131,6 @@ export interface ManagementRoutes {
   readonly initializeArtifactBranch?:
     | ((requester: Requester, connectionId: string) => void)
     | undefined;
-  readonly byoc?: RunnersModule | undefined;
 }
 
 /** Scoped `AbortSignal` and `fetch` wrapper shared across portal background workers. */

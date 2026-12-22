@@ -3,6 +3,7 @@
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { reasonText } from '../../runs/labels.js';
+  import type { RunLaunchControl } from '../../runs/types.js';
   import { CollisionReviewError, REVIEW_DUPLICATES, collisionReview, type CollisionGuard } from '../../runs/stop-review.js';
   import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
@@ -24,7 +25,7 @@
     DuplicateRunCollision,
     IssueStateFilter,
     IssueSortKey,
-    PendingRunStart,
+    RefusedRunStart,
     ScopedIssue,
   } from '../types.js';
   import IssueDetailPane from './IssueDetailPane.svelte';
@@ -46,7 +47,10 @@
     discussion,
     currentAccess,
     startedRunId,
-    pendingStarts,
+    withReceipt,
+    launchFor,
+    startState,
+    refusedStarts,
     automaticSyncError,
     automaticSyncFailures,
     automaticSyncProgressLabel,
@@ -64,7 +68,6 @@
     onEditIssue,
     onClearFilters,
     onLocalChange,
-    onRunStarted,
     onLoadMore,
     onSyncScope,
     onResolveCollision,
@@ -84,7 +87,10 @@
     discussion: ReturnType<typeof createDiscussion>;
     currentAccess: boolean;
     startedRunId: string | null;
-    pendingStarts: ReadonlyMap<string, PendingRunStart>;
+    withReceipt: (entry: ScopedIssue) => ScopedIssue;
+    launchFor: (entry: ScopedIssue) => RunLaunchControl | null;
+    startState: (key: string) => RunLaunchControl['state'];
+    refusedStarts: ReadonlyMap<string, RefusedRunStart>;
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
     automaticSyncProgressLabel: string | null;
@@ -98,11 +104,10 @@
     onSignedOut: () => void;
     lifetime: AbortSignal;
     remember: (link: HTMLAnchorElement, control?: string) => { destroy: () => void };
-    onToggleIssue: (entry: ScopedIssue) => void;
+    onToggleIssue: (entry: ScopedIssue, action?: 'created') => void;
     onEditIssue: (entry: ScopedIssue) => void;
     onClearFilters: () => void;
     onLocalChange: (entry: ScopedIssue, detail: IssueDetailDto, revision: string) => void;
-    onRunStarted: (runId: string) => void;
     onLoadMore: () => void;
     onSyncScope: () => void;
     onResolveCollision: (kind: 'local' | 'remote', runId: string, beforeDispatch: CollisionGuard) => Promise<string>;
@@ -114,12 +119,21 @@
       expanded: () => expandedKey, close: (row) => onToggleIssue(row), checked: () => checked,
       partial: () => truncatedRepos, unavailable: () => [...failedRepos, ...notSyncedRepos, ...syncingRepos],
     });
-  const filtered = $derived(inspection.rows);
+  // A partial poll can retain an inspected row that is no longer part of the current page.
+  const filtered = $derived(inspection.rows.map(withReceipt));
   let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
   let searchInput = $state<HTMLInputElement>();
   let pending = $state.raw<ReturnType<typeof collisionReview>>();
   $effect.pre(() => { if (pending && !pending.current()) pending.expire(); });
   onDestroy(() => { pending?.expire(); pending = undefined; });
+
+  async function revealIssue(key: string, entry: RefusedRunStart, clear: boolean) {
+    if (refusedStarts.get(key) !== entry) return;
+    if (clear) onClearFilters();
+    onToggleIssue(entry, 'created');
+    await tick();
+    if (!lifetime.aborted && expandedKey === key) document.getElementById(`${uid}-row-${key}`)?.focus();
+  }
 
   async function reviewCollision(key: string, stopId: string) {
     if (pending || collisionBusy) return;
@@ -146,6 +160,20 @@
     }
   }
 </script>
+
+{#each refusedStarts as [key, entry] (key)}
+  {@const listed = filtered.some((row) => issueRowId(row.connection.id, row.item.key) === key)}
+  {#if !listed || expandedKey !== key}
+    {@const clear = !listed && Boolean(query || factoryOnly || hasRunOnly || unassignedOnly)}
+    <div class="sheet notice sync-banner" role="alert">
+      <strong>{entry.connection.name}</strong>
+      <span>Run for work item #{entry.item.key} did not start. {reasonText(entry.reason, 'Reload run options and choose a runtime.')}</span>
+      <button type="button" class="quiet-action" onclick={() => void revealIssue(key, entry, clear)}>
+        {clear ? 'Clear filters and show' : 'Show'} work item #{entry.item.key}
+      </button>
+    </div>
+  {/if}
+{/each}
 
 {#if automaticSyncError}
   {#if automaticSyncFailures.some((failure) => failure.loadFailed)}
@@ -257,11 +285,12 @@
             {@const issue = entry.item}
             {@const reason = hiddenMatch(query, [`#${issue.key}`, issue.title, entry.connection.name], { Author: issue.author?.displayName })}
             {@const rowKey = issueRowId(entry.connection.id, issue.key)}
+            {@const launchState = startState(rowKey)}
             {@const isOpen = expandedKey === rowKey}
             <tr class:open-row={isOpen}>
               <td class="mono"><HighlightText text={`#${issue.key}`} {query} /></td>
               <td class="title-cell">
-                <button type="button" data-row-primary class="row-toggle" aria-expanded={isOpen}
+                <button type="button" id={`${uid}-row-${rowKey}`} data-row-primary class="row-toggle" aria-expanded={isOpen}
                   aria-controls={isOpen ? `${uid}-detail-${rowKey}` : undefined} onclick={() => onToggleIssue(entry)}>
                   <svg class="disclosure" aria-hidden="true" viewBox="0 0 24 24"><path d={icons.chevron} /></svg>
                   <HighlightText text={issue.title} {query} />
@@ -284,6 +313,8 @@
                   </a>
                 {:else if issue.linkedPr}
                   <a href={issue.linkedPr.url} target={entry.connection.provider === 'local_git' ? undefined : '_blank'} rel="noreferrer">{`PR #${issue.linkedPr.key}`}</a>
+                {:else if launchState}
+                  <span class="muted">{launchState === 'starting' ? 'Starting run…' : 'Start unconfirmed'}</span>
                 {:else}
                   <span class="muted">{issue.state === 'open' ? 'No run' : '—'}</span>
                 {/if}
@@ -306,10 +337,11 @@
                     pageFailed={discussion.pageFailed}
                     onRead={(cursor) => discussion.read(entry, cursor)}
                     {startedRunId}
-                    hasPendingStart={pendingStarts.get(entry.connection.id)?.issue.key === issue.key}
+                    startRefusal={refusedStarts.get(rowKey)?.reason}
+                    launch={launchFor(entry)}
                     {lifetime}
                     {remember}
-                    {onRunStarted}
+                    {onSignedOut}
                     {onLocalChange}
                   />
                 </td>

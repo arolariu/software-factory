@@ -1,5 +1,5 @@
 import type { RunDetailDto, RunsDto } from '../../../shared/slices/runs/schemas.js';
-import { WORK_MODE_LABELS } from './constants.js';
+import { isWorkMode, WORK_MODE_LABELS } from './constants.js';
 
 /** Backward-compatible camelCase alias for {@link WORK_MODE_LABELS}. */
 export const workModeLabel = WORK_MODE_LABELS;
@@ -8,12 +8,11 @@ export const teamRunsSettingsHref = '/settings#runtimes';
 
 export function prerequisiteHref(code: string): string | null {
   switch (code) {
-    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED':
+    case 'AUTH_REQUIRED': return '/settings';
+    case 'ACCESS_DENIED': return '/settings/repository';
+    case 'COPILOT_ACCOUNT_REQUIRED': case 'COPILOT_REAUTH_REQUIRED': case 'GRANT_REAUTH_REQUIRED': case 'REAUTH_REQUIRED':
     case 'MODELS_UNAVAILABLE': case 'MODEL_UNAVAILABLE': return '/settings/copilot';
-    case 'BYOC_NO_RUNNER': case 'BYOC_RUNNER_OFFLINE': case 'BYOC_RUNNER_NEEDS_COPILOT':
-    case 'BYOC_ENGINE_UNAVAILABLE': return '/settings/runners';
     case 'RUNS_DISABLED': case 'MODE_DISABLED': return teamRunsSettingsHref;
-    case 'BYOC_LOADOUT_INVALID': return '/settings#agentic';
     default: return null;
   }
 }
@@ -21,18 +20,30 @@ export function prerequisiteHref(code: string): string | null {
 const REASONS = new Map(
   Object.entries({
     RUNS_DISABLED: 'Team runs are turned off for this Factory.',
+    RUN_NOT_OFFERED: 'Sync issues to check whether this issue can start a run.',
     NOT_GITHUB_COM: 'Team runs need a repository on github.com.',
     APP_NOT_INSTALLED: "The GitHub App isn't installed on this repository.",
     PERMISSIONS_MISSING: 'The GitHub App needs more permissions on this repository.',
     WRITE_ACCESS_REQUIRED: 'You need write access to this repository.',
     COPILOT_NOT_ASSIGNABLE: "Copilot can't be assigned issues in this repository.",
+    COPILOT_ASSIGNMENT_UNVERIFIED: 'GitHub could not verify whether Copilot can be assigned. Reload options to try again.',
+    ACCESS_UNVERIFIED: 'Repository access could not be verified. Check access before starting a run.',
+    AUTH_REQUIRED: 'Sign in again in Settings before starting a run.',
     COPILOT_ACCOUNT_REQUIRED: 'Connect a Copilot account in Settings.',
     COPILOT_REAUTH_REQUIRED: 'Reconnect your Copilot account in Settings.',
     GRANT_REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
+    REAUTH_REQUIRED: 'Reconnect your GitHub or Copilot authorization in Settings to continue.',
+    ACCOUNT_CHANGED: 'Connect a Copilot account that matches the repository connection.',
+    ACCESS_LOST: 'Check your access and reconnect this repository.',
+    TARGET_GONE: 'The connected repository is unavailable. Check its location and reconnect it.',
+    CONNECTION_REMOVED: 'The repository was disconnected. Reconnect it in Settings.',
+    GENERATION_ADVANCED: 'The repository was reconnected. Refresh and check your access.',
     CLOUD_AGENT_UNAVAILABLE: "This Copilot account can't use the cloud agent.",
     CLOUD_SESSIONS_UNAVAILABLE: "GitHub doesn't let Software Factory start Copilot cloud sessions yet.",
     MODE_DISABLED: "The Factory owner hasn't enabled this work mode.",
     MODELS_UNAVAILABLE: "Copilot models couldn't be loaded.",
+    INVALID_RUN_OPTIONS: 'The run options were rejected. Reload options and check the selected models.',
+    ISSUE_CHANGED: 'The issue changed. Check that it is open, then sync issues before starting a run.',
     ISSUE_CLOSED: 'The issue is closed.',
     RUN_ALREADY_ACTIVE: 'A run is already active for this issue.',
     RUN_MIRRORED: 'This run is active on another device and is read-only here.',
@@ -93,13 +104,6 @@ const REASONS = new Map(
     WORKSPACE_ERROR: 'The local run workspace could not be prepared.',
     WORKSPACE_DIVERGED: 'The run branch diverged from the local workspace.',
     FORBIDDEN_PATH_MODIFIED: 'The session modified a protected path (.git or .github/workflows).',
-    BYOC_NO_RUNNER: 'No BYOC runner is paired. Pair a runner in Settings → Runners.',
-    BYOC_RUNNER_OFFLINE: 'No paired BYOC runner is online right now.',
-    BYOC_RUNNER_NEEDS_COPILOT: 'Approve Copilot on a paired BYOC runner in Settings → Runners.',
-    BYOC_ENGINE_UNAVAILABLE: 'The Copilot engine is unavailable on online BYOC runners.',
-    BYOC_LOADOUT_INVALID: 'Fix default loadout problems in Settings before starting a BYOC run.',
-    BYOC_LOCAL_MCP_UNSUPPORTED: 'Local MCP servers in default loadouts are not supported on BYOC.',
-    BYOC_SESSION_INTERRUPTED: 'The BYOC runner session was interrupted.',
   }),
 );
 
@@ -146,8 +150,8 @@ const counted = (count: number, one: string, many: string) =>
   `${amount.format(count)} ${count === 1 ? one : many}`;
 
 /** Maps an API reason/problem `code` to actionable owner-facing copy. */
-export function reasonText(code: string): string {
-  return REASONS.get(code) ?? 'Unavailable · reason not recognized';
+export function reasonText(code: string, fallback = 'Unavailable · reason not recognized'): string {
+  return REASONS.get(code) ?? fallback;
 }
 
 /** Maps a merge-specific API problem `code` to actionable owner-facing copy. */
@@ -157,9 +161,7 @@ export function mergeReasonText(code: string): string {
 
 /** Formats a run `workMode` into its display label (`'Unknown work mode'` for unrecognized values). */
 export function workModeText(mode: string): string {
-  return mode === 'github_managed' || mode === 'factory_managed' || mode === 'byoc'
-    ? WORK_MODE_LABELS[mode]
-    : 'Unknown work mode';
+  return isWorkMode(mode) ? WORK_MODE_LABELS[mode] : 'Unknown work mode';
 }
 
 /** Formats a local SDK turn `failureCategory` into human-readable copy. */

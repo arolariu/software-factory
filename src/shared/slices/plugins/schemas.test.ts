@@ -44,23 +44,11 @@ describe('plugins shared schemas', () => {
       parts,
       files: [{ path: 'docs/a.md', mode: '100644' as const, encoding: 'text' as const, bytes: 10, partKind: 'doc' as const }],
     };
-    const loadoutPreview = {
-      manifestVersion: 1 as const,
-      plugin: 'release-kit',
-      version: 1,
-      treeHash: sha,
-      targets: ['byoc' as const, 'factory-managed' as const],
-      deliveredFiles: [{ sourcePath: 'skills/s/SKILL.md', deliveredPath: '/loadout/plugin/skills/release-kit-s/SKILL.md', partKind: 'skill' as const }],
-      excludedFiles: [{ sourcePath: 'docs/a.md', reason: 'Not mounted' }],
-      gatewayTools: [],
-    };
     const saved = {
       detail: {
         plugin,
         versions: [versionSummary],
         mcpServers: [],
-        loadoutPreview,
-        references: { defaultLoadouts: 0 },
       },
       version: 1,
       created: true,

@@ -53,7 +53,7 @@ export const JOB_DRAFT_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$';
 export const JOB_INSTANCE_ID_PATTERN = '^[A-Za-z0-9][A-Za-z0-9_.:-]{0,127}$';
 
 /** Supported execution runtimes for scheduled jobs. */
-export const JOB_RUNTIMES = ['byoc', 'factory_managed', 'github_managed'] as const;
+export const JOB_RUNTIMES = ['factory_managed', 'github_managed'] as const;
 
 /** Supported model reasoning-effort tiers for scheduled jobs. */
 export const JOB_REASONING_EFFORTS = ['low', 'medium', 'high'] as const;

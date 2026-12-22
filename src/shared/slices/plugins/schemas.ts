@@ -109,37 +109,11 @@ export const PluginVersionSummary = strictObject({
 });
 export type PluginVersionSummary = Static<typeof PluginVersionSummary>;
 
-/** Preview of files and gateway tools delivered when a plugin is pinned in a BYOC loadout. */
-export const PluginLoadoutPreview = strictObject({
-  manifestVersion: Type.Literal(1),
-  plugin: pluginName,
-  version,
-  treeHash: sha256,
-  targets: Type.Array(Type.Enum(['byoc', 'factory-managed'])),
-  deliveredFiles: Type.Array(
-    strictObject({
-      sourcePath: Type.String(),
-      deliveredPath: Type.String(),
-      partKind: PluginPartKind,
-    }),
-  ),
-  excludedFiles: Type.Array(
-    strictObject({
-      sourcePath: Type.String(),
-      reason: Type.String(),
-    }),
-  ),
-  gatewayTools: Type.Array(Type.String()),
-});
-export type PluginLoadoutPreview = Static<typeof PluginLoadoutPreview>;
-
-/** Full plugin detail envelope including versions, owned MCP servers, and loadout delivery preview. */
+/** Full plugin detail envelope including versions and owned MCP servers. */
 export const PluginDetail = strictObject({
   plugin: PluginRow,
   versions: Type.Array(PluginVersionSummary),
   mcpServers: Type.Array(McpServerDetail),
-  loadoutPreview: PluginLoadoutPreview,
-  references: strictObject({ defaultLoadouts: count }),
 });
 export type PluginDetail = Static<typeof PluginDetail>;
 

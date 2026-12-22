@@ -8,11 +8,8 @@ import {
   TOOL_NAME_PATTERN,
 } from './constants.js';
 
-/** BYOC agent role identifier (`planner`, `implementer`, `reviewer`). */
-export type Role = 'planner' | 'implementer' | 'reviewer';
-
-/** Supported MCP server transport kind (`local`, `http`, `sse`, or `builtin`). */
-export type Transport = 'local' | 'http' | 'sse' | 'builtin';
+/** Supported MCP server transport kind (`local`, `http`, or `sse`). */
+export type Transport = 'local' | 'http' | 'sse';
 
 /** Normalized stdio command, argument, and environment configuration for a `local` MCP server. */
 export interface LocalSettings {
@@ -27,17 +24,16 @@ export interface RemoteSettings {
   headers: Record<string, string>;
 }
 
-/** Static tool declaration attached to an MCP server version (`roles` allowed on built-ins only). */
+/** Static tool declaration attached to an MCP server version. */
 export interface DeclaredTool {
   name: string;
   description?: string;
-  roles?: Role[];
 }
 
 /** Validated owner-authored MCP server definition ready for persistence. */
 export interface ServerDefinition {
   name: string;
-  transport: Exclude<Transport, 'builtin'>;
+  transport: Transport;
   settings: LocalSettings | RemoteSettings;
   timeoutMs: number;
   declaredTools: DeclaredTool[];

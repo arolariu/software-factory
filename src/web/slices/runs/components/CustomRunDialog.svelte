@@ -1,11 +1,13 @@
 <script lang="ts">
   import { untrack } from 'svelte';
+  import { useShell } from '../../../shell/context.js';
   import DialogShell from '../../../shell/feedback/DialogShell.svelte';
+  import { accessProblem } from '../../../shell/http/client.js';
   import { submitKey, submitKeyLabel } from '../../../shell/ui/keys.js';
   import { disabledReason } from '../../../shell/ui/tooltip.svelte.js';
   import type { RunOptionsDto } from '../../../../shared/slices/runs/schemas.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { byocRunnerOptionLabel, customRunLaunch, defaultByocRunnerId, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
+  import { customRunLaunch, isWorkMode, launchFacts, readRunOptions, type RunLaunch } from '../api.js';
 
   type WorkMode = keyof RunOptionsDto['workModes'];
 
@@ -13,37 +15,37 @@
     open?: boolean; connectionId: string; lifetime: AbortSignal; onConfirm: (launch: RunLaunch) => void;
   } = $props();
 
+  const shell = useShell();
   const fieldId = $props.id();
   const modes = [
     ['github_managed', `${workModeLabel.github_managed} (@copilot)`],
     ['factory_managed', `${workModeLabel.factory_managed} (local SDK)`],
-    ['byoc', `${workModeLabel.byoc} (paired runner)`],
   ] as const;
   const capabilities = {
-    github_managed: 'Cloud compute on GitHub. No owner loadouts.',
-    factory_managed: 'Local workspace on the factory host. No owner loadouts.',
-    byoc: 'Pinned skills, plugins and HTTPS MCP tools on your paired compute.',
+    github_managed: 'Cloud compute on GitHub.',
+    factory_managed: 'Local workspace on the factory host.',
   };
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<RunOptionsDto>();
-  let workMode = $state<WorkMode>('github_managed');
-  let runnerId = $state('');
+  // Undefined allows an initial default. Null waits for an explicit choice after access recovery.
+  let workMode = $state<WorkMode | null>();
   let model = $state('');
   let instructions = $state('');
   let loading = $state(false);
-  let error = $state('');
+  let error = $state<'expired' | 'read'>();
   let loadSerial = 0;
   let request: AbortController | undefined;
 
   const availableModes = $derived(
     modes.filter(([mode]) => options?.workModes[mode]?.available === true),
   );
-  const byocRunners = $derived(options?.byocRunners ?? []);
-  const models = $derived.by(() =>
-    options?.defaults ? options.models.items.filter((item) => item.workModes.includes(workMode)) : [],
-  );
-  const launch = $derived(options
-    ? customRunLaunch(options, model, instructions, workMode, workMode === 'byoc' ? runnerId : undefined)
+  const modeAvailable = $derived(availableModes.some(([mode]) => mode === workMode));
+  const models = $derived.by(() => {
+    const mode = workMode;
+    return options?.defaults && mode ? options.models.items.filter((item) => item.workModes.includes(mode)) : [];
+  });
+  const launch = $derived(options && workMode
+    ? customRunLaunch(options, model, instructions, workMode)
     : undefined);
 
   function pickModel(loaded: RunOptionsDto, mode: WorkMode): string {
@@ -72,27 +74,38 @@
   const availableMode = (loaded: RunOptionsDto, mode: string | undefined): mode is WorkMode =>
     isWorkMode(mode) && loaded.workModes[mode]?.available === true;
 
-  async function load(subject: string) {
+  async function load(subject: string, refresh = false) {
     request?.abort();
     request = new AbortController();
     const signal = AbortSignal.any([lifetime, request.signal]);
     const serial = ++loadSerial;
     loading = true;
-    error = '';
+    const expired = refresh && error === 'expired';
+    error = undefined;
     options = undefined;
+    if (!refresh) workMode = undefined;
     try {
-      const loaded = await readRunOptions(subject, null, signal);
+      if (expired) {
+        workMode = null;
+        await shell.checkAccess(subject, 'expired');
+        signal.throwIfAborted();
+      }
+      const loaded = await readRunOptions(subject, refresh ? { refresh: '1' } : {}, signal);
       if (serial !== loadSerial || !open || signal.aborted || subject !== connectionId) return;
       options = loaded;
+      if (workMode === null) return;
+      // Keep an existing choice on reload. A different host needs an explicit selection.
+      if (workMode) {
+        if (availableMode(loaded, workMode)) selectMode(workMode);
+        return;
+      }
       const defaultMode = loaded.defaults?.workMode;
-      const initialMode: WorkMode = availableMode(loaded, defaultMode)
+      workMode = availableMode(loaded, defaultMode)
         ? defaultMode
-        : modes.find(([mode]) => availableMode(loaded, mode))?.[0] ?? 'github_managed';
-      workMode = initialMode;
-      runnerId = defaultByocRunnerId(loaded.byocRunners) ?? '';
-      model = pickModel(loaded, initialMode);
-    } catch {
-      if (serial === loadSerial && open && !signal.aborted) error = 'Could not load run options. Try again.';
+        : availableModes[0]?.[0];
+      model = workMode ? pickModel(loaded, workMode) : '';
+    } catch (failure) {
+      if (serial === loadSerial && open && !signal.aborted) error = accessProblem(failure) === 'ACCESS_UNVERIFIED' ? 'expired' : 'read';
     } finally {
       if (serial === loadSerial) loading = false;
     }
@@ -118,8 +131,10 @@
     {#if loading}
       <p class="muted" role="status">Loading run options…</p>
     {:else if error}
-      <p class="notice" role="alert">{error}</p>
-      <button type="button" onclick={() => void load(connectionId)}>Retry loading options</button>
+      <p class="notice" role="alert">{error === 'expired' ? reasonText('ACCESS_UNVERIFIED') : 'Could not load run options. Try again.'}</p>
+      <button type="button" onclick={() => void load(connectionId, true)}>
+        {error === 'expired' ? 'Check repository access' : 'Retry loading options'}
+      </button>
     {:else if options}
       {#if !options.start.available || !options.defaults}
         <p class="notice" role="alert">Runs are not available for this repository right now.</p>
@@ -128,7 +143,7 @@
           <p>{reasonText(options.start.reasonCode)} {#if fix}<a href={fix}>Open settings</a>{/if}</p>
         {:else}<p>Choose default models in <a href="/settings#agentic">Agentic Runs settings</a>.</p>{/if}
       {:else}
-        {#if availableModes.length > 1}
+        {#if availableModes.length > 1 || !modeAvailable}
           <fieldset class="runtime-group">
             <legend>Runtime</legend>
             <div class="modes">
@@ -141,7 +156,7 @@
               {/each}
             </div>
           </fieldset>
-        {:else if availableModes.length === 1}
+        {:else if workMode}
           <p class="runtime-active"><span class="runtime-label">Runtime</span> <span>{availableModes[0]![1]}</span></p>
           <p class="runtime-note muted">{capabilities[workMode]}</p>
         {/if}
@@ -151,18 +166,9 @@
             <p class="runtime-note muted">{`${workModeLabel[mode]} unavailable: ${reasonText(availability.reasonCode)}`}</p>
           {/if}
         {/each}
-        {#if workMode === 'byoc'}
-          <span class="muted" data-numeric>Online runners: {byocRunners.filter((runner) => runner.online).length}</span>
-          <label for={`${fieldId}-runner`}>BYOC runner</label>
-          <select id={`${fieldId}-runner`} bind:value={runnerId}>
-            {#each byocRunners as runner (runner.id)}
-              <option value={runner.id} disabled={!runner.online || !runner.engineAvailable}>
-                {byocRunnerOptionLabel(runner)}
-              </option>
-            {/each}
-          </select>
-        {/if}
-        {#if models.length === 0}
+        {#if !modeAvailable}
+          <p class="notice" role="alert">{workMode ? 'The previous runtime is unavailable. ' : ''}Choose a runtime to continue.</p>
+        {:else if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}
           <label for={`${fieldId}-model`}>Planner model</label>
@@ -183,13 +189,16 @@
             placeholder="Prefer a small implementation, preserve a public API, or add focused tests…"></textarea>
         {/if}
       {/if}
+      {#if availableModes.length < modes.length || !launch}
+        <button type="button" onclick={() => void load(connectionId, true)}>Reload options</button>
+      {/if}
     {/if}
   </div>
   {#snippet footer()}
     <kbd>{submitKeyLabel}</kbd>
     <button type="button" onclick={close}>Cancel</button>
     <button type="button" class="primary" disabled={loading}
-      {@attach disabledReason(() => !launch ? 'Choose an available runtime, model and, if required, an online runner.' : null)}
+      {@attach disabledReason(() => !launch ? 'Choose an available runtime and model.' : null)}
       onclick={confirm}>Create work item and start run</button>
   {/snippet}
 </DialogShell>

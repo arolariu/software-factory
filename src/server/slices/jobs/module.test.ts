@@ -94,9 +94,13 @@ class InMemoryBranch {
   asService(): Pick<
     ArtifactGitHubService,
     'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+    | 'checkJobCreation' | 'unsettledJobDefinition' | 'hasArtifactWrite'
   > {
     return {
       getBranchStatus: (_req, connectionId) => this.branchStatus(connectionId),
+      hasArtifactWrite: () => false,
+      unsettledJobDefinition: () => undefined,
+      checkJobCreation: async () => 'missing',
       syncBranch: async (_req, connectionId) => this.branchStatus(connectionId),
       listNamespaceTree: async (_req, _connId, namespace) => {
         const prefix = `${namespace}/`;

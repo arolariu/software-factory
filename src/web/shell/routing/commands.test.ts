@@ -8,7 +8,7 @@ const hrefs: Record<RailId, string> = {
   brainstorming: '/issues/brainstorming',
   'pull-requests': '/connections/a/pull-requests?state=active', insights: '/statistics',
   information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins', skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers',
-  runners: '/settings/runners', settings: '/settings',
+  settings: '/settings',
 };
 
 const catalog: Connection = {
@@ -34,7 +34,6 @@ it('builds pages, repositories, and actions in order, marking the current scope 
     ['page:plugins', 'Pages', null],
     ['page:skills', 'Pages', null],
     ['page:mcp-servers', 'Pages', null],
-    ['page:runners', 'Pages', null],
     ['page:settings', 'Pages', null],
     ['scope:all', 'Repositories', null],
     ['scope:a', 'Repositories', null],
@@ -57,7 +56,6 @@ it('navigates to the next decision and settings without running any writes', () 
   expect(matchCommands(commands, 'next decision')[0]?.action).toEqual({ kind: 'navigate', href: run.href });
   expect(matchCommands(commands, 'agentic runs')[0]?.action).toEqual({ kind: 'navigate', href: '/settings#agentic' });
   expect(matchCommands(commands, 'brainstorm')[0]?.action).toEqual({ kind: 'navigate', href: '/issues/brainstorming' });
-  expect(matchCommands(commands, 'pair a byoc')[0]?.action).toEqual({ kind: 'navigate', href: '/settings/runners' });
 });
 
 it('distinguishes work in progress from owner actions and respects disabled key hints', () => {

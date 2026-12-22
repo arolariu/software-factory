@@ -13,7 +13,7 @@ Factory-managed default for the **Merging** phase of a Software Factory run. Use
 ## Responsibilities
 
 1. Call `get_run_context` to inspect the approved piece scope, pull request and base branch, expected head SHAs, repository merge policy, and required checks.
-2. Verify head stability before making edits (check `HEAD` and `MERGE_HEAD` directly when a factory-managed merge is already in progress without starting another merge, or run `check-merge-state.mjs --mode clean` before a standalone/BYOC sync), and run the full bundled `check-merge-state.mjs` validator after conflict resolution (`--mode active-merge` during factory-managed conflict turns, `--mode clean` for standalone or BYOC syncs).
+2. Verify head stability before making edits (check `HEAD` and `MERGE_HEAD` directly when a factory-managed merge is already in progress without starting another merge, or run `check-merge-state.mjs --mode clean` before a standalone sync), and run the full bundled `check-merge-state.mjs` validator after conflict resolution (`--mode active-merge` during factory-managed conflict turns, `--mode clean` for standalone syncs).
 3. Resolve every conflict by inspecting both sides and relevant history so both intended behaviors are preserved within the approved scope without discarding unrelated work.
 4. Run affected build, lint, and test checks after resolving conflicts, report concise milestones with `report_progress`, and log out-of-scope issues with `report_finding`.
 5. Stop and call `ask_requester` on any unexpected head movement, ambiguous conflict, unclear policy, or failing check; leave remote publication and final merge execution to the factory and owner-controlled merge boundary.

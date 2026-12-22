@@ -59,7 +59,15 @@ export {
   inspectCatalogWithSdk,
   type CatalogInspection,
 } from './copilot-catalog.js';
-export { openCredentialVault, type CredentialVault } from './credentials.js';
+export {
+  assertCanStartWithoutVault,
+  CredentialCleanupError,
+  CredentialRestoreError,
+  hasPendingCredentialCleanup,
+  openApplicationVault,
+  openCredentialVault,
+  type CredentialVault,
+} from './credentials.js';
 export { createLocalConnectionRecords } from './local-connections.js';
 export { createGitHubDeviceFlow, githubDeviceApproval } from './device-flow.js';
 export {
@@ -74,12 +82,6 @@ export {
   type VerifiedAuthorization,
 } from './oauth.js';
 export { purposeOf, type Intent } from './records.js';
-export {
-  createRunnerCopilotGrantStore,
-  type ActiveRunnerGrant,
-  type RunnerCopilotGrantState,
-  type RunnerCopilotGrantStore,
-} from './runner-grants.js';
 export {
   createIdentitySessionPort,
   type IdentityProvider,

@@ -55,7 +55,7 @@ export function createBrainstormPublisher(deps: PublisherDeps) {
       }
     } catch (error) {
       const undispatched = effects.pending(id)?.state === 'reserved';
-      const refused = error instanceof ApiFailure && error.effectFailed;
+      const refused = error instanceof ApiFailure && error.effectState === 'failed';
       const provenAbsent = binding.provider === 'local_git' && error instanceof ApiFailure && error.code === 'ISSUE_NOT_CREATED';
       if (provenAbsent || (!recheck && (undispatched || refused))) {
         effects.refuse(intent, error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');

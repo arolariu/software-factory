@@ -15,15 +15,12 @@ import {
   domainOperations,
   domainSyncOperation,
   markActiveDomainFailure,
-  observeByocRunners,
   observeLocalSessions,
   observeMetadataOutbox,
   observeScheduler,
   recordActivityEvent,
   recordActivityTierCapped,
   recordAuthFlow,
-  recordByocArtifactPublished,
-  recordByocGatewayRestart,
   recordCapabilityOperation,
   recordCircuitBreak,
   recordConflictAttempt,
@@ -348,8 +345,6 @@ it('preserves opaque correlation IDs on domain spans while stripping them from m
     'session.id': 'sess-opaque-002',
     'job.id': 'job-opaque-003',
     'execution.id': 'exec-opaque-004',
-    'runner.id': 'runner-opaque-005',
-    'pairing.id': 'pair-opaque-006',
     'connection.id': 'conn-opaque-007',
   } as const;
   try {
@@ -398,8 +393,6 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
   });
   const stopLocal = observeLocalSessions(() => ({ queued: 1, active: 2 }));
   const stopLocal2 = observeLocalSessions(() => ({ queued: 0, active: 1 }));
-  const stopByoc = observeByocRunners(() => 3);
-  const stopByoc2 = observeByocRunners(() => 1);
   const stopOutbox = observeMetadataOutbox(() => 4);
   const stopOutbox2 = observeMetadataOutbox(() => 2);
   const stopSched = observeScheduler(() => ({ queued: 1, inFlight: 1 }));
@@ -412,14 +405,6 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     expect(domainOperations).toContain('job.tick');
     expect(domainOperations).toContain('job.draft_publish');
     expect(domainOperations).toContain('job.sync');
-    expect(domainOperations).toContain('byoc.pairing');
-    expect(domainOperations).toContain('byoc.copilot_grant');
-    expect(domainOperations).toContain('byoc.gateway.spawn');
-    expect(domainOperations).toContain('byoc.gateway.restart');
-    expect(domainOperations).toContain('byoc.artifact.publish');
-    expect(domainOperations).toContain('byoc.lease');
-    expect(domainOperations).toContain('byoc.token');
-    expect(domainOperations).toContain('byoc.mcp_call');
     expect(domainOperations).toContain('capability.operation');
     expect(domainOperations).toContain('mcp.list_tools');
     expect(domainOperations).toContain('capability.ai_generate');
@@ -438,14 +423,12 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     recordEffectOutcome('create_issue', 'needs_recovery');
     recordEffectOutcome('merge_pull', 'abandoned');
     recordActivityEvent('tool', 'info', 'factory_managed');
-    recordActivityTierCapped('trace', 'byoc');
+    recordActivityTierCapped('trace', 'factory_managed');
     recordLocalToolCall('powershell', true);
     recordLocalToolCall('edit', false);
     recordPermissionDecision('shell', 'reject');
     recordLocalRetry('stalled');
     recordCircuitBreak('tool_error', 'LOCAL_TOOL_ERROR_LOOP');
-    recordByocGatewayRestart('GATEWAY_EXITED');
-    recordByocArtifactPublished('success');
     recordCapabilityOperation('agent', 'create', 'success');
     recordNetworkGuardBlock('PRIVATE_ADDRESS');
     recordDraftOutcome('work_item', 'success');
@@ -467,9 +450,6 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
       'factory.local.circuit_breaks',
       'factory.local.sessions.queued',
       'factory.local.sessions.active',
-      'factory.byoc.runners.connected',
-      'factory.byoc.gateway.restarts',
-      'factory.byoc.artifacts.published',
       'factory.capability.operations',
       'factory.capability.network_blocked',
       'factory.draft.outcomes',
@@ -490,8 +470,6 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     // Unsubscribing zeroes out observed gauges so test runs never leak callbacks.
     stopLocal();
     stopLocal2();
-    stopByoc();
-    stopByoc2();
     stopOutbox();
     stopOutbox2();
     stopSched();
@@ -499,8 +477,7 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
     const afterStop = await reader.collect();
     const gaugePoints = afterStop.resourceMetrics.scopeMetrics
       .flatMap((sm) => sm.metrics)
-      .filter((m) => m.descriptor.name === 'factory.byoc.runners.connected'
-        || m.descriptor.name === 'factory.local.sessions.active'
+      .filter((m) => m.descriptor.name === 'factory.local.sessions.active'
         || m.descriptor.name === 'factory.metadata.outbox.depth');
     for (const metric of gaugePoints) {
       expect(metric.dataPoints.every((dp) => dp.value === 0)).toBe(true);
@@ -508,8 +485,6 @@ it('emits domain counters, histograms, and gauges across all backend domains wit
   } finally {
     stopLocal();
     stopLocal2();
-    stopByoc();
-    stopByoc2();
     stopOutbox();
     stopOutbox2();
     stopSched();
@@ -582,8 +557,8 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     expect(() => domainSyncOperation('capability.operation', { 'agent.id': 'agent-1' }, () => {
       throw Object.assign(new Error('secret'), { code: 'INVALID_AGENT' });
     }, false)).toThrow();
-    expect(() => domainSyncOperation('byoc.pairing', { 'pairing.id': 'pair-1' }, () => {
-      throw Object.assign(new Error('secret'), { code: 'PAIRING_FAILED' });
+    expect(() => domainSyncOperation('auth.device_flow', { 'flow.id': 'flow-1' }, () => {
+      throw Object.assign(new Error('secret'), { code: 'DEVICE_FLOW_FAILED' });
     }, true)).toThrow();
     domainSyncOperation('repo.sync', {}, () => {
       markActiveDomainFailure();
@@ -596,21 +571,20 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     recordRunTerminal('stopped', 'factory_managed');
     recordRunTerminal('rejected', 'factory_managed');
     recordRunTerminal('planning', 'factory_managed');
-    recordByocGatewayRestart('SETTINGS_RESTART');
     recordCapabilityOperation('skill', 'create');
     recordJobFinished('succeeded', 'github_managed', 4);
     markActiveDomainFailure();
 
     const finished = spans.getFinishedSpans();
     expect(finished.map((s) => s.name)).toEqual([
-      'effect.reserve', 'capability.operation', 'byoc.pairing', 'repo.sync', 'work_item.draft_field', 'job.execute',
+      'effect.reserve', 'capability.operation', 'auth.device_flow', 'repo.sync', 'work_item.draft_field', 'job.execute',
     ]);
     expect(finished[1]?.status).toMatchObject({ code: 2, message: 'INVALID_AGENT' });
-    expect(finished[2]?.status).toMatchObject({ code: 2, message: 'PAIRING_FAILED' });
+    expect(finished[2]?.status).toMatchObject({ code: 2, message: 'DEVICE_FLOW_FAILED' });
     expect(finished[3]?.attributes['operation.outcome']).toBe('failure');
     expect(finished[4]?.status).toMatchObject({ code: 2, message: 'INVALID_REQUEST' });
     const loggedCodes = logExporter.getFinishedLogRecords().map((r) => r.attributes['error.code']);
-    expect(loggedCodes).toContain('PAIRING_FAILED');
+    expect(loggedCodes).toContain('DEVICE_FLOW_FAILED');
     expect(loggedCodes).not.toContain('INVALID_AGENT');
     expect(loggedCodes).not.toContain('INVALID_REQUEST');
 
@@ -621,51 +595,6 @@ it('records domainSyncOperation spans, metrics, and logFailure=false error handl
     expect(payload).toContain('factory.run.rejected');
     expect(payload).toContain('factory.repo.sync.duration');
     expect(payload).toContain('factory.draft.duration');
-  } finally {
-    await telemetry.shutdown();
-  }
-});
-
-it('keeps byoc.restart_attempt on spans while stripping it from domain and restart metrics', async () => {
-  const spans = new InMemorySpanExporter();
-  const reader = new PeriodicExportingMetricReader({
-    exporter: new InMemoryMetricExporter(AggregationTemporality.CUMULATIVE),
-    exportIntervalMillis: 60_000,
-  });
-  const telemetry = startBackendTelemetry({ OTEL_TRACES_SAMPLER: 'always_on' }, {
-    spanProcessors: [new SimpleSpanProcessor({ exporter: spans })],
-    metricReaders: [reader],
-    instrumentations: [],
-  });
-  try {
-    domainSyncOperation('byoc.gateway.spawn', {
-      'byoc.event': 'spawn',
-      'byoc.restart_attempt': 17,
-    }, () => undefined);
-    domainSyncOperation('byoc.gateway.spawn', {
-      'byoc.event': 'spawn',
-      'byoc.restart_attempt': 18,
-    }, () => undefined);
-    recordByocGatewayRestart('GATEWAY_EXITED');
-    recordByocGatewayRestart('GATEWAY_EXITED');
-
-    const finished = spans.getFinishedSpans();
-    expect(finished.map((s) => s.attributes['byoc.restart_attempt'])).toEqual([17, 18]);
-
-    const collected = await reader.collect();
-    const allMetrics = collected.resourceMetrics.scopeMetrics.flatMap((sm) => sm.metrics);
-    const domainOps = allMetrics.find((m) => m.descriptor.name === 'factory.domain.operations');
-    const domainDur = allMetrics.find((m) => m.descriptor.name === 'factory.domain.duration');
-    const restarts = allMetrics.find((m) => m.descriptor.name === 'factory.byoc.gateway.restarts');
-
-    expect(domainOps?.dataPoints).toHaveLength(1);
-    expect(domainOps?.dataPoints[0]?.attributes).not.toHaveProperty('byoc.restart_attempt');
-    expect(domainOps?.dataPoints[0]?.value).toBe(2);
-    expect(domainDur?.dataPoints).toHaveLength(1);
-    expect(domainDur?.dataPoints[0]?.attributes).not.toHaveProperty('byoc.restart_attempt');
-    expect(restarts?.dataPoints).toHaveLength(1);
-    expect(restarts?.dataPoints[0]?.attributes).toEqual({ 'reason.code': 'GATEWAY_EXITED' });
-    expect(restarts?.dataPoints[0]?.value).toBe(2);
   } finally {
     await telemetry.shutdown();
   }
@@ -687,14 +616,14 @@ it('marks domain operations as failed when recordSafeFailure is called on the ac
       recordSafeFailure('REPOSITORY_ACCESS_CHECK_FAILED');
       markActiveDomainFailure();
     });
-    domainSyncOperation('byoc.gateway.spawn', { 'byoc.event': 'spawn' }, () => {
-      recordSafeFailure('GATEWAY_SPAWN_ERROR');
+    domainSyncOperation('effect.reserve', { 'effect.kind': 'create_issue' }, () => {
+      recordSafeFailure('EFFECT_RESERVE_ERROR');
     });
 
     const [asyncSpan, syncSpan] = spans.getFinishedSpans();
     expect(asyncSpan?.status).toMatchObject({ code: 2, message: 'REPOSITORY_ACCESS_CHECK_FAILED' });
     expect(asyncSpan?.attributes['operation.outcome']).toBe('failure');
-    expect(syncSpan?.status).toMatchObject({ code: 2, message: 'GATEWAY_SPAWN_ERROR' });
+    expect(syncSpan?.status).toMatchObject({ code: 2, message: 'EFFECT_RESERVE_ERROR' });
     expect(syncSpan?.attributes['operation.outcome']).toBe('failure');
 
     const collected = await reader.collect();

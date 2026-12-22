@@ -15,14 +15,14 @@ it('publishes, edits, discusses and closes issues through the authenticated loca
   const binding = createRegistry([{ hostname: 'github.com', label: 'GitHub', deviceClientId: client }])
     .registration('github.com', 'portal').binding;
   db.prepare('UPDATE management_owner SET registration_id=?').run(binding);
+  const management = openManagementRuntime(db, data, { publicOrigin: origin, githubClientId: client },
+    async () => { throw new Error('No provider calls expected'); });
   db.prepare(`INSERT INTO delegated_grants(id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
     VALUES ('portal','owner','actor','github.com','portal',?,'unused')`).run(binding);
   db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf','owner','actor','github.com',?,?)")
     .run(sha256Hex('local-session'), binding, Date.now() + 300_000);
   mkdirSync(join(data, 'assets'));
   writeFileSync(join(data, 'index.html'), '<main></main>');
-  const management = openManagementRuntime(db, data, { publicOrigin: origin, githubClientId: client },
-    async () => { throw new Error('No provider calls expected'); });
   if (!management.localGit || !management.portal) throw new Error('Expected managed local connector');
   const app = await buildApp({
     db, management, portal: management.portal, staticRoot: data, build: { revision: null, builtAt: null, runUrl: null },

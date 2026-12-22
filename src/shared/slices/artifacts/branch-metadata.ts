@@ -1,6 +1,7 @@
 import Type, { type Static, type TSchema } from 'typebox';
 import CompileType from 'typebox/compile';
 import { Check as CheckSchema, Compile, Meta, type Validator } from 'typebox/schema';
+import { RUN_WORK_MODES } from '../runs/constants.js';
 import {
   ARTIFACT_OWNER_ALIAS_PATTERN,
   ARTIFACT_PROVIDERS,
@@ -56,7 +57,7 @@ const nonNegativeInt = Type.Integer({ minimum: 0 });
 const positiveInt = Type.Integer({ minimum: 1 });
 const nonNegativeNumber = Type.Number({ minimum: 0 });
 
-const workModeSchema = names('github_managed', 'factory_managed', 'byoc');
+const workModeSchema = Type.Enum(RUN_WORK_MODES);
 const runStateSchema = names(
   'planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge', 'resolving_conflicts',
   'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping',
@@ -633,6 +634,14 @@ export function parseWorkItemBranchMetadata(
   return parsed;
 }
 
+/** All sessions, including completed ones, belong to the runtime selected at start. */
+export function matchesRunRuntime(
+  snapshot: Pick<RunBranchSnapshot, 'config' | 'sessions'>,
+  expected = snapshot.config.workMode,
+): boolean {
+  return snapshot.config.workMode === expected && snapshot.sessions.every((session) => session.workMode === expected);
+}
+
 /** Parses and validates `rawText` as an expected `RunBranchSnapshot` document, returning `null` on mismatch. */
 export function parseRunBranchSnapshot(
   rawText: string,
@@ -649,7 +658,8 @@ export function parseRunBranchSnapshot(
   if (
     parsed.provider !== expected.provider ||
     parsed.repository.repositoryId !== expected.repositoryId ||
-    parsed.runId !== expected.runId
+    parsed.runId !== expected.runId ||
+    !matchesRunRuntime(parsed)
   ) {
     return null;
   }

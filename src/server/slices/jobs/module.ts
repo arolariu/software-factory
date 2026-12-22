@@ -6,6 +6,7 @@ import type {
   JobsSyncRequest,
   JobsSyncResponse,
 } from '../../../shared/slices/jobs/schemas.js';
+import { ApiFailure } from '../../core/http/problems.js';
 import type { ArtifactGitHubService } from '../artifacts/module.js';
 import { createJobCrudService, slugifyJobName, toJobDto, toJobExecutionDto, toJobVersionDto } from './crud.js';
 import {
@@ -81,6 +82,7 @@ export interface JobsModuleDeps
   artifacts: Pick<
     ArtifactGitHubService,
     'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+    | 'checkJobCreation' | 'unsettledJobDefinition' | 'hasArtifactWrite'
   >;
   listConnections(requester: Requester): readonly JobConnectionInfo[] | Promise<readonly JobConnectionInfo[]>;
   getConnection?(
@@ -243,13 +245,38 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
       ({ syncedCount } = await sync.syncAll(requester));
     }
     const snapshot = await list(requester);
+    for (const repo of snapshot.repositories) {
+      const { connectionId, syncedHeadSha, artifactBranch } = repo;
+      if (input.connectionId && input.connectionId !== connectionId) continue;
+      if (!syncedHeadSha || repo.syncErrorCode || artifactBranch?.state !== 'ready' ||
+          artifactBranch.lastFactoryCommitSha !== syncedHeadSha || artifactBranch.observedHeadSha !== syncedHeadSha) continue;
+      // A reload loses the tab's payload, not the write blocking the repository.
+      const pending = input.pendingCreates?.find((item) => item.connectionId === connectionId);
+      const target = pending ? { jobId: slugifyJobName(pending.name), requestId: pending.requestId }
+        : artifacts.unsettledJobDefinition(requester, connectionId);
+      if (!target) continue;
+      const { requestId, jobId } = target;
+      if (!jobId) throw new ApiFailure('INVALID_REQUEST');
+      try {
+        const status = await crud.checkCreation(requester, connectionId, jobId, requestId, syncedHeadSha);
+        if (pending) repo.creationCheck = { requestId, status };
+        // A different definition can close the slug without settling our write.
+        if ((!pending && status === 'unconfirmed') ||
+            (status === 'closed' && artifacts.unsettledJobDefinition(requester, connectionId))) {
+          repo.syncErrorCode = 'ARTIFACT_BRANCH_NEEDS_RECOVERY';
+        }
+      } catch (error) {
+        if (!(error instanceof ApiFailure)) throw error;
+        repo.syncErrorCode = error.code;
+      }
+    }
     return { ...snapshot, syncedCount };
   }
 
   const port: JobRoutesPort = {
     list,
     sync: syncJobs,
-    create: (requester, connectionId, input) => crud.createJob(requester, connectionId, input),
+    create: crud.createJob,
     updateContract: (requester, connectionId, jobId, input) =>
       crud.updateContract(requester, connectionId, jobId, input),
     saveVersion: (requester, connectionId, jobId, input) =>

@@ -347,13 +347,11 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
           syncErrorCode: null,
         });
         if (current.outcome === 'running' && nextDoc.outcome !== 'running') {
-          if (current.runtime !== 'byoc') {
-            recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
-              'job.id': jobId,
-              'execution.id': runKey,
-              'connection.id': connectionId,
-            });
-          }
+          recordJobFinished(nextDoc.outcome, current.runtime, nextDoc.durationSec, {
+            'job.id': jobId,
+            'execution.id': runKey,
+            'connection.id': connectionId,
+          });
           githubRunSpanContexts.delete(runExecutionKey(connectionId, jobId, runKey));
         }
         return store.getJobRun(connectionId, jobId, runKey)!;
@@ -457,7 +455,6 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
       throwOnConflict,
       pinnedStartedMs,
     } = params;
-    let lastCheckedBlobSha = params.checkedBlobSha;
     const path = runFilePath(jobId, runKey);
     const failOrYield = (code: ApiFailure['code']): null => {
       if (throwOnConflict) throw new ApiFailure(code);
@@ -469,6 +466,8 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
       if (!job || (trigger === 'schedule' && job.status !== 'active')) {
         return failOrYield('NOT_FOUND');
       }
+      // The next tick must choose a due slot for the new definition, not reuse the old one's slot.
+      if (trigger === 'schedule' && job.blobSha !== params.checkedBlobSha) return null;
 
       if (store.getJobRun(connectionId, jobId, runKey)) {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
@@ -479,9 +478,9 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
         return failOrYield('JOB_RUN_ALREADY_ACTIVE');
       }
 
-      if (attempt > 0 || job.blobSha !== lastCheckedBlobSha) {
+      const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
+      if (attempt > 0 || job.blobSha !== params.checkedBlobSha) {
         await checkJobRuntimeAvailability(requester, connectionId, job);
-        lastCheckedBlobSha = job.blobSha;
         if (store.getJobRun(connectionId, jobId, runKey)) {
           return failOrYield('JOB_RUN_ALREADY_ACTIVE');
         }
@@ -508,7 +507,6 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
         startedMs,
       });
       const bytes = serializeJobRunYaml(claimDoc);
-      const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
       const requestId = attempt === 0 ? baseRequestId : `${baseRequestId}-cas-${attempt}`;
 
       try {
@@ -538,7 +536,7 @@ export function createJobSlotClaims(deps: JobSlotClaimsDeps): JobSlotClaims {
           syncErrorCode: null,
         });
         store.clearScheduleProblem(connectionId, jobId);
-        if (job.contract.runtime !== 'byoc') recordJobStarted(job.contract.runtime);
+        recordJobStarted(job.contract.runtime);
         return { job, run: store.getJobRun(connectionId, jobId, runKey)!, instructions: versionDoc.instructions };
       } catch (error) {
         if (!(error instanceof ArtifactStaleHeadError)) {

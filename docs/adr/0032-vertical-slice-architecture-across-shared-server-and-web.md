@@ -24,7 +24,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   feature change routinely spanned `src/shared/api/schemas.ts`, `src/server/http/*`,
   `src/server/persistence/*` and scattered `src/web/` directories.
 - Several horizontal files grew into multi-thousand-line monoliths (`schemas.ts`,
-  `routes.ts`, `portal.ts`, `run-store.ts`, `byoc/store.ts`, `IssuesPage.svelte`), raising
+  `routes.ts`, `portal.ts`, `run-store.ts`, `IssuesPage.svelte`), raising
   context cost and merge friction for both the owner and coding agents.
 - The single-process Fastify + SQLite + Svelte SPA deployment model in ADRs 0002, 0003
   and 0004 remains right for a one-owner factory; only internal source organization,
@@ -43,8 +43,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
 4. `src/shared/slices/` and `src/server/slices/` MUST partition domain capabilities into
    aligned kebab-case slice directories (`settings`, `identity`, `repositories`,
    `artifacts`, `issues`, `pull-requests`, `runs`, `tasks`, `insights`, `jobs`, `agents`,
-   `skills`, `plugins`, `mcp-servers`, `loadouts`, `runners`), plus server-only boundary
-   slices such as `mcp-gateway` when no browser wire contract exists.
+   `skills`, `plugins` and `mcp-servers`), plus server-only slices when no browser wire contract exists.
 5. `src/web/slices/` MUST align 1:1 with the server slices that own dedicated pages and
    MAY define read-only portal view slices (`overview`, `workbench`, `information`). Global
    session chrome and repository scope selection live in `src/web/shell/`.

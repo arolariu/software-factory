@@ -24,7 +24,7 @@ export class ApiFailure extends Error {
   readonly retryAfter: number | undefined;
   readonly fields: readonly FieldError[] | undefined;
   readonly existingId: string | undefined;
-  effectFailed = false;
+  effectState: 'failed' | 'uncertain' | undefined;
 
   constructor(
     code: ProblemCode,
@@ -82,7 +82,7 @@ export function sendProblem(error: unknown, request: FastifyRequest, reply: Fast
   ) {
     reply.header('Retry-After', failure.retryAfter);
   }
-  if (failure?.effectFailed) reply.header('X-Effect-State', 'failed');
+  if (failure?.effectState) reply.header('X-Effect-State', failure.effectState);
   const body: ApiProblem = { type: PROBLEM_TYPE_URI, title, status, code, requestId: request.id };
   if (failure?.fields?.length) body.fields = [...failure.fields];
   if (failure?.existingId !== undefined) body.existingId = failure.existingId;

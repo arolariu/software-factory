@@ -15,7 +15,7 @@ import {
 } from '../states.js';
 import type { RunEffects } from '../store/run-effects.js';
 import type { RequestKind, RunStore } from '../store/store.js';
-import { runLimits, type PieceRecord, type RunRecord } from '../types.js';
+import type { PieceRecord, RunRecord } from '../types.js';
 import {
   CONFLICT_MENTION_PREFIX,
   MAX_PLANNING_FEEDBACK_CHARS,
@@ -30,8 +30,6 @@ export interface DecisionsAndActionsDeps {
   fingerprint(kind: RequestKind, target: string, input: unknown): string;
   readonly activityIngest?: ActivityIngestPort | undefined;
   readonly onRejected?: ((runId: string) => void) | undefined;
-  readonly onStopByoc?: ((runId: string) => void) | undefined;
-  readonly selectOnlineRunner?: ((requester: Requester, preferredRunnerId: string | null) => string | null) | undefined;
   readonly onRunChanged?:
     | ((
         runId: string,
@@ -128,97 +126,12 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     });
   }
 
-  function recheck(requester: Requester, run: RunRecord, pieces: readonly PieceRecord[]): void {
+  function recheck(run: RunRecord, pieces: readonly PieceRecord[]): void {
     for (const effect of effects.unsettled(run.id)) {
       if (effect.state === 'failed') effects.release(effect.id);
     }
     for (const piece of pieces) {
       if (piece.blocker === 'effect_uncertain') store.updatePiece(run.id, piece.pieceId, { blocker: null });
-    }
-    if (run.workMode === 'byoc' && run.state === 'needs_recovery' && run.attentionCode === 'RUNNER_LOST') {
-      if (deps.selectOnlineRunner) {
-        const chosenRunner = deps.selectOnlineRunner(requester, run.runnerId ?? null);
-        if (!chosenRunner) throw new ApiFailure('CAPABILITY_UNAVAILABLE');
-        if (chosenRunner !== run.runnerId) {
-          store.updateRunnerId(run.id, chosenRunner);
-          store.addActivity(run.id, 'note', 'Rebound run to an available runner');
-        }
-      }
-      for (const session of store.sessions(run.id).filter(({ active }) => active)) {
-        store.updateSession(session.id, { active: false, pendingTurnId: null });
-      }
-      if (run.resumeState === 'working') {
-        for (const piece of pieces) {
-          if (piece.state === 'implementing') {
-            store.updatePiece(run.id, piece.pieceId, {
-              state: 'pending',
-              blocker: null,
-              attempts: Math.max(0, piece.attempts - 1),
-            });
-          } else if (piece.state === 'revising') {
-            const latestRound = store.rounds(run.id, piece.pieceId).at(-1);
-            const resetFollowedUp = latestRound?.state === 'followed_up';
-            if (resetFollowedUp) {
-              store.updateRound(run.id, piece.pieceId, latestRound.attempt, {
-                state: 'posted',
-                counted: false,
-              });
-            }
-            store.updatePiece(run.id, piece.pieceId, {
-              state: 'in_review',
-              blocker: null,
-              ...(resetFollowedUp && { roundsUsed: Math.max(0, piece.roundsUsed - 1) }),
-            });
-          } else if (piece.state === 'in_review') {
-            for (const round of store.rounds(run.id, piece.pieceId)) {
-              if (round.state === 'reviewing') {
-                store.updateRound(run.id, piece.pieceId, round.attempt, { state: 'discarded' });
-              }
-            }
-            if (piece.blocker !== null) {
-              store.updatePiece(run.id, piece.pieceId, { blocker: null });
-            }
-          }
-        }
-      } else if (run.resumeState === 'resolving_conflicts') {
-        let interruptedRunning = 0;
-        for (const attempt of store.conflictAttempts(run.id)) {
-          if (attempt.state === 'running') {
-            interruptedRunning += 1;
-            if (attempt.trigger === 'owner') {
-              store.updateConflictAttempt(run.id, attempt.attempt, {
-                state: 'requested',
-                outcome: null,
-                problemCode: null,
-                problemNote: null,
-              });
-            } else {
-              store.updateConflictAttempt(run.id, attempt.attempt, {
-                state: 'completed',
-                outcome: 'failed',
-                problemCode: 'RUNNER_LOST',
-                problemNote: 'Paired runner lost while conflict resolution was active.',
-              });
-            }
-          }
-        }
-        const stage = store.conflictStage(run.id);
-        const at = now();
-        if (stage) {
-          const patch: { attempts?: number; deadlineAt?: number } = {};
-          if (interruptedRunning > 0) {
-            patch.attempts = Math.max(0, stage.attempts - interruptedRunning);
-          }
-          if (stage.deadlineAt <= at) {
-            patch.deadlineAt = Math.max(stage.startedAt, at + runLimits.conflictStageMs);
-          }
-          if (patch.attempts !== undefined || patch.deadlineAt !== undefined) {
-            store.updateConflictStage(run.id, patch);
-          }
-        }
-      }
-      store.resume(run.id);
-      return;
     }
     if (
       run.state === 'needs_attention' &&
@@ -284,7 +197,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
     }
     const trimmed = guidance?.trim() || null;
     const mergerModel =
-      (run.workMode === 'factory_managed' || run.workMode === 'byoc') && run.merger.model === 'auto'
+      run.workMode === 'factory_managed' && run.merger.model === 'auto'
         ? run.implementer.model
         : run.merger.model;
     const attempt = store.addConflictAttempt({
@@ -455,7 +368,7 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
           }
           if (input.action === 'recheck') {
             ensure(actions.recheck);
-            recheck(requester, run, pieces);
+            recheck(run, pieces);
             return;
           }
           ensure(actions.retryPlanning);
@@ -520,14 +433,12 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
       });
     },
     stop(requester: Requester, runId: string): OperationAcceptedDto {
-      let stoppedByoc = false;
       const outcome = store.atomic(() => {
         const run = owned(requester, runId);
         if (run.syncMode === 'mirrored') throw new ApiFailure('RUN_MIRRORED');
         if (!store.transition(runId, NONTERMINAL_RUN_STATES, 'stopping')) {
           throw new ApiFailure('ACTION_UNAVAILABLE');
         }
-        stoppedByoc = run.workMode === 'byoc';
         store.schedule(runId, now());
         const { operationId } = store.recordRequest(
           requester.id,
@@ -538,7 +449,6 @@ export function createDecisionsAndActionsCommands(deps: DecisionsAndActionsDeps)
         );
         return { operationId };
       });
-      if (stoppedByoc) deps.onStopByoc?.(runId);
       deps.onRunChanged?.(runId, { urgent: true, stateChanged: true, versionBumped: true });
       return outcome;
     },

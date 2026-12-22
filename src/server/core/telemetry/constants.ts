@@ -36,8 +36,6 @@ export const DOMAIN_OPERATIONS = [
   'job.tick', 'job.schedule', 'job.execute', 'job.draft_publish', 'job.sync',
   'provider.github.request', 'provider.azure.request', 'artifact_branch.cas',
   'merge.execute',
-  'byoc.pairing', 'byoc.copilot_grant', 'byoc.gateway.spawn', 'byoc.gateway.restart', 'byoc.artifact.publish',
-  'byoc.lease', 'byoc.token', 'byoc.mcp_call',
   'capability.operation', 'mcp.list_tools', 'capability.ai_generate',
   'auth.oauth', 'auth.device_flow', 'copilot.catalog', 'work_item.draft', 'work_item.draft_field',
   'repo.sync', 'repo.access_check', 'metadata.sync', 'attachment.upload', 'attachment.recheck',
@@ -153,8 +151,6 @@ export const CORRELATION_ID_KEYS = new Set([
   'piece.id',
   'job.id',
   'execution.id',
-  'runner.id',
-  'pairing.id',
   'flow.id',
   'connection.id',
   'operation.id',
@@ -169,7 +165,6 @@ export const CORRELATION_ID_KEYS = new Set([
 
 /** High/unbounded-cardinality keys allowed on spans and logs but never emitted as metric labels. */
 export const NON_METRIC_KEYS = new Set([
-  'byoc.restart_attempt',
   'activity.sdk_type',
 ]);
 
@@ -216,10 +211,6 @@ export const ALLOWED_ATTRIBUTE_KEYS = new Set([
   'provider.operation',
   'provider.rate_limited',
   'provider.retry_after_s',
-  'byoc.event',
-  'byoc.state',
-  'byoc.restart_attempt',
-  'mcp.outcome',
   'capability.kind',
   'capability.action',
   'auth.provider',
@@ -303,7 +294,7 @@ export const SAFE_ERROR_CODE_REGEX = /^[A-Z0-9_:-]{1,64}$/;
 export const HTTP_ROUTE_SPAN_PATTERN = /^(?:DELETE|GET|HEAD|OPTIONS|PATCH|POST|PUT) (?:\/[A-Za-z0-9_.:/-]{0,140}|unmatched)$/;
 
 /** Anchored pattern matching structured subsystem dot-delimited span names. */
-export const STRUCTURED_SPAN_PATTERN = /^(?:server|db|sqlite|git|provider|artifact_branch|run|effect|merge|job|byoc|capability|mcp|auth|vault|copilot|work_item|repo|metadata|attachment|desktop|sse|console_bus|http|ui|application)(?:\.[a-z0-9_-]+)+$/;
+export const STRUCTURED_SPAN_PATTERN = /^(?:server|db|sqlite|git|provider|artifact_branch|run|effect|merge|job|capability|mcp|auth|vault|copilot|work_item|repo|metadata|attachment|desktop|sse|console_bus|http|ui|application)(?:\.[a-z0-9_-]+)+$/;
 
 /** Anchored pattern validating OpenTelemetry resource attribute keys (`1..80` chars). */
 export const RESOURCE_ATTR_KEY_PATTERN = /^[A-Za-z][A-Za-z0-9_.-]{0,79}$/;

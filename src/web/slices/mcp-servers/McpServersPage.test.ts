@@ -79,9 +79,7 @@ const row = (name: string, extra: Partial<McpServerRow> = {}): McpServerRow => (
   tools: { count: 0, source: 'none' }, secrets: { total: 0, ready: 0 }, reviewPending: false, incomplete: false, listingNeeded: false,
   updatedAt: at, ...extra,
 });
-const factory = row('software-factory', {
-  origin: 'builtin', transport: 'builtin', target: 'builtin:software-factory', tools: { count: 6, source: 'declared' },
-});
+const factory = row('software-factory');
 const sentry = row('sentry', {
   target: 'https://mcp.sentry.dev', tools: { count: 12, source: 'listed' }, secrets: { total: 1, ready: 1 }, reviewPending: true,
 });
@@ -113,7 +111,7 @@ const toolListing = (id: string, tools: ToolDto[], changes: Partial<ToolListing[
   changes: { added: [], removed: [], changed: [], ...changes },
 });
 const detailOf = (server: McpServerRow, versions: McpServerVersion[], extra: Partial<McpServerDetail> = {}): McpServerDetail => ({
-  server, versions, secrets: [], acceptedListing: null, pendingListing: null, references: { defaultLoadouts: 0 }, ...extra,
+  server, versions, secrets: [], acceptedListing: null, pendingListing: null, ...extra,
 });
 
 type Preview = ImportResult['servers'][number];
@@ -172,11 +170,6 @@ it('lists each server with its transport, target, tools, secrets and flags', asy
   serve({ [`GET ${base}?archived=false`]: () => listing(docs, notes, sentry, factory, row('tracker')) });
   const root = mountServers();
   await vi.waitFor(() => expect(rowOf(root, 'tracker')).toBeDefined(), { timeout: 5_000 });
-  const builtIn = rowOf(root, 'software-factory')!;
-  expect(chips(builtIn)).toEqual(['built-in']);
-  expect(builtIn.textContent).toContain('served by the runner');
-  expect(builtIn.textContent).toContain('6 tools · declared');
-  expect(builtIn.textContent).not.toContain('builtin:software-factory');
   const remote = rowOf(root, 'sentry')!;
   expect(chips(remote)).toEqual(['http', 'review']);
   expect(remote.textContent).toContain('https://mcp.sentry.dev');
@@ -216,6 +209,23 @@ it('pages through servers and lists only archived ones when asked', async () => 
   await vi.waitFor(() => expect(rowOf(root, 'legacy')).toBeDefined());
   expect(rowOf(root, 'docs')).toBeUndefined();
   expect(rowOf(root, 'sentry')).toBeUndefined();
+});
+
+it('does not report an empty catalog while the first read is pending or unavailable', async () => {
+  const first = Promise.withResolvers<Response>();
+  let attempts = 0;
+  serve({ [`GET ${base}?archived=false`]: () => ++attempts === 1 ? first.promise : listing() });
+  const root = mountServers();
+  const summary = page.getByRole('region', { name: 'Server summary' });
+  await expect.element(page.getByText('Loading MCP servers…')).toBeVisible();
+  await expect.element(summary).not.toBeInTheDocument();
+  first.resolve(problem(503, 'UNAVAILABLE'));
+  await expect.element(page.getByRole('alert')).toBeVisible();
+  expect(root.textContent).not.toMatch(/Servers \(0\)|0 servers|No MCP servers yet/);
+  await expect.element(summary).not.toBeInTheDocument();
+  await page.getByRole('button', { name: 'Retry loading servers' }).click();
+  await expect.element(summary).toMatchTextContent(/0 servers/);
+  await expect.element(page.getByText('No MCP servers yet.')).toBeVisible();
 });
 
 it('says when there are no servers to show', async () => {
@@ -572,7 +582,7 @@ it('shows a server\'s settings and versions, and saves an edit as its next versi
   await vi.waitFor(() => expect(reads()).toBe(before + 1));
 });
 
-it('explains stale edits and servers that are still in use', async () => {
+it('explains stale edits without overwriting the current server', async () => {
   const first = localVersion(1, 'npx', ['-y', '@acme/docs-mcp'], { LOG_LEVEL: 'debug', API_KEY: '${API_KEY}' });
   const posts: unknown[] = [];
   serve({
@@ -582,7 +592,6 @@ it('explains stale edits and servers that are still in use', async () => {
       posts.push(body);
       return problem(409, 'SERVER_CHANGED');
     },
-    [`DELETE ${base}/docs-id`]: () => problem(409, 'SERVER_IN_USE'),
   });
   const root = mountServers();
   await open(root, 'docs');
@@ -609,13 +618,31 @@ it('explains stale edits and servers that are still in use', async () => {
   await expect.element(page.getByLabelText('Command')).toHaveValue('bunx');
 
   await page.getByRole('button', { name: 'Cancel' }).click();
-  await page.getByRole('button', { name: 'Delete' }).click();
-  await page.getByRole('button', { name: 'Delete permanently' }).click();
-  await vi.waitFor(() => expect(alertText(root)).toBe('Remove it from your default loadouts first.'));
   expect(root.querySelector('h2')?.textContent).toBe('docs');
 });
 
-it('archives, restores and deletes a server once no default loadout uses it', async () => {
+it.each([false, true])('directs changes to the owning plugin but keeps inspection available (archived: %s)', async (archived) => {
+  const owned = row('kit-docs', { archived, ownerPluginId: 'kit' });
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => archived ? listing() : listing(owned),
+    [`GET ${base}?archived=true`]: () => listing(owned),
+    [`GET ${base}/${owned.id}`]: () => json(detailOf(owned, [remoteVersion(1, owned.target)])),
+  }, writes);
+  const root = mountServers();
+  if (archived) await page.getByLabelText('Archived').click();
+  await open(root, owned.name);
+  for (const name of ['Edit', 'Archive', 'Restore', 'Delete']) {
+    await expect.element(page.getByRole('button', { name, exact: true })).not.toBeInTheDocument();
+  }
+  const hint = page.getByText(/managed by a plugin/i);
+  await expect.element(hint.getByRole('link', { name: 'Plugins' })).toHaveAttribute('href', '/plugins');
+  await page.getByRole('tab', { name: 'Versions' }).click();
+  await expect.element(page.getByRole('tabpanel', { name: 'Versions' })).toMatchTextContent(/v1/);
+  expect(writes).toEqual([]);
+});
+
+it('archives, restores and deletes a server after confirmation', async () => {
   const notes = row('notes', { transport: 'local', target: '["notes-mcp"]' });
   const notesVersion = localVersion(1, 'notes-mcp');
   const tracker = row('tracker', { transport: 'sse' });
@@ -623,8 +650,7 @@ it('archives, restores and deletes a server once no default loadout uses it', as
   const writes: unknown[] = [];
   serve({
     [`GET ${base}?archived=false`]: () => listing(...listed),
-    [`GET ${base}/tracker-id`]: () => json(detailOf(tracker, [{ ...remoteVersion(1, 'https://tracker.example/sse'), transport: 'sse' }],
-      { references: { defaultLoadouts: 2 } })),
+    [`GET ${base}/tracker-id`]: () => json(detailOf(tracker, [{ ...remoteVersion(1, 'https://tracker.example/sse'), transport: 'sse' }])),
     [`GET ${base}/notes-id`]: () => json(detailOf(notes, [notesVersion])),
     [`POST ${base}/notes-id/archive`]: (body) => {
       writes.push(['archive', body]);
@@ -642,8 +668,6 @@ it('archives, restores and deletes a server once no default loadout uses it', as
   });
   const root = mountServers();
   await open(root, 'tracker');
-  await expect.element(page.getByText('It\'s in a default loadout. Remove it there before deleting.')).toBeVisible();
-  expect(buttons(root)).not.toContain('Delete');
   expect(chips(root.querySelector('.server-head')!)).toEqual(['sse']);
   expect(field(group(root, 'Settings'), 'URL')?.textContent).toBe('https://tracker.example/sse');
   expect(field(group(root, 'Settings'), 'Headers')?.textContent).toBe('None');
@@ -652,7 +676,6 @@ it('archives, restores and deletes a server once no default loadout uses it', as
 
   await page.getByRole('button', { name: 'Back to MCP servers' }).click();
   await open(root, 'notes');
-  expect(root.textContent).not.toContain('It\'s in a default loadout.');
   expect(field(group(root, 'Settings'), 'Arguments')?.textContent).toBe('None');
   expect(field(group(root, 'Settings'), 'Environment')?.textContent).toBe('None');
   await page.getByRole('button', { name: 'Archive' }).click();
@@ -672,42 +695,6 @@ it('archives, restores and deletes a server once no default loadout uses it', as
     expect(rowOf(root, 'notes')).toBeUndefined();
   });
   expect(writes).toEqual([['archive', undefined], ['restore', undefined], ['delete', undefined]]);
-});
-
-it('keeps the built-in server read-only and shows the tools its release declares', async () => {
-  const builtInVersion = (version: number, sourceRelease: string): McpServerVersion => ({
-    version, transport: 'builtin', settings: {}, timeoutMs: 60_000, target: 'builtin:software-factory',
-    declaredTools: [
-      { name: 'get_run_context', description: 'Returns the run context.', roles: ['planner', 'implementer', 'reviewer'] },
-      { name: 'submit_plan', roles: ['planner'] },
-      { name: 'read_notes' },
-    ],
-    author: 'release', note: null, createdAt: at, sourceRelease,
-  });
-  serve({
-    [`GET ${base}?archived=false`]: () => listing(factory),
-    [`GET ${base}/software-factory-id`]: () =>
-      json(detailOf({ ...factory, latestVersion: 2 }, [builtInVersion(2, '0.3.0'), builtInVersion(1, '0.2.0')])),
-  });
-  const root = mountServers();
-  await open(root, 'software-factory');
-  expect(chips(root.querySelector('.server-head')!)).toEqual(['built-in']);
-  await expect.element(page.getByText('The built-in server is read-only. The BYOC runner serves its tools to each session.')).toBeVisible();
-  for (const action of ['Edit', 'Archive', 'Restore', 'Delete', 'List tools']) expect(buttons(root)).not.toContain(action);
-  expect(group(root, 'Tools')?.textContent).toContain('Tools are declared, not listed.');
-  const declared = listingBlock(root, 'Declared tools');
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
-  expect(declared?.textContent).toContain('Returns the run context.');
-  expect(declared?.textContent).toContain('for planner, implementer, reviewer');
-  await page.getByRole('button', { name: 'Reviewer', exact: true }).click();
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'read_notes']);
-  await page.getByRole('button', { name: 'All roles' }).click();
-  expect(texts(declared, 'code')).toEqual(['get_run_context', 'submit_plan', 'read_notes']);
-  expect(texts(group(root, 'Versions'), '.chip')).toEqual(['release 0.3.0', 'release 0.2.0']);
-  expect(field(group(root, 'Settings'), 'Target')?.textContent).toBe('builtin:software-factory');
-  expect(field(group(root, 'Settings'), 'URL')).toBeUndefined();
-  expect(field(group(root, 'Settings'), 'Command')).toBeUndefined();
-  expect(group(root, 'Secrets')?.textContent).toContain('Its settings reference no secrets.');
 });
 
 it('sets a secret without leaving its value anywhere on the page', async () => {
@@ -1114,10 +1101,30 @@ it('does not list tools on selection, and separates the proposed listing from ac
   expect(review.querySelector('img, b')).toBeNull();
 
   await page.getByRole('button', { name: 'Accept listing' }).click();
-  await vi.waitFor(() => expect(statusText(root)).toBe('Accepted the listing. Loadouts can use these tools now.'));
+  await vi.waitFor(() => expect(statusText(root)).toBe('Accepted the tool listing.'));
   expect(listingBlock(root, 'Listing to review')).toBeUndefined();
   expect(texts(listingBlock(root, 'Accepted listing'), 'tbody code')).toEqual(['get_issue', 'list_issues', 'search']);
   expect(writes).toEqual([['list', undefined], ['accept', undefined]]);
+});
+
+it('shows historical tools without presenting an old proposal as a decision', async () => {
+  const server = { ...sentry, reviewPending: false };
+  const writes: string[] = [];
+  serve({
+    [`GET ${base}?archived=false`]: () => listing(server),
+    [`GET ${base}/sentry-id`]: () => json(detailOf(server, [sentryVersion], {
+      acceptedListing: { ...toolListing('old', [tool('find', 'Find a title')], {}, at), source: 'historical' },
+      pendingListing: { ...toolListing('later', [tool('preview', 'Show a preview')]), source: 'historical' },
+    })),
+  }, writes);
+  const root = mountServers();
+  await open(root, 'sentry');
+  expect(texts(listingBlock(root, 'Previously accepted listing'), 'tbody code')).toEqual(['find']);
+  expect(texts(listingBlock(root, 'Historical listing (not accepted)'), 'tbody code')).toEqual(['preview']);
+  expect(root.textContent).not.toContain('Pending tool review');
+  await expect.element(page.getByRole('button', { name: 'Accept listing' })).not.toBeInTheDocument();
+  await expect.element(page.getByRole('button', { name: 'List tools' })).toBeEnabled();
+  expect(writes).toEqual([]);
 });
 
 it('filters listing changes, links removals to accepted definitions and accepts the entire proposal', async () => {
@@ -1416,11 +1423,6 @@ it('updates the telemetry ribbon and keeps the server index beside the detail in
     [`GET ${base}/docs-id`]: () => json(detailOf(docs, [localVersion(1, 'npx', ['-y', '@acme/docs-mcp'], { API_KEY: '${API_KEY}' })], {
       secrets: [secret('API_KEY', 'unset')],
     })),
-    [`GET ${base}/software-factory-id`]: () => json(detailOf(factory, [{
-      version: 1, transport: 'builtin', settings: {}, timeoutMs: 60_000, target: 'builtin:software-factory',
-      declaredTools: [{ name: 'get_run_context', description: 'Returns context.', roles: ['planner', 'implementer', 'reviewer'] }],
-      author: 'release', note: null, createdAt: at, sourceRelease: '0.3.0',
-    }])),
   });
   const root = mountServers();
   await vi.waitFor(() => expect(rowOf(root, 'sentry')).toBeDefined());
@@ -1429,9 +1431,7 @@ it('updates the telemetry ribbon and keeps the server index beside the detail in
   expect(ribbon.textContent).toContain('1 / 2');
   expect(ribbon.textContent).toContain('1 review');
   expect(ribbon.textContent).toContain('1 incomplete');
-  expect(ribbon.textContent).toContain('19 tools · Warn above 25/role');
-  expect(ribbon.textContent).toContain('BYOC · iroh link');
-  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('fleet');
+  expect(ribbon.textContent).toContain('13 tools');
 
   await page.getByRole('button', { name: 'Add HTTPS server' }).click();
   await expect.element(page.getByRole('combobox', { name: 'Transport' })).toHaveValue('http');
@@ -1443,17 +1443,11 @@ it('updates the telemetry ribbon and keeps the server index beside the detail in
 
   await page.getByRole('button', { name: 'Inspect sentry' }).click();
   await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('sentry'));
-  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('remote');
   expect(root.querySelector('.wayfind-banner')?.textContent).toContain('+1 added');
   await expect.element(page.getByRole('button', { name: 'Import JSON…' })).toBeVisible();
   await expect.element(page.getByRole('button', { name: 'New server' })).toBeVisible();
   await page.getByRole('button', { name: 'docs' }).click();
   await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('docs'));
-  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('local');
-  expect(ribbon.textContent).toContain('Secret missing in Vault');
-  await page.getByRole('button', { name: 'software-factory' }).click();
-  await vi.waitFor(() => expect(root.querySelector('h2')?.textContent).toBe('software-factory'));
-  expect(ribbon.querySelector('.circuit-zone')?.getAttribute('data-mode')).toBe('builtin');
 });
 
 const serverCodes = [

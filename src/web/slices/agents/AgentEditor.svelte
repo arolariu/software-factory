@@ -28,7 +28,7 @@
   import { safeMarkdown } from '../../shell/ui/markdown.js';
   import { readFrontmatter } from '../skills/frontmatter.js';
   import FrontmatterNotice from '../skills/FrontmatterNotice.svelte';
-  import { fieldMessage, generateAgent, referenceNames, type ReferenceKind } from './api.js';
+  import { fieldMessage, generateAgent, skillNames } from './api.js';
   import NameCompletion from './NameCompletion.svelte';
   import { AGENT_PHASE_EDITOR_LABELS, AGENT_STARTER_BODY } from './constants.js';
 
@@ -102,8 +102,8 @@
   let previousDraft = $state<AgentFields>();
   let destroyed = false;
   const references = new AbortController();
-  const names: Partial<Record<ReferenceKind, Promise<string[]>>> = {};
-  const lookup = (kind: ReferenceKind) => names[kind] ??= referenceNames(kind, references.signal);
+  let names: Promise<string[]> | undefined;
+  const lookup = () => names ??= skillNames(references.signal);
 
   const generationProblems: Record<string, string> = {
     AUTH_REQUIRED: 'Sign in again, then try generating. Your description and draft are unchanged.',
@@ -401,9 +401,11 @@
 
       <div class="field">
         <label for={`${uid}-skills`}>Attached skills (comma-separated)</label>
-        <NameCompletion id={`${uid}-skills`} kind="skills" {lookup} bind:value={skillsText} disabled={saving} />
+        <NameCompletion id={`${uid}-skills`} {lookup} bind:value={skillsText} disabled={saving} />
         <label class="sub-label" for={`${uid}-tools`}>Tools (comma-separated)</label>
-        <NameCompletion id={`${uid}-tools`} kind="tools" {lookup} bind:value={toolsText} disabled={saving} />
+        <input id={`${uid}-tools`} bind:value={toolsText} disabled={saving} autocomplete="off" spellcheck="false"
+          aria-describedby={`${uid}-tools-help`} />
+        <span class="muted hint" id={`${uid}-tools-help`}>Tool names do not grant access.</span>
       </div>
 
       <div class="field full">

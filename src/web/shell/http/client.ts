@@ -13,19 +13,25 @@ export class PortalReadError extends Error {
   readonly fields: { field: string; code: string }[];
   readonly existingId: string | undefined;
   readonly effectFailed: boolean;
-  constructor(code: string, status: number, fields: { field: string; code: string }[] = [], existingId?: string, effectFailed = false) {
+  readonly effectUncertain: boolean;
+  constructor(
+    code: string, status: number, fields: { field: string; code: string }[] = [], existingId?: string,
+    effectFailed = false, effectUncertain = false,
+  ) {
     super(code);
     this.code = code;
     this.status = status;
     this.fields = fields;
     this.existingId = existingId;
     this.effectFailed = effectFailed;
+    this.effectUncertain = effectUncertain;
   }
 
   /** Builds a {@link PortalReadError} from a failed `Response`, extracting JSON problem details when present. */
   static async from(response: Response): Promise<PortalReadError> {
     const body = await response.json().catch(() => undefined) as ApiProblem | undefined;
-    return new PortalReadError(body?.code ?? '', response.status, body?.fields, body?.existingId, response.headers.get('X-Effect-State') === 'failed');
+    const effect = response.headers.get('X-Effect-State');
+    return new PortalReadError(body?.code ?? '', response.status, body?.fields, body?.existingId, effect === 'failed', effect === 'uncertain');
   }
 }
 

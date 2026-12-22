@@ -10,8 +10,7 @@ web
 
 Svelte 5 with static SvelteKit routing and browser-side data loading. One
 Fastify server serves the portal and same-origin API, with local SQLite stores.
-The same portal ships in the container image and Tauri desktop shell; a separate
-Rust runner handles BYOC sessions.
+The same portal ships in the container image and Tauri desktop shell.
 
 ## Users
 
@@ -21,7 +20,7 @@ between several repositories and concurrent runs on a laptop. The
 
 ## Product Purpose
 
-Turn an open GitHub.com issue into a reviewed pull request. The owner selects
+Turn an open issue into a reviewed pull request. The owner selects
 one [runtime](docs/architecture/runtime-capability-matrix.md) per run, approves
 the plan and decides whether to merge. Show what needs a decision, what is
 moving and what it cost.
@@ -33,7 +32,7 @@ issue, branch, plan, review files and pull request.
 
 ## Operating Context
 
-The [portal rail](src/web/shell/routing/routes.ts) separates repository work from factory administration. The scope picker narrows Overview, Runs, Issues, Pull requests and Insights. A run has its own detail page. The owner manages jobs, agents, plugins, skills, MCP servers, runners and settings separately.
+The [portal rail](src/web/shell/routing/routes.ts) separates repository work from factory administration. The scope picker narrows Overview, Runs, Issues, Pull requests and Insights. A run has its own detail page. The owner manages jobs, agents, plugins, skills, MCP servers and settings separately.
 
 ## Capabilities and Constraints
 

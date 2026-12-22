@@ -10,10 +10,11 @@ import {
   createArtifactVisualUploader,
 } from '../../slices/artifacts/module.js';
 import {
+  assertCanStartWithoutVault,
   createCopilotCatalog,
   createIdentity,
   createOAuthTransport,
-  openCredentialVault,
+  openApplicationVault,
   parseIdentityConfig,
   type CatalogInspection,
   type CredentialVault,
@@ -90,12 +91,13 @@ export function openIdentityPortal(
   try {
     key = readFileSync(files.keyFile);
   } catch {
+    assertCanStartWithoutVault(db);
     throw new Error(INVALID_CREDENTIAL_KEY_MESSAGE);
   }
   const cursorKey = createHmac('sha256', key).update(REPOSITORY_CURSORS_HMAC_DOMAIN).digest();
   const vault = (() => {
     try {
-      return openCredentialVault(join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
+      return openApplicationVault(db, join(dataDir, CREDENTIAL_VAULT_FILENAME), key);
     } finally {
       key.fill(0);
     }
@@ -200,17 +202,16 @@ export function createConfiguredPortal(
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
-      runHydrator: async (requester, connection, snapshot, blobSha, headSha) => {
-        if (!teamRuns) return 'ignored';
+      ownsRun: (requester, connection, runId) => teamRuns?.ownedEpoch(runId, requester.id, connection) !== undefined,
+      runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed) => {
         const runConnection = identity.repositoryContext(connection.id, requester);
-        if (!runConnection) return 'ignored';
-        if (
-          teamRuns.wouldStepDownOwnedRun({
-            snapshot,
-            connection: runConnection,
-            requesterId: requester.id,
-          })
-        ) {
+        if (!teamRuns || !runConnection) return disputed ? 'untrusted_ownership_change' : 'ignored';
+        const verifyOwner = disputed || teamRuns.wouldStepDownOwnedRun({
+          snapshot,
+          connection: runConnection,
+          requesterId: requester.id,
+        });
+        if (verifyOwner) {
           if (!runConnection.subject) return 'untrusted_ownership_change';
           const provenance = await artifactsModule.github.inspectFileCommitProvenance(
             requester,
@@ -226,7 +227,7 @@ export function createConfiguredPortal(
             return 'untrusted_ownership_change';
           }
         }
-        return teamRuns.hydrateRunSnapshot({
+        const outcome = teamRuns.hydrateRunSnapshot({
           snapshot,
           blobSha,
           connection: runConnection,
@@ -236,6 +237,8 @@ export function createConfiguredPortal(
             artifactsModule.metadata.cancelOutbox(connection.id, 'run', runId);
           },
         });
+        // Skipping a conflicting claim as an ordinary invalid blob would let the old owner publish.
+        return verifyOwner && outcome === 'invalid' ? 'untrusted_ownership_change' : outcome;
       },
     }),
     wrapWork: (signal, work) => workerContext.runWithSignal(signal, work),
@@ -609,7 +612,6 @@ export function createConfiguredPortal(
     metadataSync,
     artifactBranches,
     artifactGitHub,
-    byocBridge: teamRuns?.byocBridge,
     syncConnectionReadOnly(requester: Requester, connectionId: string) {
       return repositoriesModule.sync(requester, connectionId, { provisionArtifactBranch: false });
     },

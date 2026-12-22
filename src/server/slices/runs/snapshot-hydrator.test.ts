@@ -449,6 +449,28 @@ it('hydrates all 10 tables with local FK re-binding, neutralized free text, and 
   expect(store.run('run-remote-1')).toMatchObject({ state: 'ready_for_review', snapshotVersion: 5 });
 });
 
+it.each(['config only', 'config and sessions'])('rejects a newer mirror that switches runtime in %s', (change) => {
+  const { store } = fixture();
+  const base = makeSnapshot();
+  const hydrate = (snapshot: RunBranchSnapshot) => hydrateRunSnapshot({
+    snapshot, blobSha: snapshotSha(snapshot), connection, requesterId: 'alice', localInstanceId: 'device-local-a', store,
+  });
+  expect(hydrate(base)).toBe('inserted');
+  const before = store.run(base.runId);
+  const sessions = store.sessions(base.runId);
+  const activity = store.activity(base.runId, 10);
+
+  expect(hydrate({
+    ...base,
+    snapshotVersion: 5,
+    config: { ...base.config, workMode: 'factory_managed' },
+    sessions: change === 'config only' ? base.sessions : base.sessions.map((s) => ({ ...s, workMode: 'factory_managed' })),
+  })).toBe('invalid');
+  expect(store.run(base.runId)).toEqual(before);
+  expect(store.sessions(base.runId)).toEqual(sessions);
+  expect(store.activity(base.runId, 10)).toEqual(activity);
+});
+
 it('normalizes empty or whitespace-only nullable text fields to null so SQLite CHECK constraints accept valid branch snapshots', () => {
   const { store } = fixture();
   const base = makeSnapshot();
@@ -864,6 +886,9 @@ it('rejects snapshots violating structural, referential, or SQLite constraint in
 
   // Session, review round, cost checkpoint guard checks
   expect(runCheck({ ...base, sessions: [base.sessions[0]!, base.sessions[0]!] })).toBe('invalid');
+  expect(runCheck({
+    ...base, sessions: [base.sessions[0]!, { ...base.sessions[1]!, workMode: 'factory_managed' }],
+  })).toBe('invalid');
   expect(runCheck({ ...base, sessions: [{ ...base.sessions[0]!, role: 'planner', pieceId: 'p1' }] })).toBe('invalid');
   expect(runCheck({ ...base, sessions: [{ ...base.sessions[1]!, role: 'reviewer', pieceId: 'missing' }] })).toBe('invalid');
   expect(runCheck({ ...base, reviewRounds: [{ ...base.reviewRounds[0]!, reviewerSession: 'unknown' }] })).toBe('invalid');
@@ -1416,33 +1441,6 @@ it('rejects invalid timestamps, malformed snapshots passed directly to hydrateRu
   expect(store.conflictStage('run-optional-fields')?.manualRecheck).toBe(false);
 });
 
-it('skips hydrating remote BYOC run snapshots without violating runner_id CHECK or FK constraints', () => {
-  const { store } = fixture();
-  const base = makeSnapshot();
-  const byocSnap: RunBranchSnapshot = {
-    ...base,
-    runId: 'run-remote-byoc-1',
-    config: {
-      ...base.config,
-      workMode: 'byoc',
-    },
-    sessions: base.sessions.map((s) => ({ ...s, workMode: 'byoc' })),
-  };
-  const rawText = JSON.stringify(byocSnap);
-  const blobSha = shaOf(rawText);
-
-  expect(hydrateRunSnapshot({
-    snapshot: byocSnap,
-    blobSha,
-    connection,
-    requesterId: 'alice',
-    localInstanceId: 'device-local-a',
-    store,
-  })).toBe('skipped');
-
-  expect(store.run('run-remote-byoc-1')).toBeUndefined();
-});
-
 it('projects mirrored activity into run_activity_events idempotently with mirror: SHA-256 sourceVersion, notifies bus, and finalizes terminal runs', () => {
   const { store, clock } = fixture();
   const bus = createActivityEventBus();
@@ -1633,4 +1631,3 @@ it('does not duplicate lifecycle activity when a local owned run steps down to m
   const freshEvents = fresh.store.activityEvents('run-fresh-mirror-coarse', { minLevel: 'trace', limit: 50 });
   expect(freshEvents.map((e) => e.sdkType)).toEqual(['engine.state_changed', 'engine.tool']);
 });
-

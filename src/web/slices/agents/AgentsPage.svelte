@@ -454,7 +454,7 @@
           <div class="empty-state">
             <p class="empty-title">No custom agents yet</p>
             <p class="muted">
-              Factory-managed runs use the four bundled defaults above. Duplicate any default, generate an agent with Copilot, or upload an .agent.md file to package into BYOC plugins without changing those defaults.
+              Duplicate a default, generate an agent with Copilot, or upload an .agent.md file. Saved agents do not replace the four bundled defaults used by factory-managed runs.
             </p>
             <div class="controls">
               <button class="primary" type="button" disabled={busy} onclick={() => (creating = { focusAi: false })}>
@@ -557,7 +557,7 @@
               {#if selectedAgent.skills.length > 0}
                 {#each selectedAgent.skills as skill (skill)}<span class="chip mono">{skill}</span>{/each}
               {:else}
-                <span class="muted">Phase default loadout</span>
+                <span class="muted">None specified</span>
               {/if}
             </dd>
 
@@ -566,7 +566,7 @@
               {#if selectedAgent.tools.length > 0}
                 {#each selectedAgent.tools as tool (tool)}<span class="chip mono">{tool}</span>{/each}
               {:else}
-                <span class="muted">Phase default tools</span>
+                <span class="muted">None specified</span>
               {/if}
             </dd>
 

@@ -133,7 +133,7 @@ export interface ShellPorts {
   /** Monotonic counter incremented whenever an access check mutates connection access states. */
   readonly accessVersion: number;
   /** Triggers an access verification check for `connectionId`. */
-  checkAccess(connectionId: string): Promise<void>;
+  checkAccess(connectionId: string, reason?: 'expired'): Promise<void>;
   checkRemaining?(ids: readonly string[]): Promise<void>;
   readonly accessProgress?: readonly AccessProgress[];
   /** Reports the current page's data freshness indicator to the top bar. */
@@ -147,7 +147,7 @@ export interface ShellPorts {
   showToast(message: string, activate?: () => void): void;
   /** Navigates to `href` inside the SPA router. */
   navigate(href: string, options?: { remount?: boolean; replace?: boolean }): void;
-  /** Refreshes top-bar run and online-runner summary counts. */
+  /** Refreshes top-bar run summary counts. */
   refreshSummary?(): void;
   /** Reloads authenticated owner, Copilot account, and connection session state. */
   refreshSession?(): void | Promise<void>;

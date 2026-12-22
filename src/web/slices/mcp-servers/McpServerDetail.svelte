@@ -222,7 +222,7 @@
       const url = `${path}/tool-listings/${encodeURIComponent(listingId)}/accept`;
       applyDetail((await reloadingOn('LISTING_SUPERSEDED',
         () => sendStore<McpServerDetail>(url, 'POST', undefined, lifetime.signal, ctx), ctx))!);
-      status = 'Accepted the listing. Loadouts can use these tools now.';
+      status = 'Accepted the tool listing.';
     }));
   }
 
@@ -243,7 +243,7 @@
       <div class="title">
         <h2 class="sheet-title" id="server-heading">{detail?.server.name ?? 'MCP server'}</h2>
         {#if detail}
-          <span class="chip">{detail.server.transport === 'builtin' ? 'built-in' : detail.server.transport}</span>
+          <span class="chip">{detail.server.transport}</span>
           {#if detail.server.archived}<span class="chip">archived</span>{/if}
         {/if}
       </div>
@@ -268,33 +268,29 @@
         </div>
       {:else}
         <div class="group toolbar">
-          {#if server.origin === 'owner'}
+          {#if server.ownerPluginId}
+            <span>Managed by a plugin. Edit this server's definition in <a href="/plugins">Plugins</a>.</span>
+          {:else}
             <button class="primary" type="button" disabled={busy} onclick={() => edit(server.latestVersion, latest)}>Edit</button>
             {#if server.archived}
               <button type="button" disabled={busy} onclick={() => setArchived('restore')}>Restore</button>
             {:else}
               <button type="button" disabled={busy} onclick={() => setArchived('archive')}>Archive</button>
             {/if}
-            {#if detail.references.defaultLoadouts > 0}
-              <p>It's in a default loadout. Remove it there before deleting.</p>
-            {:else}
-              <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
-                onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
-              {#if confirmingDelete}
-                <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
-                  <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
-                  <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
-                  <button type="button" onclick={cancelDelete}>Cancel</button>
-                </div>
-              {/if}
+            <button class="danger-action" type="button" disabled={busy} aria-expanded={confirmingDelete} bind:this={deleteButton}
+              onclick={() => (confirmingDelete = !confirmingDelete)}>Delete</button>
+            {#if confirmingDelete}
+              <div class="confirm" role="group" aria-labelledby={`${uid}-delete`}>
+                <p id={`${uid}-delete`}>{`Delete ${server.name} with its versions and secrets? This can't be undone.`}</p>
+                <button class="danger-action" type="button" disabled={busy} onclick={remove}>Delete permanently</button>
+                <button type="button" onclick={cancelDelete}>Cancel</button>
+              </div>
             {/if}
-          {:else}
-            <p>The built-in server is read-only. The BYOC runner serves its tools to each session.</p>
           {/if}
           <span class="toolbar-meta" data-numeric>{`v${server.latestVersion} · ${latest.timeoutMs / 1000} s timeout`}</span>
         </div>
 
-        {#if detail.pendingListing}
+        {#if detail.pendingListing?.source === 'listed'}
           {@const pendingBanner = detail.pendingListing}
           <div class="wayfind-banner" data-numeric>
             <span>{`Pending tool review: +${pendingBanner.changes.added.length} added · ${pendingBanner.changes.removed.length} removed · ${pendingBanner.changes.changed.length} changed`}</span>
@@ -441,7 +437,6 @@
   .server-spine .group { padding: .8rem .9rem; }
   h3 { margin: 0 0 .55rem; font-size: var(--text-section); font-weight: 700; }
   .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: .5rem; }
-  .toolbar > p { flex-basis: 100%; margin: 0; color: var(--muted); }
   .toolbar-meta { margin-inline-start: auto; color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   .wayfind-banner {
     display: flex; align-items: center; justify-content: space-between; gap: .5rem; padding: .55rem 1.15rem;

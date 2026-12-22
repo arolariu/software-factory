@@ -61,37 +61,20 @@ type WireSnapshotPage<Item> = {
   nextCursor?: string | null;
 };
 
-type SnapshotPage<Item> =
-  | {
-      freshness: 'not_synced';
-      items: Item[] | null;
-      fetchedAt: string | null;
-      nextCursor?: string | null;
-    }
-  | {
-      freshness: 'unavailable';
-      items: Item[] | null;
-      fetchedAt: string | null;
-      nextCursor?: string | null;
-    }
-  | {
-      freshness: 'syncing';
-      items: Item[] | null;
-      fetchedAt: string | null;
-      nextCursor?: string | null;
-    }
-  | {
-      freshness: 'current' | 'stale';
-      items: Item[];
-      fetchedAt: string | null;
-      nextCursor?: string | null;
-    };
-
 /** Continuity cursor for a connection whose snapshot exceeded `MAX_SNAPSHOT_PAGES`. */
 export interface TruncatedSnapshot {
   connection: Connection;
   nextCursor: string;
 }
+
+/** Preserve the source page's freshness when combining repositories and cursors. */
+export interface SnapshotEntry<Item> {
+  connection: Connection;
+  item: Item;
+  current: boolean;
+}
+
+type SnapshotPage<Item> = Omit<WireSnapshotPage<Item>, 'items'> & { items: SnapshotEntry<Item>[] };
 
 /** Per-connection failure reason captured while loading scoped snapshots. */
 export interface SnapshotFailure {
@@ -114,24 +97,21 @@ export interface SyncConnectionsResult {
 }
 
 async function readPagesFrom<Item>(
+  connection: Connection,
   basePath: string,
   signal: AbortSignal,
   startCursor: string | null = null,
   traceContext?: Context,
 ): Promise<SnapshotPage<Item>> {
   const parentCtx = traceContext ?? context.active();
+  const entries = (page: WireSnapshotPage<Item>) =>
+    (page.items ?? []).map((item) => ({ connection, item, current: page.freshness === 'current' }));
   const firstUrl = startCursor
     ? `${basePath}&cursor=${encodeURIComponent(startCursor)}`
     : basePath;
   const first = await readPortal<WireSnapshotPage<Item>>(firstUrl, signal, undefined, parentCtx);
-  if (
-    first.freshness === 'not_synced' ||
-    first.freshness === 'unavailable' ||
-    first.freshness === 'syncing'
-  ) {
-    return { ...first, freshness: first.freshness };
-  }
-  const items = [...(first.items ?? [])];
+  const items = entries(first);
+  if (first.freshness !== 'current' && first.freshness !== 'stale') return { ...first, items };
   let cursor = first.nextCursor ?? null;
   for (let page = 1; cursor && page < MAX_SNAPSHOT_PAGES && !signal.aborted; page += 1) {
     const next = await readPortal<WireSnapshotPage<Item>>(
@@ -140,10 +120,10 @@ async function readPagesFrom<Item>(
       undefined,
       parentCtx,
     );
-    items.push(...(next.items ?? []));
+    items.push(...entries(next));
     cursor = next.nextCursor ?? null;
   }
-  return { ...first, freshness: first.freshness, items, nextCursor: cursor };
+  return { ...first, items, nextCursor: cursor };
 }
 
 /** Loads bounded snapshot pages across `targets` in parallel and aggregates freshness/truncation state. */
@@ -152,7 +132,7 @@ export async function loadScopedSnapshots<Item>(
   pathFor: (connection: Connection) => string,
   signal: AbortSignal,
 ): Promise<{
-  entries: { connection: Connection; item: Item }[];
+  entries: SnapshotEntry<Item>[];
   unsynced: Connection[];
   syncing: Connection[];
   failed: Connection[];
@@ -165,10 +145,10 @@ export async function loadScopedSnapshots<Item>(
   const settled = await Promise.allSettled(
     targets.map(async (connection) => ({
       connection,
-      snapshot: await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx),
+      snapshot: await readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx),
     })),
   );
-  const entries: { connection: Connection; item: Item }[] = [];
+  const entries: SnapshotEntry<Item>[] = [];
   const unsynced: Connection[] = [];
   const syncing: Connection[] = [];
   const failed: Connection[] = [];
@@ -206,9 +186,7 @@ export async function loadScopedSnapshots<Item>(
     if (snapshot.fetchedAt && (!latestFetched || snapshot.fetchedAt > latestFetched)) {
       latestFetched = snapshot.fetchedAt;
     }
-    for (const item of snapshot.items) {
-      entries.push({ connection, item });
-    }
+    entries.push(...snapshot.items);
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   const freshness: Freshness | null = latestFetched
@@ -231,24 +209,24 @@ export async function loadMoreSnapshotPages<Item>(
   pathFor: (connection: Connection) => string,
   signal: AbortSignal,
 ): Promise<{
-  entries: { connection: Connection; item: Item }[];
+  entries: SnapshotEntry<Item>[];
   truncated: TruncatedSnapshot[];
   reloadedIds: Set<string>;
 }> {
   const parentCtx = context.active();
-  const entries: { connection: Connection; item: Item }[] = [];
+  const entries: SnapshotEntry<Item>[] = [];
   const truncated: TruncatedSnapshot[] = [];
   const reloadedIds = new Set<string>();
   for (const { connection, nextCursor } of remaining) {
     let snapshot: SnapshotPage<Item>;
     try {
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, nextCursor, parentCtx);
+      snapshot = await readPagesFrom<Item>(connection, pathFor(connection), signal, nextCursor, parentCtx);
     } catch (error) {
       if (problemCode(error) !== 'SNAPSHOT_CHANGED') throw error;
       reloadedIds.add(connection.id);
-      snapshot = await readPagesFrom<Item>(pathFor(connection), signal, null, parentCtx);
+      snapshot = await readPagesFrom<Item>(connection, pathFor(connection), signal, null, parentCtx);
     }
-    for (const item of snapshot.items ?? []) entries.push({ connection, item });
+    entries.push(...snapshot.items);
     if (snapshot.nextCursor) truncated.push({ connection, nextCursor: snapshot.nextCursor });
   }
   return { entries, truncated, reloadedIds };

@@ -1,4 +1,4 @@
-import { RUN_LIMITS, TERMINAL_RUN_STATES } from '../../../shared/slices/runs/constants.js';
+import { RUN_LIMITS, RUN_WORK_MODES, TERMINAL_RUN_STATES } from '../../../shared/slices/runs/constants.js';
 import type { RunActivityCategoryDto, RunActivityDto, RunActivityLevelDto } from '../../../shared/slices/runs/schemas.js';
 
 /** Polling interval (`8` seconds) for active runs on `RunDetailPage`. */
@@ -71,8 +71,10 @@ export const PIPELINE_STAGES = [
 export const WORK_MODE_LABELS = {
   github_managed: 'GitHub-managed',
   factory_managed: 'Factory-managed',
-  byoc: 'BYOC',
 } as const;
+
+export const isWorkMode = (mode: unknown): mode is (typeof RUN_WORK_MODES)[number] =>
+  RUN_WORK_MODES.some((supported) => supported === mode);
 
 /** Activity verbosity level options with compact badge tags. */
 export const ACTIVITY_LEVEL_OPTIONS: readonly {

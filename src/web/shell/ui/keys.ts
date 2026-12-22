@@ -33,7 +33,7 @@ export const goTargets: Readonly<Record<string, RailId>> = {
   KeyP: 'pull-requests',
   KeyN: 'insights',
   KeyF: 'information', KeyJ: 'jobs', KeyA: 'agents', KeyL: 'plugins',
-  KeyK: 'skills', KeyM: 'mcp-servers', KeyU: 'runners', KeyS: 'settings',
+  KeyK: 'skills', KeyM: 'mcp-servers', KeyS: 'settings',
 };
 
 /** Choose the labels used on the host keyboard, not the accepted event modifiers. */

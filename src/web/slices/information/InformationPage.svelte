@@ -106,7 +106,7 @@
     <div class="thesis-copy">
       <h2 id="information-thesis">You approve the plan and decide when to merge.</h2>
       <p>
-        For GitHub.com issues, choose GitHub-managed, Factory-managed or BYOC.
+        For GitHub.com issues, choose GitHub-managed or Factory-managed.
         Choose Classic Git for a trusted repository on the factory host. It supports Factory-managed only.
         Each Classic Git run uses a separate clone. You review a local pull request with no hosted checks.
       </p>

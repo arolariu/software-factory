@@ -98,13 +98,6 @@
                       Inspect activity
                     </button>
                   </div>
-                {:else if workMode === 'byoc'}
-                  <div class="session-actions">
-                    <span class="chip">BYOC runner</span>
-                    <button type="button" class="text-btn" onclick={() => onInspectSession(s.id)}>
-                      Inspect activity
-                    </button>
-                  </div>
                 {:else}
                   <button type="button" class="text-btn" onclick={() => onInspectSession(s.id)}>
                     Inspect activity

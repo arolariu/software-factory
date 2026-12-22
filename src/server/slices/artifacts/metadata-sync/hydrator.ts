@@ -1,6 +1,5 @@
 import type { Requester } from '../../../../shared/core/types.js';
 import {
-  compileBranchMetadataSchemaArtifact,
   parseRunBranchSnapshot,
   parseWorkItemBranchMetadata,
   RUN_SNAPSHOT_MAX_BYTES,
@@ -12,9 +11,11 @@ import {
   RUN_METADATA_SCHEMA_PATH,
   WORK_ITEM_METADATA_SCHEMA_PATH,
 } from '../../../../shared/slices/artifacts/manifest.js';
+import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { domainOperation } from '../../../core/telemetry/domain.js';
 import { logEvent } from '../../../core/telemetry/logger.js';
+import { classifyMetadataPath, compilePublishedSchema } from '../github/manifest-ops.js';
 import type { ArtifactGitHubService, MetadataTreeEntry } from '../github/types.js';
 import type {
   ArtifactBranchStore,
@@ -31,6 +32,8 @@ export interface HydrateConnectionResult {
   schemaRejected?: true;
 }
 
+export type OwnsRun = (requester: Requester, connection: ArtifactRepositoryAccess, runId: string) => boolean;
+
 /** Callback invoked to hydrate an untrusted remote `RunBranchSnapshot` into the `runs` slice. */
 export type RunSnapshotHydrator = (
   requester: Requester,
@@ -38,6 +41,7 @@ export type RunSnapshotHydrator = (
   snapshot: RunBranchSnapshot,
   blobSha: string,
   headSha: string,
+  disputed: boolean,
 ) => string | void | Promise<string | void>;
 
 function clipUtf16(text: string, maxLength: number): string {
@@ -74,6 +78,7 @@ export function createMetadataHydrator(deps: {
   branches: ArtifactBranchStore;
   artifacts: ArtifactGitHubService;
   resolveConnection(connectionId: string, requester: Requester): ArtifactRepositoryAccess | undefined;
+  ownsRun?: OwnsRun | undefined;
   runHydrator?: RunSnapshotHydrator | undefined;
   now: () => number;
   maxBlobConcurrency: number;
@@ -112,7 +117,7 @@ export function createMetadataHydrator(deps: {
           ? await artifacts.readBlobBySha(requester, connectionId, schema.blobSha, maxBytes)
           : null;
         if (!bytes) throw new TypeError('Unreadable metadata schema.');
-        schemaValidators.set(schemaPath, compileBranchMetadataSchemaArtifact(schemaPath, bytes));
+        schemaValidators.set(schemaPath, compilePublishedSchema(schemaPath, bytes));
       } catch {
         logEvent('warn', 'ARTIFACT_METADATA_SCHEMA_INVALID', { 'connection.id': connectionId });
         return { workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 1, schemaRejected: true };
@@ -120,9 +125,11 @@ export function createMetadataHydrator(deps: {
     }
 
     const synced = metadata.listSyncedBlobs(connectionId);
+    const held = branches.ownershipHolds(connectionId);
+    const verified = new Set<string>();
     const changed = entries
       .filter((entry) => !branchMetadataSchemaPaths.some((path) => path === entry.repositoryPath)
-        && synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha)
+        && (held.has(entry.repositoryPath) || synced.get(entry.repositoryPath)?.blobSha !== entry.blobSha))
       .sort((left, right) => {
         const leftWorkItem = left.repositoryPath.startsWith('work-items/') ? 0 : 1;
         const rightWorkItem = right.repositoryPath.startsWith('work-items/') ? 0 : 1;
@@ -144,6 +151,23 @@ export function createMetadataHydrator(deps: {
     const syncedToRecord: Array<{ repositoryPath: string; blobSha: string }> = [];
     let cursor = 0;
 
+    function holdOwnership(repositoryPath: string) {
+      skippedUntrusted += 1;
+      branches.markDrifted(connectionId, {
+        reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: headSha, disputedRunPath: repositoryPath,
+      });
+      logEvent('warn', 'UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED');
+    }
+
+    function skipInvalid(entry: MetadataTreeEntry) {
+      skippedInvalid += 1;
+      // Use the verified tree path, never an identity from a rejected payload.
+      const path = classifyMetadataPath(entry.repositoryPath);
+      if (path?.namespace === 'runs' && (held.has(entry.repositoryPath) || deps.ownsRun?.(requester, connection!, path.key))) {
+        holdOwnership(entry.repositoryPath);
+      }
+    }
+
     async function processEntry(entry: MetadataTreeEntry): Promise<void> {
       const isWorkItem = entry.repositoryPath.startsWith('work-items/');
       const isRun = entry.repositoryPath.startsWith('runs/');
@@ -152,13 +176,15 @@ export function createMetadataHydrator(deps: {
 
       const maxBytes = isWorkItem ? WORK_ITEM_METADATA_MAX_BYTES : RUN_SNAPSHOT_MAX_BYTES;
       if (entry.size > maxBytes) {
-        skippedInvalid += 1;
+        skipInvalid(entry);
         logEvent('warn', 'ARTIFACT_METADATA_BLOB_OVERSIZED');
         return;
       }
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
       if (!bytes) {
+        // The tree lists a run, but until its blob is readable we cannot rule out a takeover.
+        if (isRun) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
         skippedInvalid += 1;
         logEvent('warn', 'ARTIFACT_METADATA_BLOB_UNREADABLE');
         return;
@@ -167,7 +193,7 @@ export function createMetadataHydrator(deps: {
       const rawText = bytes.toString('utf8');
       const validator = schemaValidators.get(isWorkItem ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH);
       if (validator && !validator(rawText)) {
-        skippedInvalid += 1;
+        skipInvalid(entry);
         return;
       }
       if (isWorkItem) {
@@ -213,23 +239,19 @@ export function createMetadataHydrator(deps: {
         runId,
       });
       if (!parsed) {
-        skippedInvalid += 1;
+        skipInvalid(entry);
         logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
-      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha);
+      const disputed = held.has(entry.repositoryPath);
+      const outcome = await runHydrator!(requester, connection!, parsed, entry.blobSha, headSha, disputed);
       if (outcome === 'untrusted_ownership_change') {
-        skippedUntrusted += 1;
         skippedInvalid += 1;
-        branches.markDrifted(connectionId, {
-          reasonCode: 'EXTERNAL_COMMITS_DETECTED',
-          observedHeadSha: headSha,
-        });
-        logEvent('warn', 'UNTRUSTED_RUN_OWNERSHIP_CHANGE_REJECTED');
+        holdOwnership(entry.repositoryPath);
         return;
       }
       if (outcome === 'invalid') {
-        skippedInvalid += 1;
+        skipInvalid(entry);
         logEvent('warn', 'RUN_SNAPSHOT_BLOB_INVALID');
         return;
       }
@@ -237,6 +259,7 @@ export function createMetadataHydrator(deps: {
         syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
         return;
       }
+      if (disputed) verified.add(entry.repositoryPath);
       syncedToRecord.push({ repositoryPath: entry.repositoryPath, blobSha: entry.blobSha });
       runsHydrated += 1;
     }
@@ -270,7 +293,7 @@ export function createMetadataHydrator(deps: {
     }
 
     if (skippedUntrusted === 0) {
-      branches.markHydrated(connectionId, headSha);
+      branches.markHydrated(connectionId, headSha, verified);
     }
 
     return { workItemsHydrated, runsHydrated, skippedInvalid };

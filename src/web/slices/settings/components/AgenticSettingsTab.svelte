@@ -1,10 +1,8 @@
 <script lang="ts">
-  import { TOOL_WARNING_THRESHOLD } from '../../../../shared/slices/loadouts/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import { workModeLabel } from '../../runs/labels.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
-  import DefaultLoadouts, { type LoadoutRole, type LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
   import {
     DEFAULT_PHASE_PANE_WIDTH_PX,
     MAX_PHASE_PANE_WIDTH_PX,
@@ -34,10 +32,8 @@
     stagedModelNote,
     runModels,
     runModelsState,
-    loadoutsSummary,
     onSaveRunDefaults,
     onResetRunDefaults,
-    onLoadoutsSummary,
   }: {
     active: boolean;
     width: number;
@@ -56,10 +52,8 @@
     stagedModelNote: string;
     runModels: CatalogModel[];
     runModelsState: RunModelsState;
-    loadoutsSummary: LoadoutsSummary | null | undefined;
     onSaveRunDefaults: () => void;
     onResetRunDefaults: () => void;
-    onLoadoutsSummary: (summary: LoadoutsSummary | null | undefined) => void;
   } = $props();
 
   const split = $derived(width >= SETTINGS_SPLIT_MIN_WIDTH_PX);
@@ -99,17 +93,9 @@
   {/if}
 {/snippet}
 
-{#snippet byocStation(role: LoadoutRole, label: string, selectId: string, value: string, onChange: (next: string) => void)}
-  {@const summary = loadoutsSummary?.roles[role]}
+{#snippet modelStation(role: PhaseTab, label: string, selectId: string, value: string, onChange: (next: string) => void)}
   <div class="station" hidden={phase !== role}>
-    <div class="station-head">
-      <label for={selectId}>{label}</label>
-      {#if summary}
-        <span class="status" data-family={summary.ready ? 'ready' : 'action'} data-numeric title={`Warn above ${TOOL_WARNING_THRESHOLD} tools`}>
-          {summary.tools}/{TOOL_WARNING_THRESHOLD}
-        </span>
-      {/if}
-    </div>
+    <label for={selectId}>{label}</label>
     <select id={selectId} {value} aria-describedby={runModelsNote ? 'run-models-note' : undefined}
       onchange={(event) => onChange(event.currentTarget.value)}>
       {@render runModelOptions(value)}
@@ -138,7 +124,7 @@
           <strong>{name}</strong>
           <span class="phase-meta">{runDefaultsStatus === 'ready'
             ? phaseModels[role] ? modelNameFor(phaseModels[role]) : 'No default'
-            : role === 'merger' ? 'Model only' : 'BYOC loadout'}</span>
+            : 'Unavailable'}</span>
         </button>
       {/each}
     </div>
@@ -164,7 +150,6 @@
                       <option value="">No default</option>
                       <option value="github_managed">{workModeLabel.github_managed}</option>
                       <option value="factory_managed">{workModeLabel.factory_managed}</option>
-                      <option value="byoc">{workModeLabel.byoc}</option>
                     </select>
                   </label>
                   {#if runDefaultsDirty}<span class="status" data-family="action">Unsaved changes</span>{/if}
@@ -180,14 +165,13 @@
                     <li data-default-change><strong>{row.label}</strong> {row.before} → {row.after}</li>
                   {/each}
                 </ul>
-                {#if loadoutsSummary?.unsaved}<p class="muted">Save loadout changes separately.</p>{/if}
               {/if}
               {#if runModelsNote}<p class="muted model-note" id="run-models-note" role="status">{runModelsNote}</p>{/if}
 
               <div class="crew-strip">
-                {@render byocStation('planner', 'Planner model', 'run-planner-model', plannerModel, (v) => { plannerModel = v; })}
-                {@render byocStation('implementer', 'Implementer model', 'run-implementer-model', implementerModel, (v) => { implementerModel = v; })}
-                {@render byocStation('reviewer', 'Reviewer model', 'run-reviewer-model', reviewerModel, (v) => { reviewerModel = v; })}
+                {@render modelStation('planner', 'Planner model', 'run-planner-model', plannerModel, (v) => { plannerModel = v; })}
+                {@render modelStation('implementer', 'Implementer model', 'run-implementer-model', implementerModel, (v) => { implementerModel = v; })}
+                {@render modelStation('reviewer', 'Reviewer model', 'run-reviewer-model', reviewerModel, (v) => { reviewerModel = v; })}
 
                 <div class="station" hidden={phase !== 'merger'}>
                   <label for="run-merger-model">Merger model</label>
@@ -200,23 +184,21 @@
             </form>
           {/if}
         </div>
-      {:else if phase === 'merger'}
-        <p class="notice">Run models are unavailable. Enable Copilot access to configure the conflict resolver.</p>
+      {:else}
+        <p class="notice">Run models are unavailable. Check Copilot access in Connections.</p>
       {/if}
-
-      <div class="band" hidden={phase === 'merger'}>
-        <DefaultLoadouts activeRole={phase === 'merger' ? 'planner' : phase} onSummary={onLoadoutsSummary} />
-      </div>
 
       <div class="band directory-band" hidden={phase === 'merger'}>
         <div class="band-head">
           <div>
             <h2>Agent capabilities</h2>
-            <p class="muted desc">Manage versioned skills, plugins, and MCP servers for BYOC role loadouts. Every save keeps a version, and built-ins stay read-only.</p>
+            <p class="muted desc">Keep definitions here for editing and export. Saving a definition does not add it to a run.</p>
           </div>
           <div class="controls">
-            <a class="control-link" href="/settings/skills">Skills{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.skillCount}</span>{/if}</a>
-            <a class="control-link" href="/settings/mcp-servers">MCP servers{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.serverCount}</span>{/if}</a>
+            <a class="control-link" href="/settings/agents">Agents</a>
+            <a class="control-link" href="/settings/skills">Skills</a>
+            <a class="control-link" href="/settings/plugins">Plugins</a>
+            <a class="control-link" href="/settings/mcp-servers">MCP servers</a>
           </div>
         </div>
       </div>
@@ -261,15 +243,10 @@
     border-radius: var(--radius); background: var(--canvas); overflow: hidden;
   }
   .station { display: grid; gap: 5px; align-content: start; padding: 9px 10px; }
-  .station-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; }
   .station label { color: var(--muted); font-size: var(--text-label); font-weight: 600; }
   .station select { inline-size: min(100%, 390px); font-size: var(--text-body); }
   .station-meta { font-size: var(--text-label); color: var(--muted); }
   .directory-band { background: var(--canvas); }
-  .count-tag {
-    display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--radius);
-    background: var(--quiet); color: var(--muted); font-family: var(--mono); font-size: var(--text-label);
-  }
   @media (max-width: 560px) {
     .phase-meta { display: none; }
     .phase-index { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }

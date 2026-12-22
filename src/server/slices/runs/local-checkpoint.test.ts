@@ -175,7 +175,7 @@ it('refuses missing or contradictory history even when Git can store the bytes',
   expect(() => encodeCheckpoint({ ...summary, history: Array.from({ length: 4500 }, (_, i) => ({
     path: `history/${runId}/reviews/guide/${i + 1}.json`, digest: 'f'.repeat(64),
   })) })).toThrow('ARTIFACT_BRANCH_NEEDS_RECOVERY');
-  expect(() => buildLocalCheckpoint({ ...input(), run: { ...input().run, workMode: 'byoc' } }))
+  expect(() => buildLocalCheckpoint({ ...input(), run: { ...input().run, workMode: 'github_managed' } }))
     .toThrow('CAPABILITY_UNAVAILABLE');
   expect(store.localHistory(runId)).toHaveLength(0);
 });

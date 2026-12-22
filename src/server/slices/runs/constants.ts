@@ -134,9 +134,6 @@ export const RUN_TAKEOVER_ROUTE_PATH = '/api/runs/:id/takeover';
 /** HTTP route path for owner-confirmed PR merge (`POST /api/runs/:id/merge`). */
 export const RUN_MERGE_ROUTE_PATH = '/api/runs/:id/merge';
 
-/** HTTP route path for answering a BYOC runner question (`POST /api/runs/:id/questions/:questionId/answer`). */
-export const RUN_QUESTION_ANSWER_ROUTE_PATH = '/api/runs/:id/questions/:questionId/answer';
-
 /** HTTP route path for plan revision decisions (`POST /api/runs/:id/plan-decisions`). */
 export const RUN_PLAN_DECISIONS_ROUTE_PATH = '/api/runs/:id/plan-decisions';
 
@@ -176,9 +173,6 @@ export const MAX_PULL_CACHE_ENTRIES = 64;
 /** TTL (`15` seconds) for cached live pull-request status snapshots. */
 export const LIVE_PULL_CACHE_TTL_MS = 15_000;
 
-/** Maximum active BYOC SDK event normalizer instances retained in memory. */
-export const MAX_BYOC_NORMALIZERS = 256;
-
 /**Replay page size (`500` events) when streaming SQLite activity events over SSE. */
 export const ACTIVITY_REPLAY_PAGE_SIZE = 500;
 
@@ -193,4 +187,3 @@ export const DEFAULT_ACTIVITY_PAGE_LIMIT = 200;
 
 /** Maximum page limit (`500`) for `GET /api/runs/:id/activity`. */
 export const MAX_ACTIVITY_PAGE_LIMIT = 500;
-

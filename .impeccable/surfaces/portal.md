@@ -38,7 +38,6 @@ describe the Svelte portal. The
 - [Plugins: Package workspace](src-web-slices-plugins-pluginspage-svelte.md)
 - [Skills: Bundle explorer with Editor workbench](src-web-slices-skills-skillspage-svelte.md)
 - [MCP servers: Configuration map](src-web-slices-mcp-servers-mcpserverspage-svelte.md)
-- [Runners: Gateway desk](src-web-slices-runners-runnerspage-svelte.md)
 - [Settings: Compact controls](src-web-slices-settings-settingspage-svelte.md)
 
 ## Portal behavior

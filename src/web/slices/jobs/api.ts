@@ -11,6 +11,7 @@ import type {
   JobDto,
   JobExecutionDto,
   JobsListResponse,
+  JobsSyncRequest,
   JobsSyncResponse,
   SaveJobVersionRequest,
   SetJobStatusRequest,
@@ -25,13 +26,15 @@ export class JobsApiError extends Error {
   readonly code: string;
   readonly title: string;
   readonly status: number;
+  readonly effectUncertain: boolean;
 
-  constructor(code: string, title: string, status: number) {
+  constructor(code: string, title: string, status: number, effectUncertain = false) {
     super(title || code || `Request failed (${status})`);
     this.name = 'JobsApiError';
     this.code = code;
     this.title = title;
     this.status = status;
+    this.effectUncertain = effectUncertain;
   }
 
   /** Parses an HTTP error `Response` into a {@link JobsApiError}. */
@@ -41,7 +44,7 @@ export class JobsApiError extends Error {
       | undefined;
     const code = typeof body?.code === 'string' ? body.code : '';
     const title = typeof body?.title === 'string' ? body.title : '';
-    return new JobsApiError(code, title, response.status);
+    return new JobsApiError(code, title, response.status, response.headers.get('X-Effect-State') === 'uncertain');
   }
 }
 
@@ -71,12 +74,14 @@ async function mutateJson<T>(
   signal?: AbortSignal,
   traceContext?: Context,
   beforeDispatch?: () => void,
+  checkedHead?: string,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const csrfToken = await fetchCsrfToken(signal, parentCtx);
   beforeDispatch?.();
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (checkedHead !== undefined) headers['If-Match'] = `"${checkedHead}"`;
   const response = await tracedFetch(
     url,
     {
@@ -104,32 +109,37 @@ export function syncJobs(
   connectionId?: string,
   signal?: AbortSignal,
   traceContext?: Context,
+  pendingCreates?: JobsSyncRequest['pendingCreates'],
 ): Promise<JobsSyncResponse> {
   return mutateJson<JobsSyncResponse>(
     '/api/jobs/sync',
     'POST',
-    connectionId ? { connectionId } : {},
+    { ...(connectionId && { connectionId }), ...(pendingCreates?.length && { pendingCreates }) },
     signal,
     traceContext,
   );
 }
 
-/** Input payload for {@link createJob} (`requestId` generated automatically). */
+/** Creation details before the owner submits the request. */
 export type CreateJobInput = Omit<CreateJobRequest, 'requestId'>;
 
 /** Creates a new scheduled job on `connectionId` (`POST /api/connections/:id/jobs`). */
 export function createJob(
   connectionId: string,
-  input: CreateJobInput,
+  input: CreateJobInput & { requestId?: string },
   signal?: AbortSignal,
   traceContext?: Context,
+  beforeDispatch?: () => void,
+  checkedHead?: string,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${connPath(connectionId)}/jobs`,
     'POST',
-    { ...input, requestId: newRequestId() },
+    { ...input, requestId: input.requestId ?? newRequestId() },
     signal,
     traceContext,
+    beforeDispatch,
+    checkedHead,
   );
 }
 
@@ -354,8 +364,8 @@ export function formatJobsError(error: unknown, fallback: string): string {
 }
 
 /** Runs `ui.action.job.sync` and returns the synced jobs snapshot. */
-export function runSyncJobsAction(): Promise<JobsSyncResponse> {
-  return trackAction('ui.action.job.sync', { 'ui.component': 'JobsPage' }, (ctx) => syncJobs(undefined, undefined, ctx));
+export function runSyncJobsAction(signal: AbortSignal, pendingCreates: JobsSyncRequest['pendingCreates']): Promise<JobsSyncResponse> {
+  return trackAction('ui.action.job.sync', { 'ui.component': 'JobsPage' }, (ctx) => syncJobs(undefined, signal, ctx, pendingCreates));
 }
 
 /** Runs `ui.action.job.edit` to persist an updated execution contract. */
@@ -375,8 +385,6 @@ export function runUpdateContractAction(
           contract: {
             ...submitted,
             targetBranch: submitted.targetBranch.trim() || 'main',
-            skills: submitted.runtime === 'byoc' ? submitted.skills : [],
-            mcpServers: submitted.runtime === 'byoc' ? submitted.mcpServers : [],
           },
         },
         undefined,
@@ -448,8 +456,11 @@ export function runDeleteJobAction(job: JobDto): Promise<DeleteJobResponse> {
 /** Runs `ui.action.job.create` to create a blank or template-cloned job. */
 export function runCreateJobAction(
   connectionId: string,
-  input: Omit<CreateJobRequest, 'requestId'>,
+  input: CreateJobRequest,
+  signal: AbortSignal,
+  beforeDispatch: () => void,
   operationName?: string,
+  checkedHead?: string,
 ): Promise<JobDto> {
   return trackAction(
     'ui.action.job.create',
@@ -459,7 +470,7 @@ export function runCreateJobAction(
       'job.runtime': input.contract.runtime,
       ...(operationName ? { 'operation.name': operationName } : {}),
     },
-    (ctx) => createJob(connectionId, input, undefined, ctx),
+    (ctx) => createJob(connectionId, input, signal, ctx, beforeDispatch, checkedHead),
   );
 }
 

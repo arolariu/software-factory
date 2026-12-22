@@ -82,11 +82,10 @@ export const SkillVersionSummary = strictObject({
 });
 export type SkillVersionSummary = Static<typeof SkillVersionSummary>;
 
-/** Detailed skill payload including version history and default-loadout reference counts. */
+/** Detailed skill payload including version history. */
 export const SkillDetail = strictObject({
   skill: SkillRow,
   versions: Type.Array(SkillVersionSummary),
-  references: strictObject({ defaultLoadouts: count }),
 });
 export type SkillDetail = Static<typeof SkillDetail>;
 

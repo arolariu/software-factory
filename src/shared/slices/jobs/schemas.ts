@@ -157,6 +157,10 @@ export const JobRepositoryStatusDto = strictObject({
   syncedHeadSha: nullable(gitSha),
   lastSyncedAt: nullable(at),
   syncErrorCode: nullable(reasonCode),
+  creationCheck: Type.Optional(strictObject({
+    requestId: id,
+    status: names('retryable', 'unconfirmed', 'closed'),
+  })),
 });
 export type JobRepositoryStatusDto = Static<typeof JobRepositoryStatusDto>;
 
@@ -170,6 +174,11 @@ export type JobsListResponse = Static<typeof JobsListResponse>;
 /** Request body schema for `POST /api/jobs/sync`. */
 export const JobsSyncRequest = strictObject({
   connectionId: Type.Optional(id),
+  pendingCreates: Type.Optional(Type.Array(strictObject({
+    connectionId: id,
+    name: noControlString(128, 1),
+    requestId: id,
+  }))),
 });
 export type JobsSyncRequest = Static<typeof JobsSyncRequest>;
 

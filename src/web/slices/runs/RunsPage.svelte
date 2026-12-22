@@ -9,7 +9,6 @@
     needsOnly: boolean;
     failedChecksOnly: boolean;
     mirroredOnly: boolean;
-    byocOnly: boolean;
     maxRoundsOnly: boolean;
     query: string;
     sortBy: SortKey;
@@ -76,7 +75,7 @@
     stageFilter,
     needsOnly,
     failedChecksOnly,
-    mirroredOnly, byocOnly,
+    mirroredOnly,
     maxRoundsOnly,
     query,
     sortBy,
@@ -89,7 +88,6 @@
   let needsOnly = $state(saved?.needsOnly ?? initial.get('needs') === '1');
   let failedChecksOnly = $state(saved?.failedChecksOnly ?? initial.get('checks') === 'failed');
   let mirroredOnly = $state(saved?.mirroredOnly ?? initial.get('mirrored') === '1');
-  let byocOnly = $state(saved?.byocOnly ?? initial.get('runtime') === 'byoc');
   let maxRoundsOnly = $state(saved?.maxRoundsOnly ?? initial.get('rounds') === 'max');
   let query = $state(saved?.query ?? '');
   const sort = initial.get('sort');
@@ -124,7 +122,6 @@
     if (failedChecksOnly) params.set('checks', 'failed');
     if (maxRoundsOnly) params.set('rounds', 'max');
     if (mirroredOnly) params.set('mirrored', '1');
-    if (byocOnly) params.set('runtime', 'byoc');
     if (sortBy !== 'progress') params.set('sort', sortBy);
     if (finishedOpen) params.set('finished', '1');
     return url.href;
@@ -190,7 +187,7 @@
   });
 
   const hasActiveFilter = $derived(
-    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || byocOnly || mirroredOnly || query.trim().length > 0,
+    stageFilter !== null || needsOnly || failedChecksOnly || maxRoundsOnly || mirroredOnly || query.trim().length > 0,
   );
 
   function filterAndSort(runs: readonly ControlRoomRun[]): ControlRoomRun[] {
@@ -199,7 +196,6 @@
       if (stageFilter !== null && run.stage !== stageFilter) return false;
       if (needsOnly && run.pendingItems.length === 0) return false;
       if (mirroredOnly && !isMirroredRun(run.ownership, run.state)) return false;
-      if (byocOnly && run.workMode !== 'byoc') return false;
       if (failedChecksOnly && !run.hasFailedChecks) return false;
       if (maxRoundsOnly && !run.usedAllReviewRounds) return false;
       if (q && !`#${run.workItemKey} ${run.title} ${run.repoName}`.toLowerCase().includes(q)) return false;
@@ -249,17 +245,17 @@
   }
 
   function clearFilters() {
-    const snapshot = { stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, byocOnly, query };
+    const snapshot = { stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, query };
     shell.pushToast?.({ message: 'Run filters cleared.', tone: 'info', action: {
       label: 'Undo', onAction: () => {
-        if (!loader.signal.aborted) ({ stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, byocOnly, query } = snapshot);
+        if (!loader.signal.aborted) ({ stageFilter, needsOnly, failedChecksOnly, maxRoundsOnly, mirroredOnly, query } = snapshot);
       },
     } });
     stageFilter = null;
     needsOnly = false;
     failedChecksOnly = false;
     maxRoundsOnly = false;
-    byocOnly = mirroredOnly = false;
+    mirroredOnly = false;
     query = '';
   }
 
@@ -509,9 +505,6 @@
         <button type="button" class="facet" aria-pressed={mirroredOnly} onclick={() => { mirroredOnly = !mirroredOnly; }}>
           Mirrored <span data-numeric>{scoped.inFlight.filter((r) => isMirroredRun(r.ownership, r.state)).length}</span>
         </button>
-        <button type="button" class="facet" aria-pressed={byocOnly} onclick={() => { byocOnly = !byocOnly; }}>
-          BYOC <span data-numeric>{scoped.runs.filter((r) => r.workMode === 'byoc').length}</span>
-        </button>
         {#if hasActiveFilter}
           <button type="button" class="quiet-action" onclick={clearFilters}>Clear filters</button>
         {/if}
@@ -585,7 +578,6 @@
             {#if failedChecksOnly}<button type="button" onclick={() => { failedChecksOnly = false; }}>Remove Failed checks</button>{/if}
             {#if maxRoundsOnly}<button type="button" onclick={() => { maxRoundsOnly = false; }}>Remove All review rounds</button>{/if}
             {#if mirroredOnly}<button type="button" onclick={() => { mirroredOnly = false; }}>Remove Mirrored</button>{/if}
-            {#if byocOnly}<button type="button" onclick={() => { byocOnly = false; }}>Remove BYOC</button>{/if}
           </div>
           <button type="button" class="control-link" onclick={clearFilters}>Clear filters</button>
         {:else}

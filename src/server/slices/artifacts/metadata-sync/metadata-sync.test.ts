@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { context, logs, SpanStatusCode, trace } from '@opentelemetry/api';
@@ -66,6 +66,9 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
     inspectBranch: vi.fn(),
     inspectBranchWithDelta: vi.fn(),
     syncBranch: vi.fn(),
+    hasArtifactWrite: vi.fn(),
+    unsettledJobDefinition: vi.fn(),
+    checkJobCreation: vi.fn(),
     getDriftDiff: vi.fn(),
     acknowledgeDrift: vi.fn(),
     putArtifact: vi.fn(),
@@ -620,6 +623,7 @@ it('backfills work_item_metadata idempotently from published attachment_batches 
 
   const runSerializer = vi.fn<() => RunBranchSnapshot | null>(() => null);
   const artifacts = makeArtifactsMock({
+    listMetadataTree: async () => [],
     putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => ({
       commitSha: sha('b'),
       headEtag: '"etag-2"',
@@ -719,9 +723,9 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
   const remoteRunSha = gitBlob(remoteRunBytes);
   const runSchema = getBranchMetadataSchemaArtifacts().find((schema) => schema.namespace === 'runs')!;
-  const validateRun = vi.fn(branchMetadata.compileBranchMetadataSchemaArtifact(runSchema.repositoryPath, runSchema.bytes));
-  const compileRun = vi.spyOn(branchMetadata, 'compileBranchMetadataSchemaArtifact').mockReturnValue(validateRun);
-  const runSchemaBytes = Buffer.from(runSchema.bytes);
+  const runSchemaBytes = Buffer.concat([
+    readFileSync(new URL('../v53-run-schema.test.json', import.meta.url)), Buffer.from('\r\n'),
+  ]);
   const runSchemaSha = gitBlob(runSchemaBytes);
   const hydratedRuns: RunBranchSnapshot[] = [];
   let failOnce = true;
@@ -795,8 +799,6 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   await sync.flushDueOutbox();
   expect(hydratedRuns).toHaveLength(1);
   expect(hydratedRuns[0]?.runId).toBe('run-42');
-  expect(validateRun).toHaveBeenCalledWith(remoteRunBytes.toString('utf8'));
-  compileRun.mockRestore();
   expect(metadata.listSyncedBlobs('conn-1').has('runs/run-42.json')).toBe(true);
   expect(metadata.listSyncedBlobs('conn-1').has(runSchema.repositoryPath)).toBe(false);
   // work-items/10.json completed; runs/run-42.json was dropped by fast-forward and deferred with backoff (not immediately due).
@@ -1607,6 +1609,8 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
     observedHeadSha: sha('d'),
     etag: '"etag-d"',
   });
+  branches.markHydrated('conn-1', sha('a'));
+  branches.markHydrated('conn-2', sha('d'));
   const connection2: RepositoryAccess = {
     ...connection,
     id: 'conn-2',

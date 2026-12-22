@@ -2,7 +2,7 @@ use std::io::{self, BufRead, BufReader, Read};
 
 const MAX_READINESS_BYTES: u64 = 33;
 
-pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
+fn read_startup_line(output: impl Read) -> io::Result<Vec<u8>> {
     let mut line = Vec::with_capacity(MAX_READINESS_BYTES as usize);
     BufReader::new(output.take(MAX_READINESS_BYTES)).read_until(b'\n', &mut line)?;
 
@@ -17,6 +17,8 @@ pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
             Some("Packaged portal files are missing or invalid. Reinstall the desktop runtime.")
         }
         b"error locked\n" => Some("Another Factory process owns this data directory."),
+        b"error upgrade\n" => Some("Database upgrade blocked."),
+        b"error cleanup\n" => Some("Credential cleanup failed."),
         b"error startup\n" => Some(
             "The Factory sidecar could not start. Check the data directory and runtime configuration.",
         ),
@@ -25,7 +27,18 @@ pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
     if let Some(message) = startup_error {
         return Err(io::Error::other(message));
     }
+    Ok(line)
+}
 
+pub(crate) fn read_key_request(output: impl Read) -> io::Result<()> {
+    if read_startup_line(output)? != b"key\n" {
+        return Err(invalid_readiness_error());
+    }
+    Ok(())
+}
+
+pub(crate) fn read_ready(output: impl Read) -> io::Result<u16> {
+    let line = read_startup_line(output)?;
     let port = line
         .strip_prefix(b"ready ")
         .and_then(|value| value.strip_suffix(b"\n"))

@@ -9,6 +9,51 @@ sequenceDiagram
   participant Branch as Artifact branch
   participant SDK as Local Copilot session
   actor Owner
+  Owner->>A: Fill New job from a recipe
+  A-->>Owner: Preview the repository, schedule, runtime, model and output
+  opt Refresh invalidates the reviewed target
+    A-->>Owner: Keep the draft and block creation
+    Owner->>A: Select a ready repository
+  end
+  Owner->>A: Create job
+  A->>A: Lock the form and recheck the selected target after CSRF
+  break Draft retired or target changed before dispatch
+    A-->>Owner: No job sent
+  end
+  break Artifact branch still has an ownership hold
+    A-->>Owner: Block creation until Sync verifies the repaired run
+  end
+  A->>Branch: Save the active definition and first instruction version
+  opt Creation response lost or verification failed
+    A-->>Owner: Keep the original request and block a second creation
+    Owner->>A: Sync
+    alt Original request still in this tab
+      A->>A: Match the job name and request ID
+    else Tab reloaded
+      A->>A: Find the owner's uncertain job write in the local ledger
+    end
+    A->>Branch: Verify the head and read jobs
+    alt Another definition occupies the slug and our write is unsettled
+      A-->>Owner: Keep the blocked write warning visible while inspecting the job
+    else Job found
+      A-->>Owner: View saved job
+    else No matching job
+      A->>A: Check the original write and any candidate commit
+      A->>Branch: Verify push permission, head and absence of the entire job directory
+      alt Original inputs retained and absence verified
+        A-->>Owner: Offer to retry the original request
+        Owner->>A: Retry with the original request ID and checked head
+        A->>Branch: Commit only at that head
+        opt Projection changed or Git rejects the expected head
+          A-->>Owner: Sync again before retrying
+        end
+      else Cannot rule out a write
+        A-->>Owner: Keep the request pending and offer Sync
+      else Absence verified but original request lost or closed
+        A-->>Owner: Unblock other jobs without submitting a schedule
+      end
+    end
+  end
   par Same scheduled slot
     A->>Branch: Claim run key at expected head
   and
@@ -17,7 +62,13 @@ sequenceDiagram
   Branch-->>A: Claim committed
   Branch-->>B: Head changed
   B->>Branch: Refresh and verify existing claim
-  B->>B: Skip claimed occurrence
+  alt Another installation claimed the slot
+    B->>B: Skip claimed occurrence
+  else Definition changed
+    B->>B: Select a due slot from the new definition on the next tick
+  else Unrelated change
+    B->>B: Recheck availability before retrying the same claim
+  end
   A->>SDK: Run versioned instructions
   SDK-->>A: Proposed issue drafts
   A->>Branch: Record execution and drafts

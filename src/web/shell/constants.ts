@@ -15,9 +15,6 @@ export const DISPLAY_KEYS = {
 /** Default single-key keyboard shortcut mode when no valid preference is stored. */
 export const DEFAULT_SHORTCUT_MODE = 'on' as const;
 
-/** Background polling interval in milliseconds for online BYOC runner counts in the shell rail. */
-export const RUNNERS_POLL_MS = 30_000;
-
 /** Background polling interval in milliseconds for weekly runs and attention summary pills in the shell chrome. */
 export const SUMMARY_POLL_MS = 30_000;
 

@@ -46,7 +46,7 @@ import type {
 
 /** Creates workspace cleanup, console-event retention sweeps, and interrupted-run recovery helpers. */
 export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
-  const { store, effects, local, byoc, now } = state;
+  const { store, effects, local, now } = state;
   let lastEventPurgeAt = -Infinity;
 
   async function cleanupWorkspace(runId: string): Promise<void> {
@@ -85,11 +85,6 @@ export function createCleanupAndRecoveryHelpers(state: EngineSharedState) {
 
   function scheduleTerminalWorkspaceCleanup(runId: string): void {
     markWorkspaceForCleanup(runId);
-    const current = store.run(runId);
-    if (current?.workMode === 'byoc' && byoc) {
-      byoc.onTerminal?.(runId);
-      void byoc.byoc.revokeRunLeases(runId, 'RUN_TERMINAL').catch(() => {});
-    }
     if (!local) return;
     void Promise.resolve()
       .then(async () => {
@@ -216,7 +211,7 @@ export function createCompletionHelpers(
     dispose: () => void;
   },
 ) {
-  const { store, effects, runner, access, activityIngest, local, byoc, requestKey, now } = state;
+  const { store, effects, runner, access, activityIngest, local, requestKey, now } = state;
   const finalizationAttempts = new Map<string, FinalizationRetryState>();
 
   function captureEngineActivityCursor(runId: string): EngineActivityCursor | null {
@@ -404,7 +399,7 @@ export function createCompletionHelpers(
       return;
     }
     if (after.workMode === 'factory_managed' && hasLiveLocalSession(after.id)) return;
-    if (immediate || after.workMode === 'factory_managed' || after.workMode === 'byoc') {
+    if (immediate || after.workMode === 'factory_managed') {
       finalizeRun(after.id, after.state, now(), epoch);
       return;
     }
@@ -475,10 +470,6 @@ export function createCompletionHelpers(
 
       if (run.workMode === 'factory_managed') {
         if (!hasLiveLocalSession(run.id)) finalizeRun(run.id, run.state, current, expectedEpoch);
-        continue;
-      }
-      if (run.workMode === 'byoc') {
-        finalizeRun(run.id, run.state, current, expectedEpoch);
         continue;
       }
 
@@ -662,10 +653,6 @@ export function createCompletionHelpers(
         }
         const completed = finishMerged(runId, requesterId, input.requestId, signed);
         await cleanupHelpers.cleanupWorkspace(runId);
-        if (liveAfterOpen.workMode === 'byoc' && byoc) {
-          byoc.onTerminal?.(runId);
-          await byoc.byoc.revokeRunLeases(runId, 'RUN_COMPLETED');
-        }
         return completed;
       }
       if (!pull || pull.state !== 'open') throw new ApiFailure('ACTION_UNAVAILABLE');
@@ -785,10 +772,6 @@ export function createCompletionHelpers(
       if (merged.status === 'confirmed') {
         const completed = finishMerged(runId, requesterId, input.requestId, signed);
         await cleanupHelpers.cleanupWorkspace(runId);
-        if (liveAfterOpen.workMode === 'byoc' && byoc) {
-          byoc.onTerminal?.(runId);
-          await byoc.byoc.revokeRunLeases(runId, 'RUN_COMPLETED');
-        }
         return completed;
       }
       if (merged.status === 'uncertain') {

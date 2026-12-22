@@ -422,6 +422,22 @@ describe('jobs slice HTTP routes and decomposition invariants', () => {
     expect(getArtifactBranchDrift).not.toHaveBeenCalled();
   });
 
+  it('passes the single verified retry head separately from the original job payload', async () => {
+    const jobs = createJobsPortMocks();
+    const server = await createStandaloneJobServer(jobs);
+    const send = (value: string) => injectNoStore(server, {
+      method: 'POST', url: '/api/connections/conn-1/jobs', headers: { ...writeHeaders, 'if-match': value },
+      payload: createJobPayload,
+    });
+    for (const invalid of ['*', '"not-a-head"', `W/"${'a'.repeat(40)}"`]) {
+      expect((await send(invalid)).statusCode).toBe(400);
+    }
+    expect(jobs.create).not.toHaveBeenCalled();
+    const head = 'a'.repeat(40);
+    expect((await send(`"${head}"`)).statusCode).toBe(201);
+    expect(jobs.create).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1', createJobPayload, head);
+  });
+
   it('dispatches all 10 job routes directly via registerJobRoutes with exact status codes and validated responses', async () => {
     const jobs = createJobsPortMocks();
     const server = await createStandaloneJobServer(() => jobs);
@@ -457,7 +473,7 @@ describe('jobs slice HTTP routes and decomposition invariants', () => {
     });
     expect(created.statusCode).toBe(201);
     expect(created.json()).toEqual(validJob);
-    expect(jobs.create).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1', createJobPayload);
+    expect(jobs.create).toHaveBeenCalledExactlyOnceWith(requester, 'conn-1', createJobPayload, undefined);
 
     const contract = await injectNoStore(server, {
       method: 'PATCH',

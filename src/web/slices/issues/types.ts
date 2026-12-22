@@ -4,6 +4,7 @@ import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
+  SnapshotEntry,
   SnapshotFailure,
   SyncConnectionsResult,
   TruncatedSnapshot,
@@ -71,7 +72,7 @@ export interface CreatedIssue extends ScopedIssue {
 export interface IssuesData {
   episode: string;
   connections: Connection[];
-  rows: ScopedIssue[];
+  rows: SnapshotEntry<IssueRow>[];
   unsynced: Connection[];
   syncing: Connection[];
   failed: Connection[];
@@ -79,13 +80,18 @@ export interface IssuesData {
   truncated: TruncatedSnapshot[];
 }
 
-/** Retryable run-start state retained when work-item creation succeeds but run launch fails. */
+/** One owner command, retained until a receipt or a definite refusal. */
 export interface PendingRunStart {
   connection: Connection;
   issue: IssueRow;
   requestId: string;
   launch: RunLaunchInput | undefined;
-  error: string;
+  retry: boolean;
+}
+
+/** Publication succeeded, but a new runtime choice is required before starting. */
+export interface RefusedRunStart extends ScopedIssue {
+  reason: string;
 }
 
 /** Individual composer field names supporting single-field AI generation. */

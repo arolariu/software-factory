@@ -46,10 +46,17 @@ it('returns the existing ID only when a failure has one', async () => {
 
 it('marks recorded effect failures and finite Retry-After headers without marking ordinary problems', async () => {
   const failed = new ApiFailure('RATE_LIMITED', 15);
-  failed.effectFailed = true;
+  failed.effectState = 'failed';
   const failedRes = await problemFor(failed);
   expect(failedRes.headers['x-effect-state']).toBe('failed');
   expect(failedRes.headers['retry-after']).toBe('15');
+
+  const unconfirmed = new ApiFailure('RATE_LIMITED', 10);
+  unconfirmed.effectState = 'uncertain';
+  const response = await problemFor(unconfirmed);
+  expect(response.statusCode).toBe(429);
+  expect(response.headers['retry-after']).toBe('10');
+  expect(response.headers['x-effect-state']).toBe('uncertain');
 
   const nanRetry = await problemFor(new ApiFailure('RATE_LIMITED', Number.NaN));
   expect(nanRetry.headers['x-effect-state']).toBeUndefined();

@@ -23,10 +23,10 @@ The next version requires 150 rows when 150 orders match a 25-row page. Every
 peer evaluates that version. The owner can still refine or archive it.
 
 This is **not an issue run**. No coding, fixes, checkout, plan approval, PR,
-runner, job or new runtime. No change to sequential runs, team-run settings,
+job or new runtime. No change to sequential runs, team-run settings,
 manual creation, Generate/Enhance, field suggestions, the issue editor or
 create-and-start actions. No branch for unpublished ideas, sharing between
-installations, owner loadouts, agent tools or automatic creation.
+installations, owner customizations, agent tools or automatic creation.
 
 ## Approaches
 
@@ -231,8 +231,8 @@ exclusive transitions checked against the displayed version and board state.
   run admission. Check enabled model IDs, per-model efforts and distinct
   known [families](../../../src/shared/slices/insights/analytics.ts) on the
   server. Unknown or automatic model IDs cannot prove diversity. Recheck
-  authorization and availability at start and resume. No Git push, PR,
-  assignment or runner permissions are prerequisites for discussion.
+  authorization and availability at start and resume. No Git push, PR or
+  assignment permissions are prerequisites for discussion.
 - Reuse [draft context selection](../../../src/server/slices/issues/drafting/coordinator.ts):
   recent issue titles, known labels, and bounded committed documentation from
   the chosen repository only. Fetch once per discussion segment, not per

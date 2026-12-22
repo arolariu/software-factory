@@ -78,9 +78,8 @@ export function createArtifactCommitWriter(deps: {
   reconciler: ArtifactEffectReconciler;
   lifecycle: ArtifactBranchLifecycle;
   onFastForwardCommitted?: ArtifactGitHubOptions['onFastForwardCommitted'] | undefined;
-  now: () => number;
 }): ArtifactCommitWriter {
-  const { branches, effects, access, reconciler, lifecycle, onFastForwardCommitted, now } = deps;
+  const { branches, effects, access, reconciler, lifecycle, onFastForwardCommitted } = deps;
 
   async function commitFiles(
     requester: Requester,
@@ -169,7 +168,6 @@ export function createArtifactCommitWriter(deps: {
             token,
             existingSelf?.id,
             params.namespace,
-            params.scopeId,
           );
 
           const branch = await lifecycle.ensureReadyBranchForWrite(requester, connection, token, subject);
@@ -227,38 +225,20 @@ export function createArtifactCommitWriter(deps: {
             return { effect, branch, connection, commitSha: effect.commitSha!, fileShas };
           }
           if (effect.state === 'abandoned') throw effectFailure('ATTACHMENT_ABANDONED', effect.id);
-          if (params.namespace === 'workers') {
-            if (effect.state === 'failed' || effect.state === 'uncertain' || effect.state === 'in_flight') {
-              effect = await reconciler.reconcileEffectLocked(effect, connection, token, requester, { releaseOnAbsence: true });
-              if (effect.state === 'confirmed') {
-                return {
-                  effect,
-                  branch: branches.getForUser(connectionId, requester.id) ?? branch,
-                  connection,
-                  commitSha: effect.commitSha!,
-                  fileShas,
-                };
-              }
-              if (effect.state !== 'reserved') {
-                throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
-              }
+          if (effect.state === 'uncertain' || effect.state === 'in_flight') {
+            effect = await reconciler.reconcileEffectLocked(effect, connection, token, requester);
+            if (effect.state === 'confirmed') {
+              return {
+                effect,
+                branch: branches.getForUser(connectionId, requester.id) ?? branch,
+                connection,
+                commitSha: effect.commitSha!,
+                fileShas,
+              };
             }
-          } else {
-            if (effect.state === 'uncertain' || effect.state === 'in_flight') {
-              effect = await reconciler.reconcileEffectLocked(effect, connection, token, requester);
-              if (effect.state === 'confirmed') {
-                return {
-                  effect,
-                  branch: branches.getForUser(connectionId, requester.id) ?? branch,
-                  connection,
-                  commitSha: effect.commitSha!,
-                  fileShas,
-                };
-              }
-              throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
-            }
-            if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
+            throw effectFailure(effect.state === 'failed' ? 'ATTACHMENT_CONFLICT' : 'ATTACHMENT_UNCERTAIN', effect.id);
           }
+          if (effect.state === 'failed') throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
 
           const api = access.client(
             connection,
@@ -270,7 +250,6 @@ export function createArtifactCommitWriter(deps: {
             subject,
           );
           access.invalidateVerifiedRepo(connection);
-          let existingWorkerBlobSha: string | null = null;
           try {
             const repo = await api.verifyRepository();
             if (repo.pushAllowed === false) {
@@ -282,24 +261,6 @@ export function createArtifactCommitWriter(deps: {
                 const existing = await api.pathBlob(file.repositoryPath, baseCommitSha);
                 if (existing) throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
               }
-            } else if (params.namespace === 'workers') {
-              const existing = await api.pathBlob(primaryFile.repositoryPath, baseCommitSha);
-              if (existing) {
-                if (existing.kind === 'file' && existing.sha === primaryFile.expectedBlobSha) {
-                  existingWorkerBlobSha = existing.sha;
-                } else {
-                  effects.begin(effect.id, branchName);
-                  effects.fail(effect.id, {
-                    kind: 'provider_unavailable',
-                    providerRef: branchName,
-                    path: effect.repositoryPath,
-                    blobSha: existing.kind === 'file' ? existing.sha : null,
-                    commitSha: baseCommitSha,
-                    observedAt: now(),
-                  });
-                  throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-                }
-              }
             }
           } catch (error) {
             if (error instanceof ApiFailure) throw error;
@@ -307,17 +268,6 @@ export function createArtifactCommitWriter(deps: {
           }
 
           effect = effects.begin(effect.id, branchName)!;
-          if (existingWorkerBlobSha !== null) {
-            const confirmed = effects.confirm(effect.id, {
-              kind: 'path_confirmed',
-              providerRef: branchName,
-              path: effect.repositoryPath,
-              blobSha: existingWorkerBlobSha,
-              commitSha: baseCommitSha,
-              observedAt: now(),
-            })!;
-            return { effect: confirmed, branch, connection, commitSha: baseCommitSha, fileShas };
-          }
 
           let verifying = false;
           let writeDispatched = false;
@@ -402,32 +352,6 @@ export function createArtifactCommitWriter(deps: {
                           throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
                         }
                       }
-                    } else if (params.namespace === 'workers') {
-                      const existing = await api.pathBlob(primaryFile.repositoryPath, currentBaseSha);
-                      if (existing) {
-                        if (existing.kind === 'file' && existing.sha === primaryFile.expectedBlobSha) {
-                          const confirmed = effects.confirm(effect.id, {
-                            kind: 'path_confirmed',
-                            providerRef: branchName,
-                            path: effect.repositoryPath,
-                            blobSha: existing.sha,
-                            commitSha: currentBaseSha,
-                            observedAt: now(),
-                          })!;
-                          const currentBranch = branches.getForUser(connectionId, requester.id) ?? branch;
-                          committedHeadSha = currentBaseSha;
-                          return {
-                            effect: confirmed,
-                            branch: currentBranch,
-                            connection,
-                            commitSha: currentBaseSha,
-                            fileShas,
-                          };
-                        }
-                        effects.fail(effect.id, reconciler.evidence(null, branchName, 'provider_unavailable'));
-                        effectSettled = true;
-                        throw effectFailure('ATTACHMENT_CONFLICT', effect.id);
-                      }
                     }
                     if (attempt < MAX_CAS_ATTEMPTS) continue;
                     effects.fail(effect.id, reconciler.evidence(effect.repositoryPath, branchName, 'path_absent'));
@@ -475,14 +399,13 @@ export function createArtifactCommitWriter(deps: {
             }
           } catch (error) {
             if (effectSettled) throw error;
-            if (isEffectFailure(error)) {
+            if (verifying || isEffectFailure(error)) {
               effects.uncertain(effect.id, reconciler.evidence(null, branchName, 'provider_unavailable'));
-              throw error;
-            }
-            if (verifying) {
-              effects.uncertain(effect.id, reconciler.evidence(null, branchName, 'provider_unavailable'));
-              if (error instanceof ApiFailure || error instanceof ProviderFailure) throw providerFailure(error, effect.id);
-              throw effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
+              const failure = error instanceof ApiFailure || error instanceof ProviderFailure
+                ? providerFailure(error, effect.id) : effectFailure('ATTACHMENT_UNCERTAIN', effect.id);
+              // A verification GET can be rate-limited even though the commit succeeded.
+              failure.effectState = 'uncertain';
+              throw failure;
             }
             if (error instanceof BeforeDispatchFailure) {
               effects.fail(effect.id, reconciler.evidence(effect.repositoryPath, branchName, 'path_absent'));

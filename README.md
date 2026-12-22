@@ -30,7 +30,7 @@ in the repository.
    Git locally or explicitly confirm the reviewed head in the portal. A
    completed review never triggers an automatic merge.
 
-GitHub.com issues support all three modes below. [Classic Git](docs/operations.md#classic-git)
+GitHub.com issues support both modes below. [Classic Git](docs/operations.md#classic-git)
 connects a trusted repository on the factory host without a Git server or
 repository grant. It uses **factory-managed only**, with a private clone per
 run. Issues, local pull requests and run history live on a separate branch in
@@ -40,7 +40,6 @@ that repository.
 |---|---|---|
 | **GitHub-managed** | GitHub's Copilot cloud agent | The repository must allow Copilot assignment. GitHub controls the agent environment. |
 | **Factory-managed** | Local SDK sessions on the factory host | File and shell tools run as the factory user. **Not a sandbox**: use trusted repositories only. |
-| **Bring your own compute (BYOC)** | A container per pass on a [paired runner](docs/operations.md#pair-a-runner) | Use your own compute, pinned skills and plugins, and remote HTTPS MCP tools. The runner needs its own Copilot authorization and a working container engine. |
 
 The runtime stays fixed for the run. [Compare requirements and limits](docs/architecture/runtime-capability-matrix.md)
 before granting access. Running the agent locally still sends model requests

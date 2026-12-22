@@ -44,7 +44,7 @@ it('preserves punctuation, long words and separate replacement pairs without ren
 });
 
 it('keeps the distinguishing leaf of a long path and exposes the full identifier', () => {
-  const text = 'src/server/slices/runs/runtimes/byoc/watch.ts';
+  const text = 'src/server/slices/runs/runtimes/github-managed/watch.ts';
   apps.push(mount(MiddleTruncate, { target, props: { text, maxChars: 24, mono: true } }));
   expect(target.textContent).toMatch(/^src.*….*watch\.ts$/);
   expect(target.querySelector('[data-full-text]')?.getAttribute('data-full-text')).toBe(text);

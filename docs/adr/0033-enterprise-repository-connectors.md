@@ -3,7 +3,7 @@ status: proposed
 date: 2026-12-17
 supersedes: []
 superseded_by: []
-amends: ["0015", "0022", "0009"]
+amends: ["0015", "0022"]
 amended_by: []
 ---
 
@@ -32,8 +32,7 @@ that enterprise connections are available.
   separate platform rollouts or connect/triage-only delivery.
 - [ADR 0015](0015-one-connector-per-platform-and-azure-devops-writes.md),
   [ADR 0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) and
-  [ADR 0009](0009-byoc-credentials-are-issued-on-demand-and-rotated.md) are proposals
-  whose older authorization, identity and token-scope assumptions need clarification.
+  the current connector implementation differ on authorization, identity and token scope.
 
 ## Decision
 
@@ -68,10 +67,9 @@ that enterprise connections are available.
    CAS. Azure artifact provenance, native image rendering and head-bound completion
    MUST meet the approved proof requirements before parity or merge claims.
 10. Runs MUST use capability-based admission without runtime/account fallback.
-    Azure DevOps MUST NOT use GitHub-managed runs. Deferred BYOC capabilities remain
-    deferred; enterprise/bearer runner access MUST be explicitly negotiated.
+    Only GitHub.com may offer GitHub-managed runs (ADR 0037).
 11. Per-operation Entra token issuance MUST NOT be described as repository-, branch-
-    or operation-scoped authority. Stopping/unpairing MUST block new issuance but
+    or operation-scoped authority. Stopping a run or revoking a grant MUST block new issuance but
     MUST NOT promise immediate revocation of an issued access token.
 12. Azure Boards native identity MUST be separate from a repository run target.
     Resolved work items MUST remain open under the current implemented state mapping.
@@ -95,9 +93,9 @@ that enterprise connections are available.
 - **Cost:** profile replacement and unresolved effects need explicit recovery;
   legacy rows cannot always be upgraded automatically.
 - **Cost:** tenant policy can make secretless hosted authorization unavailable.
-- **Follow-ups:** complete the approved plan, native handoff, provider adapters and
-  runner negotiation. Required live proofs remain deferred at the owner's request
-  and still block final acceptance/merge. Do not claim mocked tests prove parity.
+- **Follow-ups:** complete the approved plan, native handoff and provider adapters.
+  Required live proofs remain deferred at the owner's request and still block
+  final acceptance/merge. Do not claim mocked tests prove parity.
 
 ## References
 
@@ -105,6 +103,6 @@ that enterprise connections are available.
 - [Implementation plan](../superpowers/plans/2026-12-17-repo-connectors-ghe-azure-devops.md)
 - [Current architecture](../architecture/README.md) and [data model](../architecture/data-model.md)
 - [Threat model](../architecture/threat-model.md) and [runtime matrix](../architecture/runtime-capability-matrix.md)
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md),
+- [ADR 0037](0037-two-execution-runtimes.md),
   [ADR 0011](0011-one-owner-per-factory-and-every-capability-on.md) and
   [ADR 0032](0032-vertical-slice-architecture-across-shared-server-and-web.md)

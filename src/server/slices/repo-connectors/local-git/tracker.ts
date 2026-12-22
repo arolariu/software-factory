@@ -246,7 +246,7 @@ export function createTracker(
         return await settle(op);
       } catch (error) {
         if (onPrepared && error instanceof ApiFailure && store.operation(ownerId, requestId)?.state === 'failed') {
-          error.effectFailed = true;
+          error.effectState = 'failed';
         }
         throw error;
       }

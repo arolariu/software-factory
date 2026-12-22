@@ -146,7 +146,7 @@ export type RunRow = {
   id: string; requester_id: string; connection_id: string; repo_id: string; identity_id: string; connection_generation: number;
   copilot_account_id: string; repo_owner: string; repo_name: string; provider_repo_id: string; default_branch: string;
   requester_login: string; requester_github_id: string; work_item_key: string; parent_issue_number: number; title: string;
-  issue_url: string; work_mode: WorkMode; runner_id: string | null; custom_instructions: string | null;
+  issue_url: string; work_mode: WorkMode; custom_instructions: string | null;
   planner_model: string; planner_effort: string | null; implementer_model: string;
   implementer_effort: string | null; reviewer_model: string; reviewer_effort: string | null; reviewer_same_family: number;
   merger_model: string | null; merger_effort: string | null;
@@ -313,7 +313,7 @@ export const toRun = (row: RunRow): RunRecord => ({
   repoName: row.repo_name, providerRepoId: row.provider_repo_id, defaultBranch: row.default_branch,
   requesterLogin: row.requester_login, requesterGithubId: row.requester_github_id, workItemKey: row.work_item_key,
   parentIssueNumber: row.parent_issue_number, title: row.title, issueUrl: row.issue_url, workMode: row.work_mode,
-  runnerId: row.runner_id, customInstructions: row.custom_instructions,
+  customInstructions: row.custom_instructions,
   planner: { model: row.planner_model, reasoningEffort: row.planner_effort },
   implementer: { model: row.implementer_model, reasoningEffort: row.implementer_effort },
   reviewer: { model: row.reviewer_model, reasoningEffort: row.reviewer_effort, sameFamily: row.reviewer_same_family === 1 },

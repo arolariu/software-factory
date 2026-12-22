@@ -1,10 +1,10 @@
-import { mkdtempDisposableSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempDisposableSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import SQLite from 'better-sqlite3';
 import { expect, it } from 'vitest';
 import { lifecycleActivitySourceVersion } from '../security/activity-redact.js';
-import { hasCurrentSchema, migrate, schemaVersion } from './migrations.js';
+import { hasCurrentSchema, migrate, migrations, schemaVersion } from './migrations.js';
 import { openDatabase } from './open.js';
 
 const SQL_RUN_STATES = [
@@ -14,51 +14,195 @@ const SQL_RUN_STATES = [
 ] as const;
 const SQL_TERMINAL_RUN_STATES = ['completed', 'rejected', 'stopped', 'failed'] as const;
 
-function migrated() {
+function migrated(version = schemaVersion) {
   const db = new SQLite(':memory:');
   db.pragma('foreign_keys = ON');
-  migrate(db);
+  migrate(db, migrations.slice(0, version));
   return db;
 }
 
-function rollbackMigration35(db: SQLite.Database) {
+function previousInstallation() {
+  const db = migrated(53);
   db.exec(`
-    DROP TABLE run_takeover_intents;
-    DROP INDEX one_active_run_per_issue;
-    DROP INDEX runs_due;
-    ALTER TABLE runs DROP COLUMN sync_mode;
-    ALTER TABLE runs DROP COLUMN owner_device_id;
-    ALTER TABLE runs DROP COLUMN owner_device_name;
-    ALTER TABLE runs DROP COLUMN ownership_epoch;
-    ALTER TABLE runs DROP COLUMN snapshot_version;
-    ALTER TABLE runs DROP COLUMN synced_snapshot_version;
-    ALTER TABLE runs DROP COLUMN legacy_free_text_redacted;
-    ALTER TABLE runs DROP COLUMN remote_blob_sha;
-    CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
-      WHERE state NOT IN ('completed', 'rejected', 'stopped', 'failed');
-    CREATE INDEX runs_due ON runs(next_poll_at)
-      WHERE state NOT IN ('completed', 'rejected', 'stopped', 'failed');
-    CREATE TABLE run_requests_prev (
-      requester_id TEXT NOT NULL REFERENCES users(id),
-      request_id TEXT NOT NULL,
-      kind TEXT NOT NULL CHECK (kind IN ('start', 'plan_decision', 'action', 'stop')),
-      fingerprint TEXT NOT NULL,
-      run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-      operation_id TEXT NOT NULL UNIQUE,
-      created_at INTEGER NOT NULL,
-      PRIMARY KEY (requester_id, request_id)
-    ) STRICT;
-    INSERT INTO run_requests_prev SELECT * FROM run_requests;
-    DROP TABLE run_requests;
-    ALTER TABLE run_requests_prev RENAME TO run_requests;
+    INSERT INTO users VALUES ('u');
+    INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i','u','github','github.com','42');
+    INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
+      VALUES ('r','github','github.com','1','2','https://github.com/org/repo');
+    INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c','r','u','i',1);
+    INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,'gateway-ref',1);
+    INSERT INTO runners (id,user_id,public_key,name,platform,arch,version,protocol_version,state,created_at,updated_at)
+      VALUES ('machine','u','key','box','linux','x64','1',1,'paired',1,1);
+    INSERT INTO run_defaults VALUES ('u','byoc','planner','implementer','reviewer',11,'merger');
+    INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
+      repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
+      parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
+      state,next_poll_at,created_at,updated_at,activity_finalized_at)
+      VALUES ('run','u','c','r','i',1,'account','org','repo','2','main','owner','42','7',7,'Existing',
+        'https://github.com/org/repo/issues/7','factory_managed','model','auto','auto',0,'completed',1,1,500,500);
+    INSERT INTO run_sessions (id,run_id,role,work_mode,model,active,created_at,updated_at)
+      VALUES ('session','run','planner','factory_managed','model',0,1,1);
+    INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
+      VALUES ('run','engine','old','engine.started','lifecycle',1,'info','Started','{}',1),
+             ('run','factory_managed','pruned','other','other',4,'info','Pruned','{}',2);
+    DELETE FROM run_activity_events WHERE event_id='pruned';
+    INSERT INTO job_records VALUES ('c','u','daily','${'a'.repeat(40)}','Daily','','active',1,'0 7 * * *','UTC',
+      'main','model','medium','factory_managed','[]','[]','report_only','2026-12-10T07:00:00Z','2026-12-10T07:00:00Z',NULL,NULL,NULL);
+    INSERT INTO job_versions VALUES ('c','daily',1,'${'a'.repeat(40)}','2026-12-10T07:00:00Z','',
+      '{"runtime":"factory_managed","skills":[],"mcpServers":[]}', 'Report');
+    INSERT INTO job_runs VALUES ('c','daily','manual','${'a'.repeat(40)}',1,'manual',NULL,1,'instance',
+      '2026-12-10T07:45:00Z','2026-12-10T07:00:00Z',NULL,0,'factory_managed','model','medium',
+      'report_only',NULL,'running','',NULL,NULL,NULL,NULL,'[]');
+    INSERT INTO job_pending_completions VALUES ('c','u','daily','manual','{"runtime":"factory_managed"}',1,1,1);
+    INSERT INTO artifact_effects (id,user_id,connection_id,scope_id,namespace,operation,request_id,branch_name,
+      repository_path,display_name,mime_type,size_bytes,content_digest,host,state,reserved_at,updated_at)
+      VALUES ('effect','u','c','scope','workers','put_artifact','req','software-factory-artifacts-owner',
+        'workers/device.json','device.json','application/json',10,'${'a'.repeat(64)}','github.com','failed',1,1);
   `);
+  return db;
 }
 
-function rollbackMigrations33To35(db: SQLite.Database) {
-  rollbackMigration35(db);
-  db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata; ALTER TABLE artifact_branches DROP COLUMN last_hydrated_commit_sha');
-  db.exec('DROP TABLE factory_instance');
-}
+it('creates only the current two-mode schema on fresh installs', () => {
+  const db = migrated();
+  try {
+    expect(db.prepare("SELECT name FROM pragma_table_info('runs') WHERE name='runner_id'").get()).toBeUndefined();
+    expect(db.prepare(`SELECT name FROM sqlite_schema WHERE type='table'
+      AND (name GLOB 'byoc_*' OR name GLOB 'runner*' OR name LIKE '%loadout%')`).all()).toEqual([]);
+    expect(db.pragma('user_version', { simple: true })).toBe(55);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    db.exec('DROP TABLE identity_retired_credentials');
+    expect(hasCurrentSchema(db)).toBe(false);
+  } finally { db.close(); }
+});
+
+it('upgrades v53 without rerouting work, reusing activity cursors or dropping owner definitions', () => {
+  const db = previousInstallation();
+  try {
+    db.exec(`
+      INSERT INTO runner_copilot_grants VALUES ('g','machine','u','i','github.com','binding','grant-ref','active',1,1,NULL);
+      INSERT INTO runner_copilot_flows VALUES ('f','machine','u','session','pending','flow-ref',10,2,3);
+      INSERT INTO mcp_servers VALUES ('seed','software-factory','builtin',NULL,1,NULL);
+      INSERT INTO mcp_server_versions VALUES ('seed',1,'builtin','{}',60000,'builtin:software-factory','[]','release','1',NULL,1);
+      INSERT INTO default_loadout_settings VALUES ('u',1);
+      INSERT INTO default_loadout_tools VALUES ('u','planner','seed','get_run_context');
+      INSERT INTO plugins VALUES ('p','tools','Tools','authored',NULL,1);
+      INSERT INTO mcp_servers VALUES ('mine','tools-docs','owner',NULL,1,'p');
+      INSERT INTO mcp_server_versions VALUES ('mine',1,'http','{}',30000,'https://example.org','[]','owner',NULL,NULL,1);
+      INSERT INTO mcp_server_secrets VALUES ('mine','DOCS','owner-ref','https://example.org',1);
+      INSERT INTO mcp_tool_listings VALUES ('saved','mine',1,'https://example.org','listed','[]',1,1),
+        ('unreviewed','mine',1,'https://example.org','runner','[]',2,NULL),
+        ('seed-list','seed',1,'builtin:software-factory','runner','[]',3,3);
+    `);
+    migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.pragma('foreign_key_check')).toEqual([]);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(db.prepare('SELECT * FROM run_defaults').get()).toEqual({
+      user_id: 'u', work_mode: null, planner_model: 'planner', implementer_model: 'implementer',
+      reviewer_model: 'reviewer', merger_model: 'merger', updated_at: 11,
+    });
+    expect(db.prepare('SELECT work_mode, activity_finalized_at FROM runs').get())
+      .toEqual({ work_mode: 'factory_managed', activity_finalized_at: 500 });
+    expect(db.prepare('SELECT id, work_mode FROM run_sessions').get()).toEqual({ id: 'session', work_mode: 'factory_managed' });
+    db.exec(`INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
+      VALUES ('run','engine','new','engine.ended','lifecycle',1,'info','Ended','{}',3)`);
+    expect(db.prepare('SELECT seq FROM run_activity_events ORDER BY seq').pluck().all()).toEqual([1, 3]);
+    expect(db.prepare('SELECT id,owner_plugin_id FROM mcp_servers').all()).toEqual([{ id: 'mine', owner_plugin_id: 'p' }]);
+    expect(db.prepare('SELECT vault_ref FROM mcp_server_secrets').pluck().all()).toEqual(['owner-ref']);
+    expect(db.prepare('SELECT id, source, accepted_at FROM mcp_tool_listings ORDER BY rowid').all()).toEqual([
+      { id: 'saved', source: 'listed', accepted_at: 1 },
+      { id: 'unreviewed', source: 'runner', accepted_at: null },
+    ]);
+    for (const sql of [
+      "INSERT INTO mcp_tool_listings VALUES ('new','mine',1,'https://example.org','runner','[]',4,NULL)",
+      "UPDATE mcp_tool_listings SET source='runner' WHERE id='saved'",
+      "UPDATE mcp_tool_listings SET accepted_at=4 WHERE id='unreviewed'",
+    ]) expect(() => db.exec(sql)).toThrow('read-only');
+    expect(db.prepare('SELECT credential_ref FROM identity_retired_credentials ORDER BY 1').pluck().all())
+      .toEqual(['flow-ref', 'gateway-ref', 'grant-ref']);
+    expect(db.prepare('SELECT id FROM artifact_effects').all()).toEqual([]);
+    expect(db.prepare('SELECT runtime FROM job_runs').pluck().get()).toBe('factory_managed');
+    expect(db.prepare('SELECT attempts FROM job_pending_completions').pluck().get()).toBe(1);
+    for (const sql of [
+      "UPDATE run_defaults SET work_mode='byoc'", "UPDATE runs SET work_mode='byoc'",
+      "UPDATE run_sessions SET work_mode='byoc'", "UPDATE run_activity_events SET runtime_source='byoc'",
+      "UPDATE job_records SET runtime='byoc'", "UPDATE job_runs SET runtime='byoc'",
+    ]) expect(() => db.exec(sql)).toThrow('CHECK');
+    expect(() => db.exec('UPDATE mcp_server_versions SET timeout_ms=2000')).toThrow('server versions are immutable');
+  } finally { db.close(); }
+});
+
+it.each([
+  [53, 'owned'], [54, 'owned'], [53, 'mirrored'],
+] as const)('rechecks v%i hydration evidence only for locally owned runs (%s)', (version, mode) => {
+  const db = previousInstallation();
+  const head = 'b'.repeat(40);
+  try {
+    migrate(db, migrations.slice(0, version));
+    db.prepare('UPDATE runs SET sync_mode = ?').run(mode);
+    db.prepare(`INSERT INTO artifact_branches (
+      connection_id,user_id,host,owner_alias,branch_name,state,last_factory_commit_sha,
+      last_hydrated_commit_sha,observed_head_sha,etag,created_at,updated_at
+    ) VALUES ('c','u','github.com','owner','software-factory-artifacts-owner','ready',?,?,?,'"unchanged"',1,1)`)
+      .run(head, head, head);
+    if (mode === 'owned') {
+      db.exec(`INSERT INTO artifact_metadata_outbox
+        (connection_id,user_id,entity_kind,entity_key,repository_path,target_version,next_attempt_at,updated_at)
+        VALUES ('c','u','run','run','runs/run.json',2,1,1)`);
+    }
+    migrate(db);
+    expect(hasCurrentSchema(db)).toBe(true);
+    expect(db.prepare('SELECT last_factory_commit_sha, last_hydrated_commit_sha, etag FROM artifact_branches').get())
+      .toEqual({ last_factory_commit_sha: head, last_hydrated_commit_sha: mode === 'owned' ? null : head, etag: '"unchanged"' });
+    expect(db.prepare('SELECT target_version FROM artifact_metadata_outbox').pluck().all()).toEqual(mode === 'owned' ? [2] : []);
+  } finally { db.close(); }
+});
+
+it('preserves a same-named owner server, its secret and a supported default', () => {
+  const db = previousInstallation();
+  try {
+    db.exec(`
+      UPDATE run_defaults SET work_mode='github_managed';
+      INSERT INTO mcp_servers VALUES ('mine','software-factory','owner',NULL,1,NULL);
+      INSERT INTO mcp_server_versions VALUES ('mine',1,'http','{}',30000,'https://example.org','[]','owner',NULL,NULL,1);
+      INSERT INTO mcp_server_secrets VALUES ('mine','DOCS','owner-ref','https://example.org',1);
+      INSERT INTO runner_copilot_flows VALUES ('f','machine','u','session','pending','owner-ref',10,2,3);
+    `);
+    migrate(db);
+    expect(db.prepare('SELECT work_mode FROM run_defaults').pluck().get()).toBe('github_managed');
+    expect(db.prepare('SELECT id FROM mcp_servers').pluck().all()).toEqual(['mine']);
+    expect(db.prepare('SELECT vault_ref FROM mcp_server_secrets').pluck().get()).toBe('owner-ref');
+    expect(db.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual(['gateway-ref']);
+  } finally { db.close(); }
+});
+
+it.each([
+  ['run', "UPDATE runs SET work_mode='byoc', runner_id='machine'"],
+  ['session', "UPDATE run_sessions SET work_mode='byoc'"],
+  ['session on a different supported runtime', "UPDATE run_sessions SET work_mode='github_managed'"],
+  ['activity', "UPDATE run_activity_events SET runtime_source='byoc'"],
+  ['job', "UPDATE job_records SET runtime='byoc'"],
+  ['job version', `UPDATE job_versions SET contract_json='{"runtime":"byoc"}'`],
+  ['job assignment', `UPDATE job_versions SET contract_json='{"runtime":"factory_managed","skills":["one"],"mcpServers":[]}'`],
+  ['execution', "UPDATE job_runs SET runtime='byoc'"],
+  ['completion', `UPDATE job_pending_completions SET run_doc_json='{"runtime":"byoc"}'`],
+  ['outstanding write', "UPDATE artifact_effects SET state='uncertain'"],
+  ['reserved write', "UPDATE artifact_effects SET state='reserved'"],
+])('blocks the upgrade and leaves v53 intact: %s', (_, change) => {
+  const db = previousInstallation();
+  try {
+    db.exec(change);
+    const history = db.prepare('SELECT r.work_mode AS run, s.work_mode AS session FROM runs r JOIN run_sessions s ON s.run_id=r.id');
+    const original = history.all();
+    expect(() => migrate(db)).toThrow(/Upgrade blocked: .*previous version/);
+    expect(db.pragma('user_version', { simple: true })).toBe(53);
+    expect(db.pragma('foreign_keys', { simple: true })).toBe(1);
+    expect(history.all()).toEqual(original);
+    expect(db.prepare('SELECT gateway_key_ref FROM byoc_settings').pluck().get()).toBe('gateway-ref');
+    expect(db.prepare('SELECT work_mode FROM run_defaults').pluck().get()).toBe('byoc');
+    expect(db.prepare("SELECT name FROM sqlite_schema WHERE name='identity_retired_credentials'").all()).toEqual([]);
+  } finally { db.close(); }
+});
 
 it('rejects migration gaps and downgrades without overwriting the existing version', () => {
   const directory = mkdtempSync(join(tmpdir(), 'factory-migration-'));
@@ -75,212 +219,11 @@ it('rejects migration gaps and downgrades without overwriting the existing versi
   }
 });
 
-function rollbackBrainstorms(db: SQLite.Database) {
-  db.exec(`DROP TABLE IF EXISTS issue_brainstorm_steps; DROP TABLE IF EXISTS issue_brainstorm_rounds;
-    DROP TABLE issue_brainstorm_publications; DROP TABLE issue_brainstorm_requests;
-    DROP TABLE issue_brainstorm_votes; DROP TABLE issue_brainstorm_versions;
-    DROP TABLE issue_brainstorm_posts; DROP TABLE issue_brainstorms;`);
-}
-
-function rollbackMigrations43To45(db: SQLite.Database) {
-  rollbackBrainstorms(db);
-  db.exec('DROP TABLE run_local_history');
-  db.exec('DROP TABLE local_git_operations; DROP TABLE local_git_bindings; DROP TABLE local_git_selections;');
-  const fkEnabled = db.pragma('foreign_keys', { simple: true }) === 1;
-  if (fkEnabled) db.pragma('foreign_keys = OFF');
-  try {
-    db.exec(`
-      DROP TABLE identity_linked_flows;
-      DROP TABLE repo_connector_bindings;
-      DROP TABLE connector_profiles;
-      DROP TABLE identity_grant_bindings;
-      DROP TABLE byoc_tool_audit;
-      DROP TABLE byoc_questions;
-      DROP TABLE byoc_leases;
-      ALTER TABLE runners DROP COLUMN copilot_token_lent;
-      ALTER TABLE runners DROP COLUMN engine_available;
-      DROP TABLE run_loadout_blobs;
-      DROP TABLE run_loadout_items;
-      DROP TABLE run_loadouts;
-      DROP TABLE default_loadout_plugins;
-
-      CREATE TABLE run_defaults_prev (
-        user_id TEXT NOT NULL PRIMARY KEY REFERENCES users(id),
-        work_mode TEXT CHECK (work_mode IS NULL OR work_mode IN ('github_managed', 'factory_managed')),
-        planner_model TEXT CHECK (planner_model IS NULL OR length(planner_model) BETWEEN 1 AND 128),
-        implementer_model TEXT CHECK (implementer_model IS NULL OR length(implementer_model) BETWEEN 1 AND 128),
-        reviewer_model TEXT CHECK (reviewer_model IS NULL OR length(reviewer_model) BETWEEN 1 AND 128),
-        updated_at INTEGER NOT NULL,
-        merger_model TEXT CHECK (merger_model IS NULL OR length(merger_model) BETWEEN 1 AND 128)
-      ) STRICT;
-      INSERT INTO run_defaults_prev (user_id, work_mode, planner_model, implementer_model, reviewer_model, updated_at, merger_model)
-      SELECT user_id, work_mode, planner_model, implementer_model, reviewer_model, updated_at, merger_model FROM run_defaults;
-      DROP TABLE run_defaults;
-      ALTER TABLE run_defaults_prev RENAME TO run_defaults;
-
-      CREATE TABLE runs_prev (
-        id TEXT NOT NULL PRIMARY KEY,
-        requester_id TEXT NOT NULL REFERENCES users(id),
-        connection_id TEXT NOT NULL REFERENCES repo_connections(id),
-        repo_id TEXT NOT NULL REFERENCES repositories(id),
-        identity_id TEXT NOT NULL REFERENCES identities(id),
-        connection_generation INTEGER NOT NULL CHECK (connection_generation > 0),
-        copilot_account_id TEXT NOT NULL,
-        repo_owner TEXT NOT NULL,
-        repo_name TEXT NOT NULL,
-        provider_repo_id TEXT NOT NULL,
-        default_branch TEXT NOT NULL,
-        requester_login TEXT NOT NULL,
-        requester_github_id TEXT NOT NULL,
-        work_item_key TEXT NOT NULL,
-        parent_issue_number INTEGER NOT NULL CHECK (parent_issue_number > 0),
-        title TEXT NOT NULL CHECK (length(title) <= 1024),
-        issue_url TEXT NOT NULL,
-        work_mode TEXT NOT NULL CHECK (work_mode IN ('github_managed', 'factory_managed')),
-        planner_model TEXT NOT NULL CHECK (length(planner_model) BETWEEN 1 AND 128),
-        planner_effort TEXT CHECK (planner_effort IS NULL OR length(planner_effort) BETWEEN 1 AND 32),
-        implementer_model TEXT NOT NULL CHECK (length(implementer_model) BETWEEN 1 AND 128),
-        implementer_effort TEXT CHECK (implementer_effort IS NULL OR length(implementer_effort) BETWEEN 1 AND 32),
-        reviewer_model TEXT NOT NULL CHECK (length(reviewer_model) BETWEEN 1 AND 128),
-        reviewer_effort TEXT CHECK (reviewer_effort IS NULL OR length(reviewer_effort) BETWEEN 1 AND 32),
-        reviewer_same_family INTEGER NOT NULL CHECK (reviewer_same_family IN (0, 1)),
-        conflict_max_attempts INTEGER NOT NULL DEFAULT 3 CHECK (conflict_max_attempts > 0),
-        conflict_stage_ms INTEGER NOT NULL DEFAULT 1800000 CHECK (conflict_stage_ms > 0),
-        state TEXT NOT NULL CHECK (state IN ('planning', 'awaiting_approval', 'filing', 'working', 'waiting_for_merge',
-          'resolving_conflicts', 'ready_for_review', 'completed', 'needs_attention', 'needs_auth', 'needs_recovery', 'stopping',
-          'rejected', 'stopped', 'failed')),
-        resume_state TEXT CHECK (resume_state IS NULL OR resume_state IN ('planning', 'awaiting_approval', 'filing',
-          'working', 'waiting_for_merge', 'resolving_conflicts', 'ready_for_review', 'stopping')),
-        attention_code TEXT CHECK (attention_code IS NULL OR length(attention_code) BETWEEN 1 AND 80),
-        attention_note TEXT CHECK (attention_note IS NULL OR length(attention_note) <= 4000),
-        pending_feedback TEXT CHECK (pending_feedback IS NULL OR length(pending_feedback) BETWEEN 1 AND 4000),
-        plan_correction_used INTEGER NOT NULL DEFAULT 0 CHECK (plan_correction_used IN (0, 1)),
-        pull_number INTEGER CHECK (pull_number IS NULL OR pull_number > 0),
-        pull_url TEXT,
-        pull_head_sha TEXT,
-        next_poll_at INTEGER NOT NULL,
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        pull_draft INTEGER CHECK (pull_draft IS NULL OR pull_draft IN (0, 1)),
-        custom_instructions TEXT CHECK (custom_instructions IS NULL OR
-          (instr(custom_instructions, char(0)) = 0 AND length(custom_instructions) BETWEEN 1 AND 4000)),
-        merger_model TEXT CHECK (merger_model IS NULL OR length(merger_model) BETWEEN 1 AND 128),
-        sync_mode TEXT NOT NULL DEFAULT 'owned' CHECK (sync_mode IN ('owned', 'mirrored')),
-        owner_device_id TEXT CHECK (owner_device_id IS NULL OR length(owner_device_id) BETWEEN 1 AND 128),
-        owner_device_name TEXT CHECK (owner_device_name IS NULL OR length(owner_device_name) BETWEEN 1 AND 64),
-        ownership_epoch INTEGER NOT NULL DEFAULT 1 CHECK (ownership_epoch >= 1),
-        snapshot_version INTEGER NOT NULL DEFAULT 1 CHECK (snapshot_version >= 1),
-        synced_snapshot_version INTEGER NOT NULL DEFAULT 0 CHECK (synced_snapshot_version >= 0),
-        legacy_free_text_redacted INTEGER NOT NULL DEFAULT 0 CHECK (legacy_free_text_redacted IN (0, 1)),
-        remote_blob_sha TEXT CHECK (remote_blob_sha IS NULL OR (length(remote_blob_sha) BETWEEN 40 AND 64 AND remote_blob_sha NOT GLOB '*[^0-9a-f]*')),
-        merger_effort TEXT CHECK (merger_effort IS NULL OR length(merger_effort) BETWEEN 1 AND 32),
-        activity_finalized_at INTEGER,
-        CHECK ((pull_number IS NULL) = (pull_url IS NULL) AND (pull_number IS NULL) = (pull_head_sha IS NULL))
-      ) STRICT;
-      INSERT INTO runs_prev (
-        id, requester_id, connection_id, repo_id, identity_id, connection_generation, copilot_account_id,
-        repo_owner, repo_name, provider_repo_id, default_branch, requester_login, requester_github_id,
-        work_item_key, parent_issue_number, title, issue_url, work_mode, planner_model, planner_effort,
-        implementer_model, implementer_effort, reviewer_model, reviewer_effort, reviewer_same_family,
-        conflict_max_attempts, conflict_stage_ms, state, resume_state, attention_code, attention_note,
-        pending_feedback, plan_correction_used, pull_number, pull_url, pull_head_sha, next_poll_at,
-        created_at, updated_at, pull_draft, custom_instructions, merger_model, sync_mode, owner_device_id,
-        owner_device_name, ownership_epoch, snapshot_version, synced_snapshot_version,
-        legacy_free_text_redacted, remote_blob_sha, merger_effort, activity_finalized_at
-      )
-      SELECT
-        id, requester_id, connection_id, repo_id, identity_id, connection_generation, copilot_account_id,
-        repo_owner, repo_name, provider_repo_id, default_branch, requester_login, requester_github_id,
-        work_item_key, parent_issue_number, title, issue_url, work_mode, planner_model, planner_effort,
-        implementer_model, implementer_effort, reviewer_model, reviewer_effort, reviewer_same_family,
-        conflict_max_attempts, conflict_stage_ms, state, resume_state, attention_code, attention_note,
-        pending_feedback, plan_correction_used, pull_number, pull_url, pull_head_sha, next_poll_at,
-        created_at, updated_at, pull_draft, custom_instructions, merger_model, sync_mode, owner_device_id,
-        owner_device_name, ownership_epoch, snapshot_version, synced_snapshot_version,
-        legacy_free_text_redacted, remote_blob_sha, merger_effort, activity_finalized_at
-      FROM runs;
-      DROP TABLE runs;
-      ALTER TABLE runs_prev RENAME TO runs;
-      CREATE UNIQUE INDEX one_active_run_per_issue ON runs(repo_id, work_item_key)
-        WHERE sync_mode = 'owned' AND state NOT IN ('stopping', 'completed', 'rejected', 'stopped', 'failed');
-      CREATE INDEX runs_due ON runs(next_poll_at)
-        WHERE sync_mode = 'owned' AND state NOT IN ('completed', 'rejected', 'stopped', 'failed');
-      CREATE INDEX runs_by_connection ON runs(connection_id, created_at DESC, id);
-      CREATE INDEX runs_insights_scope ON runs(requester_id, connection_id, repo_id, id);
-      CREATE INDEX runs_pending_activity_finalization ON runs(updated_at)
-        WHERE activity_finalized_at IS NULL AND state IN ('completed', 'rejected', 'stopped', 'failed');
-
-      CREATE TABLE run_sessions_prev (
-        id TEXT NOT NULL PRIMARY KEY,
-        run_id TEXT NOT NULL REFERENCES runs(id) ON DELETE CASCADE,
-        piece_id TEXT,
-        role TEXT NOT NULL CHECK (role IN ('planner', 'implementer', 'reviewer', 'resolver')),
-        work_mode TEXT NOT NULL CHECK (work_mode IN ('github_managed', 'factory_managed')),
-        model TEXT NOT NULL CHECK (length(model) BETWEEN 1 AND 128),
-        reasoning_effort TEXT CHECK (reasoning_effort IS NULL OR length(reasoning_effort) BETWEEN 1 AND 32),
-        session_id TEXT,
-        session_url TEXT,
-        head_sha TEXT,
-        pending_turn_id TEXT,
-        provider_state TEXT CHECK (provider_state IS NULL OR provider_state IN ('queued', 'in_progress', 'completed',
-          'failed', 'idle', 'waiting_for_user', 'timed_out', 'cancelled')),
-        observed_at INTEGER,
-        read_marker INTEGER,
-        turn_ended_at INTEGER,
-        active INTEGER NOT NULL CHECK (active IN (0, 1)),
-        usage_source TEXT CHECK (usage_source IS NULL OR usage_source IN ('tasks_api', 'sdk')),
-        ai_credits REAL CHECK (ai_credits IS NULL OR ai_credits >= 0),
-        premium_requests REAL CHECK (premium_requests IS NULL OR premium_requests >= 0),
-        created_at INTEGER NOT NULL,
-        updated_at INTEGER NOT NULL,
-        model_source TEXT CHECK (model_source IS NULL OR model_source IN ('configured', 'provider')),
-        FOREIGN KEY (run_id, piece_id) REFERENCES run_pieces(run_id, piece_id),
-        CHECK ((role IN ('planner', 'resolver')) = (piece_id IS NULL)),
-        CHECK ((usage_source IS NULL) = (ai_credits IS NULL AND premium_requests IS NULL))
-      ) STRICT;
-      INSERT INTO run_sessions_prev SELECT * FROM run_sessions;
-      DROP TABLE run_sessions;
-      ALTER TABLE run_sessions_prev RENAME TO run_sessions;
-      CREATE UNIQUE INDEX run_session_ids ON run_sessions(session_id)
-        WHERE session_id IS NOT NULL AND work_mode = 'factory_managed';
-      CREATE UNIQUE INDEX one_active_planner ON run_sessions(run_id) WHERE role = 'planner' AND active = 1;
-      CREATE UNIQUE INDEX one_active_implementer ON run_sessions(run_id, piece_id) WHERE role = 'implementer' AND active = 1;
-      CREATE UNIQUE INDEX one_active_reviewer ON run_sessions(run_id, piece_id, head_sha) WHERE role = 'reviewer' AND active = 1;
-      CREATE UNIQUE INDEX one_active_resolver ON run_sessions(run_id) WHERE role = 'resolver' AND active = 1;
-      CREATE UNIQUE INDEX run_session_run_identity ON run_sessions(run_id, id);
-      CREATE INDEX run_sessions_insights_window ON run_sessions(coalesce(observed_at, updated_at), run_id);
-      CREATE INDEX run_sessions_insights_scope ON run_sessions(run_id, coalesce(observed_at, updated_at));
-      CREATE INDEX run_sessions_insights_order ON run_sessions(run_id, created_at);
-    `);
-  } finally {
-    if (fkEnabled) db.pragma('foreign_keys = ON');
-  }
-}
-
-function rollbackMigrations33To36(db: SQLite.Database) {
-  rollbackMigrations43To45(db);
-  db.exec(dropLocalRunsTables);
-  rollbackMigrations33To35(db);
-}
-
-const dropLocalTurnAgentColumns = 'ALTER TABLE run_local_turns DROP COLUMN agent_scripts_json; ALTER TABLE run_local_turns DROP COLUMN agent_skills_json; ALTER TABLE run_local_turns DROP COLUMN agent_name; ALTER TABLE run_local_turns DROP COLUMN agent_package;';
-const dropUnifiedActivityTables = `${dropLocalTurnAgentColumns} DROP INDEX runs_pending_activity_finalization; DROP TABLE run_activity_events; ALTER TABLE runs DROP COLUMN activity_finalized_at;`;
-const dropPluginsTables = `${dropUnifiedActivityTables} DROP INDEX mcp_servers_by_owner_plugin; ALTER TABLE mcp_servers DROP COLUMN owner_plugin_id; DROP TABLE plugin_files; DROP TABLE plugin_versions; DROP TABLE plugins;`;
-const dropLocalRunsTables = `${dropPluginsTables} DROP TABLE agent_versions; DROP TABLE agents; ALTER TABLE management_settings DROP COLUMN factory_managed_max_concurrent; DROP TABLE run_local_session_events; ALTER TABLE runs DROP COLUMN merger_effort; DROP TABLE run_local_turns; DROP TABLE run_workspaces;`;
-const dropJobsTables = `DROP TABLE job_pending_completions; DROP TABLE job_github_launch_effects; DROP TABLE job_draft_publish_effects; DROP TABLE job_runs; DROP TABLE job_versions; DROP TABLE job_records; DROP job_branch_sync_noop;`.replace(' DROP job_branch_sync_noop;', ' DROP TABLE job_branch_sync; DROP TABLE job_instance_meta;');
-const dropByocTables = 'DROP TABLE runner_copilot_grants; DROP TABLE runner_artifact_snapshots; DROP TABLE runner_artifact_publications; DROP TABLE runner_copilot_flows; DROP TABLE runner_pairings; DROP TABLE runners; DROP TABLE byoc_settings';
-
-const readSql = (name: string) => readFileSync(new URL(`./migrations/${name}.sql`, import.meta.url), 'utf8');
-
 it('restores a v52 backup without turning saved proposals or draft votes into idea verdicts', async () => {
   const directory = mkdtempDisposableSync(join(tmpdir(), 'factory-brainstorm-upgrade-'));
   const file = join(directory.path, 'factory.sqlite');
-  let db = migrated();
+  let db = migrated(52);
   try {
-    rollbackBrainstorms(db);
-    db.exec(readSql('20261218200000-issues-brainstorms'));
-    db.exec(readSql('20261218223046-issues-brainstorm-rosters'));
-    db.pragma('user_version = 52');
     const insert = db.prepare(`INSERT INTO issue_brainstorms VALUES
       (?,'o','c',1,'github','r','a','Orders','{}','[{},{},{},{},{}]',?,30,18,9,0,1,NULL,1)`);
     for (const state of ['ready', 'paused', 'archived', 'publishing', 'published']) insert.run(state, state);
@@ -311,11 +254,8 @@ it('restores a v52 backup without turning saved proposals or draft votes into id
 });
 
 it('upgrades v51 brainstorms without losing a ballot, request or unresolved publication', () => {
-  const db = migrated();
+  const db = migrated(51);
   try {
-    rollbackBrainstorms(db);
-    db.exec(readSql('20261218200000-issues-brainstorms'));
-    db.pragma('user_version = 51');
     db.exec(`
       INSERT INTO issue_brainstorms VALUES
         ('b','o','c',1,'github','r','a','Orders','{}','[{},{}]','uncertain',4,1,1,2,1,NULL,1);
@@ -348,17 +288,8 @@ it('upgrades v51 brainstorms without losing a ballot, request or unresolved publ
 });
 
 it.each([45, 46, 48, 49, 50])('upgrades v%s without guessing hosted connector authorization', (version) => {
-  const db = migrated();
+  const db = migrated(version);
   try {
-    rollbackBrainstorms(db);
-    if (version < 50) db.exec('DROP TABLE run_local_history');
-    if (version < 49) db.exec('DROP TABLE identity_linked_flows');
-    if (version < 48) {
-      db.exec('DROP TABLE repo_connector_bindings; DROP TABLE connector_profiles; DROP TABLE identity_grant_bindings;');
-    }
-    if (version === 45) {
-      db.exec('DROP TABLE local_git_operations; DROP TABLE local_git_bindings; DROP TABLE local_git_selections;');
-    }
     db.exec(`
       INSERT INTO users VALUES ('owner');
       INSERT INTO identities(id,user_id,provider,issuer,subject)
@@ -368,7 +299,6 @@ it.each([45, 46, 48, 49, 50])('upgrades v%s without guessing hosted connector au
       INSERT INTO repo_connections(id,repo_id,user_id,identity_id,connected_at)
         VALUES ('connection','repo','owner','actor',1);
     `);
-    db.pragma(`user_version = ${version}`);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
     for (const table of ['identity_grant_bindings', 'connector_profiles', 'repo_connector_bindings', 'identity_linked_flows', 'run_local_history', 'issue_brainstorms']) {
@@ -388,7 +318,7 @@ it('upgrades a hosted repository without inventing local or delegated access', (
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    migrate(db, [{ version: 1, sql: readSql('001-foundation') }]);
+    migrate(db, migrations.slice(0, 1));
     db.exec(`
       INSERT INTO users VALUES ('owner');
       INSERT INTO identities VALUES ('actor','owner','github','github.com','100');
@@ -408,21 +338,8 @@ it('upgrades a hosted repository without inventing local or delegated access', (
 });
 
 it('upgrades existing sessions without inventing model provenance', () => {
-  const db = migrated();
+  const db = migrated(20);
   try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.exec('DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
-    db.exec('ALTER TABLE identities DROP COLUMN login');
-    db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
-    db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
-    db.exec('DROP TABLE run_conflict_attempts');
-    db.exec('DROP TABLE run_cost_checkpoints; DROP INDEX run_session_run_identity');
-    db.exec('ALTER TABLE run_sessions DROP COLUMN model_source');
-    db.exec('ALTER TABLE management_settings DROP COLUMN visual_evidence_enabled');
-    db.exec('DROP TABLE repository_issue_updates');
-    db.pragma('user_version = 20');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     const column = db.prepare("SELECT name FROM pragma_table_info('run_sessions') WHERE name = 'model_source'").get();
@@ -433,16 +350,8 @@ it('upgrades existing sessions without inventing model provenance', () => {
 });
 
 it('upgrades the prior runs schema with the Insights window index', () => {
-  const db = migrated();
+  const db = migrated(25);
   try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.exec('DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
-    db.exec('ALTER TABLE identities DROP COLUMN login');
-    db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
-    db.exec('DROP INDEX run_sessions_insights_window; DROP INDEX run_cost_checkpoints_by_session');
-    db.pragma('user_version = 25');
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT sql FROM sqlite_schema WHERE name='run_sessions_insights_window'").get())
@@ -453,15 +362,8 @@ it('upgrades the prior runs schema with the Insights window index', () => {
 });
 
 it('upgrades the Insights indexes for scoped streaming reads', () => {
-  const db = migrated();
+  const db = migrated(26);
   try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.exec('DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
-    db.exec('ALTER TABLE identities DROP COLUMN login');
-    db.exec('DROP INDEX runs_insights_scope; DROP INDEX run_sessions_insights_scope; DROP INDEX run_sessions_insights_order');
-    db.pragma('user_version = 26');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(hasCurrentSchema(db)).toBe(true);
@@ -475,16 +377,10 @@ it('upgrades the Insights indexes for scoped streaming reads', () => {
 });
 
 it('migration 28 adds nullable login column to identities without altering existing rows', () => {
-  const db = migrated();
+  const db = migrated(27);
   try {
     db.exec("INSERT INTO users VALUES ('u1')");
     db.exec("INSERT INTO identities (id,user_id,provider,issuer,subject,display_name) VALUES ('i1','u1','github','portal:github.com','42','Alex Olariu')");
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.exec('DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
-    db.exec('ALTER TABLE identities DROP COLUMN login');
-    db.pragma('user_version = 27');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
@@ -496,13 +392,8 @@ it('migration 28 adds nullable login column to identities without altering exist
 });
 
 it('migration 29 creates artifact_branches, artifact_effects, and the unsettled index', () => {
-  const db = migrated();
+  const db = migrated(28);
   try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.exec('DROP TABLE attachment_batches; DROP TABLE artifact_effects; DROP TABLE artifact_branches; ALTER TABLE repository_sync DROP COLUMN provision_artifact_branch');
-    db.pragma('user_version = 28');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -512,64 +403,9 @@ it('migration 29 creates artifact_branches, artifact_effects, and the unsettled 
   } finally { db.close(); }
 });
 
-it('migrations 30 and 31 upgrade v29 with all BYOC and runner grant tables and partial unique indexes', () => {
-  const db = migrated();
-  try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.exec(dropByocTables);
-    db.pragma('user_version = 29');
-    expect(hasCurrentSchema(db)).toBe(false);
-    migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
-    expect(hasCurrentSchema(db)).toBe(true);
-    expect(db.prepare<[], { name: string }>(
-      `SELECT name FROM sqlite_schema WHERE type = 'table' AND name IN (
-        'byoc_settings', 'runners', 'runner_pairings', 'runner_copilot_flows',
-        'runner_artifact_publications', 'runner_artifact_snapshots', 'runner_copilot_grants'
-      ) ORDER BY name`,
-    ).all().map(({ name }) => name)).toEqual([
-      'byoc_settings',
-      'runner_artifact_publications',
-      'runner_artifact_snapshots',
-      'runner_copilot_flows',
-      'runner_copilot_grants',
-      'runner_pairings',
-      'runners',
-    ]);
-    expect(db.prepare<[string], { name: string }>(
-      'SELECT name FROM pragma_table_info(?) ORDER BY cid',
-    ).all('runner_artifact_publications').map(({ name }) => name)).toEqual([
-      'runner_id',
-      'connection_id',
-      'published_revision',
-      'updated_at',
-    ]);
-    expect(db.prepare<[string], { name: string }>(
-      'SELECT name FROM pragma_table_info(?) ORDER BY cid',
-    ).all('runner_artifact_snapshots').map(({ name }) => name)).toEqual([
-      'runner_id',
-      'revision',
-      'payload_json',
-      'created_at',
-    ]);
-    expect(db.prepare<[], { name: string }>(
-      `SELECT name FROM sqlite_schema WHERE type = 'index' AND name IN (
-        'one_default_runner_per_user', 'one_active_copilot_flow_per_runner'
-      ) ORDER BY name`,
-    ).all().map(({ name }) => name)).toEqual([
-      'one_active_copilot_flow_per_runner',
-      'one_default_runner_per_user',
-    ]);
-  } finally { db.close(); }
-});
-
 it('migration 32 creates job cache, instance meta, and effect ledger tables', () => {
-  const db = migrated();
+  const db = migrated(31);
   try {
-    rollbackMigrations33To36(db);
-    db.exec(dropJobsTables);
-    db.pragma('user_version = 31');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -642,10 +478,8 @@ it('migration 32 creates job cache, instance meta, and effect ledger tables', ()
 });
 
 it('migration 33 creates factory_instance with singleton and length constraints and upgrades from version 32', () => {
-  const db = migrated();
+  const db = migrated(32);
   try {
-    rollbackMigrations33To36(db);
-    db.pragma('user_version = 32');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -670,16 +504,11 @@ it('migration 33 creates factory_instance with singleton and length constraints 
 });
 
 it('migration 34 creates work_item_metadata, synced_artifact_blobs, and artifact_metadata_outbox while leaving artifact_effects untouched', () => {
-  const db = migrated();
+  const db = migrated(33);
   try {
     const artifactEffectsSqlBefore = db.prepare(
       "SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'artifact_effects'",
     ).get();
-    rollbackMigrations43To45(db);
-    db.exec(dropLocalRunsTables);
-    rollbackMigration35(db);
-    db.exec('DROP TABLE artifact_metadata_outbox; DROP TABLE synced_artifact_blobs; DROP TABLE work_item_metadata; ALTER TABLE artifact_branches DROP COLUMN last_hydrated_commit_sha');
-    db.pragma('user_version = 33');
     expect(hasCurrentSchema(db)).toBe(false);
 
     db.exec(`
@@ -698,13 +527,14 @@ it('migration 34 creates work_item_metadata, synced_artifact_blobs, and artifact
       );
     `);
 
+    migrate(db, migrations.slice(0, 34));
+    expect(db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'artifact_effects'").get())
+      .toEqual(artifactEffectsSqlBefore);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
     expect(db.prepare("SELECT name FROM sqlite_schema WHERE name = 'artifact_metadata_outbox_due'").get())
       .toEqual({ name: 'artifact_metadata_outbox_due' });
-    expect(db.prepare("SELECT sql FROM sqlite_schema WHERE type = 'table' AND name = 'artifact_effects'").get())
-      .toEqual(artifactEffectsSqlBefore);
     expect(db.prepare("SELECT id, state FROM artifact_effects WHERE id = 'eff-1'").get())
       .toEqual({ id: 'eff-1', state: 'reserved' });
 
@@ -776,12 +606,8 @@ it('migration 34 creates work_item_metadata, synced_artifact_blobs, and artifact
 });
 
 it('migration 35 adds cross-device ownership columns, scopes active indexes, and permits takeover requests', () => {
-  const db = migrated();
+  const db = migrated(34);
   try {
-    rollbackMigrations43To45(db);
-    db.exec(dropLocalRunsTables);
-    rollbackMigration35(db);
-    db.pragma('user_version = 34');
     expect(hasCurrentSchema(db)).toBe(false);
 
     db.exec(`
@@ -899,8 +725,7 @@ it('migration 35 adds cross-device ownership columns, scopes active indexes, and
 });
 
 it('migration 36 creates run_workspaces, run_local_turns, active turn index, merger_effort, and extends run_effects kinds', () => {
-  expect(schemaVersion).toBe(53);
-  const db = migrated();
+  const db = migrated(35);
   try {
     db.exec(`
       INSERT INTO users VALUES ('u1');
@@ -917,9 +742,6 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
       INSERT INTO run_effects (id,run_id,piece_id,kind,subject,state,provider_ref,connection_generation,attempts,reserved_at,updated_at)
         VALUES ('eff-existing','run-1',NULL,'merge_pull','merge:1:abc','confirmed','merged',1,1,1,1);
     `);
-    rollbackMigrations43To45(db);
-    db.exec(dropLocalRunsTables);
-    db.pragma('user_version = 35');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -958,8 +780,7 @@ it('migration 36 creates run_workspaces, run_local_turns, active turn index, mer
 });
 
 it('migration 37 adds local session telemetry columns and run_local_session_events table with indexes', () => {
-  expect(schemaVersion).toBe(53);
-  const db = migrated();
+  const db = migrated(36);
   try {
     db.exec(`
       INSERT INTO users VALUES ('u1');
@@ -978,25 +799,6 @@ it('migration 37 adds local session telemetry columns and run_local_session_even
       INSERT INTO run_local_turns (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
         VALUES ('s1','run-1','planner_initial','${'a'.repeat(40)}','running',1,1);
     `);
-    rollbackMigrations43To45(db);
-    db.exec(`
-      ${dropPluginsTables}
-      DROP TABLE agent_versions;
-      DROP TABLE agents;
-      ALTER TABLE management_settings DROP COLUMN factory_managed_max_concurrent;
-      DROP TABLE run_local_session_events;
-      ALTER TABLE run_local_turns DROP COLUMN status_history_json;
-      ALTER TABLE run_local_turns DROP COLUMN last_output_excerpt;
-      ALTER TABLE run_local_turns DROP COLUMN prompt_summary;
-      ALTER TABLE run_local_turns DROP COLUMN failed_tool_count;
-      ALTER TABLE run_local_turns DROP COLUMN tool_call_count;
-      ALTER TABLE run_local_turns DROP COLUMN retry_count;
-      ALTER TABLE run_local_turns DROP COLUMN exit_signal;
-      ALTER TABLE run_local_turns DROP COLUMN exit_code;
-      ALTER TABLE run_local_turns DROP COLUMN error_detail;
-      ALTER TABLE run_local_turns DROP COLUMN failure_category;
-    `);
-    db.pragma('user_version = 36');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -1041,7 +843,7 @@ it('upgrades a foundation database without losing existing connection IDs or row
   const directory = mkdtempSync(join(tmpdir(), 'factory-upgrade-'));
   const db = openDatabase(join(directory, 'data.sqlite'));
   try {
-    migrate(db, [{ version: 1, sql: readSql('001-foundation') }]);
+    migrate(db, migrations.slice(0, 1));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities VALUES ('i1','u1','github','github.com','42');
@@ -1063,8 +865,7 @@ it('upgrades the prior hosted schema without changing the owner or shared-app re
   const directory = mkdtempSync(join(tmpdir(), 'factory-hosted-upgrade-'));
   const db = openDatabase(join(directory, 'data.sqlite'));
   try {
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 5));
     db.exec(`INSERT INTO management_owner VALUES (1,'github','github.com','42','previous-shared-app');
       INSERT INTO management_settings VALUES (1,9,0)`);
     migrate(db);
@@ -1103,12 +904,9 @@ it('creates the capability store tables and keeps versions immutable', () => {
 });
 
 it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.owner_plugin_id', () => {
-  const db = migrated();
+  const db = migrated(39);
   try {
     db.exec("INSERT INTO mcp_servers (id,name,origin,archived_at,created_at) VALUES ('m-standalone','standalone','owner',NULL,1)");
-    rollbackMigrations43To45(db);
-    db.exec(dropPluginsTables);
-    db.pragma('user_version = 39');
     expect(hasCurrentSchema(db)).toBe(false);
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -1133,8 +931,7 @@ it('migration 40 creates plugin tables, immutability triggers, and mcp_servers.o
 });
 
 it('migration 42 adds agent attribution columns to run_local_turns and backfills pre-v42 rows', () => {
-  expect(schemaVersion).toBe(53);
-  const db = migrated();
+  const db = migrated(41);
   try {
     db.exec(`
       INSERT INTO users VALUES ('u1');
@@ -1153,9 +950,6 @@ it('migration 42 adds agent attribution columns to run_local_turns and backfills
       INSERT INTO run_local_turns (session_row_id,run_id,pass_kind,base_sha,status,created_at,updated_at)
         VALUES ('s1','run-1','planner_initial','${'a'.repeat(40)}','running',1,1);
     `);
-    rollbackMigrations43To45(db);
-    db.exec(dropLocalTurnAgentColumns);
-    db.pragma('user_version = 41');
     expect(hasCurrentSchema(db)).toBe(false);
 
     migrate(db);
@@ -1254,31 +1048,16 @@ it('migration 25 persists one repository issue update effect per owner request',
   } finally { db.close(); }
 });
 
-it('indexes tool listings by version, and default loadouts by the skill or server they reference', () => {
+it('indexes tool listings by server and version', () => {
   const db = migrated();
   try {
     const indexes = db.prepare<[], { name: string; tbl_name: string }>(`SELECT name, tbl_name FROM sqlite_schema WHERE type = 'index'
-      AND sql IS NOT NULL AND tbl_name IN ('mcp_tool_listings', 'default_loadout_skills', 'default_loadout_tools') ORDER BY name`).all();
+      AND sql IS NOT NULL AND tbl_name = 'mcp_tool_listings' ORDER BY name`).all();
     const columns = (index: string) =>
       db.prepare<[string], { name: string }>('SELECT name FROM pragma_index_info(?) ORDER BY seqno').all(index).map(({ name }) => name);
     expect(indexes.map(({ name, tbl_name }) => [name, tbl_name, columns(name)])).toEqual([
-      ['default_loadout_skills_by_skill', 'default_loadout_skills', ['skill_id']],
-      ['default_loadout_tools_by_server', 'default_loadout_tools', ['server_id']],
       ['mcp_tool_listings_by_version', 'mcp_tool_listings', ['server_id', 'listed_version']],
     ]);
-  } finally {
-    db.close();
-  }
-});
-
-it('refuses to delete a skill a default loadout still references', () => {
-  const db = migrated();
-  try {
-    db.exec(`INSERT INTO users VALUES ('owner');
-      INSERT INTO skills VALUES ('s','alpha','owner',NULL,1);
-      INSERT INTO default_loadout_settings VALUES ('owner',1);
-      INSERT INTO default_loadout_skills VALUES ('owner','planner','s')`);
-    expect(() => db.exec("DELETE FROM skills WHERE id='s'")).toThrow(/FOREIGN KEY/);
   } finally {
     db.close();
   }
@@ -1344,12 +1123,7 @@ it('migration 20 adds nullable merger columns without rewriting existing rows', 
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip',
-      '20261204204000-runs-conflict-stage', '20261205183600-runs-pull-draft', '20261205210000-runs-conflict-check-evidence',
-      '20261205220000-runs-copilot-api-review', '20261204184200-runs-custom-instructions'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 19));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1378,9 +1152,7 @@ it('migration 20 adds nullable merger columns without rewriting existing rows', 
 it('migration 11 turns team runs on for an instance that already saved its settings', () => {
   const db = new SQLite(':memory:');
   try {
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 10));
     db.exec('INSERT INTO management_settings VALUES (1,4,0)');
     migrate(db);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
@@ -1395,10 +1167,7 @@ it('migration 13 allows merge_pull effects while preserving existing run_effects
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 12));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1432,10 +1201,7 @@ it('migration 14 adds skipped piece state and retry_guidance while preserving re
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores', '013-run-merge-effect'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 13));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1472,10 +1238,7 @@ it('migration 15 adds the conflict stage without changing existing run data or e
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 14));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1539,10 +1302,7 @@ it.each([
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 14));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1577,10 +1337,7 @@ it('migration 18 persists Copilot API review state and permits review request ef
   const db = new SQLite(':memory:');
   try {
     db.pragma('foreign_keys = ON');
-    const files = ['001-foundation', '002-identity', '003-repository-sync', '004-management', '005-management-authorization',
-      '006-task-observations', '007-supervised-starts', '008-task-controls', '009-task-sdk-usage', '010-task-start-options',
-      '011-team-runs', '012-capability-stores', '013-run-merge-effect', '014-piece-retry-guidance-and-skip'];
-    migrate(db, files.map((name, index) => ({ version: index + 1, sql: readSql(name) })));
+    migrate(db, migrations.slice(0, 14));
     db.exec(`
       INSERT INTO users VALUES ('u1');
       INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
@@ -1663,11 +1420,8 @@ it('handles foreign_keys disabled, already-applied version jumps, and rejects fo
 });
 
 it('upgrades v40 database with legacy console and activity rows into run_activity_events', () => {
-  const db = migrated();
+  const db = migrated(40);
   try {
-    rollbackMigrations43To45(db);
-    db.exec(dropUnifiedActivityTables);
-    db.pragma('user_version = 40');
     expect(hasCurrentSchema(db)).toBe(false);
     expect(db.pragma('user_version', { simple: true })).toBe(40);
 
@@ -1715,7 +1469,6 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
 
     migrate(db);
 
-    expect(schemaVersion).toBe(53);
     expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
     expect(hasCurrentSchema(db)).toBe(true);
 
@@ -1889,159 +1642,6 @@ it('upgrades v40 database with legacy console and activity rows into run_activit
       INSERT INTO run_activity_events (run_id,runtime_source,event_id,sdk_type,category,level,status,title,payload_json,occurred_at)
       VALUES ('run-active','engine','e-bad-json','engine.note','lifecycle',3,'info','Bad','not-json',1)
     `)).toThrow('CHECK');
-  } finally {
-    db.close();
-  }
-});
-
-it('migrations 43-45 add BYOC work mode, run loadouts, and BYOC lease/question/audit tables with strict checks and FKs', () => {
-  expect(schemaVersion).toBe(53);
-  const db = migrated();
-  try {
-    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
-    expect(hasCurrentSchema(db)).toBe(true);
-
-    db.exec(`
-      INSERT INTO users VALUES ('u1');
-      INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('i1','u1','github','github.com','42');
-      INSERT INTO repositories (id,provider,canonical_host,provider_scope,provider_repo_id,canonical_url)
-        VALUES ('r1','github','github.com','1','2','https://github.com/org/repo');
-      INSERT INTO repo_connections (id,repo_id,user_id,identity_id,connected_at) VALUES ('c1','r1','u1','i1',1);
-      INSERT INTO runners (id,user_id,public_key,name,platform,arch,version,protocol_version,state,created_at,updated_at)
-        VALUES ('11111111-2222-4333-8444-555555555555','u1','pk-1','box-1','linux','x64','0.1.0',1,'paired',1,1);
-      INSERT INTO run_defaults (user_id,work_mode,planner_model,implementer_model,reviewer_model,merger_model,updated_at)
-        VALUES ('u1','factory_managed','gpt-5','gpt-5','claude-sonnet-4','gpt-5',1);
-      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
-        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
-        parent_issue_number,title,issue_url,work_mode,planner_model,implementer_model,reviewer_model,reviewer_same_family,
-        state,next_poll_at,created_at,updated_at,activity_finalized_at)
-        VALUES ('run-existing','u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42','7',7,'Existing',
-        'https://github.com/org/repo/issues/7','factory_managed','gpt-5','gpt-5','claude-sonnet-4',0,'completed',1,1,500,500);
-      INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
-        VALUES ('sess-existing','run-existing',NULL,'planner','factory_managed','gpt-5',1,1,1);
-    `);
-
-    rollbackMigrations43To45(db);
-    db.pragma('user_version = 42');
-    expect(hasCurrentSchema(db)).toBe(false);
-    migrate(db);
-    expect(db.pragma('user_version', { simple: true })).toBe(schemaVersion);
-    expect(hasCurrentSchema(db)).toBe(true);
-
-    expect(db.prepare("SELECT work_mode, runner_id, activity_finalized_at FROM runs WHERE id='run-existing'").get())
-      .toEqual({ work_mode: 'factory_managed', runner_id: null, activity_finalized_at: 500 });
-    expect(db.prepare("SELECT name FROM sqlite_schema WHERE type = 'index' AND name = 'runs_pending_activity_finalization'").get())
-      .toEqual({ name: 'runs_pending_activity_finalization' });
-    expect(db.prepare("SELECT work_mode FROM run_sessions WHERE id='sess-existing'").get())
-      .toEqual({ work_mode: 'factory_managed' });
-    expect(db.prepare("SELECT engine_available, copilot_token_lent FROM runners WHERE id='11111111-2222-4333-8444-555555555555'").get())
-      .toEqual({ engine_available: 0, copilot_token_lent: 0 });
-    expect(() => db.exec("UPDATE runners SET engine_available = 2 WHERE id='11111111-2222-4333-8444-555555555555'")).toThrow('CHECK');
-    expect(() => db.exec("UPDATE runners SET copilot_token_lent = -1 WHERE id='11111111-2222-4333-8444-555555555555'")).toThrow('CHECK');
-
-    db.exec("UPDATE run_defaults SET work_mode = 'byoc' WHERE user_id = 'u1'");
-    expect(db.prepare("SELECT work_mode FROM run_defaults WHERE user_id = 'u1'").get()).toEqual({ work_mode: 'byoc' });
-
-    const insertByocRun = (id: string, workItemKey: string, runnerId: string | null) => db.prepare(`
-      INSERT INTO runs (id,requester_id,connection_id,repo_id,identity_id,connection_generation,copilot_account_id,
-        repo_owner,repo_name,provider_repo_id,default_branch,requester_login,requester_github_id,work_item_key,
-        parent_issue_number,title,issue_url,work_mode,runner_id,planner_model,implementer_model,reviewer_model,reviewer_same_family,
-        state,next_poll_at,created_at,updated_at)
-      VALUES (?,'u1','c1','r1','i1',1,'cop-1','org','repo','2','main','octocat','42',?,8,'BYOC run',
-        'https://github.com/org/repo/issues/8','byoc',?,'gpt-5','gpt-5','claude-sonnet-4',0,'planning',1,1,1)
-    `).run(id, workItemKey, runnerId);
-
-    expect(() => insertByocRun('run-byoc-null', '8', null)).toThrow('CHECK');
-    expect(() => insertByocRun('run-byoc-badfk', '8', 'aaaaaaaa-bbbb-4ccc-8ddd-eeeeeeeeeeee')).toThrow('FOREIGN KEY');
-    insertByocRun('run-byoc-1', '8', '11111111-2222-4333-8444-555555555555');
-    expect(db.prepare("SELECT work_mode, runner_id FROM runs WHERE id='run-byoc-1'").get()).toEqual({
-      work_mode: 'byoc',
-      runner_id: '11111111-2222-4333-8444-555555555555',
-    });
-    db.exec(`INSERT INTO run_sessions (id,run_id,piece_id,role,work_mode,model,active,created_at,updated_at)
-      VALUES ('sess-byoc-1','run-byoc-1',NULL,'planner','byoc','gpt-5',1,1,1)`);
-
-    db.exec("INSERT INTO plugins VALUES ('plug-1','acme-kit','Kit','authored',NULL,1)");
-    db.exec("INSERT INTO default_loadout_plugins (user_id,role,plugin_id) VALUES ('u1','planner','plug-1')");
-    expect(() => db.exec("INSERT INTO default_loadout_plugins (user_id,role,plugin_id) VALUES ('u1','owner','plug-1')")).toThrow('CHECK');
-    expect(() => db.exec("INSERT INTO default_loadout_plugins (user_id,role,plugin_id) VALUES ('u1','planner','missing-plug')")).toThrow('FOREIGN KEY');
-
-    const digest = 'a'.repeat(64);
-    db.prepare('INSERT INTO run_loadouts (run_id,role,digest,created_at) VALUES (?,?,?,?)')
-      .run('run-byoc-1', 'planner', digest, 100);
-    expect(() => db.prepare('INSERT INTO run_loadouts (run_id,role,digest,created_at) VALUES (?,?,?,?)')
-      .run('missing-run', 'planner', digest, 100)).toThrow('FOREIGN KEY');
-    expect(() => db.prepare('INSERT INTO run_loadouts (run_id,role,digest,created_at) VALUES (?,?,?,?)')
-      .run('run-byoc-1', 'implementer', digest, 'not-an-int')).toThrow(/cannot store .* value in INTEGER column/i);
-
-    db.prepare(`INSERT INTO run_loadout_items
-      (run_id,role,item_kind,delivered_name,source_id,source_version,server_tool_name,schema_hash,definition_json)
-      VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run('run-byoc-1', 'planner', 'mcp_tool', 'sentry__get_issue', 'srv-1', 1, 'get_issue', 'b'.repeat(64), '{"name":"get_issue"}');
-    expect(() => db.prepare(`INSERT INTO run_loadout_items
-      (run_id,role,item_kind,delivered_name,source_id,source_version,server_tool_name,schema_hash,definition_json)
-      VALUES (?,?,?,?,?,?,?,?,?)`)
-      .run('run-byoc-1', 'reviewer', 'mcp_tool', 'sentry__get_issue', 'srv-1', 1, 'get_issue', 'b'.repeat(64), '{}')).toThrow('FOREIGN KEY');
-
-    db.prepare('INSERT INTO run_loadout_blobs (sha256,size_bytes,content,created_at) VALUES (?,?,?,?)')
-      .run('c'.repeat(64), 4, Buffer.from('test'), 100);
-    expect(() => db.prepare('INSERT INTO run_loadout_blobs (sha256,size_bytes,content,created_at) VALUES (?,?,?,?)')
-      .run('d'.repeat(64), 4, 'not-a-blob', 100)).toThrow(/cannot store .* value in BLOB column/i);
-
-    db.prepare(`INSERT INTO byoc_leases
-      (id,run_id,session_row_id,runner_id,epoch,role,pass_kind,state,offer_payload_json,last_acked_seq,
-       result_sha,error_code,error_category,error_note,consecutive_declines,offered_at,accepted_at,
-       lapsed_at,lapse_deadline_at,ended_at,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run(
-        'lease-1', 'run-byoc-1', 'sess-byoc-1', '11111111-2222-4333-8444-555555555555',
-        1, 'planner', 'planner_initial', 'active', '{"branchName":"factory/issue-8"}', 0,
-        null, null, null, null, 0, 10, 11, null, null, null, 10, 11,
-      );
-    expect(() => db.prepare(`INSERT INTO byoc_leases
-      (id,run_id,session_row_id,runner_id,epoch,role,pass_kind,state,offer_payload_json,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('lease-bad', 'run-byoc-1', 'sess-byoc-1', '11111111-2222-4333-8444-555555555555', 1, 'planner', 'planner_initial', 'bogus', '{}', 10, 10))
-      .toThrow('CHECK');
-    expect(() => db.prepare(`INSERT INTO byoc_leases
-      (id,run_id,session_row_id,runner_id,epoch,role,pass_kind,state,offer_payload_json,created_at,updated_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('lease-fk', 'run-byoc-1', 'missing-sess', '11111111-2222-4333-8444-555555555555', 1, 'planner', 'planner_initial', 'queued', '{}', 10, 10))
-      .toThrow('FOREIGN KEY');
-
-    db.prepare(`INSERT INTO byoc_questions
-      (id,run_id,lease_id,session_row_id,question,choices_json,state,answer,delivered,created_at,answered_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('q-1', 'run-byoc-1', 'lease-1', 'sess-byoc-1', 'Blue or green?', '["blue","green"]', 'open', null, 0, 12, null);
-    expect(() => db.prepare(`INSERT INTO byoc_questions
-      (id,run_id,lease_id,session_row_id,question,choices_json,state,answer,delivered,created_at,answered_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('q-bad', 'run-byoc-1', 'lease-1', 'sess-byoc-1', 'Q?', null, 'answered', null, 0, 12, null))
-      .toThrow('CHECK');
-
-    db.prepare(`INSERT INTO byoc_tool_audit
-      (id,run_id,session_row_id,role,server_id,tool_name,outcome,error_code,duration_ms,request_bytes,response_bytes,occurred_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('aud-1', 'run-byoc-1', 'sess-byoc-1', 'planner', 'srv-1', 'sentry__get_issue', 'ok', null, 45, 120, 480, 13);
-    expect(() => db.prepare(`INSERT INTO byoc_tool_audit
-      (id,run_id,session_row_id,role,server_id,tool_name,outcome,error_code,duration_ms,request_bytes,response_bytes,occurred_at)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`)
-      .run('aud-bad', 'run-byoc-1', 'sess-byoc-1', 'planner', 'srv-1', 'sentry__get_issue', 'ok', null, 'fast', 120, 480, 13))
-      .toThrow(/cannot store .* value in INTEGER column/i);
-
-    expect(db.prepare(`
-      SELECT name FROM sqlite_schema
-      WHERE type = 'index' AND name IN (
-        'byoc_leases_active_by_runner', 'byoc_leases_by_run',
-        'byoc_questions_open_by_run', 'byoc_tool_audit_by_run'
-      )
-      ORDER BY name
-    `).all()).toEqual([
-      { name: 'byoc_leases_active_by_runner' },
-      { name: 'byoc_leases_by_run' },
-      { name: 'byoc_questions_open_by_run' },
-      { name: 'byoc_tool_audit_by_run' },
-    ]);
   } finally {
     db.close();
   }

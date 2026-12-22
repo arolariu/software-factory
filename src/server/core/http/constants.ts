@@ -38,7 +38,7 @@ export const API_PREFIX_SEGMENTS = ['api', 'auth'] as const;
 
 /** Anchored regex matching all valid client-side SPA routes in the Software Factory portal. */
 export const PORTAL_PATH_PATTERN = new RegExp(
-  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers|runners))?|active-sessions|statistics)?$`,
+  `^/(?:setup|overview|issues|pull-requests|insights|information|jobs|plugins|(?:runs|issues/brainstorming)(?:/${OPAQUE_ID_SEGMENT})?|connections(?:/${OPAQUE_ID_SEGMENT}(?:/(?:issues|pull-requests|tasks|runs))?)?|settings(?:/(?:factory|copilot|repository|jobs|agents|plugins|skills|mcp-servers))?|active-sessions|statistics)?$`,
 );
 
 /** Canonical map from machine-readable problem code to `[httpStatus, humanTitle]`. */
@@ -122,7 +122,6 @@ export const API_PROBLEMS = {
   INVALID_AGENT: [422, 'Agent definition is invalid'],
   INVALID_SERVER: [422, 'MCP server definition is invalid'],
   INVALID_PLUGIN: [422, 'Plugin is invalid'],
-  INVALID_LOADOUT: [422, 'Loadout is invalid'],
   VISUAL_EVIDENCE_INVALID: [422, 'Frontend visual evidence is invalid'],
   REQUIRED_TOOL: [422, 'A required tool is missing'],
   SKILL_NAME_TAKEN: [409, 'Skill name is taken'],
@@ -134,9 +133,6 @@ export const API_PROBLEMS = {
   SERVER_CHANGED: [409, 'Server has changed'],
   PLUGIN_CHANGED: [409, 'Plugin has changed'],
   BUILT_IN_READ_ONLY: [409, 'Built-ins are read-only'],
-  SKILL_IN_USE: [409, 'Skill is in use'],
-  SERVER_IN_USE: [409, 'Server is in use'],
-  PLUGIN_IN_USE: [409, 'Plugin is in use'],
   PLUGIN_OWNED: [409, 'Server is owned by a plugin'],
   LISTING_SUPERSEDED: [409, 'A newer tool listing exists'],
   SECRET_NOT_READY: [409, 'Secrets are not ready'],

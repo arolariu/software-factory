@@ -8,15 +8,13 @@ import type {
 } from '../../../shared/slices/mcp-servers/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { runCapabilityOp, type CustomizationAuditSink } from '../../core/security/customization-audit.js';
-import { logEvent } from '../../core/telemetry/logger.js';
 import { createCustomizationAuditSink } from '../settings/module.js';
-import { builtInServer } from './builtins.js';
 import {
   DEFAULT_MCP_SERVER_PAGE_LIMIT, MAX_LISTED_TOOLS, MAX_MCP_SERVER_PAGE_LIMIT,
   SECRET_CONTROL_CHARACTER_PATTERN, SECRET_REFERENCE_PATTERN,
 } from './constants.js';
 import {
-  headerValuePattern, isStorableText, parseImport, secretReferences, ServerInvalid, serverTarget, timeoutBounds,
+  headerValuePattern, isStorableText, parseImport, secretReferences, ServerInvalid, serverTarget,
   validateServerDefinition, type DeclaredTool, type ImportedServer, type LocalSettings, type RemoteSettings,
   type ServerDefinition, type Transport,
 } from './format.js';
@@ -24,15 +22,14 @@ import {
   canonicalJson, diffTools, toToolDefinition, type ListedToolInput, type ToolDefinition,
 } from './tool-definitions.js';
 
-type Origin = 'builtin' | 'owner';
+type Origin = 'owner';
 type Author = 'release' | 'owner';
-type ListingSource = 'listed' | 'runner';
-type SecretState = 'set' | 'unset' | 'unconfirmed';
+type ListingSource = ToolListing['source'];
 
 interface ServerRecord {
   id: string; name: string; origin: Origin; owner_plugin_id: string | null; archived_at: number | null;
   version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
-  declared_tools_json: string; updated_at: number; run_start: number; loadouts: number;
+  declared_tools_json: string; updated_at: number; run_start: number;
 }
 interface VersionRecord {
   version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
@@ -70,48 +67,22 @@ export interface McpServerStoreDeps {
   readonly audit?: CustomizationAuditSink | undefined;
 }
 
-/** Resolved `(serverId, version)` endpoint, header map, and vault secret readiness for the Factory MCP gateway. */
-export interface GatewayServerVersion {
-  serverId: string; serverName: string; version: number; transport: Transport; target: string; timeoutMs: number;
-  url?: string; headers?: Record<string, string>; secretValues: string[];
-  secretProblem: null | { code: 'SECRET_UNSET' | 'SECRET_UNCONFIRMED'; secretName: string };
-}
-
-/** Pending tool listing and diff recorded when the Factory MCP gateway detects live tool schema drift. */
-export interface GatewayListingResult {
-  listing: ToolListing;
-  diff: { added: string[]; removed: string[]; changed: string[] };
-}
-
-/** Read-only point-in-time snapshot of an MCP server consumed by loadout resolution and pinning. */
-export interface ServerSnapshot {
-  id: string; name: string; origin: Origin; archived: boolean; transport: Transport; target: string;
-  latestVersion: number; declaredTools: DeclaredTool[]; acceptedTools: ToolDefinition[] | null;
-  secrets: { name: string; state: SecretState }[]; incomplete: boolean; listingNeeded: boolean;
-  toolsUnderReview: string[];
-}
-
 const latest = `SELECT s.id, s.name, s.origin, s.owner_plugin_id, s.archived_at, v.version, v.transport, v.settings_json, v.timeout_ms, v.target,
     v.declared_tools_json, v.created_at AS updated_at,
-    (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start,
-    (SELECT count(*) FROM (SELECT DISTINCT d.user_id, d.role FROM default_loadout_tools d WHERE d.server_id = s.id)) AS loadouts
+    (SELECT coalesce(max(o.version), 0) + 1 FROM mcp_server_versions o WHERE o.server_id = s.id AND o.target <> v.target) AS run_start
   FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id
     AND v.version = (SELECT max(version) FROM mcp_server_versions WHERE server_id = s.id)`;
-const selectListing = 'SELECT id, listed_version, target, source, tools_json, listed_at, accepted_at FROM mcp_tool_listings';
+const selectListing = `SELECT id, listed_version, target, CASE WHEN source = 'listed' THEN source ELSE 'historical' END AS source,
+  tools_json, listed_at, accepted_at FROM mcp_tool_listings`;
 const newestFirst = 'ORDER BY rowid DESC LIMIT 1';
 const selectSecret = 'SELECT name, vault_ref, confirmed_target, changed_at FROM mcp_server_secrets';
-
-const builtInContent: VersionContent = {
-  transport: 'builtin', settings: {}, timeoutMs: timeoutBounds.default, target: `builtin:${builtInServer.name}`,
-  declaredTools: builtInServer.declaredTools,
-};
 
 const iso = (ms: number) => new Date(ms).toISOString();
 const binding = (serverId: string, name: string) => `mcp-secret:${serverId}:${name}`;
 const byToolName = (a: ToolDefinition, b: ToolDefinition) => Number(a.name > b.name) - Number(a.name < b.name);
 const toolsOf = (listing: ListingRecord): ToolDefinition[] => JSON.parse(listing.tools_json);
 const referencesOf = (server: ServerRecord): string[] =>
-  server.transport === 'builtin' ? [] : secretReferences(JSON.parse(server.settings_json));
+  secretReferences(JSON.parse(server.settings_json));
 
 function headerReferencesOf(server: ServerRecord): string[] {
   const settings: LocalSettings | RemoteSettings = JSON.parse(server.settings_json);
@@ -149,12 +120,6 @@ function toolSummary(accepted: ListingRecord | undefined, declared: readonly Dec
   return declared.length > 0 ? { count: declared.length, source: 'declared' } : { count: 0, source: 'none' };
 }
 
-function underReview({ accepted, pending }: Listings): string[] {
-  if (pending === undefined) return [];
-  const { changed, removed } = toListing(pending, accepted).changes;
-  return [...changed, ...removed].sort();
-}
-
 function validated<T>(read: () => T): T {
   try { return read(); }
   catch (error) {
@@ -185,17 +150,12 @@ function listedTools(tools: readonly ListedToolInput[]): ToolDefinition[] {
 export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, deps: McpServerStoreDeps) {
   const { assertOwner, clock = Date.now, newId = randomUUID } = deps;
   const audit = deps.audit ?? createCustomizationAuditSink(db);
-  const all = db.prepare<[], ServerRecord>(`${latest} ORDER BY s.name`);
   const byId = db.prepare<[string], ServerRecord>(`${latest} WHERE s.id = ?`);
   const byName = db.prepare<[string], ServerRecord>(`${latest} WHERE lower(s.name) = lower(?)`);
   const pageAfter = db.prepare<[number, string, number], ServerRecord>(
     `${latest} WHERE (s.archived_at IS NOT NULL) = ? AND s.name > ? ORDER BY s.name LIMIT ?`);
   const versionsOf = db.prepare<[string], VersionRecord>(`SELECT version, transport, settings_json, timeout_ms, target,
     declared_tools_json, author, note, created_at, source_release FROM mcp_server_versions WHERE server_id = ? ORDER BY version DESC`);
-  const versionOf = db.prepare<[string, number], {
-    id: string; name: string; origin: Origin; version: number; transport: Transport; settings_json: string; timeout_ms: number; target: string;
-  }>(`SELECT s.id, s.name, s.origin, v.version, v.transport, v.settings_json, v.timeout_ms, v.target
-    FROM mcp_servers s JOIN mcp_server_versions v ON v.server_id = s.id WHERE s.id = ? AND v.version = ?`);
   const byOwnerPlugin = db.prepare<[string], ServerRecord>(`${latest} WHERE s.owner_plugin_id = ? ORDER BY s.name`);
   const insertServer = db.prepare<[string, string, Origin, number]>(
     'INSERT INTO mcp_servers (id, name, origin, created_at) VALUES (?, ?, ?, ?)');
@@ -230,22 +190,16 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     if (!server) throw new ApiFailure('NOT_FOUND');
     return server;
   }
-  function editable(id: string): ServerRecord {
-    const server = find(id);
-    if (server.origin === 'builtin') throw new ApiFailure('BUILT_IN_READ_ONLY');
-    return server;
-  }
   function directlyEditable(id: string): ServerRecord {
-    const server = editable(id);
+    const server = find(id);
     if (server.owner_plugin_id !== null) throw new ApiFailure('PLUGIN_OWNED');
     return server;
   }
 
-  const isNameTaken = (name: string) => byName.get(name) !== undefined || name === builtInServer.name;
+  const isNameTaken = (name: string) => byName.get(name) !== undefined;
   function assertNameFree(name: string): void {
     const holder = byName.get(name);
     if (holder) throw new ApiFailure('SERVER_NAME_TAKEN', undefined, undefined, holder.id);
-    if (name === builtInServer.name) throw new ApiFailure('SERVER_NAME_TAKEN');
   }
 
   function appendVersion(id: string, version: number, content: VersionContent, { author, sourceRelease, note, at }: Provenance) {
@@ -305,9 +259,10 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     const referenced = secrets.filter((secret) => secret.referenced);
     return {
       id: server.id, name: server.name, origin: server.origin, archived: server.archived_at !== null, latestVersion: server.version,
+      ...(server.owner_plugin_id !== null && { ownerPluginId: server.owner_plugin_id }),
       transport: server.transport, target: server.target, tools: toolSummary(listings.accepted, JSON.parse(server.declared_tools_json)),
       secrets: { total: referenced.length, ready: referenced.filter((secret) => secret.state === 'set').length },
-      reviewPending: listings.pending !== undefined, incomplete: referenced.some((secret) => secret.state !== 'set'),
+      reviewPending: listings.pending?.source === 'listed', incomplete: referenced.some((secret) => secret.state !== 'set'),
       listingNeeded: needsListing(server, listings), updatedAt: iso(server.updated_at),
     };
   }
@@ -320,7 +275,6 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       server: rowOf(server, listings, secrets), versions: versionsOf.all(server.id).map(toVersion), secrets,
       acceptedListing: accepted === undefined ? null : toListing(accepted, accepted),
       pendingListing: pending === undefined ? null : toListing(pending, accepted),
-      references: { defaultLoadouts: server.loadouts },
     };
   }
 
@@ -396,8 +350,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       runCapabilityOp('mcp', 'remove', () => {
         const refs = db.transaction(() => {
           assertOwner(requester);
-          const server = directlyEditable(id);
-          if (server.loadouts > 0) throw new ApiFailure('SERVER_IN_USE');
+          directlyEditable(id);
           const stored = secretsOfServer.all(id).map((secret) => secret.vault_ref);
           deleteServer.run(id);
           audit({ actor: requester.id, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: id }, clock());
@@ -436,7 +389,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     setSecret(requester: Requester, id: string, name: string, value: string): void {
       const replaced = withVault((put) => {
         assertOwner(requester);
-        const server = editable(id);
+        const server = find(id);
         if (!referencesOf(server).includes(name)) {
           throw new ApiFailure('INVALID_SERVER', undefined, [{ field: 'name', code: 'SECRET_NOT_REFERENCED' }]);
         }
@@ -458,7 +411,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     deleteSecret(requester: Requester, id: string, name: string): void {
       const ref = db.transaction(() => {
         assertOwner(requester);
-        editable(id);
+        find(id);
         const secret = secretNamed.get(id, name);
         if (!secret) throw new ApiFailure('NOT_FOUND');
         deleteSecretRow.run(id, name);
@@ -471,7 +424,7 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     confirmSecret(requester: Requester, id: string, name: string): void {
       db.transaction(() => {
         assertOwner(requester);
-        const server = editable(id);
+        const server = find(id);
         const secret = secretNamed.get(id, name);
         if (!secret) throw new ApiFailure('NOT_FOUND');
         if (secret.confirmed_target === server.target) return;
@@ -509,22 +462,21 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       return { url, headers: Object.fromEntries(resolved), timeoutMs: server.timeout_ms, version: server.version };
     },
 
-    recordListing(requester: Requester, id: string, tools: readonly ListedToolInput[], source: ListingSource = 'listed',
-      listedVersion?: number): ToolListing {
+    recordListing(requester: Requester, id: string, tools: readonly ListedToolInput[], listedVersion?: number): ToolListing {
       return db.transaction(() => {
         assertOwner(requester);
-        const server = editable(id);
+        const server = find(id);
         if (listedVersion !== undefined && listedVersion < server.run_start) throw new ApiFailure('SERVER_CHANGED');
         const listed = listedTools(tools);
         const { accepted, pending } = listingsOf(server);
-        const unchanged = accepted !== undefined && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
+        const unchanged = accepted?.source === 'listed' && canonicalJson(toolsOf(accepted)) === canonicalJson(listed);
         if (unchanged && pending === undefined) return toListing(accepted, accepted);
         const at = clock();
         const listing: ListingRecord = {
-          id: newId(), listed_version: server.version, target: server.target, source, tools_json: JSON.stringify(listed),
+          id: newId(), listed_version: server.version, target: server.target, source: 'listed', tools_json: JSON.stringify(listed),
           listed_at: at, accepted_at: unchanged ? at : null,
         };
-        insertListing.run(listing.id, id, listing.listed_version, listing.target, source, listing.tools_json, at, listing.accepted_at);
+        insertListing.run(listing.id, id, listing.listed_version, listing.target, listing.source, listing.tools_json, at, listing.accepted_at);
         audit({
           actor: requester.id, action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: id, version: server.version,
         }, at);
@@ -535,9 +487,12 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
     acceptListing(requester: Requester, id: string, listingId: string): McpServerDetail {
       return db.transaction(() => {
         assertOwner(requester);
-        const server = editable(id);
+        const server = find(id);
         const listing = listingOf.get(listingId, id);
         if (!listing) throw new ApiFailure('NOT_FOUND');
+        if (listing.source === 'historical') {
+          throw new ApiFailure('CAPABILITY_UNAVAILABLE', undefined, [{ field: 'listing', code: 'READ_ONLY' }]);
+        }
         if (newestIn.get(id, server.run_start)?.id !== listing.id) throw new ApiFailure('LISTING_SUPERSEDED');
         if (listing.accepted_at === null) {
           const at = clock();
@@ -547,23 +502,6 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
           }, at);
         }
         return detailOf(find(id));
-      }).immediate();
-    },
-
-    seedBuiltIn(release: string): void {
-      db.transaction(() => {
-        const existing = byName.get(builtInServer.name);
-        if (existing?.origin === 'owner') {
-          logEvent('warn', 'BUILT_IN_SERVER_NAME_IN_USE');
-          return;
-        }
-        if (existing && sameContent(existing, builtInContent)) return;
-        const at = clock();
-        const id = existing?.id ?? newId();
-        const version = (existing?.version ?? 0) + 1;
-        if (!existing) insertServer.run(id, builtInServer.name, 'builtin', at);
-        appendVersion(id, version, builtInContent, { author: 'release', sourceRelease: release, note: null, at });
-        audit({ actor: 'release', action: 'BUILT_IN_SEEDED', objectType: 'mcp_server', objectId: id, version }, at);
       }).immediate();
     },
 
@@ -615,14 +553,11 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
       }
 
       for (const prev of owned) {
-        if (keepIds.has(prev.id)) continue;
-        if (prev.loadouts > 0) {
-          if (prev.archived_at === null) setArchivedAt.run(at, prev.id);
-        } else {
-          for (const secret of secretsOfServer.all(prev.id)) staleVaultRefs.push(secret.vault_ref);
-          deleteServer.run(prev.id);
-          audit({ actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);
-        }
+        // Older plugin revisions can leave archived servers outside the current package.
+        if (keepIds.has(prev.id) || prev.archived_at !== null) continue;
+        for (const secret of secretsOfServer.all(prev.id)) staleVaultRefs.push(secret.vault_ref);
+        deleteServer.run(prev.id);
+        audit({ actor, action: 'SERVER_DELETED', objectType: 'mcp_server', objectId: prev.id }, at);
       }
       return staleVaultRefs;
     },
@@ -646,90 +581,8 @@ export function createMcpServerStore(db: SQLite.Database, vault: McpVaultPort, d
         .map((server) => detailOf(server));
     },
 
-    ownedServerLoadoutCount(pluginId: string): number {
-      return byOwnerPlugin.all(pluginId).reduce((sum, server) => sum + server.loadouts, 0);
-    },
-
     collectOwnedServerVaultRefs(pluginId: string): string[] {
       return byOwnerPlugin.all(pluginId).flatMap((server) => secretsOfServer.all(server.id).map((s) => s.vault_ref));
-    },
-
-    snapshot(): ServerSnapshot[] {
-      return all.all().map((server): ServerSnapshot => {
-        const listings = listingsOf(server);
-        const secrets = secretsOf(server).filter((secret) => secret.referenced).map(({ name, state }) => ({ name, state }));
-        return {
-          id: server.id, name: server.name, origin: server.origin, archived: server.archived_at !== null, transport: server.transport,
-          target: server.target, latestVersion: server.version, declaredTools: JSON.parse(server.declared_tools_json),
-          acceptedTools: listings.accepted === undefined ? null : toolsOf(listings.accepted), secrets,
-          incomplete: secrets.some((secret) => secret.state !== 'set'),
-          listingNeeded: needsListing(server, listings),
-          toolsUnderReview: underReview(listings),
-        };
-      });
-    },
-
-    gatewayServerVersion(serverId: string, version: number): GatewayServerVersion | null {
-      const row = versionOf.get(serverId, version);
-      if (!row) return null;
-      const base: GatewayServerVersion = {
-        serverId: row.id, serverName: row.name, version: row.version, transport: row.transport,
-        target: row.target, timeoutMs: row.timeout_ms, secretValues: [], secretProblem: null,
-      };
-      if (row.transport !== 'http') return base;
-
-      const settings = JSON.parse(row.settings_json) as RemoteSettings;
-      const rows = secretRows(row.id);
-      const refs = secretReferences(settings);
-      let firstUnconfirmed: string | null = null;
-      const resolvedByName = new Map<string, string>();
-
-      for (const name of refs) {
-        const secret = readSecret({ id: row.id, target: row.target }, rows.get(name));
-        if (secret.state === 'unset') {
-          return { ...base, url: settings.url, secretProblem: { code: 'SECRET_UNSET', secretName: name } };
-        }
-        if (secret.state === 'unconfirmed') firstUnconfirmed ??= name;
-        else resolvedByName.set(name, secret.value);
-      }
-
-      if (firstUnconfirmed !== null) {
-        return { ...base, url: settings.url, secretProblem: { code: 'SECRET_UNCONFIRMED', secretName: firstUnconfirmed } };
-      }
-
-      const resolved = Object.entries(settings.headers).map(([key, text]) => [
-        key, text.replace(SECRET_REFERENCE_PATTERN, (_, name: string) => resolvedByName.get(name)!),
-      ] as const);
-      const invalid = resolved.filter(([, value]) => !headerValuePattern.test(value));
-      if (invalid.length > 0) {
-        throw new ApiFailure('INVALID_SERVER', undefined, invalid.map(([key]) => ({ field: `headers.${key}`, code: 'HEADER_INVALID' })));
-      }
-      const headers = Object.fromEntries(resolved);
-      const secretValues = [...new Set([...resolvedByName.values()].filter((v) => v.length > 0))];
-      return { ...base, url: settings.url, headers, secretValues, secretProblem: null };
-    },
-
-    recordGatewayListing(serverId: string, version: number, tools: readonly ListedToolInput[]): GatewayListingResult | null {
-      return db.transaction(() => {
-        const row = versionOf.get(serverId, version);
-        if (!row || row.origin === 'builtin') return null;
-        const server = byId.get(serverId)!;
-        const listed = listedTools(tools);
-        const { accepted, pending } = listingsOf(server);
-        const baseline = version >= server.run_start ? accepted : undefined;
-        const diff = diffTools(baseline === undefined ? [] : toolsOf(baseline), listed);
-        const unchanged = baseline !== undefined && canonicalJson(toolsOf(baseline)) === canonicalJson(listed);
-        if (unchanged && pending === undefined) return { listing: toListing(baseline, baseline), diff };
-        const at = clock();
-        const listing: ListingRecord = {
-          id: newId(), listed_version: version, target: row.target, source: 'listed',
-          tools_json: JSON.stringify(listed), listed_at: at, accepted_at: unchanged ? at : null,
-        };
-        insertListing.run(listing.id, serverId, listing.listed_version, listing.target, listing.source, listing.tools_json, at,
-          listing.accepted_at);
-        audit({ actor: 'gateway', action: 'LISTING_RECORDED', objectType: 'mcp_server', objectId: serverId, version }, at);
-        return { listing: toListing(listing, unchanged ? listing : baseline), diff };
-      }).immediate();
     },
   };
 }

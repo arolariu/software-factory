@@ -77,6 +77,7 @@ export interface ArtifactGitHubOptions {
   ): Promise<{ connection: ArtifactRepositoryAccess; token: string; subject: string }>;
   resolveOwnerAlias(requester: Requester): Promise<{ ownerAlias: string }>;
   onFastForwardCommitted?: ((requester: Requester, connectionId: string, headSha: string) => void) | undefined;
+  recheckOwnership?: (requester: Requester, connectionId: string, headSha: string) => Promise<void>;
   fetcher?: typeof fetch | undefined;
   now?: (() => number) | undefined;
 }
@@ -190,6 +191,10 @@ export interface ArtifactGitHubService {
   inspectBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   inspectBranchWithDelta(requester: Requester, connectionId: string): Promise<InspectBranchDeltaResult>;
   syncBranch(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
+  hasArtifactWrite(requester: Requester, connectionId: string, scopeId: string, requestId: string): boolean;
+  unsettledJobDefinition(requester: Requester, connectionId: string): { jobId: string; requestId: string } | undefined;
+  checkJobCreation(requester: Requester, connectionId: string, jobId: string, requestId: string, headSha: string):
+    Promise<'missing' | 'reserved' | 'unconfirmed' | 'closed'>;
   getDriftDiff(requester: Requester, connectionId: string, options?: DriftDiffOptions): Promise<ArtifactBranchDriftResponse>;
   acknowledgeDrift(requester: Requester, connectionId: string): Promise<ArtifactBranchStatus>;
   putArtifact(requester: Requester, connectionId: string, input: PutArtifactInput):

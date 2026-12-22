@@ -127,7 +127,6 @@ export function createJobScheduler(deps: JobSchedulerDeps): JobScheduler {
     for (const job of activeJobs) {
       if (!slotClaims.isBranchReady(requester, job.connectionId)) continue;
 
-      if (job.contract.runtime === 'byoc') continue;
       if (job.contract.runtime === 'factory_managed' && job.contract.outputPolicy === 'draft_pr') continue;
       if (job.contract.runtime === 'github_managed' && job.contract.outputPolicy !== 'draft_pr') continue;
 

@@ -4,10 +4,10 @@ import type { IconName } from '../ui/icons.js';
 /** Identifier for every top-level portal page resolved by {@link routeOf}. */
 export type PageId =
   | 'overview' | 'runs' | 'run-detail' | 'issues' | 'brainstorming' | 'brainstorm-detail' | 'pull-requests' | 'insights'
-  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'runners' | 'not-found';
+  | 'workbench' | 'active-sessions' | 'information' | 'jobs' | 'agents' | 'plugins' | 'settings' | 'skills' | 'mcp-servers' | 'not-found';
 
 /** Identifier for every navigation link rendered in the left rail. */
-export type RailId = 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'runners' | 'settings';
+export type RailId = 'overview' | 'runs' | 'issues' | 'brainstorming' | 'pull-requests' | 'insights' | 'information' | 'jobs' | 'agents' | 'plugins' | 'skills' | 'mcp-servers' | 'settings';
 
 /** Sub-view identifier for `/connections/:connectionId/:view` workbench routes. */
 export type WorkbenchView = 'issues' | 'pull-requests' | 'runs';
@@ -48,7 +48,6 @@ export const railEntries: readonly RailEntry[] = [
   { id: 'plugins', label: 'Plugins', icon: 'plugins', group: 'factory' },
   { id: 'skills', label: 'Skills', icon: 'skills', group: 'factory' },
   { id: 'mcp-servers', label: 'MCP servers', icon: 'mcp-servers', group: 'factory' },
-  { id: 'runners', label: 'Runners', icon: 'runners', group: 'factory' },
   { id: 'settings', label: 'Settings', icon: 'settings', group: 'factory' },
 ];
 
@@ -57,7 +56,7 @@ export const pageTitles: Readonly<Record<Exclude<PageId, 'workbench'>, string>> 
   overview: 'Overview', runs: 'Runs', 'run-detail': 'Run', issues: 'Issues', 'pull-requests': 'Pull requests',
   brainstorming: 'Brainstorming', 'brainstorm-detail': 'Brainstorm',
   insights: 'Insights', 'active-sessions': 'Active Sessions', information: 'Information', jobs: 'Jobs', settings: 'Settings',
-  agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', runners: 'Runners', 'not-found': 'Page not found',
+  agents: 'Agents', plugins: 'Plugins', skills: 'Skills', 'mcp-servers': 'MCP servers', 'not-found': 'Page not found',
 };
 
 /** Canonical `<h1>` and document title prefix for each workbench sub-view. */
@@ -71,8 +70,8 @@ const settings = page('settings', 'settings');
 export type SettingsTab = 'connections' | 'agentic' | 'runtimes';
 
 const settingsLinks = new Map<string, SettingsTab | 'shortcuts'>([
-  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'], ['loadouts', 'agentic'],
-  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'], ['runners', 'runtimes'],
+  ['connections', 'connections'], ['agentic', 'agentic'], ['crew', 'agentic'],
+  ['runtimes', 'runtimes'], ['compute', 'runtimes'], ['team-runs', 'runtimes'],
   ['preferences', 'shortcuts'], ['keyboard-shortcuts', 'shortcuts'],
 ]);
 
@@ -111,7 +110,6 @@ const pages = new Map<string, Route>([
   ['/settings/agents', page('agents', 'agents')],
   ['/settings/skills', page('skills', 'skills')],
   ['/settings/mcp-servers', page('mcp-servers', 'mcp-servers')],
-  ['/settings/runners', page('runners', 'runners')],
 ]);
 const notFound = page('not-found', null);
 const views = new Map<string, Pick<Route, 'rail'> & { view: WorkbenchView }>([
@@ -178,7 +176,6 @@ export function railHref(id: RailId, { scope }: RailTargets): string {
     case 'plugins': return '/settings/plugins';
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
-    case 'runners': return '/settings/runners';
     case 'settings': return '/settings';
   }
 }
@@ -213,7 +210,6 @@ export function routeTemplateOf(url: URL): string {
     case 'plugins': return '/settings/plugins';
     case 'skills': return '/settings/skills';
     case 'mcp-servers': return '/settings/mcp-servers';
-    case 'runners': return '/settings/runners';
     case 'settings': return '/settings';
     case 'workbench':
       return route.connectionId !== null

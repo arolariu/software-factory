@@ -8,7 +8,7 @@ interface Flight {
 
 const pending = new Map<string, Flight>();
 const active = new Set<AbortController>();
-const sharedPath = /^\/api\/(?:me|connections|copilot\/accounts|runners|settings\/(?:agents|plugins|skills|mcp-servers)(?:\?archived=(?:true|false))?)$/;
+const sharedPath = /^\/api\/(?:me|connections|copilot\/accounts|settings\/(?:agents|plugins|skills|mcp-servers)(?:\?archived=(?:true|false))?)$/;
 
 export function canShareGet(path: string, init: RequestInit): boolean {
   return sharedPath.test(path) && (init.method ?? 'GET') === 'GET' &&

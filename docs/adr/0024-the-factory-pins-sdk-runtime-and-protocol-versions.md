@@ -9,17 +9,12 @@ amended_by: []
 
 # The factory pins exact SDK, Copilot runtime and protocol versions, and moves each pin in one tested pull request
 
-Software Factory pins every version two of its parts must agree on: the Node SDK and its Copilot runtime, the Rust SDK and the runner's session image, Node, git, iroh and the Rust toolchain. A pin is an exact value, never a range, and moves only in a pull request that runs the tests and proofs named for it. The runner link carries its major in the ALPN and its minor in `hello`, and the factory accepts the current and the previous major. The factory MCP gateway speaks the current and the previous MCP revision; the HTTP API ships with the portal in one build and has no version.
+The factory pins the Node SDK and the Copilot runtime it starts, the language toolchains and supported protocols. Move each pin in a tested pull request. The portal and HTTP API ship together.
 
 ## Context
 
-- [ADR 0010](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md) (accepted) rule 9 puts the Node SDK in the factory and the Rust SDK in the runner, and leaves versions here; in [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md) (accepted) the SDK starts the Copilot runtime, the Copilot CLI, as a child over stdio.
-- The [Node SDK](../../package.json) and [Rust SDK](../../src-byoc/Cargo.toml)
-  communicate with separate Copilot runtimes. Changing one pairing must not silently
-  select another runtime on the host.
-- The [runner link](../../src-byoc/link/src/lib.rs) uses ALPN `software-factory/runner-link/1`.
-  The two-major compatibility window below is a proposal, not the current handshake.
-- MCP, checked 29 November 2026: the current revision is `2026-07-28`; each request carries the protocol version (in `_meta`, and in an `MCP-Protocol-Version` header on Streamable HTTP); a mismatch is an `UnsupportedProtocolVersionError`; servers implement `server/discover`; `initialize` negotiates only revisions up to `2025-11-25`; Streamable HTTP's SSE resumability is gone. Wave 2's [gateway spec](../superpowers/specs/2026-11-29-factory-mcp-gateway-design.md) and [S9](../architecture/diagrams/s9-mcp-tool-call.md) assumed `initialize` for every server.
+- [ADR 0003](0003-backend-one-node-process-fastify-modular-monolith.md) places the Node SDK and its child runtime on the factory host. An upgrade must not silently select a different runtime installed on that host.
+- The [MCP listing client](../../src/server/slices/mcp-servers/listing.ts) negotiates a revision for discovery. New protocol behavior needs explicit interoperability tests.
 - Plugins come as Agent Plugins 1.0 or a legacy `plugin.json` and don't auto-update (GitHub Docs, checked 29 November 2026).
 
 ## Decision
@@ -28,30 +23,21 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ### Pins
 
-1. The Copilot SDK MUST be the factory's only LLM API: the Node SDK in the factory server, the Rust SDK in the runner (ADR 0010 rule 9). _[settled]_
-2. Each pin below MUST be an exact value where the table records it (`1.0.34` in `package.json`, `=2.0.4` in `Cargo.toml`, an image by digest), never a range, with lock files committed; the manifests, not this table, hold the values. What the product doesn't ship to a runner's computer (git, the container engine) is a minimum that `factory-runner doctor` checks, not a pin. _[proposed]_
-3. The factory MUST start only the Copilot runtime its build pins, never one found on the host, and keep it from updating itself; the runner does the same with its image. At boot and before each session the factory MUST check the runtime's version and refuse a mismatch: `RUNTIME_START_FAILED`, detail `RUNTIME_VERSION_MISMATCH` with both versions, fix "reinstall the release's image or desktop bundle". Assumption: the runtime reports its version and can run without updating itself. Confirmed by spike F1. _[proposed]_
+1. The Node Copilot SDK MUST be the factory server's only LLM API. _[settled]_
+2. Ship exact versions with committed lockfiles and image digests. The [manifests](../../package.json) hold the values. Check host Git against its minimum rather than claiming a pin on a tool supplied by the owner. _[proposed]_
+3. The factory MUST start only the Copilot runtime its build pins, never one found on the host, and keep it from updating itself. At boot and before each session the factory MUST check the runtime's version and refuse a mismatch: `RUNTIME_START_FAILED`, detail `RUNTIME_VERSION_MISMATCH` with both versions, fix "reinstall the release's image or desktop bundle". Assumption: the runtime reports its version and can run without updating itself. Confirmed by spike F1. _[proposed]_
 
 | Pin | Recorded in | An upgrade re-runs |
 |---|---|---|
 | Node SDK and the Copilot runtime it starts | `package.json`, lock file; image and desktop bundle | Factory-managed tests and [live proof](../../scripts/prove-factory-managed.sh) |
-| Rust SDK `copilot-sdk` and session image | [Workspace manifest](../../src-byoc/Cargo.toml), `Cargo.lock`, image definition | [BYOC proofs](../../src-byoc/proofs/) 1, 2, 4, 9, 10 |
 | Node and Git on the factory host (ADR 0030) | `engines`, image and desktop bundle | Every suite and the container smoke test |
-| iroh, one version in runner and gateway | Shared BYOC workspace lockfile | Proof 5 and link tests |
-| The Rust toolchain | [Runner CI](../../.github/workflows/byoc-runner-ci.yml) and [desktop CI](../../.github/workflows/desktop-ci.yml) | Every Rust suite |
-| MCP revisions; plugin layouts; Azure DevOps REST 7.1 | One constant each: gateway, plugin importer, connector | Spikes G-2, P-2; connector tests |
-
-### Two SDKs, one link
-
-4. The factory MUST NOT call the Rust SDK, and the runner MUST NOT call the Node SDK: only the runner link joins them, so each SDK moves on its own schedule. _[proposed]_
-5. The link's messages MUST have one definition, as JSON Schema (TypeBox produces it), and the runner's Rust types MUST be tested against it. Link contract tests MUST replay one set of recorded conversations against the factory's runner endpoint and the runner's link client, for every major either side speaks. _[proposed]_
-6. The ALPN MUST be `software-factory/runner-link/<major>`: a runner offers its current and previous majors, and the gateway picks the newest it accepts. `hello` MUST carry the runner's version, the link's major and minor and the optional link features its build implements; `welcome` answers with the minor and features both use. A minor MUST only add optional fields and messages; any other change, to the loadout manifest too, is a new major. _[proposed]_
-7. The factory MUST accept the current and the previous major, and refuse an older runner with `RUNNER_UPDATE_REQUIRED` and a runner whose majors are all newer with `FACTORY_UPDATE_REQUIRED` (proposed). `hello` and the refusal MUST keep one shape in every major. A new major MUST come at least 90 days after the previous one. _[proposed]_
+| Desktop Rust toolchain and crates | [Desktop CI](../../.github/workflows/desktop-ci.yml), [workspace](../../src-tauri/Cargo.toml) and lockfile | Desktop Rust suites and sidecar smoke |
+| MCP revisions; plugin layouts; Azure DevOps REST 7.1 | Listing client, plugin importer, connector | Discovery, import and connector tests |
 
 ### MCP and plugins
 
-8. The factory MCP gateway MUST speak the current and the previous MCP revision, today `2026-07-28` and `2025-11-25`, and record with each listing the newest one the server shares. On `2026-07-28` it sends the revision with every request and uses `server/discover`, not `initialize`; on `2025-11-25` it negotiates in `initialize`. Assumption: an older server answers `server/discover` with a JSON-RPC error. Confirmed by spike G-2. A server offering neither is refused at listing (`MCP_REVISION_UNSUPPORTED`, proposed); one that later refuses its revision counts as changed (ADR 0017 rule 8). _[proposed]_
-9. Import MUST normalize Agent Plugins 1.0 and legacy `plugin.json` plugins into the 1.0 layout (ADR 0016, proposed); runners get only that layout, so a new layout never changes the link. _[proposed]_
+8. Discovery MUST negotiate one of the [supported revisions](../../src/server/slices/mcp-servers/constants.ts) in `initialize` and fail explicitly on an unsupported response. _[proposed]_
+9. Import MUST validate the package layout before saving a version. A version is a library entry, not permission to install or execute it. _[proposed]_
 
 ### The factory's own surfaces
 
@@ -62,25 +48,20 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ### Releases and upgrades
 
-14. Factory releases MUST be `v<semver>` tags and runner releases `runner-v<semver>` tags (BYOC design); the gateway and the desktop supervisor ship in the factory's release. A major drops a link major or needs an operator step beyond replacing the image or bundle; a minor adds migrations, link minors or behaviour. Release notes list the pins, the link majors and MCP revisions accepted, and the migrations. _[proposed]_
+14. Factory releases MUST be `v<semver>` tags. Release notes should list pin changes, supported discovery revisions, migrations and operator steps. _[proposed]_
 15. A pin MUST move only in a pull request that changes it and the code it forces, runs both sides' contract tests, re-runs what the table names and quotes the receipts; a failed proof blocks the merge (ADR 0011 rule 5). This Decision never changes for an upgrade. If F1 finds no runtime that works under SDK 1.0.34, the Node SDK moves first. _[proposed]_
 16. Model ids MUST NOT be pins: the owner picks them per role from the Copilot catalog, and each run stores its own. _[proposed]_
 
 ## Considered options
 
-- **Ranges with a lock file only.** A routine lock refresh could move the SDK or the Copilot runtime without the spikes, and their protocol has broken once (ADR 0007). Rejected.
-- **Runners that update themselves.** A non-goal of the BYOC design: code would change on the owner's computer without a click (ADR 0011 rule 7), and one bad release would stop every runner. Rejected.
-- **One SDK on both sides.** Node in the runner breaks the one small binary and ties BYOC to 1.0.34's protocol; Rust in the factory adds a native addon or a second process to the monolith (ADR 0003). Rejected.
-- **A versioned public HTTP API.** No client outside the build calls it: runners use the link. Rejected; an outside client needs its own ADR.
-- **A new ALPN for every change, no minors.** Every added field would force every runner to update. Rejected.
-- **Exact pins, a versioned link with a window, one pull request per pin.** Chosen.
+- **Ranges with a lock file only.** Rejected: a routine refresh could move the SDK or its runtime without testing their protocol together.
+- **A versioned public HTTP API.** Rejected: the portal ships with the server. An outside client needs its own ADR.
+- **Exact pins, one pull request per pin.** Chosen.
 
 ## Consequences
 
-- **Good:** every version move is a reviewed diff with evidence; a skewed Copilot runtime stops a session before it starts, with a fix; the factory and runners update in either order within a major.
-- **Good:** the gateway serves servers on both sides of MCP's July 2026 change and needs no SSE resumability: a dropped call fails with `SERVER_FAILED` and is never retried (gateway spec).
-- **Cost:** separate SDKs need separate checks. Supporting multiple protocol revisions
-  would also require cross-release testing, including iroh transport compatibility.
+- **Good:** every version change has its own review and verification evidence.
+- **Cost:** an SDK upgrade requires runtime checks on each supported desktop and container target.
 
 ## Diagrams
 
@@ -88,5 +69,5 @@ Tags: _[settled]_ decided by the owner on 29 November 2026 · _[default]_ a defa
 
 ## References
 
-- [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [ADR 0017](0017-byoc-sessions-call-mcp-tools-through-the-factory-gateway.md) · [Glossary](../../GLOSSARY.md)
+- [ADR 0013](0013-factory-managed-runs-are-single-local-sessions-with-file-tools.md) · [Glossary](../../GLOSSARY.md)
 - Checked 29 November 2026: [MCP 2026-07-28 changelog](https://modelcontextprotocol.io/specification/2026-07-28/changelog) · [Copilot SDK plugin directories](https://docs.github.com/en/copilot/how-tos/copilot-sdk/features/plugin-directories)

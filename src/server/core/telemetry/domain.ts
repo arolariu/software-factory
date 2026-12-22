@@ -240,18 +240,6 @@ export function recordCircuitBreak(category: string, code: string): void {
   });
 }
 
-/** Increments `factory.byoc.gateway.restarts` for `reasonCode`. */
-export function recordByocGatewayRestart(reasonCode: string): void {
-  addCount('factory.byoc.gateway.restarts', {
-    'reason.code': reasonCode,
-  });
-}
-
-/** Increments `factory.byoc.artifacts.published` for `outcome`. */
-export function recordByocArtifactPublished(outcome: 'success' | 'failure'): void {
-  addCount('factory.byoc.artifacts.published', { 'operation.outcome': outcome });
-}
-
 /** Increments `factory.capability.operations` for `kind`, `action`, and `outcome`. */
 export function recordCapabilityOperation(
   kind: string,
@@ -457,30 +445,6 @@ export function observeLocalSessions(read: LocalSessionReader): () => void {
 }
 
 type CountReader = () => number;
-const byocRunnerReaders = new Set<CountReader>();
-const byocRunnerMeters = new WeakSet<object>();
-
-function ensureByocRunnerGaugeRegistered(): void {
-  const meter = metrics.getMeter(DOMAIN_TELEMETRY_SCOPE);
-  if (byocRunnerMeters.has(meter)) return;
-  byocRunnerMeters.add(meter);
-  const connected = meter.createObservableGauge('factory.byoc.runners.connected');
-  connected.addCallback((result) => {
-    let total = 0;
-    for (const reader of byocRunnerReaders) total += reader();
-    result.observe(total);
-  });
-}
-
-/** Registers a live BYOC runner count callback for `factory.byoc.runners.connected`. */
-export function observeByocRunners(read: CountReader): () => void {
-  ensureByocRunnerGaugeRegistered();
-  byocRunnerReaders.add(read);
-  return () => {
-    byocRunnerReaders.delete(read);
-  };
-}
-
 const metadataOutboxReaders = new Set<CountReader>();
 const metadataOutboxMeters = new WeakSet<object>();
 

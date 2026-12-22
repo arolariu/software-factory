@@ -127,6 +127,43 @@ sequenceDiagram
     Factory->>Repo: Create or update issue
     Repo-->>Factory: Result
     Factory-->>Portal: Issue details or problem
+    opt Created issue with a requested run
+      break Sync exposed the issue and the owner chose a start on its row
+        Portal-->>Owner: Do not revive the older launch even if the newer CSRF read was cancelled
+      end
+      break Queue and portal see different generations of the connection
+        Portal-->>Owner: Refresh connections and reopen the published issue
+      end
+      opt Default launch
+        Portal->>Factory: Read available runtimes and models
+      end
+      opt Issue offers a run and the selected runtime is available
+        Portal->>Factory: Fetch CSRF
+        Portal->>Portal: Recheck the pending command, owner, connection and current access
+        break Row access stale or original binding retired
+          Portal-->>Owner: No start sent
+        end
+        Portal->>Factory: Start with a separate request ID and the reviewed connection generation
+        opt Overlapping retry with identical inputs
+          Factory->>Factory: Share the first admission instead of probing again
+        end
+        Factory->>Factory: Recheck the binding, current grant and Team runs policy after provider reads
+      end
+      alt No usable offer or a definite refusal
+        Portal-->>Owner: Keep the issue, explain why and allow new work items
+        opt Issue hidden by filters or collapsed
+          Owner->>Portal: Reveal issue in the checked repository
+        end
+        Owner->>Portal: Reload options without starting work
+        Portal-->>Owner: Require a fresh runtime choice
+      else Start sent but unconfirmed, including a failed Classic Git checkpoint
+        Portal->>Portal: Keep the command in Issues or Workbench even if the row closes
+        Portal-->>Owner: Offer the exact retry only with current access to the same connection
+      else Run confirmed
+        Factory-->>Portal: Link the run even if the row is collapsed
+        Portal->>Portal: Keep the link through older reads and unrelated pages
+      end
+    end
     opt Confirmed edit conflict
       Owner->>Portal: Compare with latest
       Portal->>Factory: Read editable fields and revision
@@ -143,7 +180,8 @@ intact. A confirmed discard clears only the reviewed connection's draft and
 reports uncertain screenshot cleanup; removing Markdown alone never requests cleanup.
 Switching or discarding a draft also clears its custom launch instructions.
 An explicit retry of an unconfirmed run start keeps the original launch inputs
-and request ID without publishing the issue again.
+and request ID without publishing the issue again. For a new launch, repository
+options cannot replace an absent issue offer, even for a custom run.
 If Classic Git creation is uncertain, the connection's in-memory draft keeps the
 submitted fields and request ID. An explicit retry compares the trimmed title and
 body, labels and any attachment batch and referenced receipt IDs sent to the factory.

@@ -5,8 +5,6 @@
 /src-tauri/target/
 /src-tauri/app/gen/
 /.factory-desktop-package.*/
-/src-byoc/target/
-/src-byoc/proofs/receipts/*.addr.json
 /test-results/
 /playwright-report/
 /coverage/

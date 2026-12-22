@@ -28,6 +28,8 @@ enum StartupIssue {
     DataDirectory,
     Owner,
     Vault,
+    UpgradeBlocked,
+    CredentialCleanup,
     Runtime,
     RuntimeExited,
     Unknown,
@@ -58,6 +60,12 @@ impl StartupIssue {
             }
             if text.contains("GitHub App does not match the Factory owner") {
                 return Self::Owner;
+            }
+            if text.contains("Database upgrade blocked") {
+                return Self::UpgradeBlocked;
+            }
+            if text.contains("Credential cleanup failed") {
+                return Self::CredentialCleanup;
             }
             if text.contains("Desktop vault key")
                 || text.contains("credential vault")
@@ -92,7 +100,13 @@ impl StartupIssue {
                 "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
             }
             Self::Vault => {
-                "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."
+                "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
+            }
+            Self::UpgradeBlocked => {
+                "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry."
+            }
+            Self::CredentialCleanup => {
+                "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
             }
             Self::Runtime => {
                 "The Software Factory installation is incomplete. Repair or reinstall the application, then try again."

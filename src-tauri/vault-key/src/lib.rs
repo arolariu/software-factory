@@ -20,15 +20,20 @@ pub type VaultKey = Zeroizing<[u8; 32]>;
 const LOCK_FILE: &str = "desktop-vault-key.lock";
 
 /// Loads the platform-protected key from the canonical application data directory.
-pub fn load_or_initialize(data_dir: &Path) -> io::Result<VaultKey> {
+/// An existing application database without a vault or key needs the sidecar's
+/// approval under the database lock before we publish a new key.
+pub fn load_or_initialize(
+    data_dir: &Path,
+    preflight: impl FnOnce() -> io::Result<()>,
+) -> io::Result<VaultKey> {
     #[cfg(windows)]
     {
-        load_or_initialize_with(&windows::WindowsKeyStore, data_dir)
+        load_or_initialize_with(&windows::WindowsKeyStore, data_dir, preflight)
     }
 
     #[cfg(any(target_os = "linux", target_os = "macos"))]
     {
-        load_or_initialize_with(&unix::UnixKeyStore, data_dir)
+        load_or_initialize_with(&unix::UnixKeyStore, data_dir, preflight)
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -69,18 +74,37 @@ fn delete_if_present_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<
     store.delete(&identity)
 }
 
-fn load_or_initialize_with(store: &impl KeyStore, data_dir: &Path) -> io::Result<VaultKey> {
+fn load_or_initialize_with(
+    store: &impl KeyStore,
+    data_dir: &Path,
+    preflight: impl FnOnce() -> io::Result<()>,
+) -> io::Result<VaultKey> {
     let identity = KeyIdentity::from_data_dir(data_dir)?;
     let _lock_file = acquire_publication_lock(identity.data_dir())?;
     if let Some(key) = store.load(&identity)? {
         return Ok(key);
     }
 
-    match fs::symlink_metadata(identity.data_dir().join("credentials.sqlite")) {
+    let vault = identity.data_dir().join("credentials.sqlite");
+    let require_no_vault = || match fs::symlink_metadata(&vault) {
+        Ok(_) => Err(io::Error::new(
+            ErrorKind::NotFound,
+            "Desktop vault key is missing for the existing vault.",
+        )),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error),
+    };
+    require_no_vault()?;
+
+    match fs::symlink_metadata(identity.data_dir().join("factory.sqlite")) {
+        Ok(metadata) if metadata.is_file() => {
+            preflight()?;
+            require_no_vault()?;
+        }
         Ok(_) => {
             return Err(io::Error::new(
-                ErrorKind::NotFound,
-                "Desktop vault key is missing for the existing vault.",
+                ErrorKind::InvalidData,
+                "Unsafe application database path.",
             ));
         }
         Err(error) if error.kind() == ErrorKind::NotFound => {}

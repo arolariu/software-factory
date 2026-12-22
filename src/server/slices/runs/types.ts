@@ -243,7 +243,6 @@ export interface RunRecord {
   title: string;
   issueUrl: string;
   workMode: WorkMode;
-  runnerId?: string | null;
   customInstructions: string | null;
   planner: ModelChoice;
   implementer: ModelChoice;
@@ -709,4 +708,3 @@ export interface InsightsSourcePort {
   insightsMaterials(scope: InsightsScope): Iterable<InsightsMaterial>;
   insightsRevision(): string;
 }
-

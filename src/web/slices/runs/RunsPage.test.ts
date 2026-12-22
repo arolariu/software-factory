@@ -143,7 +143,7 @@ it('shares only safe facets, removes individual empty-result filters and highlig
 });
 
 it('round-trips scoped facets while keeping search private and allows undo without a fresh request', async () => {
-  const facets = 'repo=r1&stage=approve&needs=1&checks=failed&rounds=max&mirrored=1&runtime=byoc&sort=newest&finished=1';
+  const facets = 'repo=r1&stage=approve&needs=1&checks=failed&rounds=max&mirrored=1&sort=newest&finished=1';
   history.replaceState(null, '', `/runs?${facets}`);
   const write = vi.spyOn(navigator.clipboard, 'writeText').mockResolvedValue(undefined);
   let undo: (() => void) | undefined;
@@ -162,7 +162,7 @@ it('round-trips scoped facets while keeping search private and allows undo witho
   undo!();
   await expect.element(search).toHaveValue('private filter');
   for (const name of [/^Remove stage:/, /Remove Needs you/, /Remove Failed checks/, /Remove All review rounds/,
-    /Remove Mirrored/, /^Remove search:/, /Remove BYOC/]) {
+    /Remove Mirrored/, /^Remove search:/]) {
     await page.getByRole('button', { name }).click();
   }
   await expect.element(page.getByText('Validate manifest schema')).toBeVisible();
@@ -580,9 +580,9 @@ it('selects the focused run with Option+X in Require Alt mode even when the type
   }
 });
 
-it('filters by BYOC and keeps recorded checks separate from live PR state on retry', async () => {
+it('filters by title and keeps recorded checks separate from live PR state on retry', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  const run = { ...overview.runs[0]!, runId: 'runner', workItemKey: '58', workMode: 'byoc', title: 'Build on runner',
+  const run = { ...overview.runs[0]!, runId: 'local', workItemKey: '58', workMode: 'factory_managed', title: 'Build locally',
     pieces: ['failed', 'pending', 'awaiting_approval', 'passed'].map((checks, i) => ({
       ...overview.runs[1]!.pieces[0], id: `part-${i}`, ordinal: i + 1, checks,
       checkCounts: i === 0 ? null : { passed: 1, total: 3 },
@@ -590,18 +590,18 @@ it('filters by BYOC and keeps recorded checks separate from live PR state on ret
   let failed = false;
   vi.stubGlobal('fetch', async () => failed ? new Response(null, { status: 503 }) : Response.json({ ...overview, runs: [...overview.runs, run] }));
   instance = mount(RunsPage, { target, props: { read: readRunsPage }, context: shellContext({}) });
-  await page.getByRole('button', { name: /^BYOC/ }).click();
+  await page.getByLabelText('Search runs').fill('Build locally');
   await expect.element(page.getByText('Validate manifest schema')).not.toBeInTheDocument();
   const checks = page.getByText(/^Checks /).first();
   await expect.element(checks).toHaveAccessibleDescription(/No count reported.*Failed.*1\/3 passed.*Pending.*Awaiting approval/s);
   failed = true;
   await vi.advanceTimersByTimeAsync(30_000);
   await expect.element(page.getByRole('alert')).toBeVisible();
-  await expect.element(page.getByText('Build on runner')).toBeVisible();
+  await expect.element(page.getByText('Build locally')).toBeVisible();
   failed = false;
   await page.getByRole('button', { name: 'Retry' }).click();
   await expect.element(page.getByRole('alert')).not.toBeInTheDocument();
-  await expect.element(page.getByRole('button', { name: /^BYOC/ })).toHaveAttribute('aria-pressed', 'true');
+  await expect.element(page.getByLabelText('Search runs')).toHaveValue('Build locally');
 });
 
 it('holds polling updates as keyboard focus crosses run groups until focus leaves the queue', async () => {
@@ -1148,4 +1148,3 @@ it('wraps RunLaunch start in ui.action.run.launch linked to child POST /api/conn
     if (stray) await stray.shutdown();
   }
 });
-

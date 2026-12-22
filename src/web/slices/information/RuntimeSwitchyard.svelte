@@ -11,7 +11,7 @@
     switchyardNeighbor,
     type SwitchyardDirection,
   } from './information-model.js';
-  import { runtimeInformation, type InformationRuntimeId } from './runtime-information.js';
+  import type { InformationRuntimeId } from './runtime-information.js';
 
   const {
     selectedRecord,
@@ -76,12 +76,11 @@
   <header class="switchyard-header">
     <div>
       <h2>The runtime switchyard</h2>
-      <p>Select a station to compare the three live run modes from issue to pull request.</p>
+      <p>Select a station to compare both runtimes from issue to pull request.</p>
     </div>
     <div class="route-legend" aria-hidden="true">
       <span class="github" class:active={selectedRuntime === 'github'}>GitHub</span>
       <span class="factory" class:active={selectedRuntime === 'factory'}>Factory</span>
-      <span class="byoc" class:active={selectedRuntime === 'byoc'}>{runtimeNames.byoc}</span>
     </div>
   </header>
 
@@ -152,9 +151,8 @@
     <span class="switchyard-status" aria-live="polite">
       {#if selectedRuntime}
         Focused route: <strong>{runtimeNames[selectedRuntime]}</strong>
-        {#if selectedRuntime === 'byoc'} · {runtimeInformation.byoc.repositorySupport}{/if}
       {:else}
-        All three routes visible · Use arrow keys or click to inspect
+        Both routes visible · Use arrow keys or click to inspect
       {/if}
     </span>
   </footer>
@@ -190,7 +188,6 @@
   }
   .route-legend span::before { content: ''; inline-size: 16px; block-size: 3px; border-radius: 99px; background: var(--action); }
   .route-legend .factory::before { background: var(--chart-3); }
-  .route-legend .byoc::before { border-radius: 0; background: transparent; border-top: 2px dashed var(--slate-mark); }
   .route-legend span.active {
     border-color: color-mix(in srgb, var(--action) 35%, var(--line));
     background: var(--surface);
@@ -227,7 +224,7 @@
   .map {
     position: relative;
     min-inline-size: 780px;
-    block-size: 306px;
+    block-size: 240px;
     background: var(--surface);
     isolation: isolate;
   }
@@ -250,7 +247,6 @@
   }
   .route-github { stroke: var(--action); }
   .route-factory { stroke: var(--chart-3); }
-  .route-byoc { stroke: var(--slate-mark); stroke-dasharray: 1.5 1.5; }
   .routes[data-focused='true'] .route[data-active='false'] { opacity: .16; }
   .routes[data-focused='true'] .route[data-preview='true'] { opacity: .58; stroke-width: 3.5; }
   .route[data-active='true'] {
@@ -347,9 +343,8 @@
     min-block-size: 34px;
     transform: translate(-50%, -50%);
   }
-  .node-runtime.runtime-github { inset-block-start: 19.33%; }
-  .node-runtime.runtime-factory { inset-block-start: 50%; border-color: var(--chart-3); }
-  .node-runtime.runtime-byoc { inset-block-start: 80.67%; border-color: var(--blue-mark); }
+  .node-runtime.runtime-github { inset-block-start: 28%; }
+  .node-runtime.runtime-factory { inset-block-start: 72%; border-color: var(--chart-3); }
   /* Anchor stage buttons by the center of their 18px circular station mark so every dot sits dead-center on its SVG line. */
   .node-stage {
     display: flex;
@@ -368,9 +363,8 @@
   .node-stage.lane-0 { inset-inline-start: 51%; }
   .node-stage.lane-1 { inset-inline-start: 63.5%; }
   .node-stage.lane-2 { inset-inline-start: 75.5%; }
-  .node-stage.runtime-github { inset-block-start: 19.33%; }
-  .node-stage.runtime-factory { inset-block-start: 50%; }
-  .node-stage.runtime-byoc { inset-block-start: 80.67%; }
+  .node-stage.runtime-github { inset-block-start: 28%; }
+  .node-stage.runtime-factory { inset-block-start: 72%; }
   .node-stage .node-mark {
     flex: none;
     inline-size: 18px;
@@ -382,7 +376,6 @@
     transition: transform var(--motion), background-color var(--motion), box-shadow var(--motion);
   }
   .node-stage.runtime-factory .node-mark { border-color: var(--chart-3); }
-  .node-stage.runtime-byoc .node-mark { border-color: var(--blue-mark); }
   .node-stage .node-label {
     padding: 2px 6px;
     border-radius: var(--radius);
@@ -436,7 +429,6 @@
     box-shadow: inset 0 0 0 3px var(--surface), 0 0 0 3px var(--selection);
   }
   .node-stage.runtime-factory.selected .node-mark { background: var(--chart-3); }
-  .node-stage.runtime-byoc.selected .node-mark { background: var(--blue-mark); }
   .switchyard-footer {
     display: flex;
     flex-wrap: wrap;

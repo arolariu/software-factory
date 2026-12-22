@@ -284,7 +284,9 @@ export interface JobTargetRepository {
 
 /** Service handling idempotent CAS-backed job creation, contract/version edits, status toggles, and tombstoning. */
 export interface JobCrudService {
-  createJob(requester: Requester, connectionId: string, input: CreateJobRequest): Promise<JobDto>;
+  checkCreation(requester: Requester, connectionId: string, jobId: string, requestId: string, headSha: string):
+    Promise<'retryable' | 'unconfirmed' | 'closed'>;
+  createJob(requester: Requester, connectionId: string, input: CreateJobRequest, checkedHead?: string): Promise<JobDto>;
   updateContract(
     requester: Requester,
     connectionId: string,

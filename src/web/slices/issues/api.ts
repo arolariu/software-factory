@@ -2,10 +2,12 @@ import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { CreateIssueDto, DraftIssueDto, DraftIssueFieldDto, DraftedIssueDto, DraftedIssueFieldDto, IssueCreateOptionsDto, IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
 import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { RunOptionsDto } from '../../../shared/slices/runs/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import {
   confirmedRunId,
   defaultRunLaunch,
+  isWorkMode,
   readRunOptions,
   startRun,
   stopRemoteRun,
@@ -13,7 +15,7 @@ import {
   type RunLaunch as RunLaunchInput,
 } from '../runs/api.js';
 import type { CollisionGuard } from '../runs/stop-review.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
@@ -317,49 +319,94 @@ export function runTracedFieldDraft(input: {
   );
 }
 
-/** Resolves default or custom run options and starts a run for a newly created work item. */
+/** A definite refusal before a start request could be sent. */
+export class UnavailableRunOffer extends Error {
+  readonly reason: string;
+
+  constructor(reason: string, options?: ErrorOptions) {
+    super('Run options unavailable', options);
+    this.reason = reason;
+  }
+}
+
+function defaultIssueLaunch(options: RunOptionsDto): RunLaunchInput {
+  const { start, defaults, models } = options;
+  const mode = defaults && isWorkMode(defaults.workMode) ? options.workModes[defaults.workMode] : undefined;
+  if (!start.available) throw new UnavailableRunOffer(start.reasonCode);
+  if (!options.copilotAccountId) throw new UnavailableRunOffer('COPILOT_ACCOUNT_REQUIRED');
+  if (mode && !mode.available) throw new UnavailableRunOffer(mode.reasonCode);
+  if (!models.availability.available) throw new UnavailableRunOffer(models.availability.reasonCode);
+
+  const launch = defaultRunLaunch(options);
+  if (!launch) throw new UnavailableRunOffer('MODEL_UNAVAILABLE');
+  const choices = [launch.planner, launch.implementer, launch.reviewer];
+  if (launch.merger?.model !== 'auto') choices.push(launch.merger);
+  if (choices.some((choice) => choice && !models.items.some(
+    (model) => model.id === choice.model && model.workModes.includes(launch.workMode),
+  ))) throw new UnavailableRunOffer('MODEL_UNAVAILABLE');
+  return launch;
+}
+
+/** Resolve the default once. All sends of an admitted command use the same ID and launch inputs. */
 export async function launchPendingIssueRun(
   pending: PendingRunStart,
   signal: AbortSignal,
   isCancelled: () => boolean,
   traceContext?: Context,
+  onDispatch?: () => void,
 ): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
-  const options = pending.launch ? undefined : await readRunOptions(id, null, signal, parentCtx);
-  const launch: RunLaunchInput | undefined =
-    pending.launch ?? (options && defaultRunLaunch(options));
-  if (!launch) throw new Error('Run options unavailable');
+  if (pending.issue.run !== null && !(pending.retry && pending.launch)) {
+    // Repository options can explain a missing issue offer, never replace it.
+    const options = await readRunOptions(id, {}, signal, parentCtx).catch((error: unknown) => {
+      if (signal.aborted || accessProblem(error)) throw error;
+      throw new UnavailableRunOffer('RUN_NOT_OFFERED', { cause: error });
+    });
+    throw new UnavailableRunOffer(options.start.available ? 'RUN_NOT_OFFERED' : options.start.reasonCode);
+  }
+  const launch = pending.launch ?? defaultIssueLaunch(
+    await readRunOptions(id, pending.retry ? { refresh: '1' } : {}, signal, parentCtx),
+  );
   if (isCancelled()) return null;
   // Bind the request ID to its exact payload before either the response or its receipt can be lost.
   pending.launch = launch;
   const receipt = await startRun(
     id,
-    { startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch },
+    {
+      startRequestId: pending.requestId, workItemKey: pending.issue.key, ...launch,
+      ...(pending.connection.generation !== undefined && { expectedConnectionGeneration: pending.connection.generation }),
+    },
     signal,
     parentCtx,
+    () => {
+      signal.throwIfAborted();
+      if (isCancelled()) throw new DOMException('Run start retired', 'AbortError');
+      onDispatch?.();
+    },
   );
   if (isCancelled()) return null;
   return confirmedRunId(receipt);
 }
 
-/** Wraps `runPendingStart` inside `ui.action.run.launch` telemetry, swallowing handled UI errors. */
+/** Trace an explicit start or retry; the queue reports failures. */
 export async function runTracedPendingStart(
   pending: PendingRunStart,
-  execute: (pending: PendingRunStart, traceContext: Context) => Promise<void>,
+  execute: (traceContext: Context) => Promise<void>,
+  component = 'IssuesPage',
 ): Promise<void> {
   try {
     await trackAction(
       'ui.action.run.launch',
       {
-        'ui.component': 'IssuesPage',
+        'ui.component': component,
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
       },
-      (ctx) => execute(pending, ctx),
+      execute,
     );
   } catch {
-    // pendingRun.error is already set by runPendingStart.
+    // The attempt has already been settled by the queue.
   }
 }
 

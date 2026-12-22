@@ -10,18 +10,14 @@ import { createSessionGuards } from '../../core/http/guards.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
 import { ListingFailure, type HttpTransport, type ListingReason } from '../../core/security/network-guard.js';
 import { openCredentialVault, type CredentialVault } from '../identity/credentials.js';
-import { createLoadoutsModule } from '../loadouts/module.js';
-import { registerLoadoutRoutes } from '../loadouts/routes.js';
 import { createPluginsModule } from '../plugins/module.js';
 import { assertInstanceOwner } from '../settings/module.js';
-import { createSkillsModule } from '../skills/module.js';
 import { MAX_MCP_IMPORT_BODY_BYTES, SUPPORTED_MCP_PROTOCOL_VERSIONS } from './constants.js';
 import { createMcpServersModule } from './module.js';
 import { registerMcpServerRoutes } from './routes.js';
 
 const ORIGIN = 'http://localhost:3000';
 const SERVERS_URL = '/api/settings/mcp-servers';
-const LOADOUTS_URL = '/api/copilot/default-loadouts';
 const local = { transport: 'local' as const, settings: { command: 'npx', args: ['-y', '@acme/docs-mcp'], env: {} } };
 const remote = (url: string, headers: Record<string, string> = {}) => ({ transport: 'http' as const, settings: { url, headers } });
 
@@ -63,16 +59,12 @@ describe('registerMcpServerRoutes', () => {
     received = [];
 
     const assertOwner = (requester: { id: string }) => assertInstanceOwner(db, requester);
-    const { skills } = createSkillsModule({ db, assertOwner, release: 'rev-1' });
     const { servers, listTools } = createMcpServersModule({
       db,
       vault,
       assertOwner,
-      release: 'rev-1',
       transport: (req) => transport(req),
     });
-    const { plugins } = createPluginsModule({ db, vault, servers, assertOwner });
-    const { loadouts } = createLoadoutsModule({ db, skills, plugins, servers });
 
     const guards = createSessionGuards({
       origin: ORIGIN,
@@ -82,8 +74,6 @@ describe('registerMcpServerRoutes', () => {
 
     app = Fastify({ ajv: { customOptions: { removeAdditional: false, coerceTypes: false, useDefaults: false } } });
     registerMcpServerRoutes(app, { servers, listTools, guards });
-    registerLoadoutRoutes(app, { loadouts, guards });
-    void plugins;
   });
 
   afterEach(async () => {
@@ -116,30 +106,28 @@ describe('registerMcpServerRoutes', () => {
   ) => inject({ method, url, ...(payload && { payload }), headers: headersFor(sid, csrf) });
 
   const names = (page: { items: { name: string }[] }) => page.items.map((item) => item.name);
-  const factoryOf = (page: { items: { id: string; name: string }[] }) =>
-    page.items.find((entry) => entry.name === 'software-factory')!.id;
 
   it('enforces session auth, owner authorization, CSRF verification, and 1.5 MiB / 256 KiB body limits across all routes', async () => {
     expect(MAX_MCP_IMPORT_BODY_BYTES).toBe(1.5 * 1024 * 1024);
     const listed = await get(SERVERS_URL, 'sess-owner');
     expect(listed.statusCode).toBe(200);
-    expect(names(listed.json())).toEqual(['software-factory']);
-    const factory = factoryOf(listed.json());
+    expect(names(listed.json())).toEqual([]);
+    const serverId = (await send('POST', SERVERS_URL, { name: 'api', ...local })).json().detail.server.id;
 
     const routes: ['GET' | 'POST' | 'PUT' | 'DELETE', string, object?][] = [
       ['GET', SERVERS_URL],
-      ['GET', `${SERVERS_URL}/${factory}`],
+      ['GET', `${SERVERS_URL}/${serverId}`],
       ['POST', SERVERS_URL, { name: 'docs', ...local }],
-      ['POST', `${SERVERS_URL}/${factory}/versions`, { baseVersion: 1, ...local }],
+      ['POST', `${SERVERS_URL}/${serverId}/versions`, { baseVersion: 1, ...local }],
       ['POST', `${SERVERS_URL}/import`, { json: '{}', dryRun: true }],
-      ['PUT', `${SERVERS_URL}/${factory}/secrets/TOKEN`, { value: 'x' }],
-      ['DELETE', `${SERVERS_URL}/${factory}/secrets/TOKEN`],
-      ['POST', `${SERVERS_URL}/${factory}/secrets/TOKEN/confirm`, {}],
-      ['POST', `${SERVERS_URL}/${factory}/tool-listing`, {}],
-      ['POST', `${SERVERS_URL}/${factory}/tool-listings/listing-1/accept`, {}],
-      ['POST', `${SERVERS_URL}/${factory}/archive`, {}],
-      ['POST', `${SERVERS_URL}/${factory}/restore`, {}],
-      ['DELETE', `${SERVERS_URL}/${factory}`],
+      ['PUT', `${SERVERS_URL}/${serverId}/secrets/TOKEN`, { value: 'x' }],
+      ['DELETE', `${SERVERS_URL}/${serverId}/secrets/TOKEN`],
+      ['POST', `${SERVERS_URL}/${serverId}/secrets/TOKEN/confirm`, {}],
+      ['POST', `${SERVERS_URL}/${serverId}/tool-listing`, {}],
+      ['POST', `${SERVERS_URL}/${serverId}/tool-listings/listing-1/accept`, {}],
+      ['POST', `${SERVERS_URL}/${serverId}/archive`, {}],
+      ['POST', `${SERVERS_URL}/${serverId}/restore`, {}],
+      ['DELETE', `${SERVERS_URL}/${serverId}`],
     ];
 
     for (const [method, url, payload] of routes) {
@@ -158,15 +146,15 @@ describe('registerMcpServerRoutes', () => {
     const bodyRoutes: ['POST' | 'PUT' | 'DELETE', string, object, number][] = [
       ['POST', `${SERVERS_URL}/import`, { json: '{}', dryRun: true }, MAX_MCP_IMPORT_BODY_BYTES],
       ['POST', SERVERS_URL, { name: 'docs', ...local }, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/versions`, { baseVersion: 1, ...local }, SMALL_JSON_BODY_LIMIT],
-      ['PUT', `${SERVERS_URL}/${factory}/secrets/TOKEN`, { value: 'x' }, SMALL_JSON_BODY_LIMIT],
-      ['DELETE', `${SERVERS_URL}/${factory}/secrets/TOKEN`, {}, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/secrets/TOKEN/confirm`, {}, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/tool-listing`, {}, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/tool-listings/listing-1/accept`, {}, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/archive`, {}, SMALL_JSON_BODY_LIMIT],
-      ['POST', `${SERVERS_URL}/${factory}/restore`, {}, SMALL_JSON_BODY_LIMIT],
-      ['DELETE', `${SERVERS_URL}/${factory}`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/versions`, { baseVersion: 1, ...local }, SMALL_JSON_BODY_LIMIT],
+      ['PUT', `${SERVERS_URL}/${serverId}/secrets/TOKEN`, { value: 'x' }, SMALL_JSON_BODY_LIMIT],
+      ['DELETE', `${SERVERS_URL}/${serverId}/secrets/TOKEN`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/secrets/TOKEN/confirm`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/tool-listing`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/tool-listings/listing-1/accept`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/archive`, {}, SMALL_JSON_BODY_LIMIT],
+      ['POST', `${SERVERS_URL}/${serverId}/restore`, {}, SMALL_JSON_BODY_LIMIT],
+      ['DELETE', `${SERVERS_URL}/${serverId}`, {}, SMALL_JSON_BODY_LIMIT],
     ];
 
     for (const [method, url, payload, limit] of bodyRoutes) {
@@ -186,7 +174,7 @@ describe('registerMcpServerRoutes', () => {
     }
   });
 
-  it('creates, versions, archives, restores, deletes, and guards SERVER_IN_USE, BUILT_IN_READ_ONLY, and PLUGIN_OWNED', async () => {
+  it('creates, versions, archives, restores, deletes, and guards PLUGIN_OWNED', async () => {
     const docs = { name: 'docs', ...local, declaredTools: [{ name: 'search' }] };
     const created = await send('POST', SERVERS_URL, { ...docs, note: 'First.' });
     expect(created.statusCode).toBe(201);
@@ -222,34 +210,13 @@ describe('registerMcpServerRoutes', () => {
     const restored = await send('POST', `${SERVERS_URL}/${id}/restore`);
     expect([restored.statusCode, restored.json().server.archived]).toEqual([200, false]);
 
+    await send('POST', SERVERS_URL, { name: 'search', ...local });
     const first = (await get(`${SERVERS_URL}?limit=1`, 'sess-owner')).json();
     expect(names(first)).toEqual(['docs']);
     expect((await get(`${SERVERS_URL}?limit=1&cursor=${first.nextCursor}`, 'sess-owner')).json())
-      .toMatchObject({ items: [{ name: 'software-factory' }], nextCursor: null });
+      .toMatchObject({ items: [{ name: 'search' }], nextCursor: null });
     expect((await get(`${SERVERS_URL}?archived=yes`, 'sess-owner')).statusCode).toBe(400);
 
-    const factory = factoryOf((await get(SERVERS_URL, 'sess-owner')).json());
-    for (const action of ['archive', 'restore'] as const) {
-      expect((await send('POST', `${SERVERS_URL}/${factory}/${action}`, {})).json().code).toBe('BUILT_IN_READ_ONLY');
-    }
-    expect((await send('POST', `${SERVERS_URL}/${factory}/versions`, { baseVersion: 1, ...local })).json().code)
-      .toBe('BUILT_IN_READ_ONLY');
-    expect((await send('PUT', `${SERVERS_URL}/${factory}/secrets/TOKEN`, { value: 'x' })).json().code)
-      .toBe('BUILT_IN_READ_ONLY');
-    expect((await send('DELETE', `${SERVERS_URL}/${factory}`)).json().code).toBe('BUILT_IN_READ_ONLY');
-
-    // SERVER_IN_USE while referenced by default loadouts
-    const defaults = (await get(LOADOUTS_URL, 'sess-owner')).json();
-    defaults.roles.implementer.tools.push({ serverId: id, name: 'search' });
-    expect((await send('PUT', LOADOUTS_URL, defaults)).statusCode).toBe(200);
-    expect((await get(`${SERVERS_URL}/${id}`, 'sess-owner')).json().references).toEqual({ defaultLoadouts: 1 });
-    expect((await send('DELETE', `${SERVERS_URL}/${id}`)).json().code).toBe('SERVER_IN_USE');
-
-    const nextDefaults = (await get(LOADOUTS_URL, 'sess-owner')).json();
-    nextDefaults.roles.implementer.tools = nextDefaults.roles.implementer.tools.filter(
-      (tool: { serverId: string }) => tool.serverId !== id,
-    );
-    expect((await send('PUT', LOADOUTS_URL, nextDefaults)).statusCode).toBe(200);
     expect((await send('DELETE', `${SERVERS_URL}/${id}`)).statusCode).toBe(204);
     expect((await get(`${SERVERS_URL}/${id}`, 'sess-owner')).statusCode).toBe(404);
 

@@ -75,14 +75,14 @@ describe('skills-infographic helpers', () => {
     expect(rich.callouts.map((c) => c.title)).toEqual([
       '2 ordered steps',
       '2 explicit boundaries',
-      '2 side-files mounted',
+      '2 companion files',
     ]);
 
     const toolsOnly = analyzeSkillMarkdown('## Tools\n- `report_progress`: update run.\n', 1);
     expect(toolsOnly.callouts.map((c) => c.title)).toEqual([
       '1 section',
       '1 tool referenced',
-      '1 side-file mounted',
+      '1 companion file',
     ]);
 
     const minimal = analyzeSkillMarkdown('Keep changes focused.\n', 0);

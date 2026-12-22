@@ -162,6 +162,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
 
     use crate::StartupIssue;
 
+    let vault_recovery = "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.";
     for (source, expected) in [
         (
             io::Error::new(
@@ -179,7 +180,11 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop vault key failed: protected data is invalid"),
-            "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again.",
+            vault_recovery,
+        ),
+        (
+            io::Error::other("Desktop readiness failed: The credential vault could not be opened."),
+            vault_recovery,
         ),
         (
             io::Error::other(
@@ -199,6 +204,14 @@ fn startup_errors_select_actionable_sanitized_messages() {
                 "Desktop readiness failed: The GitHub App does not match the Factory owner. Restore the original app or rebind the owner.",
             ),
             "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again.",
+        ),
+        (
+            io::Error::other("Desktop readiness failed: Database upgrade blocked."),
+            "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.",
+        ),
+        (
+            io::Error::other("Desktop readiness failed: Credential cleanup failed."),
+            "Credential cleanup failed. Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.",
         ),
         (
             io::Error::other("unclassified private failure C:\\private\\token"),

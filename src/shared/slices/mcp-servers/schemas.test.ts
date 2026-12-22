@@ -81,7 +81,6 @@ const serverSaved = {
     secrets: [secret],
     acceptedListing: listing,
     pendingListing: null,
-    references: { defaultLoadouts: 0 },
   },
   version: 1,
   created: true,
@@ -93,23 +92,17 @@ const withServerDetail = (detail: object) => ({
 });
 
 describe('mcp-servers shared schemas', () => {
-  it('accepts a saved server with local, remote or built-in settings, and refuses any extra property', () => {
+  it('accepts a saved server with local or remote settings, and refuses any extra property', () => {
     expect(MIN_MCP_TIMEOUT_MS).toBe(1_000);
     expect(MAX_MCP_TIMEOUT_MS).toBe(600_000);
     expect(Value.Check(McpServerSaved, serverSaved)).toBe(true);
 
-    const builtIn = {
-      ...serverVersion,
-      transport: 'builtin',
-      settings: {},
-      declaredTools: [{ name: 'submit_plan', description: 'Submits a plan.', roles: ['planner'] }],
-    };
     const local = {
       ...serverVersion,
       transport: 'local',
       settings: { command: 'npx', args: ['-y', 'docs'], env: { TOKEN: '${TOKEN}' } },
     };
-    expect(Value.Check(McpServerSaved, withServerDetail({ versions: [builtIn, local] }))).toBe(true);
+    expect(Value.Check(McpServerSaved, withServerDetail({ versions: [serverVersion, local] }))).toBe(true);
 
     for (const settings of [
       { url: 'https://x.example', headers: {}, command: 'x' },
@@ -131,7 +124,7 @@ describe('mcp-servers shared schemas', () => {
       Value.Check(McpServerSaved, withServerDetail({ pendingListing: { ...listing, changes: { added: [], removed: [] } } })),
     ).toBe(false);
     expect(
-      Value.Check(McpServerSaved, withServerDetail({ versions: [{ ...builtIn, declaredTools: [{ name: 'x', roles: ['owner'] }] }] })),
+      Value.Check(McpServerSaved, withServerDetail({ versions: [{ ...local, declaredTools: [{ name: 'x', roles: ['owner'] }] }] })),
     ).toBe(false);
   });
 

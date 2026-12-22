@@ -15,7 +15,7 @@ The owner selected:
 1. **A unified connector architecture upfront.** Introduce `src/{shared,server,web}/slices/repo-connectors/`, with server adapters named `github/`, `github-enterprise/` and `azure-devops/`. Reuse common GitHub implementation rather than copy it.
 2. **Cloud platforms only.** GitHub Enterprise means EMU organizations on `github.com` and configured `<tenant>.ghe.com` tenants. Azure DevOps means Services, accepting `dev.azure.com/<org>` and normalizing supported `<org>.visualstudio.com` repository URLs. GHES and Azure DevOps Server are out of scope.
 3. **One portal owner with linked repository accounts.** The GitHub identity that claimed the instance remains the only portal login. That owner can authorize separate corporate GitHub and Entra principals without creating another factory or another portal user.
-4. **Full Azure DevOps artifact and factory-managed job parity.** Include artifact branches, issue attachments, supported visual evidence, cross-device run synchronization and `factory_managed` scheduled jobs. This does not enable features deferred for a runtime today: BYOC screenshots, BYOC scheduled jobs, multi-PR swarm and session parking remain deferred.
+4. **Full Azure DevOps artifact and factory-managed job parity.** Include artifact branches, issue attachments, supported visual evidence, cross-device run synchronization and `factory_managed` scheduled jobs.
 5. **Azure Boards discovery settings.** Each ADO repository connection has an optional Area Path filter and a default Work Item Type, with bounded open/recent discovery.
 6. **Connections layout A.** A compact profiles/grants band, one paste-URL connection bar, inline profile/scope choices and a unified connected-repository list.
 7. **Secretless authorization only.** No new client secrets or certificate credentials. Hosted ADO authorization uses device flow. Desktop Authorization Code + PKCE must be a genuine native public-client flow. Tenant policies that block supported flows produce an actionable unavailable result, not a purported PKCE bypass.
@@ -57,7 +57,6 @@ The source contains useful provider implementations, but the live management set
 | Documentation | Existing GitHub/GHE documentation indexing is bounded. | Azure Repos indexing with equivalent byte, request, depth and time bounds |
 | Artifacts and jobs | [Artifact adapter](../../../src/server/slices/artifacts/github/service.ts) supports GitHub cloud hosts. Factory-managed jobs have some GHE coverage. Shared artifact formats and other paths remain GitHub-specific. | ADO storage/provenance proofs, schema compatibility and adapter integration; job coverage does not prove enterprise Copilot entitlement |
 | Run admission and host operations | [Capabilities](../../../src/server/slices/runs/capabilities.ts) and [access](../../../src/server/slices/runs/access.ts) require GitHub.com. [Run records](../../../src/server/slices/runs/types.ts) contain GitHub-specific actor, issue and repository assumptions. | Provider-neutral admission, repository identity, work-item identity, authors, remotes, PR checks and completion; not just a renamed port |
-| BYOC Git and tokens | [Token broker](../../../src/server/slices/runners/token-broker.ts) has an injected repository-token path. [Rust Git](../../../src-byoc/runner/src/git.rs) uses `x-access-token` Basic auth and an isolated push repository. | Host-aware grants and negotiated bearer credentials across clone, branch clone, push, redaction and connectivity checks |
 
 ### Correct platform assumptions
 
@@ -103,14 +102,14 @@ These are proposed locations, not a requirement to create empty files or a large
 |---|---|---|
 | `identity` | Portal owner; linked authenticated principals; OAuth intents and transports; delegated grants; credential references; vault writes, refresh single-flight and revocation | Connector-specific WIQL, Git CAS or PR policy semantics |
 | `repo-connectors` | Non-secret profile/application/host configuration; repository-to-profile bindings; platform clients and domain adapters; native identity mapping and access evidence | A second vault, independent token refresh, run state transitions or scheduled-job policy |
-| Existing domain slices | Repository projections, drafts, artifact schemas/drift policy, job definitions/slots, run engine/effects and runner leases | Raw provider protocols or hostname-based credential selection |
+| Existing domain slices | Repository projections, drafts, artifact schemas/drift policy, job definitions/slots, run engine and effects | Raw provider protocols or hostname-based credential selection |
 | Composition | Supplies normalized registration configuration and narrow identity/connector dependencies | New persistence ownership or platform business logic |
 
 Identity must not import connector internals to find registrations. Pass typed registration descriptors through its public interface and composition. Connectors obtain authorized access through identity's public interface; avoid a circular pair of module implementations.
 
 `repo-connectors/module.ts` exposes URL inspection, non-secret profile/binding operations and a connection-bound connector handle. The handle offers cohesive access, work-item, artifact, PR and Git-operation interfaces for the relevant callers. Provider-native REST/GraphQL helpers stay internal. GitHub cloud-agent operations remain a capability-specific interface consumed by the GitHub-managed runtime, not fake methods on ADO.
 
-Each bound handle carries the immutable repository ID and principal-binding generation. Revalidate that binding at write admission and before dispatch, not only when the handle is constructed. Browser DTOs never contain tokens; ordinary domain callers do not receive reusable credentials. The factory Git executor and runner broker are the controlled credential consumers.
+Each bound handle carries the immutable repository ID and principal-binding generation. Revalidate that binding at write admission and before dispatch, not only when the handle is constructed. Browser DTOs never contain tokens; ordinary domain callers do not receive reusable credentials. The factory Git executor is the controlled credential consumer.
 
 ### Result semantics are part of the interface
 
@@ -158,7 +157,7 @@ Handle a validated resource claims challenge with the supported Entra claims mec
 
 ### 5.4 Binding generations and recovery
 
-**Engineering proposal:** bind every write receipt, run, scheduled job authorization and runner lease to a non-secret authorization context: owner, profile/registration generation, immutable repository, linked principal and connection-binding generation.
+**Engineering proposal:** bind every write receipt, run and scheduled job authorization to a non-secret authorization context: owner, profile/registration generation, immutable repository, linked principal and connection-binding generation.
 
 - Refreshing credentials for the **same** validated principal and registration does not change the binding generation or duplicate work.
 - Changing account, tenant, host or App registration cannot inherit the old binding. Reject mismatched renewal, or require an explicit replace/reconnect action that creates a new generation.
@@ -167,7 +166,7 @@ Handle a validated resource claims challenge with the supported Entra claims mec
 - Uncertain effects require reauthorization as the original principal, or explicit owner recovery when that is impossible. A replacement account must not blindly retry them.
 - Show affected runs/jobs and the required recovery before confirming replacement/removal. Never silently transfer scheduled work.
 
-Stopping/unpairing blocks future issuance; it cannot promise immediate revocation of an already issued Entra access token.
+Stopping a run or revoking a grant blocks future issuance; it cannot promise immediate revocation of an already issued Entra access token.
 
 ## 6. URL inspection and Azure Boards discovery
 
@@ -226,12 +225,12 @@ Artifact branches have repository visibility, not vault privacy. Preserve existi
 
 ## 8. Run and pull-request integration
 
-| Target | `github_managed` | `factory_managed` | `byoc` |
-|---|---|---|---|
-| GitHub.com personal/organization | Preserve existing supported operations and precondition checks | Supported when local/repository prerequisites pass | Supported when runner/repository prerequisites pass |
-| GitHub.com EMU organization | Only where platform policy, App access and every required cloud-agent operation are supported; no username heuristic | Target support with a usable Copilot grant and repository access | Same, with compatible runner |
-| Configured `<tenant>.ghe.com` | Must establish host support for the required task/review/workflow operations; assignability alone is insufficient | Target support; validate host-aware repository and Copilot integration | Same, with compatible runner |
-| Azure Repos | Platform unsupported; never substitute another runtime | Target support using delegated Entra repository access and a separately selected usable Copilot grant | Same, with negotiated Entra Git credentials |
+| Target | `github_managed` | `factory_managed` |
+|---|---|---|
+| GitHub.com personal/organization | Preserve existing supported operations and precondition checks | Supported when local/repository prerequisites pass |
+| GitHub.com EMU organization | Require platform policy, App access and all required cloud-agent operations; no username heuristic | Target support with a usable Copilot grant and repository access |
+| Configured `<tenant>.ghe.com` | Unsupported by ADR 0037 | Target support; validate host-aware repository and Copilot integration |
+| Azure Repos | Unsupported; never substitute another runtime | Target support using delegated Entra repository access and a separately selected usable Copilot grant |
 
 The matrix is a target, not a statement that all enterprise runtime protocols already work. Unsupported platform operations or failed real prerequisites have specific reasons. Unproved implementation work blocks merging the dependent capability under ADR 0011; it is not a shipping feature flag.
 
@@ -244,26 +243,24 @@ For ADO, prove:
 - Evaluation of PR/commit statuses and all applicable enabled blocking branch policies, including build/reviewer policies and their current iteration/head context. Missing or stale evidence is not green.
 - Readiness changes and explicit owner completion bound to the reviewed source head, preserving policy enforcement and never requesting bypass permissions. An accepted completion request is not yet a confirmed merged PR; reconcile its final state.
 
-Keep the engine as the sole run-state authority and commit lifecycle changes before events. Preserve the current runtime contract, limits, single-PR behavior, owner merge confirmation and BYOC-only customizations.
+Keep the engine as the sole run-state authority and commit lifecycle changes before events. Preserve the current runtime contract, limits, single-PR behavior, owner merge confirmation and separation of owner libraries from execution.
 
 **Engineering proposal:** keep GitHub's existing protected workflow paths and add ADO pipeline protection to both local guards and authoritative post-push validation. Conventional paths (`azure-pipelines.yml`, `.azure-pipelines/**`, `.azuredevops/**`) are only a baseline: Azure Pipelines can use other configured YAML paths and templates. Discover/protect applicable repository pipeline definitions and referenced protected files, or return an explicit inability to validate. Do not market a fixed filename list as complete pipeline protection.
 
-## 9. Git credentials and runner compatibility
+## 9. Git credentials
 
-Identity supplies credentials to the controlled Git executor/broker; connectors supply canonical remote and authentication requirements. Repository credentials never enter agent tools, shell environment, the BYOC container or agent-controlled Git configuration.
+Identity supplies credentials to the controlled Git executor; connectors supply canonical remote and authentication requirements. Repository credentials never enter agent tools, shell environment or agent-controlled Git configuration.
 
 - GitHub uses the current host-appropriate Basic `x-access-token` scheme.
 - Azure Repos uses documented Entra bearer authentication. Do not put raw or encoded credentials in process arguments, remote URLs, persisted Git config or checkout files; use a controlled ephemeral channel.
 - Preserve the isolated host push repository. Never execute hooks, credential helpers, filters or configuration from an agent-controlled checkout on the host. Cover `clone`, `clone_branch`, push and errors, not push alone.
-- Token issuance checks active lease/epoch, repository and binding. Push additionally requires the exact branch/head effect reservation. Refresh tokens remain in the factory vault.
+- Token issuance checks active run ownership, repository and binding. Push additionally requires the exact branch/head effect reservation. Refresh tokens remain in the factory vault.
 - Per-operation issuance limits **when the factory releases a credential**; it does not make an Entra token branch-, repository- or operation-scoped. The token can carry broader delegated access until expiry/revocation/CAE enforcement. This residual risk must be documented honestly.
-- Bound token lifetimes/expiry checks to actual issuer responses. Stop/unpair prevents future release but cannot invalidate already released tokens instantaneously.
+- Bound token lifetimes/expiry checks to actual issuer responses. Stop prevents future release but cannot invalidate already released tokens instantaneously.
 
-**Engineering proposal:** negotiate protocol version and required capabilities during runner admission, before offering a lease or releasing credentials. An optional `authScheme` field with a Basic default is insufficient: an old runner can ignore the field and misuse a bearer token.
+Require tested support for the selected authentication scheme. Never downgrade an Entra bearer credential to Basic.
 
-Existing compatible runners may continue unchanged GitHub.com work. Enterprise-host or bearer work requires advertised and tested support; otherwise return an actionable runner-upgrade reason. Pin protocol changes and test the compatibility matrix, including reconnect and persisted leases. Do not silently downgrade Entra bearer to Basic.
-
-Connectivity checks use the actual repository and selected Copilot service requirements, not an unconditional repository probe to `api.github.com`. Preserve separate model-service connectivity checks where needed. Extend redaction to raw tokens, bearer headers and encoded Basic values in factory and Rust error paths without logging response bodies or credentials.
+Connectivity checks use the actual repository and selected Copilot service requirements, not an unconditional repository probe to `api.github.com`. Preserve separate model-service connectivity checks where needed. Extend redaction to raw tokens, bearer headers and encoded Basic values in factory error paths without logging response bodies or credentials.
 
 ## 10. Persistence and upgrade compatibility
 
@@ -280,7 +277,7 @@ The [data model](../../architecture/data-model.md) remains authoritative. Append
 2. A GHE hostname does not identify which App or principal authorized historical work. Legacy corporate/ADO rows with missing evidence require explicit reauthorization/recovery; never bind them to the currently selected profile by guesswork.
 3. Existing proven GitHub.com active runs, receipts and snapshots remain readable/resumable with unchanged semantics. Preserve legacy fields during a versioned transition; do not reinterpret `requesterGithubId` as an Entra actor.
 4. Historical or remote data without sufficient binding evidence may remain read-only, with an actionable recovery path. It must not execute jobs, resume an effect or take ownership automatically.
-5. Version branch formats and runner messages independently as required. Old readers must reject unsupported execution-bearing formats rather than partially accept a changed identity model.
+5. Version branch formats as required. Old readers must reject unsupported execution-bearing formats rather than partially accept a changed identity model.
 6. Grant replacement/removal preserves historical principal/effect references and does not cascade-delete uncertain receipts. Vault replacement commits use existing compensation and retire replaced references only after application commit.
 
 Exact DDL, indexes, migration count and DTO field names belong in the plan; the ownership and compatibility rules above do not.
@@ -326,21 +323,20 @@ These are merge criteria, not runtime preview switches. Use synthetic, non-secre
 
 | Area | Required evidence |
 |---|---|
-| Existing GitHub.com behavior | Current connect, sync, edit, artifact, job and three-runtime tests continue to pass; portal owner/session behavior is unchanged |
+| Existing GitHub.com behavior | Current connect, sync, edit, artifact, job and two-runtime tests continue to pass; portal owner/session behavior is unchanged |
 | EMU and GHE authorization | Approved App/device setup; host-correct login and refresh; actual installation/repository access; account mismatch and denied policy; no username-based EMU inference |
 | Hosted ADO secretless auth | Device success, expiry/cancellation, refresh rotation, consent denial and tenant-policy block; blocked device flow has no secret-bearing or mislabeled PKCE fallback |
 | Native ADO PKCE | Supported public-client registration, callback ownership, S256/state/nonce checks and trusted local handoff; mismatch/replay/cancel/policy denial; no remote-server impersonation of a native client |
-| Principal lifecycle | Same-principal renewal preserves work; changed account/tenant/App does not inherit it; removal during in-flight writes, scheduled dispatch and leases remains recoverable and does not duplicate effects |
+| Principal lifecycle | Same-principal renewal preserves work; changed account/tenant/App does not inherit it; removal during in-flight writes, scheduled dispatch and active runs remains recoverable and does not duplicate effects |
 | Discovery and overlap | More than 2,000 matching items; partial/open/recent bounds; stable continuation or explicit restart; moved/omitted items; direct item admission; overlapping repository scopes with one native edit and distinct run targets |
 | Work-item writes | Required fields/state categories; revision conflicts; marker preservation; create/comment/close uncertain outcome returning found/absent/unknown correctly; no retry on incomplete evidence |
 | Documentation | Azure Repos at immutable commits; existing request/byte/depth/time caps; truncation and forbidden content remain explicit |
 | ADO artifact storage | True orphan root with no source files; exact-parent update; concurrent CAS conflict; branch protection; post-timeout reconciliation; manifest/attachment/job referential validation |
 | Artifact provenance and takeover | GitHub signed GraphQL path preserved; authenticated ADO actor-to-commit evidence and complete ancestry; spoofed Git email rejected; unknown evidence cannot hydrate execution, step down ownership or take over |
-| Images and evidence | Owner-authorized upload/retry behavior; native Boards and PR renderers tested separately; visibility and reference validation; no claim of deferred BYOC screenshot support |
+| Images and evidence | Owner-authorized upload/retry behavior; native Boards and PR renderers tested separately; visibility and reference validation |
 | PRs, policies and completion | Native work-item links; head/iteration-bound checks; blocking policies; stale-head rejection; queued/failed completion; timeout reconciliation; no automatic merge or policy bypass |
-| Runtime integration | Factory-managed/BYOC on both enterprise GitHub targets and ADO; independent Copilot entitlement/host proofs; every offered GitHub-managed task/review/workflow operation proved on its host |
-| Git and BYOC custody | Basic and bearer clone/branch-clone/push; no credentials on argv/disk/container; isolated push configuration; raw/encoded redaction; expired/revoked/old-epoch and principal-mismatch refusal |
-| Runner compatibility | Old runner + existing GitHub.com work succeeds; old runner + unsupported enterprise/bearer work refuses before lease/token; new runner supports both schemes and reconnect recovery |
+| Runtime integration | Factory-managed on both enterprise GitHub targets and ADO; independent Copilot entitlement/host proofs; every offered GitHub-managed task/review/workflow operation proved on its host |
+| Git credential custody | Basic and bearer clone/branch-clone/push; no credentials on argv/disk/agent environment; isolated push configuration; raw/encoded redaction; expired/revoked/old-epoch and principal-mismatch refusal |
 | Upgrades and branch formats | v45 upgrade, preserved dotcom active runs/receipts, ambiguous legacy recovery, old/new snapshot validation, mismatched repository/principal/epoch rejection, no silent interpretation of unsupported formats |
 
 If a foundational proof fails, report the concrete protocol/policy limitation and revise the dependent design before implementation/merge. Do not replace a failed parity requirement with success-shaped partial support.
@@ -354,21 +350,20 @@ The builder check raised eight material questions. They are resolved here as eng
 | Who owns credentials and refresh? | Identity only; connectors own non-secret profiles/bindings and repository protocols ([section 4](#4-module-ownership-and-adapter-seam)) |
 | Can changed accounts inherit active work? | No; immutable principal/binding generations and explicit recovery ([section 5.4](#54-binding-generations-and-recovery)) |
 | What establishes artifact ownership? | Stable owner alias is separate from authenticated provenance; preserve GitHub signatures and prove ADO evidence ([section 7](#7-artifacts-attachments-jobs-and-cross-device-state)) |
-| Are runner tokens operation-scoped? | Issuance is operation-restricted; Entra token authority itself can be broader ([section 9](#9-git-credentials-and-runner-compatibility)) |
+| Are Git tokens operation-scoped? | Issuance is operation-restricted; Entra token authority itself can be broader ([section 9](#9-git-credentials)) |
 | Which historical work can resume? | Only bindings whose original principal/registration/target can be proved; otherwise explicit read-only recovery ([section 10](#10-persistence-and-upgrade-compatibility)) |
 | What does bounded WIQL omission mean? | Nothing authoritative about deletion/closure/absence; preserve state and use direct reads ([section 6](#6-url-inspection-and-azure-boards-discovery)) |
 | What about overlapping Boards scopes? | One native item with repository-specific membership/targets, shared mutation coordination and existing per-repository run uniqueness ([section 6](#6-url-inspection-and-azure-boards-discovery)) |
-| Are older runners automatically compatible? | No; capability/version negotiation before enterprise/bearer leases or tokens ([section 9](#9-git-credentials-and-runner-compatibility)) |
 
 The owner separately resolved the consequential auth choice: remain secretless, accepting hosted device-flow policy limitations.
 
-After approval, the builder must produce an ordered plan covering proofs first, module extraction with GitHub.com regression protection, identity/storage compatibility, enterprise/ADO adapters, domain and runtime integration, runner negotiation and the portal. Settle internal file decomposition, exact method names, DDL and adapter test harnesses there; do not reopen the confirmed product scope.
+After approval, the builder must produce an ordered plan covering proofs first, module extraction with GitHub.com regression protection, identity/storage compatibility, enterprise/ADO adapters, domain and runtime integration and the portal. Settle internal file decomposition, exact method names, DDL and adapter test harnesses there; do not reopen the confirmed product scope.
 
 Follow [ADR 0000](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md). Accepted Decision sections remain unchanged. Formalize linked repository principals and protocol/storage/trust choices in proposed decisions or explicit amendments; revise the competing proposals in [ADR 0015](../../adr/0015-one-connector-per-platform-and-azure-devops-writes.md) and [ADR 0022](../../adr/0022-one-github-app-one-owner-grant-and-short-lived-tokens.md), and the implemented-but-proposed slice catalog in [ADR 0032](../../adr/0032-vertical-slice-architecture-across-shared-server-and-web.md). A proposal is not acceptance.
 
 Implementation must update the [ADR index](../../adr/README.md), [glossary](../../../GLOSSARY.md), [overview](../../architecture/README.md), [runtime matrix](../../architecture/runtime-capability-matrix.md), [data model](../../architecture/data-model.md), [threat model](../../architecture/threat-model.md) and [affected Mermaid diagrams](../../architecture/diagrams/README.md). This draft does not rewrite current-state documentation as if the feature had shipped.
 
-Preserve sibling imports through `module.js`/`types.js`, implementation files below the repository's size guard, no `index.ts` barrels, exact dependency/protocol pins and Bash repository automation. Update architecture assertions for moved inputs and `.containerignore` for every required new/moved build input. Use focused tests, existing type/build checks and the separate server/shared and UI 95% coverage gates; run BYOC checks for Rust/protocol changes.
+Preserve sibling imports through `module.js`/`types.js`, implementation files below the repository's size guard, no `index.ts` barrels, exact dependency/protocol pins and Bash repository automation. Update architecture assertions for moved inputs and `.containerignore` for every required new/moved build input. Use focused tests, existing type/build checks and the separate server/shared and UI 95% coverage gates.
 
 ## 14. Primary platform references
 

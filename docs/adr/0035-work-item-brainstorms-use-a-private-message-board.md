@@ -29,7 +29,7 @@ is visible to repository readers.
 
 1. The Issues slice MUST own the session library and workspaces. A factory-owned
    pool MUST lease the processes for one discussion, with a fresh tool-free
-   [drafting session](0010-agent-work-runs-on-three-runtimes-behind-one-contract.md)
+   [drafting session](0037-two-execution-runtimes.md)
    per participating peer and stage. The pool MUST limit itself to three clients,
    each serving one board and account and dispatching one turn at a time.
    Each stage's sessions MUST open before that stage's first turn.

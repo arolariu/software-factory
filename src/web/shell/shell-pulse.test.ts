@@ -459,28 +459,24 @@ it('keeps run detail reachable when a late guard makes other draft links unsafe'
   }
 });
 
-it('discards stale summary and runner reads and orders same-priority decisions oldest first', async () => {
+it('discards stale summary reads and orders same-priority decisions oldest first', async () => {
   const pulse = createShellPulse();
   const stale = Promise.withResolvers<Response>();
   const session = new AbortController();
   const record = (id: string, since: string) => ({
     runId: id, state: 'working', repoId: 'repo', pendingItems: [{ id: 'plan', kind: 'decision', label: 'Review', since }],
   });
-  const fetch = vi.fn(async (url: string) => url === '/api/run-pulse'
-    ? Response.json(pulseFixture({ runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] }))
-    : Response.json({ runners: [{ online: true }] }));
+  const fetch = vi.fn(async () => Response.json(pulseFixture({ runs: [record('new', '2026-12-02'), record('old', '2026-12-01')] })));
   vi.stubGlobal('fetch', fetch);
   try {
-    fetch.mockImplementationOnce(() => stale.promise).mockImplementationOnce(() => stale.promise);
-    const pending = Promise.all([pulse.loadSummary(session.signal), pulse.loadRunners(session.signal)]);
+    fetch.mockImplementationOnce(() => stale.promise);
+    const pending = pulse.loadSummary(session.signal);
     await pulse.loadSummary(session.signal);
-    await pulse.loadRunners(session.signal);
     stale.resolve(new Response(null, { status: 401 }));
     await pending;
     expect(pulse.needsYouQueue.map(({ runId }) => runId)).toEqual(['old', 'new']);
-    expect(pulse.runnersOnline).toBe(1);
     fetch.mockRejectedValueOnce(new TypeError('Unavailable')).mockResolvedValueOnce(new Response(null, { status: 503 }));
-    await pulse.loadRunners(session.signal);
+    await pulse.loadSummary(session.signal);
     await vi.waitFor(() => expect(pulse.serverUnreachable).toBe(true));
     fetch.mockImplementationOnce(async () => Response.json(pulseFixture({ runs: [{ runId: 'active', state: 'working', repoId: 'repo', pendingItems: [] }] })))
       .mockResolvedValueOnce(Response.json({ status: 'ok' }));
@@ -489,7 +485,7 @@ it('discards stale summary and runner reads and orders same-priority decisions o
     expect(pulse.needsYouQueue).toEqual([]);
     session.abort();
     fetch.mockRejectedValueOnce(new DOMException('Aborted', 'AbortError'));
-    await pulse.loadRunners(session.signal);
+    await pulse.loadSummary(session.signal);
     expect(pulse.serverUnreachable).toBe(false);
   } finally { pulse.dispose(); }
 });

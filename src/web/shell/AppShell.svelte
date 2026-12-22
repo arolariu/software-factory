@@ -108,9 +108,12 @@
     pulse.recordPulse(null);
     pulse.dismissAuthRescue();
     for (const connection of lost) drafts.retireConnection(connection.id);
+    // Workbench clears its detail on accessVersion changes, but an unchecked binding can recover a start.
+    const retireWorkbench = route.page === 'workbench' && lost.some((item) =>
+      item.id === route.connectionId && !canCheckAccess(currentAccessTarget(item, next)));
     if ((route.scoped && (scope === null || lost.some((item) => item.repoId === scope))) ||
         route.page === 'run-detail' || route.page === 'brainstorm-detail' || route.page === 'jobs' ||
-        (route.page === 'workbench' && lost.some((item) => item.id === route.connectionId))) {
+        retireWorkbench) {
       workspaceVersion++;
     }
   }
@@ -156,7 +159,6 @@
     } else if (runsSummary && runsSummary.runsInFlight > 0) {
       next.runs = { text: String(runsSummary.runsInFlight), label: 'in flight', tone: 'muted' };
     }
-    if (pulse.runnersOnline) next.runners = { text: String(pulse.runnersOnline), tone: 'muted' };
     return next;
   });
   const readKey = createKeyReader(() => shortcuts.mode);
@@ -188,7 +190,6 @@
   function loadShellSummary() {
     if (connections?.length) void pulse.loadSummary(sessionController.signal);
     else pulse.recordPulse(null);
-    void pulse.loadRunners(sessionController.signal);
   }
 
   async function loadCredits(accounts: CopilotAccountsDto) {
@@ -294,7 +295,6 @@
         }
         return;
       }
-      pulse.startRunners(signal);
       applyConnections(atStart, result.value.items, true);
       if (connections?.length) {
         for (const id of ['agents', 'plugins', 'skills', 'mcp-servers'] as const) {
@@ -361,14 +361,14 @@
     if (next.accessChanged || refreshSummary) loadShellSummary();
   }
 
-  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry): Promise<void> {
+  async function performCheckAccess(connectionId: string | null, entry?: AccessEntry, reason?: 'expired'): Promise<void> {
     const { signal } = sessionController;
     const owner = drafts;
     const atStart = connectionSnapshot;
     const target = entry ? entry.target : connectionId === null ? undefined : atStart?.byId.get(connectionId)?.repo;
     const currentSession = () => !signal.aborted && drafts === owner && !accessExpired;
     const eligible = () => currentSession() && (!entry || (accessBatch.includes(entry) && entry.state === 'checking')) &&
-      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections)));
+      (connectionId === null || !!target && !!connections && canCheckAccess(currentAccessTarget(target, connections), reason));
     if (!eligible() || (connectionId !== null && checking.has(connectionId))) return;
     if (connectionId !== null) checking = new Set([...checking, connectionId]);
     try {
@@ -410,9 +410,9 @@
     }
   }
 
-  async function checkAccess(connectionId: string): Promise<void> {
+  async function checkAccess(connectionId: string, reason?: 'expired'): Promise<void> {
     await trackAction('ui.action.work.access_check', { 'ui.component': 'AppShell', 'connection.id': connectionId }, () =>
-      performCheckAccess(connectionId),
+      performCheckAccess(connectionId, undefined, reason),
     );
   }
 

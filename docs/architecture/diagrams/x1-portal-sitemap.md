@@ -55,15 +55,12 @@ flowchart LR
   MCP --> ReviewTools["Review changes · accept entire listing"]
   Skills --> Compare["Compare upload with latest owner version"]
   Plugins & MCP --> RemoveSecret["Confirm removal of a named server secret · dialog"]
-  Factory --> Runner["Runners · /settings/runners"]
   Factory --> Settings["Settings · /settings"]
   Settings --> Recovery["Retry unavailable reads without starting authorization"]
   Settings --> Connections["Connections"]
   Settings --> Phases["Agentic Runs · Planner / Implementer / Reviewer / Merger"]
-  Phases --> Defaults["Review run defaults · save loadouts separately"]
-  Settings --> Managed["Managed Runtimes · GitHub / Factory / BYOC"]
-  Managed --> Relay["BYOC setup"]
-  Runner --> Relay
+  Phases --> Defaults["Review runtime and model defaults"]
+  Settings --> Managed["Managed Runtimes · GitHub / Factory"]
   Shell --> Other["Other entry points"]
   Other --> Sessions["Active Sessions · /active-sessions"]
   Other --> Bench["/connections · optional connection ID and view"]
@@ -86,7 +83,7 @@ Unrelated fragments such as `#workspace` leave the selected tab unchanged.
 Selecting Settings in the rail from a Settings tab re-enters the page and
 asks before discarding unsaved edits. Switching tabs alone keeps those edits.
 Information links can select a published topic, for
-example `/information?record=byoc-plan&short=1#information-report`. Searches,
+example `/information?record=github-plan&short=1#information-report`. Searches,
 ordinary drafts, queue filters and selected file paths stay in memory. Kit may
 save numeric scroll offsets and history bookkeeping in tab storage.
 [Brainstorm boards](m3-draft-states.md) are private server records, not

@@ -25,7 +25,7 @@ repeating an earlier write or pretending its old Copilot session is still alive.
 ### Owner decisions
 
 - This is a repository connector, not a new runtime. Local Git runs use
-  **factory-managed only for now**. No BYOC transfer or GitHub-managed work.
+  **factory-managed only**. GitHub-managed work requires GitHub.com.
 - Classic Git **always** means a local Git repository on the same machine as
   the factory. Confirm the selected directory with Git, not its name or the
   presence of a `.git` entry. A particular file-picker technology is not required.
@@ -88,7 +88,7 @@ Proposed adapter: `src/server/slices/repo-connectors/local-git/`, kind
 The bound connector supplies the same reads, writes, source, pull, artifact
 and Git operations as appropriate. Callers consume capabilities, not host
 strings or runtime-name exceptions. An unsupported request is refused on
-the server before any effect or lease, with an actionable reason.
+the server before any effect, with an actionable reason.
 
 Make the planned `BoundRepoConnector.binding` a choice between a hosted
 grant binding and a host-approved local binding. Both carry the owner,
@@ -342,7 +342,7 @@ evidence plus fresh owner authorization, not a claim of a signed history.
 5. Show the local PR in Pull requests and run detail. Git supplies changed
    files, ancestry and mergeability; test evidence is distinct from hosted
    checks. No CI means **no hosted checks**, not a green CI result. Incomplete
-   comparisons cannot authorize review or merge. Keep customizations BYOC-only.
+   comparisons cannot authorize review or merge. Keep owner customizations out of runs.
 6. Stop, failure and cleanup affect only the factory-owned clone. Preserve
    published branches and records. The existing engine remains the only
    writer of run transitions. No new runtime states are needed.
@@ -409,7 +409,7 @@ the local workflow rather than parsing a GitHub closing keyword.
 - Before implementing the new filesystem authority, record a proposed decision
   under [ADR 0000](../../adr/0000-record-decisions-as-adrs-and-diagrams-as-code.md)
   covering the local platform, trust and merge semantics. Preserve the
-  [runtime contract](../../adr/0010-agent-work-runs-on-three-runtimes-behind-one-contract.md),
+  [runtime contract](../../adr/0037-two-execution-runtimes.md),
   [single owner](../../adr/0011-one-owner-per-factory-and-every-capability-on.md)
   and [explicit merge](../../adr/0026-owner-initiated-in-portal-pull-request-merge.md).
   Update the glossary, ADR index, overview, threat model, runtime matrix,

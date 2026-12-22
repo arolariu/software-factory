@@ -27,7 +27,7 @@ status. The server sends the HTML shell only for page navigations.
 
 ## Linux container
 
-The [Containerfile](../Containerfile) builds the portal, server and Rust gateway.
+The [Containerfile](../Containerfile) builds the portal and server.
 The image build runs the full server and shared suite with two test workers
 to limit startup contention. This does not change runtime concurrency.
 The final image runs as the non-root `node` user. Provide:
@@ -83,6 +83,9 @@ Use the [native CI prerequisites](../.github/workflows/desktop-ci.yml) and
 the staged product and `npm run desktop:package` to build the current host's
 package under `src-tauri/target/desktop-package`. To specify the target and a new
 output directory, use `npm run desktop:package -- <target> <output>`.
+Staging the Node sidecar alone (`bash scripts/package-desktop-sidecar.sh --stage`)
+does not require Rust. The native smoke tests, development shell and package
+build still require the pinned Rust toolchain.
 Treat the [packager's](../scripts/package-desktop-sidecar.sh) unsigned development
 artifacts as test builds.
 
@@ -125,8 +128,7 @@ keeps this option. To use a different draft, choose **Start over** and
 confirm **Abandon request**. This forgets the retry, not your draft. It
 does not stop a session the factory already started.
 For a one-shot suggestion, keep using **Generate with AI** or **Enhance with AI**.
-Brainstorming supports GitHub.com and Classic Git. No coding run or runner
-pairing is required.
+Brainstorming supports GitHub.com and Classic Git. No coding run is required.
 
 1. Check the repository and choose 2 to 20 agents (default 2), a Copilot
    model and its reasoning effort. The initial suggestion compares enabled
@@ -318,10 +320,40 @@ Choose a default Copilot account in **Settings → Connections**. In **Agentic R
 set the default work mode and choose the Planner, Implementer, Reviewer and Merger
 models independently. GitHub chooses its non-planning models. Merger resolves
 conflicts; it does not decide whether to merge. **Configure run** overrides
-defaults for a single issue (including the bound runner for BYOC). In **Managed Runtimes**,
-**Team runs** can allow all modes (`all`, default: GitHub-managed, factory-managed and BYOC),
+defaults for a single issue. In **Managed Runtimes**,
+**Team runs** can allow both modes (`all`, default: GitHub-managed and factory-managed),
 `factory_managed` only, or `off`. Changing the policy can hold active work; it
 does not move a run to another runtime. See the [runtime comparison](architecture/runtime-capability-matrix.md).
+
+If a run is refused, fix the prerequisite, then **Retry loading options**.
+Use **Reload options** to check again without reopening the issue, or
+**Check repository access** if verification expired. Choose a runtime again
+even in **Custom agentic run**. If the repository was reconnected, use
+**Refresh connections**, reopen the issue and review the launch. Refreshing
+does not start a run. If you published the issue, it stays published.
+If a refresh failed, wait for a successful access check before starting
+from the retained queue. A previous refusal still requires a fresh choice.
+If a newly published issue appeared in Sync and you started from that
+row, the late publication response will not start the original choice.
+If your newer start was cancelled before it was sent, reopen the issue
+and review the runtime again.
+If the queue hides that issue, use **Show work item** in the refusal notice.
+The action says when it will also clear filters. You can still publish other
+work items while a prerequisite is unavailable.
+If a model was withdrawn, reload options and choose an available model.
+If the issue changed, sync and check that it is open. With Team runs off,
+use **Open settings** and sync issues after changing the policy. Enabling
+Team runs does not start work on an issue published without a run offer.
+
+Collapsing a row in Issues or Workbench does not cancel a submitted start.
+Reopen it to see a late confirmation or **Retry start**. If Workbench
+temporarily cannot verify access, use **Sync** and reopen the same issue.
+A retry keeps the original request and settings. A definite refusal instead
+requires you to choose a runtime again. A Classic Git
+checkpoint can fail after the run was saved. If the artifact branch is
+checked out, switch every worktree off that branch before retrying.
+Use the original request rather than creating a second issue or choosing
+another runtime.
 
 Open **Files** on a run to inspect the current PR head. The explorer offers up to
 100 changed paths. Source and provider patch are each limited to 256 KiB; a
@@ -349,9 +381,29 @@ over them. **Jobs** reopens unsaved instructions and their note on the
 original version. Review the latest version in **History** before saving a
 new one. Save before reloading the browser or signing out.
 
-Visual evidence is off by default and deferred for BYOC runs (`visualEvidenceEnabled`
-forced `false`). When required for frontend work on GitHub-managed or factory-managed
-runs, describe the previous state and the intended result in a `## Before and after`
+If **Jobs** cannot confirm creation, the schedule may already be active,
+even after a rate limit. Use **Sync** in the same signed-in tab. Choose
+**View saved job** if it appears. An empty list is not enough to retry.
+When the server confirms that the original request can be retried, **Retry
+original request** resends the original schedule and instructions, not
+later edits. If the branch changed or verification failed, check write
+access and the artifact branch, then sync again. If the request can no
+longer be retried, review the saved jobs before choosing **Start a separate
+job**. That choice does not submit or cancel anything.
+
+After a full reload, use **Sync** even if the list is empty. It checks
+outstanding writes without creating a job. If it can verify that nothing
+was written, other schedules can proceed. A reload loses the original form,
+and a server restart can close a reserved request. Check the saved jobs
+before creating another schedule.
+
+If **Job writes are blocked** appears alongside **View saved job**, the
+name alone does not confirm the write. Compare the saved definition with
+the artifact branch and sync again. Opening the job does not resolve the
+conflict or authorize another write.
+
+Visual evidence is off by default. When required for frontend work on either runtime,
+describe the previous state and the intended result in a `## Before and after`
 section. Issue drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL`
 placeholders with capture instructions. The pull request needs real, accessible images
 labeled **Before** and **After**. For a new screen, show the actual prior or empty state.
@@ -360,13 +412,15 @@ Remove private content before uploading.
 ## Customizations
 
 Manage **Agents**, **Plugins**, **Skills** and **MCP servers** from the portal.
-Saving changed content creates a version. Saving an item does not add it to a run.
-In **Settings → Agentic Runs**, select skills, plugins and remote HTTPS MCP tools
-for each role and resolve any [loadout problems](architecture/runtime-capability-matrix.md#what-a-loadout-preview-means)
-before starting a **BYOC** run. Local stdio tools cannot run. GitHub-managed and
-factory-managed runs never receive owner loadouts; the factory's
-[bundled role packages](../agents/) are separate.
+Saving changed content creates a version. The factory's [bundled role packages](../agents/)
+are separate from owner customizations. Neither runtime loads saved owner content.
+Listing a server's tools does not authorize any session to invoke them.
 
+- For a plugin-owned server, edit the definition in **Plugins**, not **MCP servers**.
+  Both views let you inspect a proposed HTTPS listing against the accepted
+  definitions. **Changes only** filters the view, not what you accept.
+  Historical listings are read-only. Use **List tools** on a public HTTPS
+  server to obtain a new proposal; the upgrade never contacts the server.
 - Import a skill as `SKILL.md` or a directory. Edit companion text in **Bundle
   files** and save the bundle as one version. **Inspection** checks sizes,
   metadata, paths, encoding and local links without executing anything. The
@@ -382,35 +436,6 @@ factory-managed runs never receive owner loadouts; the factory's
   and 1 MiB per reply. Accept changes before using the listing. Declare tools for
   local, private or unsupported streaming servers instead.
 
-## Pair a runner
-
-Pairing connects your own compute to the factory over `iroh 1.5.0` QUIC for status,
-Copilot authorization, runner metadata and **BYOC issue runs** (when Team runs is `all`
-and the runner reports a working container engine). **Runners** and
-**Settings → Managed Runtimes → BYOC** share the relay and account session limit. If a
-gateway check fails, retry it from the same page to keep your edits. **Revert relay
-changes** restores the last settings read successfully. BYOC scheduled jobs remain
-unavailable.
-
-1. The container and desktop builds bundle `factory-gateway`. For a development
-   checkout, run `bash scripts/test-byoc.sh` before starting the factory, or set
-   `FACTORY_GATEWAY_BIN` to a trusted gateway executable. See the
-   [runner prerequisites](live-proofs.md#runner-checks).
-2. On the runner host, use `factory-runner doctor` to inspect prerequisites.
-   In **Runners**, review **Gateway & Relay** and choose **Add runner**.
-3. Use `factory-runner pair --ticket-stdin` on that host and provide the
-   single-use ticket privately within ten minutes. Keep it out of shell history,
-   process arguments and logs. Start the foreground link with `factory-runner run`.
-4. Check `factory-runner status` in another terminal and inspect the paired
-   runner in the portal. Copilot authorization for that runner is a separate step.
-   `factory-runner unpair` removes local pairing and notifies a reachable factory.
-
-The [gateway supervisor](../src/server/slices/runners/gateway-supervisor.ts) uses private
-stdio with Node. The gateway reaches runners over iroh. For a direct address,
-`FACTORY_GATEWAY_PORT` selects the UDP port and `FACTORY_GATEWAY_ADVERTISE_ADDR`
-accepts comma-separated `IP:port` or `[IPv6]:port` addresses. A published HTTP
-port does not publish UDP. See the [pairing diagram](architecture/diagrams/s7-pair-a-runner.md).
-
 ## Recovery and backups
 
 - **Before an upgrade or migration**, stop the factory. Back up `factory.sqlite`
@@ -418,6 +443,32 @@ port does not publish UDP. See the [pairing diagram](architecture/diagrams/s7-pa
   vault key separately. Restore the pair from the same point in time with a
   compatible build. See [files and backups](architecture/data-model.md#files-and-backups)
   for automatic backups, desktop keys and other data to retain.
+- **When upgrading to schema v55**, upgrade installations sharing an artifact
+  branch together. Older builds may reject the run schema introduced in v54. If the upgrade
+  reports `UPGRADE_BLOCKED`, the previous schema is intact. Keep using the
+  previous version if there is unsupported run or job history. This includes
+  an inactive session whose runtime differs from its parent run. Stopping runs
+  or deleting jobs does not remove that history. If only pending writes block
+  the upgrade, reconcile them in the previous version and retry. Do not force
+  a version change.
+- **If Sync reports an ownership conflict**, check the disputed run and its
+  sessions on the artifact branch. Restore a valid snapshot for the original
+  runtime with verified owner provenance, then sync again. A restart, an
+  unrelated signed commit or acknowledging drift cannot release this
+  [ownership hold](architecture/diagrams/s13-artifact-sync.md). Job writes
+  also wait for verification. The first check after upgrade can reread
+  existing runs even when the branch has not changed.
+- **If startup reports `VAULT_ERROR` or `CREDENTIAL_CLEANUP_FAILED`**, check
+  access to both databases. If telemetry is enabled, check the matching
+  [diagnostic event](architecture/diagrams/t2-telemetry-flow.md) for a storage
+  error code before restoring a backup. Saved credentials and [pending cleanup](architecture/data-model.md#migrations)
+  both require an initialized vault and its original key. If either is missing,
+  unreadable or invalid, or a live entry is missing, stop the factory.
+  Restore both databases from the same backup with the matching key. Do not
+  create an empty vault, even if you still have the key. Restart the new
+  build to retry any pending cleanup. A retired entry missing from the vault
+  needs a matching deletion receipt. If neither exists, restore the complete
+  pre-upgrade backup rather than clearing the queue.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

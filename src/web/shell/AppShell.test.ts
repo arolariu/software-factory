@@ -71,9 +71,9 @@ it("lists the rail's entries in order", async () => {
   show('/settings');
   await expect.element(rail()).toBeVisible();
   expect(rail().getByRole('link').elements().map((link) => link.textContent?.trim()))
-    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Runners', 'Settings']);
+    .toEqual(['Overview', 'Runs', 'Issues', 'Pull requests', 'Insights', 'Information', 'Jobs', 'Agents', 'Plugins', 'Skills', 'MCP servers', 'Settings']);
   expect(rail().element().textContent?.replace(/\s+/g, ' ').trim())
-    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Runners Settings');
+    .toBe('Overview Runs Issues Pull requests Insights Factory Information Jobs Agents Plugins Skills MCP servers Settings');
 });
 
 it.each([
@@ -97,7 +97,6 @@ it.each([
   ['/settings/agents', 'Agents', 'Agents'],
   ['/settings/skills', 'Skills', 'Skills'],
   ['/settings/mcp-servers', 'MCP servers', 'MCP servers'],
-  ['/settings/runners', 'Runners', 'Runners'],
   ['/nowhere', null, 'Page not found'],
 ] as const)('marks the rail entry for %s, and titles the page and the document', async (path, entry, title) => {
   show(path);
@@ -163,18 +162,18 @@ it('opens Information as a read-only page with active navigation', async () => {
   expect(location.pathname).toBe('/information');
   expect(current()).toEqual(['Information']);
   expect(document.title).toBe('Information · Software Factory');
-  await expect.element(page.getByRole('heading', { name: 'Three runtimes share one contract.' })).toBeVisible();
-  for (const name of ['GitHub-managed', 'Factory-managed', 'BYOC (Bring-Your-Own-Compute)']) {
+  await expect.element(page.getByRole('heading', { name: 'Two runtimes share one contract.' })).toBeVisible();
+  for (const name of ['GitHub-managed', 'Factory-managed']) {
     await expect.element(page.getByRole('rowheader', { name, exact: true })).toBeVisible();
   }
   await expect.element(page.getByRole('group', { name: 'Comparison fields' })).toBeVisible();
-  expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(15);
+  expect(main()?.querySelectorAll('button[data-record]')).toHaveLength(11);
   expect(main()?.querySelectorAll('input:not([type=search]), select, textarea, a')).toHaveLength(0);
-  await page.getByRole('searchbox', { name: 'Search information' }).fill('BYOC plan');
+  await page.getByRole('searchbox', { name: 'Search information' }).fill('Factory plan');
   expect(location.search).toBe('');
-  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^BYOC plan / }).click();
-  await expect.element(page.getByRole('heading', { name: /The BYOC runner prepares and pushes the plan/ })).toBeVisible();
-  expect(location.search).toBe('?record=byoc-plan');
+  await page.getByRole('list', { name: 'Matching records' }).getByRole('button', { name: /^Factory plan / }).click();
+  await expect.element(page.getByRole('heading', { name: /Factory-managed plans locally/ })).toBeVisible();
+  expect(location.search).toBe('?record=factory-direct');
   expect(current()).toEqual(['Information']);
 });
 
@@ -1230,6 +1229,96 @@ it.each(['history', 'published'])('retires private brainstorm %s and the old dra
   await expect.element(page.getByText(/No brainstorms yet/)).toBeVisible();
 });
 
+it.each([
+  ['uncertain', 'before'], ['refused', 'before'], ['reconnected', 'before'],
+  ['uncertain', 'during'], ['refused', 'during'], ['reconnected', 'during'],
+] as const)('rechecks Workbench starts after the shell loses verification: %s %s reload', async (outcome, timing) => {
+  const poll = Promise.withResolvers<Response>();
+  const reply = Promise.withResolvers<Response>(), reload = Promise.withResolvers<Response>();
+  let reloading = false;
+  let repo = { ...catalog, generation: 1 };
+  const issue = {
+    key: '42', title: 'Update inventory', state: 'open', url: `${catalog.repositoryUrl}/issues/42`,
+    author: null, createdAt: builtAt, assignees: [], run: null, launch: { available: true },
+  };
+  const starts: string[] = [];
+  show('/connections/a/issues', undefined, (url, init) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner' }, accounts: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    if (url === '/api/access-checks') return init?.body === '{}' ? poll.promise : Response.json({ items: [repo] });
+    if (url === '/api/connections' && timing === 'during' && repo.access === 'unchecked') {
+      reloading = true;
+      return reload.promise;
+    }
+    if (url.endsWith('/issues?state=open')) return repo.access === 'checked'
+      ? Response.json({ freshness: 'current', fetchedAt: builtAt, items: [issue], nextCursor: null })
+      : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue, description: { format: 'text', content: 'Details' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json({
+      start: { available: true }, copilotAccountId: 'account',
+      workModes: { github_managed: { available: true }, factory_managed: { available: true } },
+      models: { availability: { available: true }, items: [
+        { id: 'gpt-5', name: 'GPT-5', family: 'openai', supportedEfforts: [], workModes: ['github_managed'] },
+      ] },
+      defaults: { workMode: 'github_managed', planner: { model: 'gpt-5' } },
+    });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      if (timing === 'during' && starts.length === 1) return reply.promise;
+      if (outcome === 'refused') return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+      return starts.length === 1 ? new Response(null, { status: 500 }) : Response.json({ runId: 'original', state: 'planning' }, { status: 202 });
+    }
+    return connected([repo])(url, init);
+  });
+  const title = page.getByRole('button', { name: issue.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const retry = page.getByRole('button', { name: 'Retry start' });
+  await title.click();
+  await start.click();
+  if (timing === 'during') await expect.poll(() => starts.length).toBe(1);
+  else if (outcome === 'refused') await expect.element(title).not.toBeInTheDocument();
+  else await expect.element(retry).toBeVisible();
+  repo = { ...repo, access: 'unchecked' };
+  poll.resolve(Response.json({ items: [repo] }));
+  if (timing === 'during') {
+    await expect.poll(() => reloading).toBe(true);
+    const unverified = Response.json({ code: 'ACCESS_UNVERIFIED' }, {
+      status: 503, ...(outcome !== 'refused' && { headers: { 'X-Effect-State': 'uncertain' } }),
+    });
+    reply.resolve(unverified);
+    await expect.poll(() => unverified.bodyUsed).toBe(true);
+    expect(start.query()).toBeNull();
+    expect(retry.query()).toBeNull();
+    reload.resolve(Response.json({ items: [repo] }));
+  }
+  await expect.element(page.getByText(/could not be verified.*Sync/)).toBeVisible();
+  expect(retry.query()).toBeNull();
+  await page.elementLocator(target.querySelector('header [aria-haspopup="dialog"]')!).click();
+  const restore = picker().getByRole('button', { name: 'Check access to contoso/catalog-api' });
+  await expect.element(restore).toBeVisible();
+  repo = { ...repo, access: 'checked', generation: outcome === 'reconnected' ? 2 : 1 };
+  await restore.click();
+  await expect.element(restore).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await title.click();
+  await expect.element(page.getByText('Details', { exact: true })).toBeVisible();
+  expect(starts).toHaveLength(1);
+  if (outcome === 'reconnected') {
+    await expect.element(start).toBeEnabled();
+    expect(retry.query()).toBeNull();
+  } else if (outcome === 'refused') {
+    expect(start.query()).toBeNull();
+    await expect.element(page.getByRole('button', { name: 'Check repository access' })).toBeVisible();
+  } else {
+    expect(retry.query()).not.toBeNull();
+    await retry.click();
+    await expect.element(page.getByRole('link', { name: 'View run' })).toBeVisible();
+    expect(starts).toEqual([starts[0], starts[0]]);
+  }
+});
+
 it('keeps unrelated Settings edits and only retires drafts for the repository that lost access', async () => {
   const check = Promise.withResolvers<Response>();
   let items = [catalog, portal];
@@ -1782,9 +1871,6 @@ it('loads credits for the default account and refreshes them after Settings sele
         : { models: [], quota: [], credits: { unit: 'ai_credits', used: 7, limit: 20, unlimited: false, resetsAt: null } });
     }
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -1822,9 +1908,6 @@ it('ignores an old account balance and shows an unavailable fallback for catalog
     if (url === '/api/copilot/accounts/work/catalog' && init?.method === 'POST') return old.promise;
     if (url === '/api/copilot/accounts/personal/catalog' && init?.method === 'POST') return new Response(null, { status: 503 });
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -1888,9 +1971,6 @@ it('does not let an older account-list refresh replace a newer default selection
       } });
     }
     if (url === '/api/copilot/run-defaults') return new Response(null, { status: 409 });
-    if (url.startsWith('/api/copilot/default-loadouts')) return Response.json({
-      version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } },
-    });
     return Response.json({ items: [], nextCursor: null });
   });
 
@@ -2287,8 +2367,6 @@ it('refreshes the top bar avatar and repository scope immediately when signing i
     if (url === '/api/connections') return Response.json({ items: [catalog] });
     if (url === '/api/copilot/accounts') return Response.json({ items: [], defaultAccountId: null });
     if (url === '/api/settings/instance') return Response.json({ version: 0, repositoryEnabled: true, githubClientId: 'app', teamRuns: 'all', copilotEnabled: false });
-    if (url === '/api/copilot/default-loadouts') return Response.json({ version: 0, roles: { planner: { skills: [], tools: [] }, implementer: { skills: [], tools: [] }, reviewer: { skills: [], tools: [] } } });
-    if (url === '/api/copilot/default-loadouts/preview') return Response.json({ roles: { planner: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, implementer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] }, reviewer: { ready: true, toolCount: 0, warnings: [], skills: [], tools: [], secrets: [], problems: [] } } });
     if (/^\/api\/settings\/(skills|plugins|mcp-servers)\?archived=false$/.test(url)) return Response.json({ items: [], nextCursor: null });
     if (url.startsWith('/api/runs')) return new Response(null, { status: 404 });
     if (url === '/api/access-checks') return Response.json({ items: [catalog] });
@@ -2598,152 +2676,16 @@ it('classifies portal errors and deduplicates/aborts concurrent copilot catalog 
   expect(abortedSignal?.aborted).toBe(true);
 });
 
-it('shows a muted online count badge on the Runners rail entry when online runners exist', async () => {
-  show('/overview', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runners') {
-      return Response.json({
-        gateway: { state: 'ready', reason: null, endpointId: 'ab12cd34ef56', directAddresses: [], relayUrl: null },
-        settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-        runners: [
-          { id: '11111111-1111-4111-8111-111111111111', online: true },
-          { id: '22222222-2222-4222-8222-222222222222', online: true },
-          { id: '33333333-3333-4333-8333-333333333333', online: false },
-        ],
-      });
-    }
-    return new Response(null, { status: 401 });
-  });
-  const runnersNavLink = target.querySelector('#rail a[href="/settings/runners"]');
-  await vi.waitFor(() => {
-    const badge = runnersNavLink?.querySelector('.badge');
-    expect(badge?.getAttribute('data-tone')).toBe('muted');
-    expect(badge?.textContent?.trim()).toBe('2');
-  });
-  await unmount(app!);
-
-  show('/overview', undefined, (url) => {
-    if (url === '/api/connections') return Response.json({ items: [catalog] });
-    if (url === '/api/runners') {
-      return Response.json({
-        gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-        settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-        runners: [{ id: '33333333-3333-4333-8333-333333333333', online: false }],
-      });
-    }
-    return new Response(null, { status: 401 });
-  });
-  await tick();
-  await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-});
-
-it('periodically refreshes the Runners rail badge even with zero connected repositories, pauses while hidden, and clears on 401, sign-out, and unmount', async () => {
+it('stays idle on Information without repositories', async () => {
   vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
-  let hidden = false;
-  const originalHidden = Object.getOwnPropertyDescriptor(document, 'hidden');
-  Object.defineProperty(document, 'hidden', { get: () => hidden, configurable: true });
-  try {
-    let runnersResponse: () => Response = () => Response.json({
-      gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-      runners: [{ id: '11111111-1111-4111-8111-111111111111', online: false }],
-    });
-
-    const wire = show('/information', undefined, (url, init?: RequestInit) => {
-      if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') return runnersResponse();
-      if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'tok-signout' });
-      if (url === '/api/auth/logout' && init?.method === 'POST') return new Response(null, { status: 204 });
-      return new Response(null, { status: 401 });
-    });
-
-    await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(1));
-    expect(reads(wire, '/api/run-pulse')).toBe(0);
-    expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull();
-
-    // Runner transitions offline -> online on next 30s poll even with zero connected repositories
-    runnersResponse = () => Response.json({
-      gateway: { state: 'ready', reason: null, endpointId: 'ab12cd34ef56', directAddresses: [], relayUrl: null },
-      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-      runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-    });
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => {
-      const badge = target.querySelector('#rail a[href="/settings/runners"] .badge');
-      expect(badge?.getAttribute('data-tone')).toBe('muted');
-      expect(badge?.textContent?.trim()).toBe('1');
-    });
-    expect(reads(wire, '/api/runners')).toBe(2);
-
-    // Pauses while document.hidden is true
-    hidden = true;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire, '/api/runners')).toBe(2);
-
-    // Resumes when visible; transient 503 preserves badge and keeps polling
-    hidden = false;
-    runnersResponse = () => new Response(null, { status: 503 });
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(reads(wire, '/api/runners')).toBe(3));
-    expect(target.querySelector('#rail a[href="/settings/runners"] .badge')?.textContent?.trim()).toBe('1');
-
-    // Sign-out clears badge and stops the periodic timer
-    await page.getByRole('button', { name: 'Account: Test User', exact: true }).click();
-    await page.getByRole('button', { name: 'Sign out', exact: true }).click();
-    await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-    const callsAfterSignOut = reads(wire, '/api/runners');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire, '/api/runners')).toBe(callsAfterSignOut);
-    await unmount(app!);
-    app = undefined;
-
-    // 401 from /api/runners clears badge and stops periodic polling
-    let status401 = false;
-    const wire401 = show('/overview', undefined, (url) => {
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') {
-        if (status401) return new Response(null, { status: 401 });
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-        });
-      }
-      return new Response(null, { status: 401 });
-    });
-    await vi.waitFor(() => {
-      expect(target.querySelector('#rail a[href="/settings/runners"] .badge')?.textContent?.trim()).toBe('1');
-    });
-    status401 = true;
-    await vi.advanceTimersByTimeAsync(30_000);
-    await vi.waitFor(() => expect(target.querySelector('#rail a[href="/settings/runners"] .badge')).toBeNull());
-    const callsAfter401 = reads(wire401, '/api/runners');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wire401, '/api/runners')).toBe(callsAfter401);
-    await unmount(app!);
-    app = undefined;
-
-    // Unmount clears the periodic timer
-    const wireUnmount = show('/overview', undefined, (url) => {
-      if (url === '/api/connections') return Response.json({ items: [] });
-      if (url === '/api/runners') {
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [{ id: '11111111-1111-4111-8111-111111111111', online: true }],
-        });
-      }
-      return new Response(null, { status: 401 });
-    });
-    await vi.waitFor(() => expect(reads(wireUnmount, '/api/runners')).toBe(1));
-    await unmount(app!);
-    app = undefined;
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(reads(wireUnmount, '/api/runners')).toBe(1);
-  } finally {
-    if (originalHidden) Object.defineProperty(document, 'hidden', originalHidden);
-    else delete (document as { hidden?: boolean }).hidden;
-  }
+  const wire = show('/information', undefined, (url) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'u1', displayName: 'Test User', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || url === '/api/copilot/accounts') return Response.json({ items: [] });
+    if (url === '/api/auth/csrf') return Response.json({ csrfToken: 'fixture' });
+    return new Response(null, { status: 401 });
+  });
+  await vi.waitFor(() => expect(current()).toEqual(['Information']));
+  await vi.advanceTimersByTimeAsync(60_000);
+  const expected = ['/api/build', '/api/auth/csrf', '/api/me', '/api/connections', '/api/copilot/accounts'];
+  expect(wire.mock.calls.map(([url]) => url).filter((url) => !expected.includes(url))).toEqual([]);
 });
-

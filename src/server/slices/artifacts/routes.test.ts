@@ -491,6 +491,7 @@ describe('artifacts slice routes, module composition, and architectural invarian
 
     const ownedTables = new Set([
       'artifact_branches',
+      'artifact_ownership_holds',
       'artifact_effects',
       'attachment_batches',
       'work_item_metadata',

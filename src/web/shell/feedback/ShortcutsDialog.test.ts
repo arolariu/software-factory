@@ -113,7 +113,7 @@ it('changes shortcut mode without leaving the reference dialog', async () => {
   expect(destinations()).toEqual({
     Overview: 'G then O', Runs: 'G then R', Issues: 'G then I', 'Pull requests': 'G then P', Insights: 'G then N',
     Information: 'G then F', Jobs: 'G then J', Agents: 'G then A', Plugins: 'G then L', Skills: 'G then K',
-    'MCP servers': 'G then M', Runners: 'G then U', Settings: 'G then S',
+    'MCP servers': 'G then M', Settings: 'G then S',
   });
   expect(dialog.element().textContent).not.toContain('G then O,');
   await dialog.getByRole('radio', { name: /^Require Alt/ }).click();

@@ -140,8 +140,6 @@ describe('sanitizeAttributes', () => {
       'session.row_id': 'row-1',
       'job.id': 'job-42',
       'execution.id': 'exec-9',
-      'runner.id': 'runner-7',
-      'pairing.id': 'pair-3',
       'connection.id': 'conn-99',
       'attachment.key': 'att-key-1',
       'request.id': 'req-123',
@@ -162,7 +160,6 @@ describe('sanitizeAttributes', () => {
       'server.address': 'api.github.com',
       'session.tool_name': 'edit_file',
       'session.tool_success': true,
-      'byoc.restart_attempt': 14,
       'count': 5,
       // Non-allowed / non-primitive values should be dropped
       unknown_key: 'should-drop',
@@ -177,8 +174,6 @@ describe('sanitizeAttributes', () => {
       'session.row_id': 'row-1',
       'job.id': 'job-42',
       'execution.id': 'exec-9',
-      'runner.id': 'runner-7',
-      'pairing.id': 'pair-3',
       'connection.id': 'conn-99',
       'attachment.key': 'att-key-1',
       'request.id': 'req-123',
@@ -199,7 +194,6 @@ describe('sanitizeAttributes', () => {
       'server.address': 'api.github.com',
       'session.tool_name': 'edit_file',
       'session.tool_success': true,
-      'byoc.restart_attempt': 14,
       'count': 5,
     });
 
@@ -209,12 +203,9 @@ describe('sanitizeAttributes', () => {
     expect(metricAttrs).not.toHaveProperty('session.row_id');
     expect(metricAttrs).not.toHaveProperty('job.id');
     expect(metricAttrs).not.toHaveProperty('execution.id');
-    expect(metricAttrs).not.toHaveProperty('runner.id');
-    expect(metricAttrs).not.toHaveProperty('pairing.id');
     expect(metricAttrs).not.toHaveProperty('connection.id');
     expect(metricAttrs).not.toHaveProperty('attachment.key');
     expect(metricAttrs).not.toHaveProperty('request.id');
-    expect(metricAttrs).not.toHaveProperty('byoc.restart_attempt');
     expect(metricAttrs).toMatchObject({
       'db.table': 'runs',
       'git.subcommand': 'fetch',

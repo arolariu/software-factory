@@ -29,10 +29,9 @@ export const MCP_IMPORT_PROBLEMS: Readonly<Record<string, string>> = {
 /** Top-level problem sentences displayed in `McpServerDetail` during edits, deletes, and listing acceptance. */
 export const MCP_DETAIL_PROBLEMS: Readonly<Record<string, string>> = {
   INVALID_SERVER: "The server wasn't saved. Fix these problems, then try again.",
+  PLUGIN_OWNED: 'This server is managed by a plugin. Open Plugins to change its definition.',
   SERVER_CHANGED: 'A newer version was saved. Cancel to load it, then edit again.',
-  SERVER_IN_USE: 'Remove it from your default loadouts first.',
   LISTING_SUPERSEDED: 'A newer listing replaced this one. Review it, then accept it.',
-  BUILT_IN_READ_ONLY: 'The built-in server is read-only.',
 };
 
 /** Top-level problem sentences displayed when writing or confirming an MCP server secret. */
@@ -58,16 +57,6 @@ export const MCP_SECRET_STATE_LABELS = {
 /** Ordered configuration tab names in `McpServerDetail`. */
 export const MCP_DETAIL_TABS = ['Tools', 'Secrets', 'Settings', 'Versions'] as const;
 
-/** Canonical BYOC agent roles filterable in `McpToolCatalogPanel`. */
-export const MCP_DECLARED_ROLES = ['planner', 'implementer', 'reviewer'] as const;
-
-/** Short pip codes and display labels for built-in role-scoped declared tools. */
-export const MCP_ROLE_PIPS = {
-  planner: { code: 'P', label: 'Planner' },
-  implementer: { code: 'I', label: 'Implementer' },
-  reviewer: { code: 'R', label: 'Reviewer' },
-} as const;
-
 /** Suffix appended after a field subject when reporting `TEXT_INVALID`. */
 export const MCP_TEXT_INVALID_SUFFIX =
   "isn't valid text: it holds control characters or broken Unicode.";
@@ -91,7 +80,7 @@ export const MCP_PLACE_FIELD_MESSAGES: Readonly<Record<string, string>> = {
   TRANSPORT_INVALID: 'The transport must be local (or stdio), http or sse.',
   TOOL_NAME_INVALID:
     'A tool name is 1 to 128 letters, digits, underscores, dots and hyphens, and no two tools share one.',
-  ROLES_NOT_ALLOWED: 'Only built-in tools are limited to roles. Remove the roles.',
+  ROLES_NOT_ALLOWED: 'Remove role restrictions from declared tools.',
   REFERENCE_UNSUPPORTED:
     "Write a secret reference as ${NAME}, in capital letters, digits and underscores. A key can't hold one.",
   SECRET_NAME_INVALID:

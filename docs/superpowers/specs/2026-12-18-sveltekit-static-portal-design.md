@@ -88,15 +88,14 @@ to recognize the new entry files without weakening dependency or file-size rules
 
 | Route family | Initial reads and refresh ownership |
 | --- | --- |
-| Root layout | Build, owner, Copilot accounts, connections and shared counts. Keep the frame usable while optional reads fail. Load the global run summary only with connections. Keep runner availability independent of repository count. |
+| Root layout | Build, owner, Copilot accounts, connections and shared counts. Keep the frame usable while optional reads fail. Load the global run summary only with connections. |
 | `/overview`, `/runs` | The existing full report with the selected range and scope on Overview, and the unscoped 30-day report on Runs. Preserve selection, buffered updates and cross-scope attention. Fetch a plan only for the selected revision. |
 | `/runs/[runId]` | Run detail first; live PR data is separate and revision-bound. Files and activity load when inspected. Key the view by run ID so drafts, file previews, timers and confirmations cannot cross runs. |
 | `/issues`, `/pull-requests` | Checked connections and scoped snapshots, retaining stale, withheld, syncing, failed and truncated sources. Preserve issue edit reconciliation, automatic Sync eligibility and paging. Keep existing seven-day collision and ten-year PR linkage reads where needed; the badge response is not a replacement. |
 | `/insights` | Summary for the selected range and repository. Retain the timeout, focused inspection pause, Apply refresh, filters, signed cursors and separate drill-down lifetime. |
 | `/jobs` | Job list and repository status. Update running jobs without overwriting a pinned execution or an instruction/contract draft. Load catalogs separately from the job list. |
-| `/settings` | Setup status and current device flow as applicable, including signed-out entry. Fetch owner-only settings, defaults, connections and runner information under existing preconditions. Do not restart a device flow or clear a dirty editor on refresh. |
+| `/settings` | Setup status and current device flow as applicable, including signed-out entry. Fetch owner-only settings, defaults and connections under existing preconditions. Do not restart a device flow or clear a dirty editor on refresh. |
 | `/settings/agents`, `/settings/skills`, `/plugins`, `/settings/mcp-servers` | First list for the actual filter, then selected content, versions, edits and subsequent cursors under the slice's control. Preserve conflicts and version-specific drafts. |
-| `/settings/runners` | Initial list, gateway and relay settings. Keep list refresh separate from the pairing countdown and Copilot approval flow. |
 | `/active-sessions`, `/connections`, `/connections/[connectionId]`, `/connections/[connectionId]/[view]` | Active Sessions report or selected workbench repository, its issue/PR snapshot or active runs. Reuse matching reads, preserve `state`, status and run selection, and stop superseded Sync polling. |
 | `/information`, unknown page | Local content only. Keep published `record`, `short` and fragment links, plus the signed-out not-found experience. No synthetic API call. |
 
@@ -138,8 +137,7 @@ templates. They describe Kit's selected route; they do not match pages independe
    does not cancel our transport. Late successes and failures cannot change another
    route, scope, session or newer refresh.
 5. **Independent live work.** Preserve the online global 30-second check even in
-   background tabs; runner badge every 30 seconds while visible, runner list every
-   10 seconds while visible. Preserve the existing per-page timing and eligibility:
+   background tabs. Preserve the existing per-page timing and eligibility:
    Overview/Runs/Insights 30 seconds, run detail 8 seconds, conditional issue/PR
    recovery 4 seconds, running jobs 5 seconds. Respect current interaction pauses,
    visibility and no-overlap rules. Retain per-run Activity SSE with sequence

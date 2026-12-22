@@ -311,7 +311,6 @@ describe('tracedFetch and normalizeApiRoute', () => {
       '/api/connections/:id/issues/brainstorms/:key/stream',
     );
     expect(normalizeApiRoute('/api/connections/conn-1/issues/42/close')).toBe('/api/connections/:id/issues/:key/close');
-    expect(normalizeApiRoute('/api/runners/pairings/pair-7')).toBe('/api/runners/pairings/:id');
     expect(normalizeApiRoute('/api/auth/github/start')).toBe('/api/auth/:provider/start');
     expect(normalizeApiRoute('/api/jobs/sync')).toBe('/api/jobs/sync');
     expect(normalizeApiRoute('/api/me')).toBe('/api/me');
@@ -1803,13 +1802,6 @@ describe('portal workflow action coverage & standalone fetch audit', () => {
         });
       }
       if (url === '/api/copilot/accounts') return Response.json({ defaultAccountId: null, items: [] });
-      if (url === '/api/runners') {
-        return Response.json({
-          gateway: { state: 'ready', reason: null, endpointId: 'ep-1', directAddresses: [], relayUrl: null },
-          settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 },
-          runners: [],
-        });
-      }
       if (url.startsWith('/api/runs?')) return Response.json({ items: [], nextCursor: null });
       if (url.startsWith('/api/settings/')) {
         return Response.json({ items: [] });

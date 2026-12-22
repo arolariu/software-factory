@@ -64,6 +64,27 @@ async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
   return { ...service, db, connectionId, connector, git: (...args: string[]) => git(`--git-dir=${copy}`, ...args) };
 }
 
+it('distinguishes a blocked first checkpoint from refused admission and settles the original start', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, data } = fixture;
+  const { runs } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Document output' });
+  const linked = join(data, 'inspection');
+  git('worktree', 'add', '-q', linked, binding.artifactBranch);
+  const input = { workItemKey: '1', workMode: 'factory_managed' as const, copilotAccountId: 'model', startRequestId: 'start' };
+  await expect(runs.port.start(owner, connectionId, input)).rejects.toMatchObject({
+    code: 'LOCAL_GIT_CHECKED_OUT', effectState: 'uncertain',
+  });
+  const { items } = await runs.port.list(owner, connectionId, { state: 'active' });
+  expect(items).toMatchObject([{ workItemKey: '1', state: 'planning' }]);
+  await expect(runs.port.start(owner, connectionId, { ...input, startRequestId: 'different' }))
+    .rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE', effectState: undefined });
+  git('worktree', 'remove', linked);
+  const receipt = await runs.port.start(owner, connectionId, input);
+  expect(receipt).toEqual({ runId: items[0]!.runId, state: 'planning' });
+  expect((await connector.checkpoints(binding).read(receipt.runId)).snapshot.status.state).toBe('planning');
+}, 90_000);
+
 it('resumes the original run only on the newly confirmed binding after a repository move', async () => {
   const fixture = await connectedFixture();
   const { connector, owner, connectionId, binding, git, initial, root, base } = fixture;
@@ -284,7 +305,7 @@ it('rejects imported snapshots that point outside their issue, pull, branch or h
   expect(git('rev-parse', binding.artifactBranch)).toBe(headSha);
 }, 120_000);
 
-it('runs a local plan in a private clone with no repository token, upstream or runner', async () => {
+it('runs a local plan in a private clone with no repository token or upstream', async () => {
   const fixture = await connectedFixture();
   const { owner, connector, connectionId, db, git, root, data, initial } = fixture;
   const issues = connector.workItems(connectionId, owner);
@@ -296,12 +317,10 @@ it('runs a local plan in a private clone with no repository token, upstream or r
   if (!runs.port.refresh || !runs.port.pull) throw new Error('Expected managed run operations');
   const options = await runs.port.options(owner, connectionId, {});
   expect(options.workModes.factory_managed.available).toBe(true);
-  expect(options.workModes.byoc?.available).toBe(false);
   expect(options.workModes.github_managed.available).toBe(false);
   const start = { workItemKey: '1', startRequestId: 'run', copilotAccountId: 'model' };
-  for (const workMode of ['byoc', 'github_managed'] as const) {
-    await expect(runs.port.start(owner, connectionId, { ...start, workMode })).rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
-  }
+  await expect(runs.port.start(owner, connectionId, { ...start, workMode: 'github_managed' }))
+    .rejects.toMatchObject({ code: 'CAPABILITY_UNAVAILABLE' });
   const { runId } = await runs.port.start(owner, connectionId, { ...start, workMode: 'factory_managed' });
   const artifact = connector.requireBinding(connectionId, owner).artifactBranch;
   const checkpoint = () => JSON.parse(git('show', `${artifact}:runs/${runId}.json`));

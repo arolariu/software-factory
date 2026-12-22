@@ -1,9 +1,11 @@
 <script lang="ts">
   import { tick } from 'svelte';
+  import { useShell } from '../../../shell/context.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { studioSave } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import CronSchedulePresets from './CronSchedulePresets.svelte';
+  import type { JobCreateAction, PendingJobCreate } from '../job-confirmations.js';
   import { jobGuidance, scheduleProblem } from '../contract-guidance.js';
   import {
     JOB_EFFORTS_LIST,
@@ -11,11 +13,15 @@
     JOB_RUNTIMES_LIST,
   } from '../constants.js';
   import {
+    buildBlankJobCreateInput,
+    buildTemplateCreateInput,
+    createInitialNewJobForm,
     describeCron,
     formatShortDate,
     hasRunningExecution,
     healthMetaText,
     isRepoReadyForJobs,
+    jobKey,
     outputPolicyHints,
     outputPolicyLabels,
     repoBranchLabel,
@@ -23,7 +29,7 @@
     runNowTitle,
     runtimeLabels,
     starterTemplates,
-    toggleLoadoutItem,
+    type FactoryCatalogs,
     type JobContract,
     type JobRepositoryStatus,
     type JobTemplate,
@@ -36,10 +42,7 @@
     uid,
     busy,
     split = false,
-    catalogsLoaded = false,
-    modelCatalog = [],
-    skillCatalog = [],
-    mcpCatalog = [],
+    modelCatalog = { state: 'loading', models: [] },
     readyRepos = [],
     initializableRepos = [],
     job = null,
@@ -55,9 +58,12 @@
     onKeepContract,
     onRevertContract,
     onSaveContract,
-    onCloneTemplate,
+    submitting = false,
+    pendingCreates = [],
+    onViewSaved,
+    jobs = [],
     onInitializeBranch,
-    onSubmitNewJob,
+    onCreateJob,
     onCancelNewJob,
     onMarkNewJobEdited,
     onRunNow,
@@ -66,14 +72,11 @@
     onOpenTemplates,
     onOpenBlankJob,
   }: {
-    mode: 'edit' | 'template' | 'create' | 'header' | 'empty';
+    mode: 'edit' | 'template' | 'create' | 'header' | 'empty' | 'recovery';
     uid: string;
     busy: boolean;
     split?: boolean;
-    catalogsLoaded?: boolean;
-    modelCatalog?: readonly string[];
-    skillCatalog?: readonly string[];
-    mcpCatalog?: readonly string[];
+    modelCatalog?: FactoryCatalogs;
     readyRepos?: readonly JobRepositoryStatus[];
     initializableRepos?: readonly JobRepositoryStatus[];
     job?: ScheduledJob | null;
@@ -89,9 +92,12 @@
     onKeepContract?: () => void;
     onRevertContract?: () => void;
     onSaveContract?: () => void;
-    onCloneTemplate?: (template: JobTemplate, target?: { connectionId: string; targetBranch: string }) => void;
+    submitting?: boolean;
+    pendingCreates?: PendingJobCreate[];
+    onViewSaved?: (key: string) => void;
+    jobs?: readonly ScheduledJob[];
     onInitializeBranch?: (repo: JobRepositoryStatus) => void;
-    onSubmitNewJob?: (event: SubmitEvent) => void;
+    onCreateJob?: (action: JobCreateAction) => void;
     onCancelNewJob?: () => void;
     onMarkNewJobEdited?: () => void;
     onRunNow?: () => Promise<void>;
@@ -100,6 +106,61 @@
     onOpenTemplates?: () => void;
     onOpenBlankJob?: () => void;
   } = $props();
+
+  const shell = useShell();
+  const targetId = $derived(mode === 'template' ? templateConnectionId : newJob?.connectionId);
+  const held = $derived(pendingCreates.some(({ repo }) => repo.connectionId === targetId));
+  const createBlocked = $derived(busy || !targetId || held || modelCatalog.state === 'loading');
+  const existingNames = $derived(jobs.filter((item) => item.connectionId === targetId).map((item) => item.name));
+  const recipeFields = ['name', 'description', 'cron', 'timezone', 'instructions', 'effort', 'runtime', 'policy'] as const;
+  let recipeDraft: NewJobFormState | undefined;
+  let recipeBaseline: Pick<NewJobFormState, typeof recipeFields[number]> = createInitialNewJobForm();
+
+  async function fillFromRecipe(template: JobTemplate, trigger: HTMLButtonElement) {
+    const draft = newJob;
+    if (!draft || busy) return;
+    if (recipeDraft !== draft) { recipeDraft = draft; recipeBaseline = createInitialNewJobForm(); }
+    if (recipeFields.some((field) => draft[field] !== recipeBaseline[field])) {
+      const replace = await shell.confirm?.({
+        title: 'Replace your edits?',
+        message: `${template.name} replaces the name, description, schedule, instructions, reasoning effort, runtime and output policy.`,
+        tone: 'danger', cancelLabel: 'Keep editing', confirmLabel: 'Replace edits',
+      });
+      if (!replace || busy || !trigger.isConnected || draft !== newJob) return;
+    }
+    const { name, description, contract, instructions } = buildTemplateCreateInput(template, existingNames, draft.model, draft.branch);
+    recipeBaseline = {
+      name, description, instructions, cron: contract.cron, timezone: contract.timezone,
+      effort: contract.reasoningEffort, runtime: contract.runtime, policy: contract.outputPolicy,
+    };
+    Object.assign(draft, recipeBaseline, { error: '' });
+    onMarkNewJobEdited?.();
+  }
+
+  function cloneTemplate() {
+    if (!selectedTemplate || createBlocked) return;
+    const input = buildTemplateCreateInput(selectedTemplate, existingNames, modelCatalog.models[0]);
+    onCreateJob?.({ input, template: selectedTemplate });
+  }
+
+  function submitNewJob(event: SubmitEvent) {
+    event.preventDefault();
+    if (createBlocked || !newJob) return;
+    const built = buildBlankJobCreateInput(newJob, jobs);
+    if (!built.ok) { newJob.error = built.error; return; }
+    onCreateJob?.({ input: built.input });
+  }
+
+  async function startSeparateJob(pending: PendingJobCreate, trigger: HTMLButtonElement) {
+    const { drafts, accessVersion } = shell;
+    const confirmed = await shell.confirm?.({
+      title: 'Start a separate job?',
+      message: `Stop tracking the original request for ${pending.hold.request.name} on ${pending.repo.name}?`,
+      detail: 'This won’t cancel the request. Creating another job could activate two schedules. Nothing new is sent yet.',
+      cancelLabel: 'Keep original request', confirmLabel: 'Start a separate job',
+    });
+    if (confirmed && !busy && trigger.isConnected && shell.drafts === drafts && shell.accessVersion === accessVersion) pending.resolve();
+  }
 
   let jobHeading = $state<HTMLHeadingElement>();
   async function runNow(trigger: HTMLButtonElement) {
@@ -111,28 +172,82 @@
   }
 
   const cronState = $derived(contract ? describeCron(contract.cron) : { valid: false, text: '' });
+  const creationNotice = 'Creating this job writes job.yaml and versions/v1.yaml to the selected repository’s artifact branch and activates the schedule.';
+  const targetHint = $derived(readyRepos.length && !targetId ? `${uid}-target-hint` : undefined);
+  const modelFallback = $derived(modelCatalog.state === 'loading' ? 'Loading models…' : 'Runtime default');
   const modelOptions = $derived.by(() => {
-    const set = new Set(modelCatalog);
+    const set = new Set(modelCatalog.models);
     if (contract?.model) set.add(contract.model);
-    return [...set];
-  });
-  const skillOptions = $derived.by(() => {
-    const set = new Set(skillCatalog);
-    if (contract) {
-      for (const s of contract.skills) set.add(s);
-    }
-    return [...set];
-  });
-  const mcpOptions = $derived.by(() => {
-    const set = new Set(mcpCatalog);
-    if (contract) {
-      for (const m of contract.mcpServers) set.add(m);
-    }
     return [...set];
   });
 </script>
 
-{#if mode === 'header' && job}
+{#snippet creationStatus()}
+  <div class="branch-guidance">
+    {#if targetHint}
+      <p id={targetHint} role="status">The target repository changed or became unavailable. Choose a ready repository to create this job.</p>
+    {:else}
+      <p role="status">Creating job… Wait for confirmation before leaving.</p>
+    {/if}
+  </div>
+{/snippet}
+
+{#snippet modelHelp()}
+  {#if modelCatalog.state === 'loading'}
+    {#if mode !== 'edit'}<p class="field-hint" role="status">Wait for models to load before creating this job.</p>{/if}
+  {:else if modelCatalog.state !== 'ready'}
+    <p class="field-hint" role="status">
+      {#if modelCatalog.state === 'unlinked'}
+        Link a Copilot account in <a href="/settings/copilot">Settings</a> to load models.
+      {:else if modelCatalog.state === 'needs_auth'}
+        Reconnect Copilot in <a href="/settings/copilot">Settings</a> to load models.
+      {:else if modelCatalog.state === 'empty'}
+        No eligible models for this account. Check Copilot access in <a href="/settings/copilot">Settings</a>.
+      {:else}
+        Copilot models are unavailable. Reload Jobs to try again.
+      {/if}
+    </p>
+  {/if}
+{/snippet}
+
+{#if mode === 'recovery'}
+  {#each pendingCreates as pending (pending.repo.connectionId)}
+    {@const { repo, hold, saved } = pending}
+    {@const { name, contract: original } = hold.request}
+    <div class="branch-guidance recovery" role={hold.state === 'unknown' && !saved ? 'alert' : 'status'}>
+      {#if submitting || hold.state === 'sending'}
+        <p>Creating {name} on {repo.name}. Leaving Jobs won’t cancel the request.</p>
+      {:else if saved}
+        <p>A job named <strong>{saved.name}</strong> is saved on {repo.name}. Review it before creating another schedule.</p>
+        <button type="button" disabled={busy} onclick={() => onViewSaved?.(jobKey(saved))}>View saved job</button>
+      {:else if hold.state === 'confirmed'}
+        <p>The server confirmed creation of <strong>{name}</strong> on {repo.name}. Sync to check the saved job.</p>
+        <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
+      {:else if hold.state === 'closed'}
+        <p>The original request for <strong>{name}</strong> on {repo.name} can no longer be retried. Check the saved jobs before starting a separate schedule.</p>
+        <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
+      {:else if pending.retryable}
+        <div>
+          <p>Sync found no <strong>{name}</strong> on {repo.name}. Retrying may activate the original schedule. Later edits aren’t included.</p>
+          <details>
+            <summary>Original schedule and instructions</summary>
+            <p>{original.targetBranch} · {original.cron} ({original.timezone}) · {runtimeLabels[original.runtime]} · {original.model || 'Runtime default'} · {original.reasoningEffort}</p>
+            <p>{outputPolicyHints[original.outputPolicy]}</p>
+            <pre class="code-preview">{hold.request.instructions}</pre>
+          </details>
+        </div>
+        <div class="head-actions">
+          <button type="button" disabled={busy} onclick={() => onCreateJob?.({ retry: pending })}>Retry original request</button>
+          <button type="button" disabled={busy} onclick={(event) => startSeparateJob(pending, event.currentTarget)}>Start a separate job</button>
+        </div>
+      {:else if repo.syncErrorCode || repo.creationCheck?.status === 'unconfirmed'}
+        <p>Sync could not verify creation of <strong>{name}</strong> on {repo.name}. The schedule may already be active. Check the artifact branch and sync again before retrying.</p>
+      {:else}
+        <p>Creation of <strong>{name}</strong> on {repo.name} is unconfirmed. The schedule may already be active. Sync to check.</p>
+      {/if}
+    </div>
+  {/each}
+{:else if mode === 'header' && job}
   {@const latestVersion = job.versions.at(-1)?.version ?? 0}
   {@const selectedJobBranchReady = !!selectedJobRepo && isRepoReadyForJobs(selectedJobRepo)}
   {@const selectedJobRunning = hasRunningExecution([job])}
@@ -185,7 +300,8 @@
     <div class="head-actions">
       {#if readyRepos.length > 0}
         <label class="sr-only" for={`${uid}-tpl-repo`}>Template target repository</label>
-        <select id={`${uid}-tpl-repo`} bind:value={templateConnectionId}>
+        <select id={`${uid}-tpl-repo`} bind:value={templateConnectionId} aria-describedby={targetHint} disabled={submitting}>
+          {#if targetHint}<option value="" disabled>Choose a repository</option>{/if}
           {#each readyRepos as repo (repo.connectionId)}
             <option value={repo.connectionId}>{repo.name}</option>
           {/each}
@@ -194,8 +310,8 @@
       <button
         type="button"
         class="primary"
-        disabled={!templateConnectionId || busy}
-        onclick={() => onCloneTemplate?.(selectedTemplate)}
+        disabled={createBlocked}
+        onclick={cloneTemplate}
       >
         Use this template
       </button>
@@ -209,7 +325,7 @@
         {#if initializableRepos.length > 0}
           Initialize an artifact branch to store this job's YAML and run history.
         {:else}
-          Connect a GitHub repository in <a href="/setup">Settings</a> first.
+          Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
         {/if}
       </p>
       {#if initializableRepos.length > 0}
@@ -218,6 +334,8 @@
         </button>
       {/if}
     </div>
+  {:else if targetHint || submitting}
+    {@render creationStatus()}
   {/if}
 
   <div class="template-meta-strip">
@@ -228,15 +346,13 @@
     </div>
     <div class="meta-cell">
       <span class="meta-label">Model &amp; effort</span>
-      <strong>{modelCatalog[0] ?? 'Selected on job'}</strong>
+      <strong>{modelCatalog.models[0] ?? modelFallback}</strong>
       <span class="muted">{`Reasoning: ${selectedTemplate.reasoningEffort}`}</span>
+      {@render modelHelp()}
     </div>
     <div class="meta-cell">
-      <span class="meta-label">Runtime &amp; loadout</span>
+      <span class="meta-label">Runtime</span>
       <strong>{runtimeLabels[selectedTemplate.runtime]}</strong>
-      <span class="muted">
-        {selectedTemplate.runtime === 'byoc' ? 'You can save this job, but BYOC jobs cannot run yet.' : 'No factory skills or MCP tools'}
-      </span>
     </div>
     <div class="meta-cell">
       <span class="meta-label">Output policy</span>
@@ -252,27 +368,28 @@
     </div>
     <pre class="code-preview">{selectedTemplate.instructions}</pre>
     <div class="template-cta">
-      <span class="muted">Cloning writes job.yaml and versions/v1.yaml to the selected repository's artifact branch.</span>
+      <span class="muted">{creationNotice}</span>
       <button
         type="button"
         class="primary"
-        disabled={!templateConnectionId || busy}
-        onclick={() => onCloneTemplate?.(selectedTemplate)}
+        disabled={createBlocked}
+        onclick={cloneTemplate}
       >
         Create job from template
       </button>
     </div>
   </div>
 {:else if mode === 'create' && newJob}
-  <form class="create-form" onsubmit={onSubmitNewJob} oninput={() => onMarkNewJobEdited?.()}>
+  <form class="create-form" onsubmit={submitNewJob} oninput={() => onMarkNewJobEdited?.()}>
     <div class="inspector-head">
-      <div>
+      <div class="title-block">
         <h2>New scheduled job</h2>
-        <p class="muted">Define when Copilot runs, which repository and runtime execute it, and what instructions it follows.</p>
+        <p class="muted">{creationNotice}</p>
+        <p class="field-hint" role="status">{outputPolicyHints[newJob.policy]}</p>
       </div>
       <div class="head-actions">
-        <button type="button" onclick={onCancelNewJob}>Cancel</button>
-        <button type="submit" class="primary" disabled={!newJob.connectionId || busy}>Create job</button>
+        <button type="button" disabled={submitting} onclick={onCancelNewJob}>{held ? 'Close draft' : 'Cancel'}</button>
+        <button type="submit" class="primary" disabled={createBlocked}>Create job</button>
       </div>
     </div>
 
@@ -283,7 +400,7 @@
           {#if initializableRepos.length > 0}
             Initialize the artifact branch for <span class="mono">{initializableRepos[0]!.name}</span> to persist scheduled jobs.
           {:else}
-            Connect a GitHub repository in <a href="/setup">Settings</a> to create scheduled jobs.
+            Resolve any artifact branch issues or connect a GitHub repository in <a href="/setup">Settings</a>.
           {/if}
         </p>
         {#if initializableRepos.length > 0}
@@ -292,13 +409,15 @@
           </button>
         {/if}
       </div>
+    {:else if targetHint || submitting}
+      {@render creationStatus()}
     {/if}
 
     {#if newJob.error}
       <p class="notice" role="alert">{newJob.error}</p>
     {/if}
 
-    <div class="create-body">
+    <fieldset class="create-body" disabled={submitting} aria-label="New job details">
       <div class="create-col">
         <div class="field">
           <label for={`${uid}-new-name`}>Job name</label>
@@ -316,20 +435,18 @@
         <div class="field">
           <label for={`${uid}-new-model`}>Model &amp; reasoning effort</label>
           <div class="field-pair">
-            <select id={`${uid}-new-model`} bind:value={newJob.model} disabled={modelCatalog.length === 0}>
-              {#if modelCatalog.length === 0}
-                <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
+            <select id={`${uid}-new-model`} bind:value={newJob.model} disabled={modelOptions.length === 0}>
+              {#if modelOptions.length === 0}
+                <option value="">{modelFallback}</option>
               {:else}
-                {#each modelCatalog as model (model)}<option>{model}</option>{/each}
+                {#each modelOptions as model (model)}<option>{model}</option>{/each}
               {/if}
             </select>
             <select aria-label="New job reasoning effort" bind:value={newJob.effort}>
               {#each JOB_EFFORTS_LIST as effort (effort)}<option>{effort}</option>{/each}
             </select>
           </div>
-          {#if catalogsLoaded && modelCatalog.length === 0}
-            <p class="field-hint">Link a Copilot account in <a href="/settings/copilot">Settings</a> to choose a model.</p>
-          {/if}
+          {@render modelHelp()}
         </div>
         <div class="field">
           <span class="field-label">Runtime</span>
@@ -342,10 +459,11 @@
         <div class="field">
           <label for={`${uid}-new-repo`}>Target repository &amp; branch</label>
           <div class="field-pair">
-            <select id={`${uid}-new-repo`} bind:value={newJob.connectionId} disabled={readyRepos.length === 0}>
+            <select id={`${uid}-new-repo`} bind:value={newJob.connectionId} disabled={readyRepos.length === 0} aria-describedby={targetHint}>
               {#if readyRepos.length === 0}
                 <option value="">No ready GitHub repositories</option>
               {:else}
+                {#if targetHint}<option value="" disabled>Choose a repository</option>{/if}
                 {#each readyRepos as repo (repo.connectionId)}
                   <option value={repo.connectionId}>{repo.name}</option>
                 {/each}
@@ -361,7 +479,6 @@
               <button type="button" class:on={newJob.policy === pol} aria-pressed={newJob.policy === pol} onclick={() => { newJob.policy = pol; onMarkNewJobEdited?.(); }}>{outputPolicyLabels[pol]}</button>
             {/each}
           </div>
-          <p class="field-hint">{outputPolicyHints[newJob.policy]}</p>
           {#if jobGuidance(newJob.runtime, newJob.policy)}<p class="notice" role="status">{jobGuidance(newJob.runtime, newJob.policy)}</p>{/if}
         </div>
       </div>
@@ -373,13 +490,13 @@
         </div>
         {#if readyRepos.length > 0}
           <div class="quick-fill">
-            <span class="muted">Or start from a recipe:</span>
+            <span class="muted">Fill the form without saving:</span>
             {#each starterTemplates.slice(0, 3) as tpl (tpl.id)}
               <button
                 type="button"
                 class="preset-btn"
                 disabled={busy}
-                onclick={() => onCloneTemplate?.(tpl, { connectionId: newJob.connectionId, targetBranch: newJob.branch.trim() || 'main' })}
+                onclick={(event) => void fillFromRecipe(tpl, event.currentTarget)}
               >
                 {tpl.name}
               </button>
@@ -387,7 +504,7 @@
           </div>
         {/if}
       </div>
-    </div>
+    </fieldset>
   </form>
 {:else if job && contract}
   <div class="contract-panel" class:split aria-label="Execution contract" use:studioSave>
@@ -416,16 +533,10 @@
         <span class="muted">Copilot model</span>
       </div>
       <select id={`${uid}-model`} bind:value={contract.model} disabled={modelOptions.length === 0}>
-        {#if modelOptions.length === 0}
-          <option value="">{catalogsLoaded ? 'No Copilot models loaded' : 'Loading models…'}</option>
-        {:else}
-          {#if !contract.model}<option value="">Select a model…</option>{/if}
-          {#each modelOptions as model (model)}<option>{model}</option>{/each}
-        {/if}
+        {#if !contract.model}<option value="">{modelFallback}</option>{/if}
+        {#each modelOptions as model (model)}<option>{model}</option>{/each}
       </select>
-      {#if catalogsLoaded && modelOptions.length === 0}
-        <p class="field-hint">Link a Copilot account in <a href="/settings/copilot">Settings</a> to load models.</p>
-      {/if}
+      {@render modelHelp()}
       <div class="segmented" role="group" aria-label="Reasoning effort">
         {#each JOB_EFFORTS_LIST as effort (effort)}
           <button
@@ -442,8 +553,7 @@
 
     <div class="field">
       <div class="field-top">
-        <span class="field-label">Runtime &amp; BYOC loadout</span>
-        <span class="muted">{contract.runtime === 'byoc' ? 'BYOC jobs cannot run yet' : 'No factory skills or MCP tools'}</span>
+        <span class="field-label">Runtime</span>
       </div>
       <div class="segmented" role="group" aria-label="Execution runtime">
         {#each JOB_RUNTIMES_LIST as rt (rt)}
@@ -453,56 +563,10 @@
             aria-pressed={contract.runtime === rt}
             onclick={() => { contract.runtime = rt; }}
           >
-            {rt === 'byoc' ? 'BYOC' : rt === 'factory_managed' ? 'Factory' : 'GitHub'}
+            {rt === 'factory_managed' ? 'Factory' : 'GitHub'}
           </button>
         {/each}
       </div>
-      {#if contract.runtime === 'byoc'}
-        <div class="loadout-group">
-          <span class="muted sub-label">Skills</span>
-          {#if skillOptions.length > 0}
-            <div class="chip-grid">
-              {#each skillOptions as skill (skill)}
-                {@const attached = contract.skills.includes(skill)}
-                <button
-                  type="button"
-                  class="toggle-chip mono"
-                  class:on={attached}
-                  aria-pressed={attached}
-                  onclick={() => toggleLoadoutItem(contract, 'skills', skill)}
-                >
-                  {skill}
-                </button>
-              {/each}
-            </div>
-          {:else}
-            <p class="field-hint">No skills in this factory yet. Add skills in <a href="/settings/skills">Skills</a>.</p>
-          {/if}
-        </div>
-        <div class="loadout-group">
-          <span class="muted sub-label">MCP servers</span>
-          {#if mcpOptions.length > 0}
-            <div class="chip-grid">
-              {#each mcpOptions as server (server)}
-                {@const attached = contract.mcpServers.includes(server)}
-                <button
-                  type="button"
-                  class="toggle-chip mono"
-                  class:on={attached}
-                  aria-pressed={attached}
-                  onclick={() => toggleLoadoutItem(contract, 'mcpServers', server)}
-                >
-                  {server}
-                </button>
-              {/each}
-            </div>
-          {:else}
-            <p class="field-hint">No MCP servers configured yet. Add servers in <a href="/settings/mcp-servers">MCP servers</a>.</p>
-          {/if}
-        </div>
-      {:else}
-        <p class="field-hint">Only BYOC definitions can store a loadout. The scheduler does not execute BYOC jobs.</p>
-      {/if}
     </div>
 
     <div class="field">
@@ -598,6 +662,8 @@
     gap: var(--space-3);
   }
   .branch-guidance p { margin: 0; font-size: var(--text-label); }
+  .recovery { border: 1px solid var(--line); border-radius: var(--radius); overflow-wrap: anywhere; }
+  .recovery .code-preview { max-block-size: 12rem; overflow: auto; }
   .repo-readonly-row {
     display: flex;
     flex-wrap: wrap;
@@ -636,7 +702,8 @@
   .field-hint { margin: 0; font-size: var(--text-label); color: var(--muted); }
   .segmented {
     display: grid;
-    grid-template-columns: repeat(3, 1fr);
+    grid-auto-flow: column;
+    grid-auto-columns: minmax(0, 1fr);
     border: 1px solid var(--stroke);
     border-radius: var(--radius);
     overflow: hidden;
@@ -653,22 +720,6 @@
   }
   .segmented button:last-child { border-inline-end: 0; }
   .segmented button.on { background: var(--selection); color: var(--action-hover); }
-  .loadout-group { display: flex; flex-direction: column; gap: var(--space-1); }
-  .sub-label { font-size: var(--text-label); font-weight: 600; }
-  .chip-grid { display: flex; flex-wrap: wrap; gap: var(--space-1); }
-  .toggle-chip {
-    min-height: var(--target);
-    padding: 0 var(--space-3);
-    font-size: var(--text-label);
-    border-color: var(--line);
-    color: var(--muted);
-    background: var(--surface);
-  }
-  .toggle-chip.on {
-    background: var(--selection);
-    border-color: var(--action);
-    color: var(--action-hover);
-  }
   .contract-foot {
     margin-block-start: auto;
     padding-block-start: var(--space-3);
@@ -728,6 +779,9 @@
   }
   .create-form { display: flex; flex-direction: column; flex: 1; }
   .create-body {
+    min-inline-size: 0;
+    border: 0;
+    margin: 0;
     padding: var(--space-4) var(--space-5);
     display: grid;
     grid-template-columns: minmax(280px, 380px) minmax(0, 1fr);

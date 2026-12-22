@@ -164,25 +164,40 @@ export function createMetadataOutboxWorker(deps: {
       }
       const connection = resolveConnection(group.connectionId, requester);
       const maxAttempts = group.items.reduce((max, item) => Math.max(max, item.attempts), 0);
+      const defer = (code: string) => metadata.deferOutbox(
+        group.connectionId, group.items, code, now() + backoffMs(maxAttempts),
+      );
 
       if (!connection || connection.provider !== 'github') {
-        metadata.deferOutbox(
-          group.connectionId,
-          group.items.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
-          'CONNECTION_UNAVAILABLE',
-          now() + backoffMs(maxAttempts),
-        );
+        defer('CONNECTION_UNAVAILABLE');
         continue;
       }
 
-      const branch = branches.getForUser(group.connectionId, group.userId);
+      let branch = branches.getForUser(group.connectionId, group.userId);
+      // Jobs Sync can advance the branch without checking run ownership. Hydrate before serializing.
+      if (branch?.state === 'ready' && branch.lastFactoryCommitSha && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha
+        && group.items.some((item) => item.entityKind === 'run')) {
+        let hydration;
+        try {
+          hydration = await hydrator.hydrateConnection(requester, group.connectionId, branch.lastFactoryCommitSha);
+        } catch (error) {
+          logEvent('warn', 'ARTIFACT_METADATA_HYDRATION_FAILED', { 'connection.id': group.connectionId }, error);
+          defer(error instanceof ApiFailure ? error.code : 'PROVIDER_ERROR');
+          continue;
+        }
+        if (signal?.aborted) return;
+        if (hydration.schemaRejected) {
+          defer('METADATA_SCHEMA_INVALID');
+          continue;
+        }
+        branch = branches.getForUser(group.connectionId, group.userId);
+        if (branch?.state === 'ready' && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha) {
+          defer('RUN_STATE_CHANGED');
+          continue;
+        }
+      }
       if (!branch || branch.state !== 'ready' || !branch.lastFactoryCommitSha) {
-        metadata.deferOutbox(
-          group.connectionId,
-          group.items.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
-          branch ? `ARTIFACT_BRANCH_${branch.state.toUpperCase()}` : 'ARTIFACT_BRANCH_NOT_READY',
-          now() + backoffMs(maxAttempts),
-        );
+        defer(branch ? `ARTIFACT_BRANCH_${branch.state.toUpperCase()}` : 'ARTIFACT_BRANCH_NOT_READY');
         continue;
       }
 
@@ -192,12 +207,7 @@ export function createMetadataOutboxWorker(deps: {
         try {
           ({ ownerAlias } = await resolveOwnerAlias(requester));
         } catch {
-          metadata.deferOutbox(
-            group.connectionId,
-            group.items.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
-            'OWNER_ALIAS_UNAVAILABLE',
-            now() + backoffMs(maxAttempts),
-          );
+          defer('OWNER_ALIAS_UNAVAILABLE');
           continue;
         }
       }
@@ -216,12 +226,7 @@ export function createMetadataOutboxWorker(deps: {
         for (const schema of schemas) parseBranchMetadataSchemaArtifact(schema.repositoryPath, schema.bytes);
         schemaBytes = schemas.reduce((sum, schema) => sum + schema.bytes.length, 0);
       } catch {
-        metadata.deferOutbox(
-          group.connectionId,
-          group.items.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
-          'METADATA_SCHEMA_INVALID',
-          now() + backoffMs(maxAttempts),
-        );
+        defer('METADATA_SCHEMA_INVALID');
         continue;
       }
 
@@ -369,6 +374,7 @@ export function createMetadataOutboxWorker(deps: {
         const result = await artifacts.putMetadataBatch(requester, group.connectionId, {
           files: activeFiles,
           commitMessage,
+          expectedHeadSha: previousBaseSha,
           upgradeManifestIfV1,
           async onFastForward(delta: FastForwardDelta) {
             fastForwardedHeadSha = delta.newHeadSha;

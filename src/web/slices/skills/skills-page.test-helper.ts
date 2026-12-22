@@ -78,7 +78,7 @@ export const summary = (version: number, extra: Partial<SkillVersionSummary> = {
   hiddenCharacters: 0, files: [{ path: 'SKILL.md', encoding: 'text', bytes: 64 }], ...extra,
 });
 export const detailOf = (row: SkillRow, versions = [summary(2), summary(1)]): SkillDetail =>
-  ({ skill: row, versions, references: { defaultLoadouts: 0 } });
+  ({ skill: row, versions });
 export const saved = (row: SkillRow, version: number, created = true) =>
   json({ detail: detailOf({ ...row, latestVersion: version }, [summary(version)]), version, created }, created ? 201 : 200);
 export const conventionsMd = (body: string) => `---\nname: repo-conventions\ndescription: Coding conventions for acme services\n---\n${body}`;

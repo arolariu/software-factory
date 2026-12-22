@@ -7,8 +7,6 @@
     ToolListing,
   } from '../../../../shared/slices/mcp-servers/schemas.js';
   import { hiddenCharactersLabel } from '../../../shell/ui/units.js';
-  import { MCP_DECLARED_ROLES } from '../constants.js';
-  import { rolePips } from '../infographic.js';
 
   const {
     panelId,
@@ -30,11 +28,10 @@
     pendingListing: ToolListing | null;
     acceptedListing: ToolListing | null;
     declaredTools: readonly DeclaredToolDto[];
-    onlisttools: () => void;
+    onlisttools?: () => void;
     onaccept: (listingId: string) => void;
   } = $props();
 
-  let role = $state<(typeof MCP_DECLARED_ROLES)[number] | null>(null);
   let changesFor = $state<string>();
   const filtered = $derived(!!pendingListing && changesFor === pendingListing.id);
   const kinds = ['added', 'removed', 'changed'] as const;
@@ -101,19 +98,27 @@
   </div>
 {/snippet}
 
-<div class="group" {hidden} id={panelId} role="tabpanel" aria-label="Tools">
-  <h3>Tools</h3>
-  {#if transport === 'http'}
-    {#if listingNeeded}
-      <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
+<div class:group={!!onlisttools} {hidden} id={panelId} role={onlisttools ? 'tabpanel' : 'group'} aria-label="Tools">
+  {#if onlisttools}
+    <h3>Tools</h3>
+    {#if transport === 'http'}
+      {#if listingNeeded}
+        <p class="moved-banner">This server moved to a new address. List its tools again and accept them.</p>
+      {/if}
+      <p class="muted">Listing contacts this HTTPS server with its configured headers. Review the result before accepting it.</p>
+      <button type="button" disabled={busy} onclick={onlisttools}>List tools</button>
+    {:else}
+      <p class="muted">Tools are declared, not listed.</p>
     {/if}
-    <p class="muted">Listing contacts this HTTPS server with its configured headers. Review the result before accepting it.</p>
-    <button type="button" disabled={busy} onclick={onlisttools}>List tools</button>
-  {:else}
-    <p class="muted">Tools are declared, not listed.</p>
   {/if}
 
-  {#if pendingListing}
+  {#if pendingListing?.source === 'historical'}
+    <div class="listing">
+      <h4>Historical listing (not accepted)</h4>
+      <p class="muted">This listing is read-only.{transport === 'http' ? ' List tools again to review a current listing.' : ''}</p>
+      {@render toolTable(pendingListing.tools)}
+    </div>
+  {:else if pendingListing}
     {@const pending = pendingListing}
     <div class="listing review-listing">
       <h4>Listing to review</h4>
@@ -164,7 +169,7 @@
   {#if acceptedListing}
     {@const accepted = acceptedListing}
     <div class="listing">
-      <h4>Accepted listing</h4>
+      <h4>{accepted.source === 'historical' ? 'Previously accepted listing' : 'Accepted listing'}</h4>
       <p class="muted">Listed <time datetime={accepted.listedAt}>{new Date(accepted.listedAt).toLocaleString()}</time></p>
       {@render toolTable(accepted.tools)}
     </div>
@@ -173,33 +178,14 @@
   {#if declaredTools.length > 0}
     <div class="listing">
       <h4>Declared tools</h4>
-      {#if declaredTools.some((tool) => tool.roles?.length)}
-        <div class="role-filter" role="group" aria-label="Declared tool role">
-          <button type="button" aria-pressed={role === null} onclick={() => { role = null; }}>All roles</button>
-          {#each MCP_DECLARED_ROLES as name}
-            <button type="button" aria-pressed={role === name} onclick={() => { role = name; }}>{rolePips([name])[0]!.label}</button>
-          {/each}
-        </div>
-      {/if}
       <ul class="declared">
-        {#each declaredTools.filter((item) => !role || item.roles === undefined || item.roles.includes(role)) as tool (tool.name)}
-          {@const pips = rolePips(tool.roles)}
+        {#each declaredTools as tool (tool.name)}
           <li class="declared-specimen">
             <div class="specimen-top">
               <code>{tool.name}</code>
-              {#if pips.length > 0}
-                <span class="role-pips" aria-hidden="true">
-                  {#each pips as pip (pip.code)}
-                    <span class="role-pip" title={pip.label}>{pip.code}</span>
-                  {/each}
-                </span>
-              {/if}
             </div>
             {#if tool.description}<p class="specimen-desc">{tool.description}</p>{/if}
-            {#if tool.roles}<span class="muted specimen-roles">{`for ${tool.roles.join(', ')}`}</span>{/if}
           </li>
-        {:else}
-          <li class="muted">No tools declared for this role.</li>
         {/each}
       </ul>
     </div>
@@ -238,7 +224,7 @@
   .changes { margin-block-end: .65rem; }
   .changes button { white-space: normal; overflow-wrap: anywhere; padding: 0; }
   [data-change]:focus { outline: 2px solid var(--link); outline-offset: -2px; }
-  .table-wrap { overflow-x: auto; }
+  .table-wrap { overflow-x: auto; container-type: inline-size; }
   .tools {
     inline-size: 100%;
     table-layout: fixed;
@@ -283,16 +269,12 @@
   .diff ins { background: var(--selection); text-decoration: none; color: var(--action); font-weight: 600; }
   .diff del { background: var(--danger-surface); color: var(--danger); text-decoration: none; }
 
-  .role-filter { display: flex; flex-wrap: wrap; gap: var(--space-1); margin-bottom: var(--space-3); }
-  .role-filter button { min-height: var(--target); font-size: var(--text-label); border-color: var(--line); }
-  .role-filter [aria-pressed='true'] { background: var(--selection); color: var(--action-hover); border-color: var(--action); }
-
   .declared {
     margin: 0;
     padding: 0;
     list-style: none;
     display: grid;
-    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    grid-template-columns: repeat(auto-fill, minmax(min(220px, 100%), 1fr));
     gap: 8px;
   }
   .declared-specimen {
@@ -315,22 +297,9 @@
     color: var(--action);
     font-size: var(--text-body);
   }
-  .role-pips { display: inline-flex; gap: 3px; }
-  .role-pip {
-    display: grid;
-    place-items: center;
-    inline-size: 18px;
-    block-size: 18px;
-    border-radius: var(--radius);
-    background: var(--selection);
-    color: var(--action);
-    font-size: var(--text-label);
-    font-weight: 700;
-  }
   .specimen-desc { margin: 0; font-size: var(--text-label); color: var(--ink); line-height: 1.4; }
-  .specimen-roles { font-size: var(--text-label); }
 
-  @media (max-width: 720px) {
+  @container (max-width: 520px) {
     .tools, .tools tbody { display: block; inline-size: 100%; }
     .tools thead {
       position: absolute;

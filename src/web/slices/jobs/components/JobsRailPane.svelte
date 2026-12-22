@@ -22,6 +22,7 @@
     docked,
     railMode,
     creating,
+    submitting,
     jobs,
     filteredJobs,
     repositories,
@@ -43,6 +44,7 @@
     docked: boolean;
     railMode: RailMode;
     creating: boolean;
+    submitting: boolean;
     jobs: readonly ScheduledJob[];
     filteredJobs: readonly ScheduledJob[];
     repositories: readonly JobRepositoryStatus[];
@@ -67,6 +69,7 @@
     <button
       type="button"
       role="tab"
+      disabled={submitting}
       aria-selected={railMode === 'jobs'}
       tabindex={railMode === 'jobs' ? 0 : -1}
       class="mode-tab"
@@ -78,6 +81,7 @@
     <button
       type="button"
       role="tab"
+      disabled={submitting}
       aria-selected={railMode === 'templates'}
       tabindex={railMode === 'templates' ? 0 : -1}
       class="mode-tab"
@@ -120,8 +124,8 @@
         <p class="state-heading">No scheduled jobs yet</p>
         <p class="muted">Schedule reports, issue drafts or draft pull requests. Job instructions and results are visible to repository readers on the artifact branch.</p>
         <div class="empty-actions">
-          <button type="button" class="primary" onclick={() => onChooseRegister('templates')}>Browse starter templates</button>
-          <button type="button" onclick={onOpenNewJobForm}>Create blank job</button>
+          <button type="button" class="primary" disabled={submitting} onclick={() => onChooseRegister('templates')}>Browse starter templates</button>
+          <button type="button" disabled={submitting} onclick={onOpenNewJobForm}>Create blank job</button>
         </div>
       </div>
     {:else if filteredJobs.length === 0}
@@ -140,6 +144,7 @@
             <button
               type="button"
               class="job-row"
+              disabled={submitting}
               class:selected={current}
               aria-label={`${job.name} · ${job.targetRepo} · ${attn.label}`}
               aria-describedby={`${uid}-${key}-outcomes`}
@@ -187,6 +192,7 @@
           <button
             type="button"
             class="job-row"
+            disabled={submitting}
             class:selected={current}
             aria-current={current ? 'true' : undefined}
             onclick={() => onSelectTemplate(template.id)}
@@ -232,7 +238,7 @@
     font-size: var(--text-body);
     font-weight: 600;
   }
-  .mode-tab:hover { background: var(--selection); color: var(--ink); }
+  .mode-tab:hover:not(:disabled) { background: var(--selection); color: var(--ink); }
   .mode-tab.active {
     background: var(--surface);
     color: var(--action-hover);
@@ -270,7 +276,7 @@
     font-weight: 400;
     transition: background-color var(--motion);
   }
-  .job-row:hover { background: var(--quiet); }
+  .job-row:hover:not(:disabled) { background: var(--quiet); }
   .job-row.selected { background: var(--selection); }
   .pills { display: grid; grid-template-columns: repeat(10, 1fr); gap: 3px; margin-top: 3px; }
   .pills span { block-size: 6px; border-radius: 2px; background: var(--line); }

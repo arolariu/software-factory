@@ -1,14 +1,8 @@
 <script lang="ts">
   import { flushSync } from 'svelte';
-  import type { RunnersResponseDto } from '../../../../shared/slices/runners/schemas.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import { tabKeys } from '../../../shell/ui/keys.js';
-  import type { LoadoutsSummary } from '../../loadouts/DefaultLoadouts.svelte';
-  import RelaySettings from '../../runners/RelaySettings.svelte';
-  import { runnerReadiness } from '../../runners/model.js';
   import {
-    GATEWAY_FAMILIES,
-    MANAGEMENT_TELEMETRY_COMPONENT,
     RUNTIME_LANES,
     RUNTIME_TAB_TITLES,
     SETTINGS_RUNTIME_TABS,
@@ -23,13 +17,8 @@
     factoryManagedMaxConcurrent = $bindable(),
     deviceLabel = $bindable(),
     busy,
-    runnersData,
-    relaySettings,
-    loadoutsSummary,
     onSelectConnectionsTab,
     onSaveTeamRuns,
-    onRelaySaved,
-    onRetryRunners,
   }: {
     active: boolean;
     runtime: RuntimeTab;
@@ -38,16 +27,9 @@
     factoryManagedMaxConcurrent: number;
     deviceLabel: string;
     busy: boolean;
-    runnersData: RunnersResponseDto | null | undefined;
-    relaySettings: RunnersResponseDto['settings'] | undefined;
-    loadoutsSummary: LoadoutsSummary | null | undefined;
     onSelectConnectionsTab: () => void;
     onSaveTeamRuns: () => void;
-    onRelaySaved: (next: RunnersResponseDto['settings']) => void;
-    onRetryRunners: () => void;
   } = $props();
-
-  const plural = (count: number, word: string) => `${count} ${count === 1 ? word : `${word}s`}`;
 
   function revealInvalidHost() {
     flushSync(() => {
@@ -70,7 +52,7 @@
     {/each}
   </div>
   <div id="runtime-config" role="tabpanel" aria-labelledby={`runtime-${runtime}`}>
-    <div class="band" hidden={runtime === 'byoc'}>
+    <div class="band">
       {#if runtime === 'github'}
         <div class="runtime-note">
           <strong>GitHub-managed</strong>
@@ -131,7 +113,6 @@
                 <span class="lane-tracks" aria-hidden="true">
                   <span class="track-pill" class:lit={lane.github}>GitHub cloud</span>
                   <span class="track-pill" class:lit={lane.factory}>Factory host</span>
-                  <span class="track-pill" class:lit={lane.byoc}>BYOC runner</span>
                 </span>
               </label>
             {/each}
@@ -159,87 +140,29 @@
         </div>
       </form>
     </div>
-
-    <div class="band" hidden={runtime !== 'byoc'}>
-      <div class="band-head">
-        <div>
-          <h2>BYOC Setup</h2>
-          <p class="muted desc">Pair compute you control over iroh QUIC to run isolated BYOC container sessions with pinned skills, plugins, and remote HTTPS MCP tools.</p>
-        </div>
-        <a class="control-link" href="/settings/runners">Manage runners</a>
-      </div>
-      {#if relaySettings}
-        <RelaySettings settings={relaySettings} component={MANAGEMENT_TELEMETRY_COMPONENT} stale={!runnersData} onSaved={onRelaySaved} />
-      {/if}
-      <div class="runner-ledger">
-        <div class="runner-head">
-          <div class="runner-head-meta">
-            <strong>iroh QUIC gateway</strong>
-            {#if runnersData && relaySettings}
-              <span class="status" data-family={GATEWAY_FAMILIES[runnersData.gateway.state]}>
-                {runnersData.gateway.state}
-              </span>
-              <span class="muted" data-numeric>
-                {`${plural(runnersData.runners.length, 'runner')} paired · session limit ${relaySettings.accountSessionLimit}`}
-              </span>
-            {:else if runnersData === null}
-              <span class="muted">Runner status unavailable</span>
-              <button type="button" onclick={onRetryRunners}>Retry BYOC setup</button>
-            {:else}
-              <span role="status" class="muted">Loading BYOC setup…</span>
-            {/if}
-          </div>
-        </div>
-        {#if runnersData && runnersData.runners.length > 0}
-          <ul class="runner-list">
-            {#each runnersData.runners as runner (runner.id)}
-              {@const readiness = runnerReadiness(runner)}
-              <li class="runner-item">
-                <span class="runner-name">
-                  <strong>{runner.name}</strong>
-                  {#if runner.isDefault}<span class="chip">Default</span>{/if}
-                  <span class="muted provenance">{`${runner.platform}/${runner.arch}`}</span>
-                </span>
-                <span class="runner-state">
-                  <span class="muted">{readiness.label}: {readiness.next}</span>
-                  <span class="muted" data-numeric>{`${runner.runningSessions}/${runner.capacity} sessions`}</span>
-                  <span class="status" data-family={runner.online ? 'ready' : runner.state === 'needs_copilot' ? 'action' : 'waiting'}>
-                    {runner.online ? 'Online' : runner.state === 'needs_copilot' ? 'Needs Copilot' : 'Offline'}
-                  </span>
-                </span>
-              </li>
-            {/each}
-          </ul>
-        {:else}
-          <div class="runner-empty">
-            <span class="muted">No runners paired yet. Pair a Rust runner on your machine or VM from the Runners page to start BYOC runs.</span>
-          </div>
-        {/if}
-      </div>
-    </div>
   </div>
 
   <div class="band directory-band">
     <div class="band-head">
-      <span class="muted dir-label">Factory capabilities &amp; compute</span>
+      <span class="muted dir-label">Factory libraries</span>
       <div class="controls">
-        <a class="control-link" href="/settings/skills">Skills{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.skillCount}</span>{/if}</a>
-        <a class="control-link" href="/settings/mcp-servers">MCP servers{#if loadoutsSummary}<span class="count-tag" data-numeric>{loadoutsSummary.serverCount}</span>{/if}</a>
-        <a class="control-link" href="/settings/runners">Runners{#if runnersData}<span class="count-tag" data-numeric>{runnersData.runners.length}</span>{/if}</a>
+        <a class="control-link" href="/settings/agents">Agents</a>
+        <a class="control-link" href="/settings/skills">Skills</a>
+        <a class="control-link" href="/settings/plugins">Plugins</a>
+        <a class="control-link" href="/settings/mcp-servers">MCP servers</a>
       </div>
     </div>
   </div>
 </div>
 
 <style>
-  .panel[hidden], .band[hidden], .device-row[hidden] { display: none; }
+  .panel[hidden], .device-row[hidden] { display: none; }
   .band { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--space-3); padding: 12px 14px; border-top: 1px solid var(--line); }
   .band:first-child { border-top: 0; }
   .band-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-2) var(--space-4); }
   h2 { margin: 0; font-size: var(--text-section); font-weight: 700; line-height: 1.35; }
   .desc { margin: 2px 0 0; font-size: var(--text-label); max-inline-size: 72ch; }
   .controls { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); }
-  .provenance { font-family: var(--mono); font-size: var(--text-label); }
   .runtime-note { display: flex; align-items: center; flex-wrap: wrap; gap: var(--space-3); padding: var(--space-3); background: var(--canvas); }
   .runtime-note span { flex: 1 1 270px; color: var(--muted); }
   .team-runs { display: grid; gap: var(--space-3); }
@@ -280,17 +203,8 @@
   .frame.active { border-style: solid; border-color: var(--stroke); color: var(--ink); }
   .frame.after.active { border-color: var(--action); background: var(--selection); color: var(--action-hover); font-weight: 700; }
   .arrow-icon { inline-size: 14px; block-size: 14px; fill: none; stroke: var(--muted); stroke-width: 1.75; stroke-linecap: round; stroke-linejoin: round; }
-  .runner-ledger { border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--surface); }
-  .runner-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 11px; background: var(--quiet); border-bottom: 1px solid var(--line); font-size: var(--text-label); }
-  .runner-head-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
-  .runner-list { margin: 0; padding: 0; list-style: none; }
-  .runner-item { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 7px 11px; border-top: 1px solid var(--line); font-size: var(--text-label); }
-  .runner-item:first-child { border-top: 0; }
-  .runner-name, .runner-state { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-  .runner-empty { padding: 9px 11px; font-size: var(--text-label); }
   .directory-band { background: var(--canvas); }
   .dir-label { font-size: var(--text-label); font-weight: 600; }
-  .count-tag { display: inline-flex; align-items: center; padding: 0 5px; border-radius: var(--radius); background: var(--quiet); color: var(--muted); font-family: var(--mono); font-size: var(--text-label); }
   @media (max-width: 860px) { .lanes { grid-template-columns: 1fr; } }
   @media (max-width: 560px) {
     .field-pair { flex: 1 1 100%; }

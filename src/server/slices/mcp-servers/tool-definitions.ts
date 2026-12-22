@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { canonicalJson, nestedDeeperThan } from '../../core/security/digest.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import { MCP_TOOL_DEFINITION_LIMITS } from './constants.js';
 import { isStorableText, ServerInvalid, toolNamePattern } from './format.js';
@@ -21,33 +22,7 @@ export interface ToolDefinition {
   hiddenCharacters: number;
 }
 
-const byKey = ([a]: [string, unknown], [b]: [string, unknown]) => Number(a > b) - Number(a < b);
-
-function nestedDeeperThan(value: unknown, levels: number): boolean {
-  const pending: [unknown, number][] = [[value, 1]];
-  for (let next = pending.pop(); next; next = pending.pop()) {
-    const [item, depth] = next;
-    if (typeof item !== 'object' || item === null) continue;
-    if (depth > levels) return true;
-    for (const child of Object.values(item)) pending.push([child, depth + 1]);
-  }
-  return false;
-}
-
-/**
- * Serializes `value` into deterministic RFC 8785 canonical JSON (UTF-16 code-unit key ordering,
- * omitting `undefined` object properties) so tool definition hashes match across Node and Rust.
- */
-export function canonicalJson(value: unknown): string {
-  if (Array.isArray(value)) return `[${value.map((item) => canonicalJson(item)).join(',')}]`;
-  if (typeof value === 'object' && value !== null) {
-    const members = Object.entries(value)
-      .filter(([, item]) => item !== undefined)
-      .sort(byKey);
-    return `{${members.map(([key, item]) => `${JSON.stringify(key)}:${canonicalJson(item)}`).join(',')}}`;
-  }
-  return JSON.stringify(value) ?? 'null';
-}
+export { canonicalJson };
 
 /**
  * Validates and hashes an untrusted {@link ListedToolInput} into a {@link ToolDefinition},

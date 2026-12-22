@@ -37,7 +37,7 @@ async function token(read: () => Promise<string>): Promise<string> {
   }
 }
 
-/** Opens repository, agent-task, and local/BYOC ports bound to the run's identity and generation. */
+/** Opens repository, agent-task, and local ports bound to the run's identity and generation. */
 export function createRunAccess(deps: {
   identity: AccessIdentity;
   fetcher: typeof fetch;

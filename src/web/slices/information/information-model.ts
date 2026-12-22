@@ -56,13 +56,11 @@ export interface InformationSelection {
 const runtimeRecords: Readonly<Record<InformationRuntimeId, InformationRecordId>> = {
   github: 'github-managed',
   factory: 'factory-managed',
-  byoc: 'byoc',
 };
 
 const runtimeStageRecords: Readonly<Record<InformationRuntimeId, Readonly<Record<'plan' | 'implement' | 'review', InformationRecordId>>>> = {
   github: { plan: 'github-plan', implement: 'github-implement', review: 'github-review' },
   factory: { plan: 'factory-direct', implement: 'factory-implement', review: 'factory-review' },
-  byoc: { plan: 'byoc-plan', implement: 'byoc-implement', review: 'byoc-review' },
 };
 
 const switchyardLanes = runtimeIds.map((id): readonly InformationRecordId[] => {
@@ -115,7 +113,6 @@ export function evidenceStepForRecord(record: InformationRecordId): EvidenceChai
     record === 'runtime-contract'
     || record === 'github-managed'
     || record === 'factory-managed'
-    || record === 'byoc'
   ) return 'route';
   if (informationRecords[record].stage === 'review') return 'review';
   return 'work';
@@ -155,7 +152,7 @@ export function switchyardNeighbor(
 }
 
 function findSwitchyardCell(record: InformationRecordId): { row: number; col: number } | null {
-  // Shared nodes (origin, junction, destination) sit on the center lane (row 1).
+  // Keep the factory lane as the keyboard default at shared stations.
   if (record === 'scope') return { row: 1, col: 0 };
   if (record === 'runtime-contract') return { row: 1, col: 1 };
   if (record === 'destination') return { row: 1, col: 6 };

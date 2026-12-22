@@ -5,6 +5,8 @@
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
   import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+  import { issueRowId } from '../issues/model.js';
+  import { createIssueRunStarts } from '../issues/run-starts.svelte.js';
   import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
   import ActiveRuns from '../runs/components/ActiveRuns.svelte';
   import { reasonText } from '../runs/labels.js';
@@ -43,7 +45,8 @@
   let selected = $state<Connection>();
   let snapshot = $state<Snapshot>();
   let detail = $state<IssueDetailDto>();
-  let startedRunId = $state<string>();
+  let refreshedIssue = $state<IssueRow>();
+  let panel = $state.raw(new AbortController());
   let expanded = $state<string>();
   let alert = $state('');
   let detailAlert = $state('');
@@ -97,9 +100,8 @@
     return code !== null && runCodes.has(code) ? { code, runId: null } : null;
   }
 
-  // What the open issue's panel says in place of Start run: that the requester's own start went through, which is no refusal, or
-  // why the issue can't start a run.
-  function runNotice(issue: IssueRow): { text: string; runId: string | null } | null {
+  function runNotice(issue: IssueRow, key: string): { text: string; runId: string | null } | null {
+    const startedRunId = !issue.run && starts.receipts.get(key)?.runId;
     if (startedRunId) return { text: 'Run started.', runId: startedRunId };
     const block = runBlock(issue);
     return block && { text: reasonText(block.code), runId: block.runId };
@@ -108,6 +110,11 @@
   function clearAccess(error: unknown, repo?: Connection) {
     const code = accessProblem(error);
     if (!code) return false;
+    if (code === 'ACCESS_UNVERIFIED') {
+      repos = repos.map((item) => !repo || item.id === repo.id ? { ...item, access: 'unchecked' } : item);
+      // During a reload the view is empty, but starts already holds the shell's live bindings.
+      if (repos.length) starts.retain(repos);
+    } else starts.retain(code === 'AUTH_REQUIRED' || !repo ? [] : repos.filter((item) => item.id !== repo.id));
     if (code === 'AUTH_REQUIRED') { repos = []; startAttempts.clear(); }
     else if (repo) for (const key of startAttempts.keys()) {
       if (key.startsWith(`${encodeURIComponent(repo.id)}/`)) startAttempts.delete(key);
@@ -135,10 +142,11 @@
   }
 
   function closeDetail() {
+    panel.abort();
     detailVersion.next();
     expanded = undefined;
     detail = undefined;
-    startedRunId = undefined;
+    refreshedIssue = undefined;
     detailAlert = '';
     commentBusy = false;
   }
@@ -159,6 +167,7 @@
       if (access !== previousAccess) {
         repos = [];
         runsOffered.clear();
+        if (shell.connections) starts.retain(shell.connections);
       }
       if (changed) {
         // The capability check belongs to this view, not to an individual sync poll.
@@ -169,13 +178,16 @@
         snapshot = undefined;
         closeDetail();
       }
-      previousView = selection;
-      previousAccess = access;
-      return load(id, tab, showClosed, scope, signal, repos.length ? repos : undefined, changed ? capability?.signal : undefined);
+      previousView = selection; previousAccess = access;
+      reconcileIssues = observeIssues();
+      const recheck = repos.some((item) => (!id || item.id === id) && (item.access === 'unchecked' || item.access === 'denied'));
+      const known = repos.length && !starts.pending && !starts.refused.size && !recheck ? repos : undefined;
+      return load(id, tab, showClosed, scope, signal, known, changed ? capability?.signal : undefined);
     };
   }, async (outcome) => {
     if (!outcome.ok) return listFailed(outcome.error);
     const { connections, selected: repo, runs, snapshot: pending, signal } = outcome.value;
+    starts.retain(connections);
     repos = connections;
     selected = repo;
     listSignal = signal;
@@ -196,23 +208,38 @@
     if (signal.aborted) return;
     if (!result.ok) return listFailed(result.error);
     snapshot = result.value;
+    reconcileIssues(repo.id, snapshot);
     if (snapshot.freshness === 'syncing') {
       syncPoll = setTimeout(() => {
         if (!signal.aborted) void lifetime.refresh();
       }, WORKBENCH_SYNC_POLL_MS);
     }
   });
+  const starts = createIssueRunStarts({ signal: lifetime.signal, clearAccess });
+  let reconcileIssues = observeIssues();
   const busy = $derived(lifetime.pending || paging);
   onDestroy(() => { capability?.abort(); clearTimeout(syncPoll); });
 
+  function observeIssues() {
+    const reconcile = starts.observeReceipts();
+    return (id: string, page: Snapshot) => {
+      if (kind !== 'issues' || page.freshness !== 'current' || !page.items) return;
+      for (const row of page.items) {
+        reconcile(id, row.key);
+        // The older detail read may still be in flight when Sync replaces the row.
+        if (row.key === expanded && !('sourceBranch' in row)) refreshedIssue = row;
+      }
+    };
+  }
+
   async function loadMore(repo: Connection, cursor: string) {
     if (kind === 'runs') return;
-    const signal = listSignal;
-    paging = true;
-    alert = '';
+    const signal = listSignal, reconcile = observeIssues();
+    paging = true; alert = '';
     try {
       const result = await readSnapshot(repo.id, kind, closed, signal, cursor);
       if (signal.aborted) return;
+      reconcile(repo.id, result);
       snapshot = result.items && snapshot?.items
         ? { ...result, items: [...snapshot.items, ...result.items] } as Snapshot : result;
     } catch (error) {
@@ -253,6 +280,7 @@
     const wasOpen = expanded === key;
     closeDetail();
     if (wasOpen) return;
+    panel = new AbortController();
     expanded = key;
     void readIssue(repo, key);
   }
@@ -389,19 +417,30 @@
               <div class="evidence roomy">
                 <header class="evidence-heading"><strong>Issue details</strong><a href={row.url}>View source issue</a></header>
                 {#if detail}
+                  {@const issue = refreshedIssue ?? detail.issue}
                   {@render providerText(detail.description)}
-                  {#if detail.issue?.state === 'open'}
-                    {@const notice = runNotice(detail.issue)}
-                    {#if notice}
+                  {#if issue?.state === 'open'}
+                    {@const key = issueRowId(repo.id, issue.key)}
+                    {@const notice = runNotice(issue, key)}
+                    {@const launch = starts.forRow({ connection: repo, item: issue }, panel.signal)!}
+                    {@const refusal = starts.refused.get(key)?.reason}
+                    {#if repo.access !== 'checked'}
+                      <p role="status">{problems[repo.access === 'denied' ? 'ACCESS_DENIED' : 'ACCESS_UNVERIFIED']}</p>
+                    {:else if !starts.checked(repo)}
+                      <p role="status">{reasonText('ACCESS_UNVERIFIED')}</p>
+                      <button type="button" onclick={() => void shell.refreshSession?.()}>Refresh connections</button>
+                    {:else if notice && !launch.state}
                       <div class="run-notice">
                         <p role="status">{notice.text}</p>
                         {#if notice.runId}<a onclick={navigate} href={runPath(repo.id, notice.runId)}>View run</a>{/if}
                       </div>
-                    {:else if detail.issue.run === null}
-                      <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
-                        onStarted={(id) => { startedRunId = id; }} onAccessLost={(error) => clearAccess(error, repo)} />
+                    {:else if issue.run === null || refusal || launch.state}
+                      {#key `${refusal}:${issue.run === null}`}
+                        <RunLaunch {issue} connectionId={repo.id} lifetime={lifetime.signal} control={launch}
+                          initialRefusal={refusal} onAccessLost={(error) => clearAccess(error, repo)} />
+                      {/key}
                     {:else}
-                      <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
+                      <IssueTaskLaunch {issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
                         onAccessLost={(error) => clearAccess(error, repo)} />
                     {/if}
                   {/if}

@@ -204,6 +204,7 @@ export interface ArtifactsModuleOptions {
   runSerializer?: MetadataSyncOptions['runSerializer'];
   localCheckpointWriter?: MetadataSyncOptions['localCheckpointWriter'];
   onRunSnapshotSynced?: MetadataSyncOptions['onRunSnapshotSynced'];
+  ownsRun?: MetadataSyncOptions['ownsRun'];
   runHydrator?: MetadataSyncOptions['runHydrator'];
   hasActivePortalSession?: MetadataSyncOptions['hasActivePortalSession'];
   wrapWork?: MetadataSyncOptions['wrapWork'];
@@ -236,7 +237,7 @@ export interface ArtifactsModule {
 
 /**
  * Constructs the `artifacts` domain module owning `artifact_branches`, `artifact_effects`,
- * `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, and `artifact_metadata_outbox`.
+ * `artifact_ownership_holds`, `attachment_batches`, `work_item_metadata`, `synced_artifact_blobs`, and `artifact_metadata_outbox`.
  */
 export function createArtifactsModule(options: ArtifactsModuleOptions): ArtifactsModule {
   const { db, instance, now = Date.now } = options;
@@ -252,6 +253,9 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     resolve: options.resolve,
     resolveOwnerAlias: options.resolveOwnerAlias,
     onFastForwardCommitted: options.onFastForwardCommitted,
+    async recheckOwnership(requester, connectionId, headSha) {
+      await metadataSync.hydrateConnection(requester, connectionId, headSha);
+    },
     fetcher: options.fetcher,
     now,
   });
@@ -268,6 +272,7 @@ export function createArtifactsModule(options: ArtifactsModuleOptions): Artifact
     runSerializer: options.runSerializer,
     localCheckpointWriter: options.localCheckpointWriter,
     onRunSnapshotSynced: options.onRunSnapshotSynced,
+    ownsRun: options.ownsRun,
     runHydrator: options.runHydrator,
     hasActivePortalSession: options.hasActivePortalSession,
     wrapWork: options.wrapWork,

@@ -107,9 +107,6 @@
     <div class="title-row">
       <h1><span class="mono-num" data-numeric>{`#${run.workItemKey}`}</span><span>{` ${run.title}`}</span></h1>
       <StatusChip status={headerChip} />
-      {#if detail.runnerId}
-        <span class="chip mono" {@attach tooltip(`Bound runner ${detail.runnerId}`)}>{`Runner ${detail.runnerId.slice(0, 8)}`}</span>
-      {/if}
       {#if mirroredActive}
         <span class="chip mirrored-badge">{mirroredDeviceLabel(ownership)}</span>
       {/if}
@@ -142,8 +139,6 @@
         {/if}
       {:else if run.workMode === 'factory_managed'}
         <span class="muted">{run.state === 'planning' ? 'Running local Copilot SDK planner' : 'No pull request opened yet'}</span>
-      {:else if run.workMode === 'byoc'}
-        <span class="muted">{run.state === 'planning' ? 'Running BYOC runner planner' : 'No pull request opened yet'}</span>
       {:else}
         <span class="muted">Waiting for Copilot's pull request</span>
       {/if}
@@ -175,7 +170,7 @@
       </a>
     {/if}
     <button type="button" bind:this={refreshButton} onclick={onCheckGitHubNow} disabled={busy}>
-      {run.workMode === 'factory_managed' || run.workMode === 'byoc' ? 'Refresh run' : 'Check GitHub status'}
+      {run.workMode === 'factory_managed' ? 'Refresh run' : 'Check GitHub status'}
     </button>
     {#if !mirrored && detail.actions.stop.available}
       <button type="button" class="danger-action" onclick={() => { confirming = 'stop'; }} disabled={busy || !currentDetail}>Stop run</button>
@@ -238,9 +233,7 @@
       <strong>Stop this run?</strong>
       {run.workMode === 'factory_managed'
         ? ' Software Factory aborts any active local Copilot SDK session, stops scheduling further passes, and leaves any opened pull request untouched.'
-        : run.workMode === 'byoc'
-          ? ' Software Factory cancels any active BYOC runner lease, stops scheduling further passes, and leaves any opened pull request untouched.'
-          : ' Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.'}
+        : ' Software Factory posts no further requests to Copilot, waits for any active session to finish, and leaves the pull request open.'}
     </p>
     <div class="inline-actions">
       <button type="button" onclick={() => { confirming = null; }} disabled={busy}>Cancel</button>

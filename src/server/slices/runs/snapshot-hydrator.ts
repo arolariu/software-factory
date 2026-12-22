@@ -1,6 +1,7 @@
 import type SQLite from 'better-sqlite3';
 import Value from 'typebox/value';
 import {
+  matchesRunRuntime,
   RUN_SNAPSHOT_MAX_ACTIVITY,
   RunBranchSnapshot,
   type WorkItemBranchMetadata,
@@ -48,7 +49,6 @@ import type {
   SessionRecord,
   SessionRole,
   Verdict,
-  WorkMode,
 } from './types.js';
 
 export type HydrateRunBlobResult = HydrateRunResult | 'invalid' | 'skipped';
@@ -383,7 +383,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       runId,
       pieceId: session.pieceId,
       role: session.role as SessionRole,
-      workMode: session.workMode as WorkMode,
+      workMode: session.workMode,
       model: session.model,
       ...(session.modelSource !== undefined && session.modelSource !== null && {
         modelSource: session.modelSource as 'configured' | 'provider',
@@ -590,7 +590,7 @@ function buildHydratedBundle(input: Projection): HydratedRunBundle | null {
       parentIssueNumber: snapshot.workItem.parentIssueNumber,
       title: sanitizeText(snapshot.workItem.title, 1_024),
       issueUrl: canonicalIssueUrl(connection, snapshot.workItem.key),
-      workMode: snapshot.config.workMode as WorkMode,
+      workMode: snapshot.config.workMode,
       customInstructions: sanitizeNullableNonEmpty(snapshot.config.customInstructions, 4_000),
       planner: {
         model: snapshot.config.planner.model,
@@ -675,14 +675,8 @@ export function hydrateLocalRun(
 function hydrateProjection(input: Projection): HydrateRunBlobResult {
   const bundle = buildHydratedBundle(input);
   if (!bundle) return 'invalid';
-  // BYOC runs are bound to a paired local runner (`runs.runner_id REFERENCES runners(id)` and
-  // `CHECK (work_mode <> 'byoc' OR runner_id IS NOT NULL)`), so cross-device snapshots cannot be
-  // mirrored onto another Factory instance.
-  if (bundle.run.workMode === 'byoc') {
-    return 'skipped';
-  }
-
   const local = input.store.run(bundle.run.id);
+  if (!matchesRunRuntime(input.snapshot, local?.workMode)) return 'invalid';
   if (
     local
     && (
@@ -820,7 +814,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
 
   function snapshotInput(runId: string): SerializeRunSnapshotInput | null {
     const run = store.run(runId);
-    if (!run || run.syncMode !== 'owned' || run.workMode === 'byoc') return null;
+    if (!run || run.syncMode !== 'owned') return null;
     const pieces = store.pieces(runId);
     const rounds = pieces.flatMap((piece) => store.rounds(runId, piece.pieceId));
     return {
@@ -903,25 +897,22 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
       }));
   }
 
+  function ownedEpoch(runId: string, requesterId: string, connection: Pick<RunConnection, 'repoId' | 'repositoryId'>) {
+    const local = store.run(runId);
+    if (local?.syncMode !== 'owned' || local.requesterId !== requesterId ||
+      local.repoId !== connection.repoId || local.providerRepoId !== connection.repositoryId) return undefined;
+    return local.ownershipEpoch;
+  }
+
+  // A newer ownership claim needs verification even when its runtime will prevent hydration.
   function wouldStepDownOwnedRun(input: {
     snapshot: RunBranchSnapshot;
     connection: RunConnection;
     requesterId: string;
   }): boolean {
-    const local = store.run(input.snapshot.runId);
-    if (!local || local.syncMode !== 'owned') return false;
-    if (
-      local.repoId !== input.connection.repoId ||
-      local.requesterId !== input.requesterId ||
-      local.providerRepoId !== input.connection.repositoryId
-    ) {
-      return false;
-    }
-    const localInstanceId = factoryInstance.get().instanceId;
-    return (
-      input.snapshot.ownership.epoch > local.ownershipEpoch &&
-      input.snapshot.ownership.deviceId !== localInstanceId
-    );
+    const epoch = ownedEpoch(input.snapshot.runId, input.requesterId, input.connection);
+    return epoch !== undefined && input.snapshot.ownership.epoch > epoch &&
+      input.snapshot.ownership.deviceId !== factoryInstance.get().instanceId;
   }
 
   function hydrateRemoteRunSnapshot(input: {
@@ -954,8 +945,8 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     enqueueStartupBackfill,
     pendingTakeoverConnections,
     listWorkItemRuns,
+    ownedEpoch,
     wouldStepDownOwnedRun,
     hydrateRemoteRunSnapshot,
   };
 }
-

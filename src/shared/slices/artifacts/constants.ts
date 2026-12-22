@@ -20,7 +20,7 @@ export const WORK_ITEM_METADATA_SCHEMA_PATH = 'work-items/schema.json';
 export const RUN_METADATA_SCHEMA_PATH = 'runs/schema.json';
 
 /** Top-level namespace directories permitted on a Software Factory artifact branch. */
-export const ARTIFACT_NAMESPACES = ['attachments', 'work-items', 'runs', 'jobs', 'workers'] as const;
+export const ARTIFACT_NAMESPACES = ['attachments', 'work-items', 'runs', 'jobs'] as const;
 
 /** Committed JSON Schema file paths managed alongside v2 branch metadata records. */
 export const BRANCH_METADATA_SCHEMA_PATHS = [

@@ -1,6 +1,5 @@
-import type {
-  JobContractDocument,
-} from '../../../shared/slices/jobs/yaml-schema.js';
+import { JOB_RUNTIMES } from '../../../shared/slices/jobs/constants.js';
+import type { JobContractDocument } from '../../../shared/slices/jobs/yaml-schema.js';
 
 type JobRuntime = JobContractDocument['runtime'];
 type ReasoningEffort = JobContractDocument['reasoningEffort'];
@@ -63,7 +62,7 @@ export const STUDIO_TABS = ['instructions', 'diff', 'last-run', 'history'] as co
 export const LEDGER_FILTERS = ['All', 'Pending', 'Failed'] as const;
 
 /** Ordered execution runtime choices rendered in segmented controls. */
-export const JOB_RUNTIMES_LIST: readonly JobRuntime[] = ['byoc', 'factory_managed', 'github_managed'];
+export const JOB_RUNTIMES_LIST = JOB_RUNTIMES;
 
 /** Ordered reasoning-effort choices rendered in segmented controls. */
 export const JOB_EFFORTS_LIST: readonly ReasoningEffort[] = ['low', 'medium', 'high'];
@@ -72,7 +71,6 @@ export const JOB_EFFORTS_LIST: readonly ReasoningEffort[] = ['low', 'medium', 'h
 export const JOB_POLICIES_LIST: readonly OutputPolicy[] = ['report_only', 'draft_issues', 'draft_pr'];
 
 export const JOB_OUTPUTS: Readonly<Record<JobRuntime, readonly OutputPolicy[]>> = {
-  byoc: [],
   factory_managed: ['report_only', 'draft_issues'],
   github_managed: ['draft_pr'],
 };
@@ -100,7 +98,7 @@ export const JOBS_ERROR_MESSAGES: Readonly<Record<string, string>> = {
   ARTIFACT_BRANCH_DRIFTED: 'The repository artifact branch has unreviewed drift. Review drift before making changes.',
   ARTIFACT_BRANCH_NEEDS_RECOVERY: 'The repository artifact branch needs recovery. Recheck the branch before continuing.',
   CAPABILITY_UNAVAILABLE:
-    'Check the artifact branch and runtime. Use Factory-managed for Report only or Draft issues, or GitHub-managed for Draft PR on GitHub.com. BYOC jobs cannot run yet.',
+    'Check the artifact branch and runtime. Use Factory-managed for Report only or Draft issues, or GitHub-managed for Draft PR on GitHub.com.',
   REQUEST_ID_REUSED: 'This request was already processed. Please try again.',
 };
 
@@ -128,7 +126,6 @@ export const AVAILABLE_TIMEZONES: readonly string[] = [
 
 /** Human-readable runtime display labels. */
 export const RUNTIME_LABELS: Readonly<Record<JobRuntime, string>> = {
-  byoc: 'BYOC (definition only)',
   factory_managed: 'Factory-managed',
   github_managed: 'GitHub-managed',
 };
@@ -171,7 +168,7 @@ export const STARTER_TEMPLATES: readonly JobTemplate[] = [
 
 ## Guardrails
 - Never push branches, open PRs, or post comments directly.
-- If runner credentials or platform rate limits fail, stop cleanly and record partial coverage.`,
+- If repository access or platform rate limits prevent a step, stop cleanly and record partial coverage.`,
   },
   {
     id: 'tpl-dep-audit',
@@ -182,7 +179,7 @@ export const STARTER_TEMPLATES: readonly JobTemplate[] = [
     cron: '0 9 * * 1',
     timezone: 'UTC',
     reasoningEffort: 'high',
-    runtime: 'byoc',
+    runtime: 'github_managed',
     outputPolicy: 'draft_pr',
     instructions: `# Weekly Dependency & CVE Audit
 
@@ -218,7 +215,7 @@ export const STARTER_TEMPLATES: readonly JobTemplate[] = [
     cron: '0 14 * * 3',
     timezone: 'UTC',
     reasoningEffort: 'medium',
-    runtime: 'byoc',
+    runtime: 'factory_managed',
     outputPolicy: 'draft_issues',
     instructions: `# Docs & ADR Drift Check
 
@@ -227,20 +224,20 @@ export const STARTER_TEMPLATES: readonly JobTemplate[] = [
 3. Stage draft work items grouped by document with exact file paths and line references.`,
   },
   {
-    id: 'tpl-branch-hygiene',
-    name: 'Stale Branch & Issue Hygiene',
-    slug: 'stale-branch-sweep',
+    id: 'tpl-issue-hygiene',
+    name: 'Stale Issue Hygiene',
+    slug: 'stale-issue-sweep',
     description:
-      'Identify merged branches older than 30 days and open issues that have been idle across multiple sprints.',
+      'Report open issues in the supplied snapshot that were last updated more than 30 days ago.',
     cron: '0 16 * * 5',
     timezone: 'UTC',
     reasoningEffort: 'low',
-    runtime: 'byoc',
+    runtime: 'factory_managed',
     outputPolicy: 'report_only',
-    instructions: `# Stale Branch & Issue Hygiene
+    instructions: `# Stale Issue Hygiene
 
-1. List branches merged into the target branch more than 30 days ago with no open pull request.
-2. List open issues with no recent activity and summarize whether they are superseded.
-3. Produce a cleanup checklist report only; never delete branches or close issues automatically.`,
+1. Use only open issues in the supplied snapshot. Skip issues without a valid \`updatedAt\` timestamp.
+2. List issues last updated more than 30 days before this run, oldest first. Include each issue's number, title and last update time.
+3. Report only on this sample. If no issues qualify, say so. Do not change any issues.`,
   },
 ];

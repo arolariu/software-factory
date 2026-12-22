@@ -12,7 +12,7 @@ use std::{
 use super::{
     Sidecar, environment_is_allowed,
     platform::{InstanceLock, OwnedChild, RuntimePaths},
-    readiness::read_ready,
+    readiness::{read_key_request, read_ready},
     watch_sidecar_output,
 };
 
@@ -42,6 +42,8 @@ fn reads_only_exact_allowlisted_readiness() {
             "Packaged portal files are missing",
         ),
         (b"error locked\n".as_slice(), "Another Factory process owns"),
+        (b"error upgrade\n".as_slice(), "Database upgrade blocked"),
+        (b"error cleanup\n".as_slice(), "Credential cleanup failed"),
         (
             b"error startup\n".as_slice(),
             "Factory sidecar could not start",
@@ -66,6 +68,16 @@ fn reads_only_exact_allowlisted_readiness() {
         assert_eq!(error.kind(), io::ErrorKind::InvalidData);
         assert!(!error.to_string().contains("provider text"));
     }
+}
+
+#[test]
+fn only_an_explicit_preflight_can_request_a_new_key() {
+    read_key_request(b"key\n".as_slice()).unwrap();
+    assert!(read_ready(b"key\n".as_slice()).is_err());
+    assert!(read_key_request(b"ready 1234\n".as_slice()).is_err());
+    assert!(read_key_request(b"key other\n".as_slice()).is_err());
+    let error = read_key_request(b"error cleanup\n".as_slice()).unwrap_err();
+    assert!(error.to_string().contains("Credential cleanup failed"));
 }
 
 #[test]

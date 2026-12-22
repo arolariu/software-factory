@@ -36,9 +36,7 @@
       <p class="muted">
         {run.workMode === 'factory_managed'
           ? "The planner's proposal will appear here once the local Copilot SDK planner writes plan.md and adr.md."
-          : run.workMode === 'byoc'
-            ? "The planner's proposal will appear here once the BYOC runner planner writes plan.md and adr.md."
-            : "The planner's proposal will appear here once Copilot opens the plan documents."}
+          : "The planner's proposal will appear here once Copilot opens the plan documents."}
       </p>
     </div>
   {:else}

@@ -1,5 +1,5 @@
 /** Canonical runtime lane identifiers presented in the Information switchyard and comparison matrix. */
-export const INFORMATION_RUNTIME_IDS = ['github', 'factory', 'byoc'] as const;
+export const INFORMATION_RUNTIME_IDS = ['github', 'factory'] as const;
 
 /** Default Information record opened when navigating to `/information`. */
 export const DEFAULT_INFORMATION_RECORD = 'runtime-contract' as const;
@@ -66,7 +66,6 @@ export const REDUCED_MOTION_MEDIA_QUERY = '(prefers-reduced-motion: reduce)';
 export const SWITCHYARD_RUNTIME_NAMES = {
   github: 'GitHub-managed',
   factory: 'Factory-managed',
-  byoc: 'BYOC',
 } as const;
 
 /** SVG vector route paths connecting origin, runtime junction, stage lanes, and pull-request destination. */
@@ -74,16 +73,11 @@ export const SWITCHYARD_ROUTES = [
   {
     id: 'github',
     label: 'GitHub-managed route',
-    path: 'M 90 150 H 276 L 340 58 H 960 L 1020 150 H 1110',
+    path: 'M 90 150 H 276 L 340 84 H 960 L 1020 150 H 1110',
   },
   {
     id: 'factory',
     label: 'Factory-managed route',
-    path: 'M 90 150 H 1110',
-  },
-  {
-    id: 'byoc',
-    label: 'BYOC route',
-    path: 'M 90 150 H 276 L 340 242 H 960 L 1020 150 H 1110',
+    path: 'M 90 150 H 276 L 340 216 H 960 L 1020 150 H 1110',
   },
 ] as const;

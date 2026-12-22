@@ -3,7 +3,6 @@ import { captureCost, costObservationMarker } from '../costs.js';
 import { lostAccess } from '../effects-runner.js';
 import type { Phase, PhaseContext } from '../phase.js';
 import { holdVisualEvidence, visualEvidenceProblem } from '../pull-checks.js';
-import { retireByocSession, type ByocPhaseContext } from '../runtimes/byoc/context.js';
 import { retireLocalSession, type LocalPhaseContext } from '../runtimes/factory-managed/context.js';
 import {
   costTaskTakenUp,
@@ -15,7 +14,7 @@ import { documentPaths } from '../runtimes/github-managed/documents.js';
 import { renderGitHubInstruction } from '../runtimes/github-managed/instructions.js';
 import { mention, retire } from '../runtimes/github-managed/mentions.js';
 import { verifiedSessionUrl } from '../session-url.js';
-import { isTerminal, isVisualEvidenceSession, visualEvidenceSubjectPrefix } from '../states.js';
+import { isVisualEvidenceSession, visualEvidenceSubjectPrefix } from '../states.js';
 import { RunAccessLost, type RunState } from '../types.js';
 import { pickUsage } from '../usage.js';
 import { BUSY_AGENT_TASK_STATES, LIVE_RUN_STATES, POLL_MS } from './constants.js';
@@ -25,7 +24,7 @@ import {
   isRunVisualWaiting,
   type createReconcileHelpers,
 } from './reconcile.js';
-import type { ByocPhase, EngineSharedState, LocalPhase } from './types.js';
+import type { EngineSharedState, LocalPhase } from './types.js';
 
 /** Creates phase-dispatch, stopping, visual-recovery, and auth-reverification helpers for the engine. */
 export function createDispatchHelpers(
@@ -36,7 +35,7 @@ export function createDispatchHelpers(
     markWorkspaceForCleanup: (runId: string) => void;
   },
 ) {
-  const { store, effects, byoc, now, phases, localPhase, byocPhase } = state;
+  const { store, effects, now, phases, localPhase } = state;
 
   const githubPhaseFor: Partial<Record<RunState, Phase>> = {
     planning: phases.githubPlanning,
@@ -52,45 +51,6 @@ export function createDispatchHelpers(
     resolving_conflicts: localPhase.factoryConflicts,
     ready_for_review: localPhase.factoryWatch,
   };
-  const byocPhaseFor: Partial<Record<RunState, ByocPhase>> = {
-    planning: byocPhase.byocPlanning,
-    awaiting_approval: byocPhase.byocWatch,
-    working: byocPhase.byocPieces,
-    resolving_conflicts: byocPhase.byocConflicts,
-    ready_for_review: byocPhase.byocWatch,
-  };
-
-  async function stopByoc(byocCtx: ByocPhaseContext): Promise<void> {
-    const { run } = byocCtx;
-    await byocCtx.byoc.revokeRunLeases(run.id, 'RUN_STOPPED');
-    store.atomic(() => {
-      for (const session of store.sessions(run.id).filter(({ active }) => active)) {
-        retireByocSession(byocCtx, session);
-      }
-      store.transition(run.id, ['stopping'], 'stopped', {
-        attentionCode: null,
-        attentionNote: null,
-      });
-    });
-    byoc?.onTerminal?.(run.id);
-  }
-
-  async function endByoc(
-    byocCtx: ByocPhaseContext,
-    to: 'failed' | 'stopped',
-    code: string,
-  ): Promise<void> {
-    const { run } = byocCtx;
-    await byocCtx.byoc.revokeRunLeases(run.id, code);
-    store.atomic(() => {
-      for (const session of store.sessions(run.id).filter(({ active }) => active)) {
-        retireByocSession(byocCtx, session);
-      }
-      reconcile.end(run.id, to, code);
-    });
-    byoc?.onTerminal?.(run.id);
-  }
-
   async function stopLocal(localCtx: LocalPhaseContext): Promise<void> {
     const { run } = localCtx;
     await localCtx.supervisor.abortForRun(run.id);
@@ -134,31 +94,8 @@ export function createDispatchHelpers(
   async function reauthorized(
     ctx: PhaseContext,
     localCtx?: LocalPhaseContext,
-    byocCtx?: ByocPhaseContext,
   ): Promise<boolean> {
     const { run, ports } = ctx;
-    if (run.workMode === 'byoc' && byocCtx) {
-      try {
-        if (!(await byocCtx.github.issue(run.parentIssueNumber))) {
-          if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-          await endByoc(byocCtx, 'failed', 'ISSUE_GONE');
-          return false;
-        }
-      } catch (error) {
-        if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-        if (!(error instanceof RunAccessLost) && !lostAccess(error)) throw error;
-        if (reconcile.endStopping(run.id)) {
-          await byocCtx.byoc.revokeRunLeases(run.id, 'RUN_STOPPED');
-          byoc?.onTerminal?.(run.id);
-        } else {
-          reconcile.schedule(run.id, now() + POLL_MS.auth);
-        }
-        return false;
-      }
-      if (!reconcile.isOwnershipCurrent(run.id, run.ownershipEpoch)) return false;
-      store.resume(run.id);
-      return true;
-    }
     if (run.workMode === 'factory_managed' && localCtx) {
       try {
         if (!(await localCtx.host.issue(run.parentIssueNumber))) {
@@ -449,25 +386,8 @@ export function createDispatchHelpers(
   async function dispatch(
     ctx: PhaseContext,
     localCtx?: LocalPhaseContext,
-    byocCtx?: ByocPhaseContext,
   ): Promise<void> {
     const { run, ports } = ctx;
-    if (run.workMode === 'byoc' && byocCtx) {
-      if (run.state === 'stopping') return stopByoc(byocCtx);
-      const phase = isRunParked(run)
-        ? byocPhase.byocPieces
-        : isRunPlannerWaiting(run)
-          ? byocPhase.byocPlanning
-          : byocPhaseFor[run.state];
-      if (!phase) return;
-      if (!(await byocCtx.github.issue(run.parentIssueNumber))) {
-        return endByoc(byocCtx, 'failed', 'ISSUE_GONE');
-      }
-      await phase(byocCtx);
-      const latest = store.run(run.id);
-      if (latest && isTerminal(latest.state)) byoc?.onTerminal?.(run.id);
-      return;
-    }
     if (run.workMode === 'factory_managed' && localCtx) {
       if (run.state === 'stopping') return stopLocal(localCtx);
       if (isRunVisualWaiting(run)) {

@@ -107,7 +107,7 @@ describe('artifact-effects', () => {
     expect(store.reserve({ ...input, scopeId: 'batch-2' }).id).not.toBe(first.id);
   });
 
-  it('auto-generates attachment paths when omitted and supports init_branch, jobs, and workers namespaces', () => {
+  it('auto-generates attachment paths when omitted and supports init_branch and jobs namespaces', () => {
     const { store, input } = fixture();
     const { repositoryPath: _ignored, ...withoutPath } = input;
     const auto = store.reserve(withoutPath);
@@ -148,23 +148,6 @@ describe('artifact-effects', () => {
       host: 'github.com',
     });
     expect(job.repositoryPath).toBe('jobs/nightly.yaml');
-
-    const worker = store.reserve({
-      userId: 'alice',
-      connectionId: 'conn-1',
-      scopeId: 'worker-1',
-      namespace: 'workers',
-      operation: 'put_artifact',
-      requestId: 'worker-req-1',
-      branchName: 'software-factory-artifacts-arolariu',
-      repositoryPath: 'workers/worker-1/skills/lint/SKILL.md',
-      displayName: 'SKILL.md',
-      mimeType: 'text/markdown',
-      sizeBytes: 300,
-      contentDigest: digest('3'),
-      host: 'localhost',
-    });
-    expect(worker.repositoryPath).toBe('workers/worker-1/skills/lint/SKILL.md');
   });
 
   it('enforces ATTACHMENT_MAX_COUNT (10) across reserved, in_flight, uncertain, and confirmed for attachments only', () => {

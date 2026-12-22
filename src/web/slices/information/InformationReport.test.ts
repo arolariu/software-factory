@@ -49,7 +49,7 @@ it('keeps exactly three accordion headers and one exposed report', async () => {
   expect(onSelectSection).toHaveBeenNthCalledWith(2, 'path');
 });
 
-it('compares all three live GitHub.com runtimes accurately', async () => {
+it('compares both GitHub.com runtimes accurately', async () => {
   mountReport('runtimes', 'runtime-contract');
 
   const table = page.getByRole('table', { name: 'Runtime comparison' });
@@ -67,29 +67,22 @@ it('compares all three live GitHub.com runtimes accurately', async () => {
     'Customizations',
     'Pull-request output',
   ]);
-  expect(table.getByRole('row').elements()).toHaveLength(4);
+  expect(table.getByRole('row').elements()).toHaveLength(3);
   const github = table.getByRole('row', { name: /GitHub-managed/ }).element().textContent;
   const factory = table.getByRole('row', { name: /Factory-managed/ }).element().textContent;
-  const byoc = table.getByRole('row', { name: /BYOC/ }).element().textContent;
-  for (const row of [github, factory, byoc]) {
+  for (const row of [github, factory]) {
     expect(row).toContain('Open GitHub.com issues');
     expect(row).toContain('One draft pull request per run.');
-  }
-  for (const row of [github, factory]) {
-    expect(row).toContain('not the saved factory loadout');
+    expect(row).toContain('not owner libraries');
   }
   expect(target.querySelector('.comparison-heading')?.textContent).toMatch(/Classic Git.*Factory-managed only/i);
   expect(github).not.toContain('Classic Git');
-  expect(byoc).not.toContain('Classic Git');
   expect(factory).toMatch(/Classic Git.*separate clone/i);
   expect(factory).toMatch(/trusted repositories.*host/i);
   expect(factory).toMatch(/local pull request.*no hosted checks/i);
   expect(github).toContain('@copilot and the GitHub API.');
   expect(factory).toContain('not a container sandbox');
   expect(factory).toContain('file and shell access');
-  expect(byoc).toContain('iroh QUIC');
-  expect(byoc).toContain('remote HTTPS MCP');
-  expect(byoc).toContain('Local stdio MCP awaits OS-sandbox proof.');
   await page.getByRole('button', { name: 'Execution', exact: true }).click();
   expect(table.getByRole('columnheader').elements().map((cell) => cell.textContent))
     .toEqual(['Runtime', 'Session creation', 'Compute location', 'Communication', 'Session shape']);
@@ -112,8 +105,6 @@ it('shows the Factory-managed plan stage on the production chain', async () => {
 const routeRecords: readonly [InformationSectionId, InformationRecordId, string, string][] = [
   ['path', 'factory-direct', 'Factory-managed plans locally on a draft pull request.', 'draft pull request'],
   ['path', 'github-plan', 'GitHub-managed plans on a draft pull request.', 'Plan files committed'],
-  ['path', 'byoc-implement', 'Runner containers implement each approved piece.', 'One draft pull request per run'],
-  ['path', 'byoc-review', 'Runner review, conflict resolution and owner merge.', 'Up to 2 bounded review/fix rounds.'],
 ];
 
 for (const [section, record, heading, evidence] of routeRecords) {
@@ -130,16 +121,16 @@ it('lets the owner jump to stages and runtimes from the stage rail and compariso
   app = mount(InformationReport, {
     target,
     props: {
-      selection: { section: 'runtimes', record: 'byoc' },
+      selection: { section: 'runtimes', record: 'github-managed' },
       onSelectSection: vi.fn(),
       onSelectRecord,
     },
   });
 
-  expect(target.querySelector('tr[data-runtime="byoc"]')?.getAttribute('data-selected')).toBe('true');
+  expect(target.querySelector('tr[data-runtime="github"]')?.getAttribute('data-selected')).toBe('true');
 
   await page.getByRole('button', { name: 'Stage 3: Implement' }).click();
-  expect(onSelectRecord).toHaveBeenLastCalledWith('byoc-implement');
+  expect(onSelectRecord).toHaveBeenLastCalledWith('github-implement');
 
   await page.getByRole('button', { name: 'Factory-managed' }).click();
   expect(onSelectRecord).toHaveBeenLastCalledWith('factory-managed');
@@ -157,6 +148,6 @@ it('lets the owner jump to stages and runtimes from the stage rail and compariso
 
 it('ignores row clicks when no record selector is supplied', () => {
   mountReport('runtimes', 'runtime-contract');
-  const row = target.querySelector<HTMLTableRowElement>('tr[data-runtime="byoc"]')!;
+  const row = target.querySelector<HTMLTableRowElement>('tr[data-runtime="github"]')!;
   expect(() => row.click()).not.toThrow();
 });

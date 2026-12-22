@@ -7,6 +7,8 @@ import {
   type JobArtifactDocument,
 } from '../../../../shared/slices/jobs/yaml-schema.js';
 import {
+  compileBranchMetadataSchemaArtifact,
+  getBranchMetadataSchemaArtifacts,
   RUN_SNAPSHOT_MAX_BYTES,
   WORK_ITEM_METADATA_MAX_BYTES,
 } from '../../../../shared/slices/artifacts/branch-metadata.js';
@@ -16,10 +18,12 @@ import {
   assertArtifactPath,
   branchMetadataSchemaPaths,
   parseArtifactManifest,
+  RUN_METADATA_SCHEMA_PATH,
   type ArtifactManifest,
   type ArtifactNamespace,
 } from '../../../../shared/slices/artifacts/manifest.js';
 import { ApiFailure } from '../../../core/http/problems.js';
+import { canonicalJson, nestedDeeperThan, sha256Hex } from '../../../core/security/digest.js';
 import type { ArtifactBranchRecord, ArtifactBranchStore } from '../types.js';
 import {
   ALLOWED_ARTIFACT_ROOT_TREES,
@@ -47,6 +51,25 @@ import type {
   PutMetadataFile,
   VerifiedManifest,
 } from './types.js';
+
+// Pin the complete v53 schema by JSON value, not by the formatting of its Git blob.
+const V53_CANONICAL_RUN_SCHEMA_SHA256 = 'dc625f586cbdea01988a81fa68b4bea1599b0618860c149833ae4af9c9727cfd';
+const schemaDecoder = new TextDecoder('utf-8', { fatal: true });
+
+export function compilePublishedSchema(path: string, bytes: Buffer): (rawText: string) => boolean {
+  if (path === RUN_METADATA_SCHEMA_PATH && bytes.length <= RUN_SNAPSHOT_MAX_BYTES) {
+    const current = getBranchMetadataSchemaArtifacts().find((schema) => schema.repositoryPath === path);
+    if (!current) throw new TypeError('Missing local run schema.');
+    if (!bytes.equals(current.bytes)) {
+      const document: unknown = JSON.parse(schemaDecoder.decode(bytes));
+      if (nestedDeeperThan(document, 64)) throw new TypeError('Invalid run schema depth.');
+      if (sha256Hex(canonicalJson(document)) === V53_CANONICAL_RUN_SCHEMA_SHA256) {
+        return compileBranchMetadataSchemaArtifact(path, current.bytes);
+      }
+    }
+  }
+  return compileBranchMetadataSchemaArtifact(path, bytes);
+}
 
 /** Classifies a `work-items/<key>.json` or `runs/<id>.json` record path, returning `null` otherwise. */
 export function classifyMetadataPath(repositoryPath: string): { namespace: 'work-items' | 'runs'; key: string } | null {

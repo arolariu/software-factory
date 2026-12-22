@@ -3,8 +3,8 @@ import { params } from '../../params.js';
 import { describeRoute, lastConnectionOf, railEntries, railHref, routeOf, routeTemplateOf, settingsSection, workbenchHref, type RailTargets, type Route } from './routes.js';
 
 it('routes old settings links to the current configuration or shortcut dialog', () => {
-  for (const hash of ['#crew', '#loadouts', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
-  for (const hash of ['#compute', '#team-runs', '#runners', '#runtimes']) expect(settingsSection(hash)).toBe('runtimes');
+  for (const hash of ['#crew', '#agentic']) expect(settingsSection(hash)).toBe('agentic');
+  for (const hash of ['#compute', '#team-runs', '#runtimes']) expect(settingsSection(hash)).toBe('runtimes');
   for (const hash of ['#preferences', '#keyboard-shortcuts']) expect(settingsSection(hash)).toBe('shortcuts');
   expect(settingsSection('#unknown')).toBeNull();
 });
@@ -81,7 +81,6 @@ it.each([
   ['/settings/agents', route('agents', 'agents', 'Agents')],
   ['/settings/skills', route('skills', 'skills', 'Skills')],
   ['/settings/mcp-servers', route('mcp-servers', 'mcp-servers', 'MCP servers')],
-  ['/settings/runners', route('runners', 'runners', 'Runners')],
   ['/nowhere', missing],
   ['/connections/%E0%A4%A/issues', missing],
   ['/connections/github%2F123/issues', missing],
@@ -99,14 +98,14 @@ it('links each rail entry to its canonical control room route', () => {
     overview: '/overview', runs: '/runs', issues: '/issues', brainstorming: '/issues/brainstorming',
     'pull-requests': '/pull-requests', insights: '/insights',
     information: '/information', jobs: '/jobs', agents: '/settings/agents', plugins: '/settings/plugins',
-    skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', runners: '/settings/runners', settings: '/settings',
+    skills: '/settings/skills', 'mcp-servers': '/settings/mcp-servers', settings: '/settings',
   });
 });
 
 it('places Information, Jobs, and Plugins before Skills in the Factory group', () => {
   expect(railEntries.map(({ id, group }) => `${group}:${id}`)).toEqual([
     'work:overview', 'work:runs', 'work:issues', 'work:brainstorming', 'work:pull-requests', 'work:insights',
-    'factory:information', 'factory:jobs', 'factory:agents', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:runners', 'factory:settings',
+    'factory:information', 'factory:jobs', 'factory:agents', 'factory:plugins', 'factory:skills', 'factory:mcp-servers', 'factory:settings',
   ]);
 });
 

@@ -1,4 +1,4 @@
-import { context, type Context } from '@opentelemetry/api';
+import { context } from '@opentelemetry/api';
 import type {
   ArtifactBranchDriftFileDto,
   ArtifactBranchDriftResponse,
@@ -20,6 +20,7 @@ import type {
 } from '../../../shared/slices/jobs/schemas.js';
 import type { JobContractDocument, JobRunDraft } from '../../../shared/slices/jobs/yaml-schema.js';
 import type { DraftArea } from '../../shell/context.js';
+import { problemCode } from '../../shell/http/client.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import type { CreateJobInput } from './api.js';
 import {
@@ -170,8 +171,6 @@ export function contractChanges(a: JobContract, b: JobContract): Array<[string, 
       ['Reasoning effort', a.reasoningEffort, b.reasoningEffort],
       ['Runtime', runtimeLabels[a.runtime], runtimeLabels[b.runtime]],
       ['Output policy', outputPolicyLabels[a.outputPolicy], outputPolicyLabels[b.outputPolicy]],
-      ['Skills', a.skills.join(', '), b.skills.join(', ')],
-      ['MCP servers', a.mcpServers.join(', '), b.mcpServers.join(', ')],
     ] as Array<[string, string, string]>
   ).filter(([, before, after]) => before !== after);
 }
@@ -179,12 +178,6 @@ export function contractChanges(a: JobContract, b: JobContract): Array<[string, 
 /** Returns `true` when two {@link JobContract} values have identical field values. */
 export function contractsEqual(a: JobContract, b: JobContract): boolean {
   return contractChanges(a, b).length === 0;
-}
-
-/** Toggles `item` inside `contract.skills` or `contract.mcpServers` in place. */
-export function toggleLoadoutItem(contract: JobContract, kind: 'skills' | 'mcpServers', item: string): void {
-  const list = contract[kind];
-  contract[kind] = list.includes(item) ? list.filter((x) => x !== item) : [...list, item];
 }
 
 /** Classifies a unified diff patch line as `'added'`, `'removed'`, or `'same'`. */
@@ -273,6 +266,25 @@ export function buildTemplateCreateInput(
 /** Returns `true` when `repo` is a GitHub connection with a `ready` artifact branch. */
 export function isRepoReadyForJobs(repo: JobRepositoryStatus): boolean {
   return repo.provider === 'github' && repo.artifactBranch?.state === 'ready';
+}
+
+/** The verified head can advance without changing the repository or its artifact branch. */
+export function jobTargetKey(repo: JobRepositoryStatus) {
+  return JSON.stringify([repo.connectionId, repo.repositoryId, repo.host, repo.name, repo.artifactBranch?.branchName]);
+}
+
+/** A refresh may suggest a default, but must not move reviewed work to another repository. */
+export function refreshedJobTarget(
+  connectionId: string,
+  previous: readonly JobRepositoryStatus[],
+  ready: readonly JobRepositoryStatus[],
+  edited: boolean,
+): string {
+  const selected = previous.find((repo) => repo.connectionId === connectionId);
+  if (selected && ready.some((repo) => jobTargetKey(repo) === jobTargetKey(selected))) {
+    return connectionId;
+  }
+  return edited ? '' : ready[0]?.connectionId ?? '';
 }
 
 /** Returns `true` when `repo` can initialize (or re-initialize after deletion) its artifact branch. */
@@ -520,53 +532,35 @@ export function publishedDraftLabel(draft: StagedDraft): string {
   return draft.kind === 'pr' ? `PR #${draft.publishedNumber}` : `Issue #${draft.publishedNumber}`;
 }
 
-/** Loaded model, skill, and MCP server catalog names for job contract pickers. */
 export interface FactoryCatalogs {
+  state: 'loading' | 'unlinked' | 'needs_auth' | 'unavailable' | 'empty' | 'ready';
   models: string[];
-  skills: string[];
-  mcpServers: string[];
 }
 
-async function readNamedItems(url: string, signal: AbortSignal, traceContext?: Context): Promise<string[] | null> {
-  const res = await tracedFetch(url, { signal }, traceContext);
-  if (!res.ok) return null;
-  const body = (await res.json()) as { items?: Array<{ name?: string }> };
-  const names = (body.items ?? [])
-    .map((item) => item.name)
-    .filter((n): n is string => typeof n === 'string' && n.length > 0);
-  return [...new Set(names)];
-}
-
-/** Loads available Copilot models, skills, and MCP servers in parallel using `tracedFetch`. */
+/** Loads the available job models for the selected Copilot account. */
 export async function loadFactoryCatalogs(
   readModels: (accountId: string, signal: AbortSignal) => Promise<{ models: Array<{ id: string; policy: string }> | null }>,
   signal: AbortSignal,
 ): Promise<FactoryCatalogs> {
   const parentCtx = context.active();
-  const result: FactoryCatalogs = { models: [], skills: [], mcpServers: [] };
-  await Promise.allSettled([
-    readNamedItems('/api/settings/skills', signal, parentCtx).then((names) => {
-      if (names) result.skills = names;
-    }),
-    readNamedItems('/api/settings/mcp-servers', signal, parentCtx).then((names) => {
-      if (names) result.mcpServers = names;
-    }),
-    tracedFetch('/api/copilot/accounts', { signal }, parentCtx).then(async (res) => {
-      if (!res.ok) return;
-      const accounts = (await res.json()) as {
-        defaultAccountId?: string | null;
-        items?: Array<{ id: string; state: string }>;
-      };
-      const items = accounts.items ?? [];
-      const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
-      if (!account || account.state === 'needs_auth') return;
-      const catalog = await context.with(parentCtx, () => readModels(account.id, signal));
-      if (catalog.models) {
-        result.models = [...new Set(catalog.models.filter((m) => m.policy !== 'disabled').map((m) => m.id))];
-      }
-    }),
-  ]);
-  return result;
+  const res = await tracedFetch('/api/copilot/accounts', { signal }, parentCtx);
+  if (!res.ok) throw new Error('Could not load Copilot accounts.');
+  const accounts: { defaultAccountId?: string | null; items?: Array<{ id: string; state: string }> } = await res.json();
+  const items = accounts.items;
+  if (!Array.isArray(items)) return { state: 'unavailable', models: [] };
+  const account = items.find((item) => item.id === accounts.defaultAccountId) ?? items[0];
+  if (!account) return { state: 'unlinked', models: [] };
+  if (account.state === 'needs_auth') return { state: 'needs_auth', models: [] };
+  let catalog;
+  try {
+    catalog = await context.with(parentCtx, () => readModels(account.id, signal));
+  } catch (error) {
+    if (problemCode(error) === 'COPILOT_REAUTH_REQUIRED') return { state: 'needs_auth', models: [] };
+    throw error;
+  }
+  if (!catalog.models) return { state: 'unavailable', models: [] };
+  const models = [...new Set(catalog.models.filter((m) => m.policy === 'enabled').map((m) => m.id))];
+  return { state: models.length ? 'ready' : 'empty', models };
 }
 
 /** Minimal connection-scoped draft store interface matching `shell.drafts.forConnection`. */

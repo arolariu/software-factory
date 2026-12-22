@@ -1,10 +1,9 @@
 import type { Context } from '@opentelemetry/api';
 import type { AgentPage } from '../../../shared/slices/agents/schemas.js';
-import type { LoadoutPreview } from '../../../shared/slices/loadouts/schemas.js';
 import type { SkillPage } from '../../../shared/slices/skills/schemas.js';
 import { PortalReadError, readStore, sendStore } from '../../shell/http/client.js';
 import { triggerDownload } from '../../shell/ui/download.js';
-import { DEFAULT_LOADOUTS_PREVIEW_API_PATH, SKILLS_CATALOG_API_PATH } from '../loadouts/constants.js';
+import { SKILLS_API_PATH } from '../skills/constants.js';
 import {
   AGENT_FIELD_MESSAGES,
   AGENTS_API_PATH,
@@ -17,13 +16,9 @@ export function listAgents(cursor: string | undefined, signal: AbortSignal, trac
   return readStore(`${AGENTS_API_PATH}${suffix}`, signal, traceContext);
 }
 
-export type ReferenceKind = 'skills' | 'tools';
-
-export async function referenceNames(kind: ReferenceKind, signal: AbortSignal): Promise<string[]> {
-  const names = kind === 'skills'
-    ? (await readStore<SkillPage>(SKILLS_CATALOG_API_PATH, signal)).items.filter((skill) => !skill.archived).map((skill) => skill.name)
-    : Object.values((await readStore<LoadoutPreview>(DEFAULT_LOADOUTS_PREVIEW_API_PATH, signal)).roles)
-      .flatMap((role) => role.tools.filter((tool) => tool.source !== 'missing').map((tool) => tool.name));
+export async function skillNames(signal: AbortSignal): Promise<string[]> {
+  const page = await readStore<SkillPage>(SKILLS_API_PATH, signal);
+  const names = page.items.filter((skill) => !skill.archived).map((skill) => skill.name);
   return [...new Set(names.filter((name) => name.trim() && !/[,\r\n]/.test(name)))].sort();
 }
 

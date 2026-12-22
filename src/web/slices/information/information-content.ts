@@ -11,17 +11,13 @@ export type InformationRecordId =
   | 'runtime-contract'
   | 'github-managed'
   | 'factory-managed'
-  | 'byoc'
   | 'production-path'
   | 'github-plan'
   | 'github-implement'
   | 'github-review'
   | 'factory-direct'
   | 'factory-implement'
-  | 'factory-review'
-  | 'byoc-plan'
-  | 'byoc-implement'
-  | 'byoc-review';
+  | 'factory-review';
 
 /** Label/value fact entry rendered in the Field notes column of an Information record. */
 export interface InformationField {
@@ -145,7 +141,7 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     section: 'factory',
     label: 'Pull request',
     title: 'You decide when to merge.',
-    summary: 'All three runtimes use one branch and one draft pull request on GitHub.com. With Classic Git, review the local pull request in the portal. There are no hosted checks.',
+    summary: 'Both runtimes use one branch and one draft pull request on GitHub.com. With Classic Git, review the local pull request in the portal. There are no hosted checks.',
     fields: [
       { label: 'Plan', value: 'Approve a specific revision before implementation.' },
       { label: 'Review', value: 'Inspect the latest commit, unresolved findings and any available checks.' },
@@ -164,18 +160,17 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     id: 'runtime-contract',
     section: 'runtimes',
     label: 'Runtime junction',
-    title: 'Three runtimes share one contract.',
-    summary: 'For GitHub.com, choose the GitHub-managed cloud agent, Factory-managed local sessions or BYOC containers on a paired runner. Classic Git supports Factory-managed only.',
+    title: 'Two runtimes share one contract.',
+    summary: 'For GitHub.com, choose the GitHub-managed cloud agent or Factory-managed local sessions. Classic Git supports Factory-managed only.',
     fields: [
       { label: 'GitHub-managed', value: 'GitHub-hosted cloud agent and a GitHub-only workflow.' },
       { label: 'Factory-managed', value: 'Multi-phase local Copilot SDK sessions on the factory host.' },
-      { label: 'BYOC', value: 'Hardened container sessions on a paired Rust runner over an encrypted iroh QUIC link.' },
-      { label: 'Access', value: 'All three issue-run modes need a linked Copilot account and repository permissions; BYOC also requires Team runs set to all and an online runner.' },
+      { label: 'Access', value: 'Both issue-run modes need a linked Copilot account and repository permissions.' },
     ],
     evidence: [
       'A run never switches runtimes automatically.',
       'Configure run shows the choices available for the selected issue.',
-      'All three modes wait for plan approval and leave the merge to you.',
+      'Both modes wait for plan approval and leave the merge to you.',
     ],
     runtime: null,
     stage: null,
@@ -212,27 +207,12 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     runtime: 'factory',
     stage: null,
   },
-  byoc: {
-    id: 'byoc',
-    section: 'runtimes',
-    label: 'BYOC',
-    title: 'BYOC runs containers on your compute.',
-    summary: 'A paired Rust runner executes Copilot SDK sessions in hardened containers over encrypted iroh QUIC, with pinned loadouts, live Activity and owner questions.',
-    fields: runtimeFields('byoc'),
-    evidence: [
-      'Needs Team runs set to all, valid role loadouts and an online, Copilot-authorized runner with a working container engine.',
-      'Pinned skills, plugins (/loadout, no hooks/LSP) and remote HTTPS MCP run live; local stdio MCP awaits sandbox proof.',
-      'Scheduled jobs remain GitHub-managed or Factory-managed only.',
-    ],
-    runtime: 'byoc',
-    stage: null,
-  },
   'production-path': {
     id: 'production-path',
     section: 'path',
     label: 'Production path',
     title: 'Follow an issue from scope to delivery.',
-    summary: 'All three runtimes share the same five stages. Select a station for details.',
+    summary: 'Both runtimes share the same five stages. Select a station for details.',
     fields: [
       { label: 'Scope', value: 'One work item, repository and runtime.' },
       { label: 'Plan', value: 'Approve a revision, request changes or reject the plan.' },
@@ -368,83 +348,19 @@ export const informationRecords: Readonly<Record<InformationRecordId, Informatio
     runtime: 'factory',
     stage: 'review',
   },
-  'byoc-plan': {
-    id: 'byoc-plan',
-    section: 'path',
-    label: 'BYOC plan',
-    title: 'The BYOC runner prepares and pushes the plan.',
-    summary: 'A planner container writes plan.md and adr.md with your pinned loadout. The runner pushes the branch. The factory verifies the changes on GitHub and opens a draft pull request for your approval.',
-    fields: [
-      { label: 'Planner', value: 'One isolated Copilot SDK container session on the bound runner.' },
-      { label: 'Loadout', value: 'Pinned skills, plugins and remote HTTPS MCP tools for the Planner role.' },
-      { label: 'Owner decision', value: 'Approve the revision, request changes or reject.' },
-      { label: 'Revision limit', value: 'Up to 3 plan revisions.' },
-    ],
-    evidence: [
-      'Approval binds the exact plan revision before implementation starts.',
-      'Live Copilot SDK events stream into Run Activity and questions surface in Needs you.',
-      'The factory checks the pushed paths and plan files without a local checkout.',
-    ],
-    runtime: 'byoc',
-    stage: 'plan',
-  },
-  'byoc-implement': {
-    id: 'byoc-implement',
-    section: 'path',
-    label: 'BYOC implementation',
-    title: 'Runner containers implement each approved piece.',
-    summary: 'The runner works through approved pieces in dependency order on the same branch. It mounts skills and plugins read-only and routes remote HTTPS MCP calls through the factory.',
-    fields: [
-      { label: 'Session', value: 'A separate container for each implementation, review or fix pass.' },
-      { label: 'Capacity', value: 'Runs on different issues can proceed in parallel within the runner and account limits.' },
-      { label: 'Loadout', value: 'Read-only /loadout/skills and /loadout/plugin plus remote HTTPS MCP via the factory gateway.' },
-      { label: 'Output', value: 'One draft pull request per run.' },
-    ],
-    evidence: [
-      'MCP vault secrets stay on the factory host and never reach the runner.',
-      'Hooks and LSP configs are stripped from materialized plugins.',
-      'Local stdio MCP servers return SANDBOX_UNAVAILABLE pending OS-sandbox proof.',
-    ],
-    runtime: 'byoc',
-    stage: 'implement',
-  },
-  'byoc-review': {
-    id: 'byoc-review',
-    section: 'path',
-    label: 'BYOC review',
-    title: 'Runner review, conflict resolution and owner merge.',
-    summary: 'A runner reviewer session checks each piece with bounded fix passes, followed by conflict resolution when needed. You inspect the pull request and decide when to merge.',
-    fields: [
-      { label: 'Reviewer', value: 'Isolated Copilot SDK reviewer session on the bound runner.' },
-      { label: 'Fix rounds', value: 'Up to 2 bounded review/fix rounds.' },
-      { label: 'Questions', value: 'Sessions can ask owner questions answered live from the run page.' },
-      { label: 'Merge', value: 'Explicit owner merge in the portal or on GitHub.' },
-    ],
-    evidence: [
-      'Review findings, activity events and conflict resolution stay durable on the run.',
-      'Ready means the pull request is inspectable, never automatically merged.',
-      'Stopping a run cancels any active runner lease and leaves the pull request untouched.',
-    ],
-    runtime: 'byoc',
-    stage: 'review',
-  },
 };
 
-/** Interactive map stations rendered across the three runtime lanes of the switchyard. */
+/** Interactive map stations rendered across the two runtime lanes of the switchyard. */
 export const informationMapNodes: readonly InformationMapNode[] = [
   { id: 'work-item', kind: 'origin', label: 'Work item', accessibleLabel: 'Open the work item record', recordId: 'scope', section: 'factory', runtime: null, lanePosition: null },
   { id: 'runtime-junction', kind: 'junction', label: 'Runtime junction', accessibleLabel: 'Open the runtime contract', recordId: 'runtime-contract', section: 'runtimes', runtime: null, lanePosition: null },
   { id: 'runtime-github', kind: 'runtime', label: 'GitHub-managed', accessibleLabel: 'Open GitHub-managed runtime information', recordId: 'github-managed', section: 'runtimes', runtime: 'github', lanePosition: 0 },
   { id: 'runtime-factory', kind: 'runtime', label: 'Factory-managed', accessibleLabel: 'Open Factory-managed runtime information', recordId: 'factory-managed', section: 'runtimes', runtime: 'factory', lanePosition: 0 },
-  { id: 'runtime-byoc', kind: 'runtime', label: 'BYOC', accessibleLabel: 'Open BYOC runtime information', recordId: 'byoc', section: 'runtimes', runtime: 'byoc', lanePosition: 0 },
   { id: 'github-plan', kind: 'stage', label: 'Plan on draft PR', accessibleLabel: 'Open the GitHub-managed plan stage', recordId: 'github-plan', section: 'path', runtime: 'github', lanePosition: 0 },
   { id: 'github-implement', kind: 'stage', label: 'Cloud agent implements', accessibleLabel: 'Open the GitHub-managed implementation stage', recordId: 'github-implement', section: 'path', runtime: 'github', lanePosition: 1 },
   { id: 'github-review', kind: 'stage', label: 'Review and fix', accessibleLabel: 'Open the GitHub-managed review stage', recordId: 'github-review', section: 'path', runtime: 'github', lanePosition: 2 },
   { id: 'factory-direct', kind: 'stage', label: 'Local SDK plan', accessibleLabel: 'Open the Factory-managed plan stage', recordId: 'factory-direct', section: 'path', runtime: 'factory', lanePosition: 0 },
   { id: 'factory-implement', kind: 'stage', label: 'Local SDK implement', accessibleLabel: 'Open the Factory-managed implementation stage', recordId: 'factory-implement', section: 'path', runtime: 'factory', lanePosition: 1 },
   { id: 'factory-review', kind: 'stage', label: 'Review & resolve', accessibleLabel: 'Open the Factory-managed review stage', recordId: 'factory-review', section: 'path', runtime: 'factory', lanePosition: 2 },
-  { id: 'byoc-plan', kind: 'stage', label: 'Runner plan', accessibleLabel: 'Open the BYOC plan stage', recordId: 'byoc-plan', section: 'path', runtime: 'byoc', lanePosition: 0 },
-  { id: 'byoc-implement', kind: 'stage', label: 'Runner implement', accessibleLabel: 'Open the BYOC implementation stage', recordId: 'byoc-implement', section: 'path', runtime: 'byoc', lanePosition: 1 },
-  { id: 'byoc-review', kind: 'stage', label: 'Review & resolve', accessibleLabel: 'Open the BYOC review stage', recordId: 'byoc-review', section: 'path', runtime: 'byoc', lanePosition: 2 },
   { id: 'pull-request', kind: 'destination', label: 'Pull request', accessibleLabel: 'Open the pull-request destination record', recordId: 'destination', section: 'factory', runtime: null, lanePosition: null },
 ];

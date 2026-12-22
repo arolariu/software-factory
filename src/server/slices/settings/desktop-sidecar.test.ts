@@ -11,7 +11,9 @@ import { runDesktopSidecar, terminateOwnedProcessGroup } from './desktop-sidecar
 import * as main from '../../main.js';
 import * as bootstrap from '../../core/bootstrap.js';
 import { lockDataDirectory } from '../../core/persistence/instance-lock.js';
-import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
+import { migrate, migrations } from '../../core/persistence/migrations.js';
+import { openDatabase } from '../../core/persistence/open.js';
+import { openMigratedFileTestDb, prepareUpgradeFailure } from '../../core/persistence/test-db.test-helper.js';
 import { openCredentialVault } from '../identity/credentials.js';
 import { startBackendTelemetry } from '../../core/telemetry/sdk.js';
 
@@ -204,6 +206,71 @@ it.each([20, 65])('rejects a %s-byte startup frame without touching Factory data
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
+it('refuses native key publication for an app-only v53 restore and on the pending cleanup retry', async () => {
+  const path = join(dataDir, 'factory.sqlite');
+  const db = openDatabase(path);
+  try {
+    migrate(db, migrations.slice(0, 53));
+    db.exec("INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,'retired-ref',1)");
+  } finally { db.close(); }
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const control = new PassThrough();
+    const readiness = new PassThrough();
+    const failed = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir, vaultKeyPreflight: true }))
+      .rejects.toThrow('Credential cleanup failed');
+    control.write(Buffer.alloc(32, 5));
+    await failed;
+    expect(String(readiness.read())).toBe('error cleanup\n');
+    expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
+    const upgraded = openDatabase(path);
+    try {
+      expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual(['retired-ref']);
+    } finally { upgraded.close(); }
+  }
+});
+
+it('requests a first native key under the DB lock for an initialized app with no credential references', async () => {
+  const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
+  try {
+    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','{}',NULL,1,1,1)");
+  } finally { db.close(); }
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const request = once(readiness, 'data');
+  const running = runDesktopSidecar(control, readiness, { dataDir, artifactDir, vaultKeyPreflight: true });
+  control.write(Buffer.alloc(32, 5));
+  try {
+    expect(String((await Promise.race([request, running.then(() => [])]))[0])).toBe('key\n');
+    expect(() => lockDataDirectory(dataDir)).toThrow('already in use');
+    expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
+    const ready = once(readiness, 'data');
+    control.write(Buffer.alloc(32, 7));
+    expect(String((await ready)[0])).toMatch(/^ready [1-9][0-9]*\n$/);
+  } finally {
+    control.end();
+    await running;
+  }
+  openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 7), true).close();
+});
+
+it.each(['missing', 'retained'])('refuses a missing referenced vault with a %s native key', async (key) => {
+  const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
+  try {
+    db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)`);
+  } finally { db.close(); }
+  const control = new PassThrough();
+  const readiness = new PassThrough();
+  const response = once(readiness, 'data');
+  const stopped = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir, vaultKeyPreflight: key === 'missing' }))
+    .rejects.toThrow('restore both databases from the same backup');
+  control.write(Buffer.alloc(key === 'missing' ? 32 : 64, 5));
+  const [line] = await response;
+  control.end();
+  await stopped;
+  expect(String(line)).toBe('error vault\n');
+  expect(existsSync(join(dataDir, 'credentials.sqlite'))).toBe(false);
+});
+
 it('does not open the vault when the parent leaves startup incomplete', async () => {
   vi.useFakeTimers();
   try {
@@ -244,12 +311,13 @@ it('rejects invalid automatic repository Sync policy before desktop startup open
   expect(existsSync(join(dataDir, 'factory.sqlite'))).toBe(false);
 });
 
-it.each(['locked', 'owner', 'vault', 'startup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
+it.each(['locked', 'owner', 'vault', 'startup', 'upgrade', 'cleanup'] as const)('reports only an allowlisted %s readiness failure', async (code) => {
   let release: (() => void) | undefined;
   let path = dataDir;
   if (code === 'locked') release = lockDataDirectory(dataDir);
   else if (code === 'startup') path = join(root, 'missing-private-data');
   else if (code === 'vault') openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 3)).close();
+  else if (code === 'upgrade' || code === 'cleanup') prepareUpgradeFailure(join(dataDir, 'factory.sqlite'), code);
   else {
     const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
     try {

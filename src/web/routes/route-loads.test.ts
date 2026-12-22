@@ -183,28 +183,6 @@ it('loads setup once, reusing the settled signed-out layout without asking for o
   expect(depends.mock.calls).toEqual([['factory:settings']]);
 });
 
-it('retries a runner read without creating a pairing or a Copilot approval', async () => {
-  const depends = vi.fn();
-  let loads = 0;
-  const writes: string[] = [];
-  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
-    if (init?.method === 'POST') writes.push(url);
-    if (url !== '/api/runners') return new Response(null, { status: 401 });
-    if (++loads === 1) return new Response(null, { status: 503 });
-    return Response.json({
-      gateway: { state: 'ready', reason: null, endpointId: null, directAddresses: [], relayUrl: null },
-      settings: { version: 1, relayMode: 'none', relayUrl: null, accountSessionLimit: 3 }, runners: [],
-    });
-  });
-  history.replaceState(null, '', '/settings/runners');
-  instance = mount(Portal, { target: document.body, props: { depends } });
-  await page.getByRole('button', { name: 'Retry', exact: true }).click();
-  await expect.element(page.getByRole('button', { name: 'Add runner' })).toBeEnabled();
-  expect(writes).toEqual([]);
-  expect(loads).toBe(2);
-  expect(depends.mock.calls).toEqual([['factory:runners'], ['factory:runners']]);
-});
-
 it('loads Jobs once through its alias without starting a Sync after a failed read', async () => {
   const depends = vi.fn();
   const requests: string[] = [];

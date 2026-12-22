@@ -346,14 +346,14 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
               ],
             },
             {
-              descriptor: { name: 'factory.byoc.runners.connected', description: '', unit: '1', valueType: ValueType.INT },
+              descriptor: { name: 'factory.local.sessions.active', description: '', unit: '1', valueType: ValueType.INT },
               aggregationTemporality: AggregationTemporality.CUMULATIVE,
               dataPointType: DataPointType.GAUGE,
               dataPoints: [
                 {
                   startTime: [1_700_000_000, 0],
                   endTime: [1_700_000_010, 0],
-                  attributes: { 'runner.id': 'runner-7', 'byoc.state': 'connected' },
+                  attributes: { 'session.id': 'session-7', 'run.phase': 'planning' },
                   value: 1,
                 },
               ],
@@ -417,7 +417,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     const byName = new Map(records.map((r) => [r.signal === 'metric' ? r.name : '', r]));
     const counter = byName.get('factory.run.started');
     const upDown = byName.get('http.server.request.active');
-    const gauge = byName.get('factory.byoc.runners.connected');
+    const gauge = byName.get('factory.local.sessions.active');
     const hist = byName.get('http.server.request.duration');
     const expHist = byName.get('factory.db.query.duration');
 
@@ -448,7 +448,7 @@ describe('NDJSON OTel exporters & browser OTLP forwarding', () => {
     expect(gauge.temporality).toBe('cumulative');
     expect(gauge.startTs).toBe(expectedStartTs);
     expect(gauge.value).toBe(1);
-    expect(gauge.attrs).toEqual({ 'byoc.state': 'connected' });
+    expect(gauge.attrs).toEqual({ 'run.phase': 'planning' });
 
     expect(hist.kind).toBe('histogram');
     expect(hist.temporality).toBe('delta');

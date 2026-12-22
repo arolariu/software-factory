@@ -66,14 +66,12 @@ export const STAGE_COLORS: Readonly<Record<string, string>> = {
 export const RUNTIME_DISPLAY_NAMES: Readonly<Record<string, string>> = {
   github_managed: 'GitHub-managed',
   factory_managed: 'Factory-managed',
-  byoc: 'BYOC',
 };
 
 /** Chart color palette keyed by work mode. */
 export const RUNTIME_COLORS: Readonly<Record<string, string>> = {
   github_managed: '#413a9d',
   factory_managed: '#2f5fa7',
-  byoc: '#2456a5',
 };
 
 /** Cycling chart color palette for attributed models. */

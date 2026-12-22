@@ -7,8 +7,8 @@ import { VAULT_DB_FILENAME } from './constants.js';
  * Opens a writable file-backed SQLite database with WAL journaling, foreign-key enforcement,
  * and OpenTelemetry query/span instrumentation.
  */
-export function openDatabase(path: string, instance?: DbInstance): SQLite.Database {
-  const db = new SQLite(path);
+export function openDatabase(path: string, instance?: DbInstance, options?: Pick<SQLite.Options, 'fileMustExist'>): SQLite.Database {
+  const db = new SQLite(path, options);
   try {
     if (db.pragma('journal_mode = WAL', { simple: true }) !== 'wal') {
       throw new Error('SQLite WAL mode is required.');

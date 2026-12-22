@@ -20,6 +20,7 @@ erDiagram
   repo_connections ||--o{ repository_sources : refreshes
   repository_sources ||--o{ repository_rows : contains
   repo_connections ||--o| artifact_branches : tracks
+  artifact_branches ||--o{ artifact_ownership_holds : has
   repo_connections ||--o{ attachment_batches : scopes
   repo_connections ||--o{ issue_brainstorms : scopes
   issue_brainstorms ||--o{ issue_brainstorm_posts : orders
@@ -40,17 +41,19 @@ erDiagram
   runs ||--o{ run_activity_events : orders
   runs ||--o| run_workspaces : uses
   run_sessions ||--o| run_local_turns : executes
-  runs ||--o{ run_loadouts : pins
-  run_loadouts ||--o{ run_loadout_items : contains
-  runs ||--o{ byoc_leases : dispatches
-  runners ||--o{ byoc_leases : holds
-  byoc_leases ||--o{ byoc_questions : asks
-  runs ||--o{ byoc_tool_audit : audits
+  plugins |o--o{ mcp_servers : owns
+  mcp_servers ||--o{ mcp_server_versions : versions
+  mcp_server_versions ||--o{ mcp_tool_listings : describes
+  mcp_servers ||--o{ mcp_server_secrets : references
 ```
 
-This is a subset of `factory.sqlite` (schema `v53`), not a migration specification. The vault
+This is a subset of `factory.sqlite` (schema `v55`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
-Content-addressed `run_loadout_blobs` are referenced by SHA-256 from pinned loadouts.
+With credential cleanup pending, Identity requires the original key and an
+existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)
+checks for pending references before creating a missing key for an existing
+database. Identity acknowledges each reference after the vault
+deletion, never against a newly created database.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.
 The [brainstorm scope](../data-model.md#work-item-brainstorming) is a logical
