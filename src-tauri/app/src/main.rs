@@ -100,7 +100,7 @@ impl StartupIssue {
                 "This desktop data directory belongs to a different GitHub App. Restore the original app configuration or rebind the owner, then try again."
             }
             Self::Vault => {
-                "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again."
+                "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting."
             }
             Self::UpgradeBlocked => {
                 "Database upgrade blocked. Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry."

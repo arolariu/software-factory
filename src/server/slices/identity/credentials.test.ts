@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import { openDatabase } from '../../core/persistence/open.js';
 import { openMigratedFileTestDb } from '../../core/persistence/test-db.test-helper.js';
-import { drainRetiredCredentials, openApplicationVault, openCredentialVault, withVaultCompensation } from './credentials.js';
+import { openApplicationVault, openCredentialVault, withVaultCompensation } from './credentials.js';
 
 describe('openCredentialVault and withVaultCompensation', () => {
   it('retries interrupted cleanup without touching owner credentials', () => {
@@ -33,20 +33,40 @@ describe('openCredentialVault and withVaultCompensation', () => {
       openCredentialVault(absent, key).close();
       expect(() => openApplicationVault(db, absent, key).close()).toThrow('Credential cleanup failed');
       expect(pending()).toEqual([retiredRef]);
-      expect(() => drainRetiredCredentials(db, {
-        delete(ref) {
-          vault.delete(ref);
-          throw new Error('interrupted');
-        },
-      })).toThrow('interrupted');
+      db.exec(`CREATE TRIGGER interrupt_ack BEFORE DELETE ON identity_retired_credentials
+        BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);
+      expect(() => openApplicationVault(db, path, key).close()).toThrow('Credential cleanup failed');
+      expect(vault.get(retiredRef, 'retired')).toBeNull();
       expect(pending()).toEqual([retiredRef]);
       vault.close();
       db.close();
       db = openDatabase(appPath);
+      db.exec('DROP TRIGGER interrupt_ack');
       vault = openApplicationVault(db, path, key);
       expect(vault.get(retiredRef, 'retired')).toBeNull();
       expect(pending()).toEqual([]);
       expect(vault.get(ownerRef, 'owner')).toEqual({ fixture: 1 });
+    } finally {
+      vault.close();
+      db.close();
+      rmSync(directory, { recursive: true });
+    }
+  });
+
+  it('does not treat missing entries in a partial same-key vault as evidence of deletion', () => {
+    const directory = mkdtempSync(join(tmpdir(), 'factory-partial-'));
+    const path = join(directory, 'credentials.sqlite');
+    const key = randomBytes(32);
+    const db = openMigratedFileTestDb(join(directory, 'factory.sqlite'));
+    const vault = openCredentialVault(path, key);
+    try {
+      const first = vault.put('one', { fixture: 1 });
+      const second = vault.put('two', { fixture: 2 });
+      vault.delete(second);
+      db.prepare('INSERT INTO identity_retired_credentials VALUES (?), (?)').run(first, second);
+      expect(() => openApplicationVault(db, path, key).close()).toThrow('Credential cleanup failed');
+      expect(vault.get(first, 'one')).toEqual({ fixture: 1 });
+      expect(db.prepare('SELECT count(*) FROM identity_retired_credentials').pluck().get()).toBe(2);
     } finally {
       vault.close();
       db.close();

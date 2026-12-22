@@ -162,6 +162,7 @@ fn startup_errors_select_actionable_sanitized_messages() {
 
     use crate::StartupIssue;
 
+    let vault_recovery = "Software Factory could not open its credential vault. Unlock the secure store for the same desktop account. If the vault or key is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.";
     for (source, expected) in [
         (
             io::Error::new(
@@ -179,7 +180,11 @@ fn startup_errors_select_actionable_sanitized_messages() {
         ),
         (
             io::Error::other("Desktop vault key failed: protected data is invalid"),
-            "Software Factory could not open its credential vault. Unlock the operating system's secure store for the same desktop account, then try again.",
+            vault_recovery,
+        ),
+        (
+            io::Error::other("Desktop readiness failed: The credential vault could not be opened."),
+            vault_recovery,
         ),
         (
             io::Error::other(

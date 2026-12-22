@@ -9,6 +9,7 @@ import {
 import { statSync } from 'node:fs';
 import type SQLite from 'better-sqlite3';
 import { openDatabase } from '../../core/persistence/open.js';
+import { sha256Hex } from '../../core/security/digest.js';
 import {
   VAULT_CIPHER_ALGORITHM,
   VAULT_GCM_NONCE_BYTES,
@@ -22,6 +23,19 @@ export type { Tokens };
 
 const aad = (ref: string, binding: string) => Buffer.from(JSON.stringify([ref, binding]));
 
+// A missing entry alone cannot distinguish a replay from a replacement vault using the same key.
+function retireCredentials(vault: SQLite.Database, refs: readonly string[]) {
+  vault.exec('CREATE TABLE IF NOT EXISTS credential_deletion_receipts (ref_digest TEXT PRIMARY KEY) STRICT');
+  const remove = vault.prepare('DELETE FROM credential_entries WHERE id = ?');
+  const record = vault.prepare('INSERT INTO credential_deletion_receipts VALUES (?)');
+  const recorded = vault.prepare('SELECT 1 FROM credential_deletion_receipts WHERE ref_digest = ?');
+  for (const ref of refs) {
+    const digest = sha256Hex(ref);
+    if (remove.run(ref).changes === 1) record.run(digest);
+    else if (!recorded.get(digest)) throw new CredentialCleanupError();
+  }
+}
+
 /**
  * Opens or initializes the encrypted `credentials.sqlite` vault backed by a 32-byte AES-256-GCM key,
  * verifying key affinity against `vault_marker` and binding every entry's AAD to `[ref, binding]`.
@@ -30,7 +44,7 @@ export function openCredentialVault(
   path: string,
   material: Uint8Array,
   existingOnly = false,
-  requiredRefs?: Iterable<string>,
+  checks?: { live: Iterable<string>; retired: readonly string[] },
 ) {
   if (material.byteLength !== VAULT_KEY_BYTE_LENGTH) {
     throw new Error('Credential encryption requires a 32-byte key.');
@@ -69,11 +83,12 @@ export function openCredentialVault(
       } else if (marker.mac.length !== mac.length || !timingSafeEqual(marker.mac, mac)) {
         throw new Error('Credential encryption key does not match the existing vault.');
       }
-      if (requiredRefs) {
+      if (checks) {
         const exists = db.prepare('SELECT 1 FROM credential_entries WHERE id = ?');
-        for (const ref of requiredRefs) {
+        for (const ref of checks.live) {
           if (!exists.get(ref)) throw new Error('A referenced credential is missing from the vault.');
         }
+        if (checks.retired.length) retireCredentials(db, checks.retired);
       }
     }).immediate();
   } catch (error) {
@@ -123,16 +138,6 @@ export function openCredentialVault(
 /** Encrypted credential vault instance returned by {@link openCredentialVault}. */
 export type CredentialVault = ReturnType<typeof openCredentialVault>;
 
-export function drainRetiredCredentials(db: SQLite.Database, vault: Pick<CredentialVault, 'delete'>): void {
-  const pending = db.prepare<[], { credential_ref: string }>('SELECT credential_ref FROM identity_retired_credentials');
-  const acknowledge = db.prepare('DELETE FROM identity_retired_credentials WHERE credential_ref = ?');
-  for (const { credential_ref: ref } of pending.all()) {
-    // A crash before acknowledgement repeats an idempotent delete, never a lost cleanup.
-    vault.delete(ref);
-    acknowledge.run(ref);
-  }
-}
-
 const restoreVault = 'If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.';
 
 export class CredentialCleanupError extends Error {
@@ -177,18 +182,23 @@ export function assertCanStartWithoutVault(db: SQLite.Database): void {
 }
 
 export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
-  const cleanup = hasPendingCredentialCleanup(db);
+  const retired = db.prepare<[], string>('SELECT credential_ref FROM identity_retired_credentials').pluck().all();
   const references = credentialReferences(db);
-  if (!cleanup && !references.get()) return openCredentialVault(path, material);
-  // The same key can initialize a different vault. Verify surviving entries before deleting anything.
+  if (!retired.length && !references.get()) return openCredentialVault(path, material);
   let vault: CredentialVault | undefined;
   try {
-    vault = openCredentialVault(path, material, true, liveCredentialRefs(references));
-    if (cleanup) drainRetiredCredentials(db, vault);
+    vault = openCredentialVault(path, material, true, { live: liveCredentialRefs(references), retired });
+    // The deletions and their receipts have committed together before this separate acknowledgement.
+    if (retired.length) {
+      const acknowledge = db.prepare('DELETE FROM identity_retired_credentials WHERE credential_ref = ?');
+      for (const ref of retired) {
+        if (acknowledge.run(ref).changes !== 1) throw new CredentialCleanupError();
+      }
+    }
     return vault;
   } catch {
     vault?.close();
-    throw cleanup ? new CredentialCleanupError() : new CredentialRestoreError();
+    throw retired.length ? new CredentialCleanupError() : new CredentialRestoreError();
   }
 }
 

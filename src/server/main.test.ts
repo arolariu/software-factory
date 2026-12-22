@@ -193,7 +193,7 @@ it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted
   finally { retained.close(); }
 });
 
-it.each(['missing', 'empty', 'unmarked', 'wrong key'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
+it.each(['missing', 'empty', 'unmarked', 'wrong key', 'same key', 'same key legacy'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
   const original = join(root, 'original.sqlite');
   const vaultPath = join(dataDir, 'credentials.sqlite');
   const appPath = join(dataDir, 'factory.sqlite');
@@ -210,7 +210,12 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key'])('retains v53 cleanup unti
     invalid.close();
   }
   if (failure === 'wrong key') openCredentialVault(vaultPath, Buffer.alloc(32, 4)).close();
-  const options = { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
+  if (failure.startsWith('same key')) openCredentialVault(vaultPath, nativeKey()).close();
+  const identity = failure === 'same key legacy' ? mountedIdentity() : undefined;
+  if (identity) writeFileSync(identity.keyFile, nativeKey());
+  const options = identity
+    ? { dataDir, artifactDir, port: 0, identity }
+    : { dataDir, artifactDir, port: 0, desktop, management: { publicOrigin: desktopOrigin, loadVaultKey: nativeKey } };
   await expect(startServer(options).then((server) => server.close())).rejects.toThrow(/vault|credential/i);
   const upgraded = openDatabase(appPath);
   try {
