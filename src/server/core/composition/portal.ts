@@ -206,13 +206,12 @@ export function createConfiguredPortal(
         if (!teamRuns) return 'ignored';
         const runConnection = identity.repositoryContext(connection.id, requester);
         if (!runConnection) return 'ignored';
-        if (
-          teamRuns.wouldStepDownOwnedRun({
-            snapshot,
-            connection: runConnection,
-            requesterId: requester.id,
-          })
-        ) {
+        const ownershipChange = teamRuns.wouldStepDownOwnedRun({
+          snapshot,
+          connection: runConnection,
+          requesterId: requester.id,
+        });
+        if (ownershipChange) {
           if (!runConnection.subject) return 'untrusted_ownership_change';
           const provenance = await artifactsModule.github.inspectFileCommitProvenance(
             requester,
@@ -228,7 +227,7 @@ export function createConfiguredPortal(
             return 'untrusted_ownership_change';
           }
         }
-        return teamRuns.hydrateRunSnapshot({
+        const outcome = teamRuns.hydrateRunSnapshot({
           snapshot,
           blobSha,
           connection: runConnection,
@@ -238,6 +237,8 @@ export function createConfiguredPortal(
             artifactsModule.metadata.cancelOutbox(connection.id, 'run', runId);
           },
         });
+        // Skipping a conflicting claim as an ordinary invalid blob would let the old owner publish.
+        return ownershipChange && outcome === 'invalid' ? 'untrusted_ownership_change' : outcome;
       },
     }),
     wrapWork: (signal, work) => workerContext.runWithSignal(signal, work),

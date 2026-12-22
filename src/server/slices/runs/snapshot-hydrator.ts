@@ -897,6 +897,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
       }));
   }
 
+  // A newer ownership claim needs verification even when its runtime will prevent hydration.
   function wouldStepDownOwnedRun(input: {
     snapshot: RunBranchSnapshot;
     connection: RunConnection;
@@ -907,8 +908,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     if (
       local.repoId !== input.connection.repoId ||
       local.requesterId !== input.requesterId ||
-      local.providerRepoId !== input.connection.repositoryId ||
-      !matchesRunRuntime(input.snapshot, local.workMode)
+      local.providerRepoId !== input.connection.repositoryId
     ) {
       return false;
     }

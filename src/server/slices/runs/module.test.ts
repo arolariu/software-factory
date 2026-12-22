@@ -1917,7 +1917,7 @@ it('enqueueStartupBackfill recovers already-synced runs mutated before outbox en
     snapshotVersion: remoteSnapshot.snapshotVersion + 1,
   };
   const switched = { ...takeover, config: { ...takeover.config, workMode: 'factory_managed' as const } };
-  expect(stepDownRuns.wouldStepDownOwnedRun({ snapshot: switched, connection, requesterId: 'alice' })).toBe(false);
+  expect(stepDownRuns.wouldStepDownOwnedRun({ snapshot: switched, connection, requesterId: 'alice' })).toBe(true);
   expect(stepDownRuns.hydrateRunSnapshot({
     snapshot: switched, blobSha: 'd'.repeat(40), connection, requesterId: 'alice',
   })).toBe('invalid');

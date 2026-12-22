@@ -21,7 +21,7 @@ import type { TeamRunSettings } from '../../slices/settings/types.js';
 import { createRunEffects } from '../../slices/runs/store/run-effects.js';
 import { createRunStore } from '../../slices/runs/store/store.js';
 import { createArtifactEffectStore } from '../../slices/artifacts/module.js';
-import type { Plan } from '../../slices/runs/types.js';
+import type { Plan, WorkMode } from '../../slices/runs/types.js';
 import type { CatalogInspection } from '../../slices/identity/copilot-catalog.js';
 import {
   draftWorkItemWithClient, type FieldDraftContext, type OfflineDraftClient, type OfflineDraftSession,
@@ -496,11 +496,11 @@ async function teamRunPortal(settings: () => TeamRunSettings, draft?: WorkItemDr
     data, transport, auth, server, connection, store, principal,
     headers: { origin, cookie: `factory_session=${signed}`, 'x-csrf-token': identity.csrf(signed).csrfToken },
     // A run the requester started on the issue, bound to their connection and Copilot account.
-    seed: (issue: number) => store.createRun({
+    seed: (issue: number, workMode: WorkMode = 'factory_managed') => store.createRun({
       requesterId: principal.id, connectionId: connection.id, repoId: connection.repoId, identityId: connection.identityId,
       connectionGeneration: connection.generation, copilotAccountId: account.id, repoOwner: 'me', repoName: 'disposable',
       providerRepoId: '91', defaultBranch: 'main', requesterLogin: 'me', requesterGithubId: '42', workItemKey: String(issue),
-      parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode: 'factory_managed',
+      parentIssueNumber: issue, title: 'Update docs', issueUrl: `${repositoryUrl}/issues/${issue}`, workMode,
       planner: { model: 'm1', reasoningEffort: null }, implementer: { model: 'm1', reasoningEffort: null },
       reviewer: { model: 'm2', reasoningEffort: null, sameFamily: false },
       merger: { model: 'm1', reasoningEffort: null },
@@ -1684,7 +1684,7 @@ it('hydrates run session costs inside the worker signal scope and logs hydration
   const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   try {
-    const runId = world.seed(17);
+    const runId = world.seed(17, 'github_managed');
     world.store.addSession({
       runId, pieceId: null, role: 'planner', workMode: 'github_managed', model: 'm1', reasoningEffort: null,
       sessionId: 'sess-hydrate-1', headSha: null, pendingTurnId: null,
@@ -4525,7 +4525,7 @@ it('hydrates intervening remote run takeovers after putArtifact fast-forwards so
   try {
     const { server, headers, connection, transport, data, principal: requester } = world;
     const runStore = createRunStore(data);
-    const ownedRunId = world.seed(71);
+    const ownedRunId = world.seed(71, 'github_managed');
     expect(runStore.run(ownedRunId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
 
     const image = Buffer.from(
@@ -4790,7 +4790,7 @@ it('succeeds on takeover after an unrelated 422 CAS race, claiming r1 as owned e
     const manifestBlobSha = gitBlobSha(manifestBytes);
 
     // Local active owned run r2 on issue #82 (epoch 1)
-    const r2Id = world.seed(82);
+    const r2Id = world.seed(82, 'github_managed');
     expect(runStore.run(r2Id)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1 });
 
     const r1Id = 'run-mirrored-cas-race-r1';
@@ -5270,7 +5270,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
-it('blocks rejected schema hydration until a repaired branch is verified and ownership steps down', async () => {
+it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
   try {
@@ -5310,7 +5310,7 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
     runStore.setPull(runId, { number: 401, url: 'https://github.com/me/disposable/pull/401', headSha, draft: false });
 
     const nowIso = new Date().toISOString();
-    const takeoverBytes = Buffer.from(JSON.stringify({
+    const makeTakeover = (workMode: WorkMode) => Buffer.from(JSON.stringify({
       schemaVersion: 1,
       kind: 'software-factory-run',
       runId,
@@ -5334,7 +5334,7 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
         issueUrl: 'https://github.com/me/disposable/issues/401',
       },
       config: {
-        workMode: 'github_managed',
+        workMode,
         customInstructions: null,
         planner: { model: 'gpt-5', reasoningEffort: null },
         implementer: { model: 'auto', reasoningEffort: null },
@@ -5354,7 +5354,9 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
       revisions: [], pieces: [], sessions: [], reviewRounds: [], costCheckpoints: [],
       conflictStage: null, conflictAttempts: [], effects: [], activity: [],
     }), 'utf8');
-    const takeoverSha = createHash('sha1').update(`blob ${takeoverBytes.length}\0`).update(takeoverBytes).digest('hex');
+    const gitBlobSha = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    let takeoverBytes = makeTakeover(conflict === 'runtime' ? 'factory_managed' : 'github_managed');
+    let takeoverSha = gitBlobSha(takeoverBytes);
 
     const commit1 = '1'.repeat(40);
     const commit2 = '2'.repeat(40);
@@ -5379,15 +5381,18 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
         return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
-        if (moved) return Response.json({ object: { sha: commit3 } }, { headers: { etag: '"etag-3"' } });
-        return new Response(null, { status: 304, headers: { etag: '"etag-2"' } });
+        const sha = moved ? commit3 : currentHead;
+        const etag = sha === commit3 ? '"etag-3"' : '"etag-2"';
+        return new Headers(init?.headers).get('if-none-match') === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ object: { sha } }, { headers: { etag } });
       }
       if (url.pathname === `/repos/me/disposable/git/trees/${currentHead}` && url.searchParams.get('recursive') === '1') {
         return Response.json({
           sha: '9'.repeat(40),
           truncated: false,
           tree: [
-            ...(currentHead === commit2 ? [{ path: RUN_METADATA_SCHEMA_PATH, type: 'blob', sha: invalidSchemaSha, size: invalidSchema.length }] : []),
+            ...(currentHead === commit2 && conflict === 'schema' ? [{ path: RUN_METADATA_SCHEMA_PATH, type: 'blob', sha: invalidSchemaSha, size: invalidSchema.length }] : []),
             { path: `runs/${runId}.json`, type: 'blob', sha: takeoverSha, size: takeoverBytes.length },
           ],
         });
@@ -5420,15 +5425,21 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
       return new Response('', { status: 404 });
     });
 
+    if (conflict === 'runtime') auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runId, 1, { urgent: true });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      for (const requestId of ['req-rejected-schema-1', 'req-rejected-schema-2']) {
+      for (const requestId of ['req-rejected-snapshot-1', 'req-rejected-snapshot-2']) {
         const rejectedMerge = await server.inject({
           method: 'POST',
           url: `/api/runs/${runId}/merge`,
           headers,
           payload: { requestId, method: 'squash', expectedHeadSha: headSha },
         });
+        if (conflict === 'runtime') {
+          expect(data.prepare(
+            'SELECT state, last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+          ).get(connection.id)).toEqual({ state: 'drifted', last_hydrated_commit_sha: commit1 });
+        }
         expect(rejectedMerge.statusCode).toBe(503);
         expect(rejectedMerge.json().code).toBe('TEMPORARILY_UNAVAILABLE');
       }
@@ -5436,10 +5447,16 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
       warn.mockRestore();
     }
     expect(mergeCalls).toEqual([]);
-    expect(runStore.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, state: 'ready_for_review' });
+    expect(runStore.run(runId)).toMatchObject({ syncMode: 'owned', ownershipEpoch: 1, state: 'ready_for_review', workMode: 'github_managed' });
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
     ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit1 });
+    if (conflict === 'runtime') {
+      await auth.metadataSync.flushDueOutbox();
+      expect(data.prepare(
+        "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+      ).get(connection.id, runId)).toEqual({ last_error_code: 'ARTIFACT_BRANCH_DRIFTED' });
+    }
 
     moved = true;
     const refresh = vi.spyOn(auth.metadataSync, 'refreshConnection').mockImplementationOnce(async () => {
@@ -5454,13 +5471,15 @@ it('blocks rejected schema hydration until a repaired branch is verified and own
       });
       expect(response.statusCode).toBe(503);
     }
-    expect(refresh).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledTimes(conflict === 'runtime' ? 0 : 1);
     refresh.mockRestore();
     expect(mergeCalls).toEqual([]);
 
     // The branch is repaired and re-inspected before the next request.
-    data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL, last_factory_commit_sha = ?, observed_head_sha = ? WHERE connection_id = ?")
-      .run(commit3, commit3, connection.id);
+    takeoverBytes = makeTakeover('github_managed');
+    takeoverSha = gitBlobSha(takeoverBytes);
+    data.prepare("UPDATE artifact_branches SET state = 'ready', reason_code = NULL, last_factory_commit_sha = ?, observed_head_sha = ?, etag = ? WHERE connection_id = ?")
+      .run(commit3, commit3, '"etag-3"', connection.id);
     currentHead = commit3;
     moved = false;
     const mergeRes = await server.inject({

@@ -55,6 +55,9 @@ and object key order do not matter, but changed values, added fields and
 reordered arrays do. Only the current schema validates run records.
 The parser rejects sessions that disagree with the run's runtime. Hydration
 also rejects a different runtime for a known run before replacing local history.
+If a conflicting snapshot claims a newer owner, the branch enters drift.
+The factory keeps the previous hydration watermark and holds local writes,
+including queued snapshots, until the branch is repaired and verified.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous
