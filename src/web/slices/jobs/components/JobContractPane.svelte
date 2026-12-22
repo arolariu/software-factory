@@ -214,7 +214,7 @@
   {#each pendingCreates as pending (pending.repo.connectionId)}
     {@const { repo, hold, saved } = pending}
     {@const { name, contract: original } = hold.request}
-    <div class="branch-guidance recovery" role={hold.state === 'unknown' ? 'alert' : 'status'}>
+    <div class="branch-guidance recovery" role={hold.state === 'unknown' && !saved ? 'alert' : 'status'}>
       {#if submitting || hold.state === 'sending'}
         <p>Creating {name} on {repo.name}. Leaving Jobs won’t cancel the request.</p>
       {:else if saved}

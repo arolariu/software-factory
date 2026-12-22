@@ -2194,6 +2194,47 @@ it('withdraws a checked retry when a poll replaces the verified head during CSRF
   await expect.element(retry).toBeEnabled();
 });
 
+it('keeps the blocked write warning when a different job with the same name is saved and viewed', async () => {
+  const repo = makeRepo();
+  const conflict = { ...makeSeededJobs()[1]!, id: 'weekly', name: 'weekly', description: 'Other schedule' };
+  const state: MockServerState = {
+    jobs: [], repositories: [repo],
+    nextError: { pathMatch: '/conn-1/jobs', status: 409, code: 'ATTACHMENT_UNCERTAIN', title: 'Unconfirmed' },
+    onSync: (body) => {
+      const [request] = (body as JobsSyncRequest).pendingCreates ?? [];
+      return {
+        items: [conflict], syncedCount: 1,
+        repositories: [{
+          ...repo, syncErrorCode: 'ARTIFACT_BRANCH_NEEDS_RECOVERY',
+          ...(request && { creationCheck: { requestId: request.requestId, status: 'closed' } }),
+        }],
+      };
+    },
+  };
+  const { writes } = installMockApi(state);
+  app = mount(JobsPage, { target, props, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New job', exact: true }).click();
+  await page.getByLabelText('Job name').fill('weekly');
+  await page.getByRole('button', { name: 'Create job', exact: true }).click();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/unconfirmed/);
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  const view = page.getByRole('button', { name: 'View saved job' });
+  await expect.element(view).toBeEnabled();
+  const warning = page.getByText(/writes are blocked on org\/repo-a/i);
+  expect(warning.elements()).toHaveLength(1);
+  expect(page.getByRole('button', { name: 'Retry original request' }).elements()).toHaveLength(0);
+  await view.click();
+  await expect.element(page.getByRole('heading', { name: 'weekly' })).toBeVisible();
+  await expect.element(warning).toBeVisible();
+  state.jobs = [conflict];
+  delete state.onSync;
+  await sync.click();
+  await expect.element(sync).toBeEnabled();
+  expect(warning.elements()).toHaveLength(0);
+  expect(writes).toEqual(['POST /api/connections/conn-1/jobs', 'POST /api/jobs/sync', 'POST /api/jobs/sync']);
+});
+
 it('reports an unverified repository after a reload even without a retained creation request', async () => {
   const repo = makeRepo({ syncErrorCode: 'ACCESS_UNVERIFIED' });
   const { writes } = installMockApi({ jobs: [], repositories: [repo] });

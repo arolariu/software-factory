@@ -59,7 +59,7 @@
   const submitting = $derived(submission !== null);
   const busy = $derived(operation !== null || submitting);
   let driftReview = $state<DriftReviewState | null>(null);
-  let listError = $state(''), listed = $state(false);
+  let listError = $state(''), syncWarning = $state(''), listed = $state(false);
   const staleJobs = new Set<string>();
 
   let draftContract = $state<JobContract | null>(null), draftInstructions = $state(''), changeNote = $state('');
@@ -151,7 +151,7 @@
       driftReview = null;
       listed = false; jobs = []; repositories = []; selectedJobKey = null;
       templateConnectionId = ''; templateReviewed = false;
-      creating = false; newJob = createInitialNewJobForm(); statusNotice = ''; errorNotice = '';
+      creating = false; newJob = createInitialNewJobForm(); statusNotice = ''; errorNotice = ''; syncWarning = '';
       listError = 'Check your sign-in and repository access to load scheduled jobs.';
     } else listError = formatJobsError(error, 'Could not load scheduled jobs.');
   });
@@ -217,7 +217,7 @@
       const result = await syncJobsForReview(ownerDrafts, signal, pendingCreates);
       list.cancel(); syncFailed = false; staleJobs.clear();
       applySnapshot(result.snapshot);
-      ({ statusNotice, errorNotice } = result);
+      ({ statusNotice, syncWarning } = result);
     } catch (error) { syncFailed = true; errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
 
@@ -392,12 +392,12 @@
       </button>
     {/snippet}
   </PageHeader>
-
   {#if listError}
     <NoticeBanner variant="alert" message={listError} actionLabel={list.pending || busy || syncing ? '' : 'Retry jobs'} onAction={() => void list.refresh()} />
   {:else if !listed}
     <p class="notice" role="status">Loading scheduled jobs...</p>
   {/if}
+  {#if syncWarning}<NoticeBanner variant="alert" message={syncWarning} onDismiss={() => { syncWarning = ''; }} />{/if}
   {#if errorNotice}<NoticeBanner variant="alert" message={errorNotice} onDismiss={() => { errorNotice = ''; }} />{/if}
   {#if statusNotice}<NoticeBanner variant="status" message={statusNotice} onDismiss={() => { statusNotice = ''; }} />{/if}
   {#if listed}{@render workbench()}{/if}

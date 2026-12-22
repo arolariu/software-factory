@@ -167,12 +167,13 @@ export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: Ab
     }
   }
   const unchecked = result.repositories.filter((repo) => isRepoReadyForJobs(repo) && repo.syncErrorCode);
-  const withoutNotice = unchecked.filter((repo) => !checks.some((item) => jobTargetKey(item.repo) === jobTargetKey(repo)));
+  const withoutNotice = unchecked.filter((repo) => !checks.some((item) =>
+    jobTargetKey(item.repo) === jobTargetKey(repo) && !savedCreation(repo, item.hold.request, result.items)));
   return {
     snapshot: result,
-    errorNotice: withoutNotice.length
-      ? `Could not verify jobs on ${withoutNotice.map((repo) => repo.name).join(', ')}. Check write access and the artifact branch, then sync again.`
-      : '',
+    syncWarning: withoutNotice.map((repo) => repo.syncErrorCode === 'ARTIFACT_BRANCH_NEEDS_RECOVERY'
+      ? `Job writes are blocked on ${repo.name}. Check the pending write on the artifact branch, then sync again.`
+      : `Could not verify jobs on ${repo.name}. Check write access and the artifact branch, then sync again.`).join(' '),
     statusNotice: unchecked.length ? '' : result.syncedCount === 1
       ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`,
   };

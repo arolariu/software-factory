@@ -596,6 +596,43 @@ describe('createJobScheduler', () => {
       expect(savedRun?.outcome).toBe('succeeded');
     });
 
+    it.each(['availability', 'claim', 'retry'])('does not carry a scheduled slot to a job rescheduled during %s', async (phase) => {
+      let currentMs = Date.parse('2026-12-10T07:31:00Z');
+      const branch = new InMemoryArtifactBranch();
+      const job = makeJobDoc('rescheduled', { contract: { ...baseContract, outputPolicy: 'report_only' } });
+      branch.seedJob(job, makeVersionDoc(job));
+      const { scheduler, factoryManaged, githubManaged, sync } = createHarness({ branch, now: () => currentMs });
+      const reschedule = () => branch.seedFile('jobs/rescheduled/job.yaml', serializeJobYaml({
+        ...job, updatedAt: '2026-12-10T07:31:00Z', contract: { ...githubContract, cron: '0 9 * * *' },
+      }));
+      if (phase === 'claim') branch.failNextCommitWithStaleHead = reschedule;
+      else {
+        if (phase === 'retry') {
+          branch.failNextCommitWithStaleHead = () => branch.seedFile('attachments/other.txt', Buffer.from('other'));
+          vi.mocked(factoryManaged.checkAvailability).mockResolvedValueOnce(undefined);
+        }
+        vi.mocked(factoryManaged.checkAvailability).mockImplementationOnce(async () => {
+          reschedule();
+          await sync.syncConnection(requester, 'c1', { force: true });
+        });
+      }
+      try {
+        await scheduler.tick(requester);
+        expect(branch.readRun(job.id, 'sched-20261210T0730Z')).toBeNull();
+        expect(factoryManaged.execute).not.toHaveBeenCalled();
+        expect(githubManaged.launch).not.toHaveBeenCalled();
+
+        currentMs = Date.parse('2026-12-10T09:00:00Z');
+        await scheduler.tick(requester);
+        await vi.waitFor(() => expect(githubManaged.launch).toHaveBeenCalledTimes(1));
+        expect(branch.readRun(job.id, 'sched-20261210T0900Z')).toMatchObject({
+          runtime: 'github_managed', scheduledSlot: '2026-12-10T09:00:00.000Z',
+        });
+      } finally {
+        await scheduler.close();
+      }
+    });
+
     it('retries once on benign non-conflicting stale head during claim and finalization', async () => {
       const nowMs = Date.parse('2026-12-10T07:31:00.000Z');
       const branch = new InMemoryArtifactBranch();
