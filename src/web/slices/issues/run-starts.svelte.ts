@@ -136,8 +136,8 @@ export function createIssueRunStarts(loader: StartOwner, queue?: IssueQueue) {
       detach();
       if (attempts.get(key) === attempt) attempts.delete(key);
     }
-    if (queue) queue.recordRun({ connection, item: issue }, runId, origin === 'publication');
-    else receipts.set(key, { connection, binding, runId });
+    receipts.set(key, { connection, binding, runId });
+    queue?.recordRun({ connection, item: issue }, runId, origin === 'publication');
     if (origin === 'row' && inScope(connection) && checked(connection)) {
       shell.showToast(`Run started · #${issue.key} ${issue.title}`, () => shell.navigate(`/runs/${encodeURIComponent(runId)}`));
     }
@@ -158,13 +158,17 @@ export function createIssueRunStarts(loader: StartOwner, queue?: IssueQueue) {
 
   function observeReceipts() {
     const before = new Map(receipts);
-    return (connectionId: string, items: readonly { key: string }[]) => {
-      for (const item of items) {
-        const key = issueRowId(connectionId, item.key);
-        // A read begun before the start completed cannot supersede its receipt.
-        if (before.has(key) && receipts.get(key) === before.get(key)) receipts.delete(key);
-      }
+    return (connectionId: string, issueKey: string) => {
+      const key = issueRowId(connectionId, issueKey);
+      // A read begun before the start completed cannot supersede its receipt.
+      if (before.has(key) && receipts.get(key) === before.get(key)) receipts.delete(key);
     };
+  }
+
+  function withReceipt(row: ScopedIssue): ScopedIssue {
+    const receipt = receipts.get(issueRowId(row.connection.id, row.item.key));
+    if (!receipt || row.item.run || !sameConnectionBinding(receipt.connection, row.connection)) return row;
+    return { ...row, item: { ...row.item, run: { runId: receipt.runId, relation: 'parent' } } };
   }
 
   function forRow({ connection, item: issue }: ScopedIssue, panel?: AbortSignal): RunLaunchControl | null {
@@ -174,6 +178,10 @@ export function createIssueRunStarts(loader: StartOwner, queue?: IssueQueue) {
     return {
       state: stateFor(key),
       retryHint: attempt?.retryHint,
+      accessUnverified() {
+        if (!current(connection) || attempts.has(key) || receipts.has(key)) return;
+        refused.set(key, { connection, binding: bindingFor(connection), item: issue, reason: 'ACCESS_UNVERIFIED' });
+      },
       start(launch) {
         if (panel?.aborted || attempts.has(key) || receipts.has(key) || !inScope(connection)) return;
         // Even a choice that needs a shell refresh supersedes the publication's older intent.
@@ -190,7 +198,7 @@ export function createIssueRunStarts(loader: StartOwner, queue?: IssueQueue) {
     get busy() { return busy; },
     get pending() { return attempts.size > 0; },
     get publications() { return publications; },
-    refused, receipts, observeReceipts, forRow, stateFor, retry, retain, checked,
+    refused, receipts, observeReceipts, withReceipt, forRow, stateFor, retry, retain, checked,
     clear() { bindings = []; attempts.clear(); refused.clear(); receipts.clear(); },
     async afterPublication(command: PendingRunStart, ctx: Context) {
       if (!busy && canStart(command.connection, command.issue)) await send(command, 'publication', ctx);

@@ -9,6 +9,7 @@ export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey' | 'ex
 export interface RunLaunchControl {
   state: 'starting' | 'retry' | undefined;
   retryHint?: string | undefined;
+  accessUnverified(): void;
   start(launch: RunLaunch): void;
   retry(): void;
 }

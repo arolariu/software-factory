@@ -15,7 +15,7 @@ import {
   type RunLaunch as RunLaunchInput,
 } from '../runs/api.js';
 import type { CollisionGuard } from '../runs/stop-review.js';
-import { PortalReadError, readPortal } from '../../shell/http/client.js';
+import { accessProblem, PortalReadError, readPortal } from '../../shell/http/client.js';
 import { trackAction } from '../../shell/telemetry/actions.js';
 import { tracedFetch } from '../../shell/telemetry/fetch.js';
 import { logUiEvent } from '../../shell/telemetry/logger.js';
@@ -319,12 +319,12 @@ export function runTracedFieldDraft(input: {
   );
 }
 
-/** An offer was read successfully, but no start request could be sent. */
+/** A definite refusal before a start request could be sent. */
 export class UnavailableRunOffer extends Error {
   readonly reason: string;
 
-  constructor(reason: string) {
-    super('Run options unavailable');
+  constructor(reason: string, options?: ErrorOptions) {
+    super('Run options unavailable', options);
     this.reason = reason;
   }
 }
@@ -357,6 +357,14 @@ export async function launchPendingIssueRun(
 ): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
+  if (pending.issue.run !== null && !(pending.retry && pending.launch)) {
+    // Repository options can explain a missing issue offer, never replace it.
+    const options = await readRunOptions(id, {}, signal, parentCtx).catch((error: unknown) => {
+      if (signal.aborted || accessProblem(error)) throw error;
+      throw new UnavailableRunOffer('RUN_NOT_OFFERED', { cause: error });
+    });
+    throw new UnavailableRunOffer(options.start.available ? 'RUN_NOT_OFFERED' : options.start.reasonCode);
+  }
   const launch = pending.launch ?? defaultIssueLaunch(
     await readRunOptions(id, pending.retry ? { refresh: '1' } : {}, signal, parentCtx),
   );

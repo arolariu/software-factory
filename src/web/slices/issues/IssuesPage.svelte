@@ -90,6 +90,7 @@
     { key: 'factory:issues', source: () => {
       const request = read;
       return async (signal) => {
+        const reconcile = observeIssues();
         const { data, freshness, reconciled } = await request(shell.scope, stateFilter, editedRows, signal);
         signal.throwIfAborted();
         const applied = applyReconciledEdits(reconciled, editedRows, createdRows);
@@ -98,6 +99,7 @@
         publishedRows = pendingPublications(shell, splitScopeConnections(data.connections, shell.scope).checked, data.rows);
         editedRows = applied.editedRows.filter(retained);
         createdRows = applied.createdRows.filter(retained);
+        reconcile(data.rows);
         rowsOverride = null; remainingTruncated = null;
         return { data, freshness };
       };
@@ -135,7 +137,7 @@
   const expandedKey = $derived(discussion.key);
   const scopeParts = $derived(splitScopeConnections(loader.data?.connections ?? [], shell.scope));
   const loadedRows = $derived(rowsOverride ?? loader.data?.rows ?? []);
-  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows));
+  const rows = $derived(mergeCreatedAndEditedRows(loadedRows, stateFilter, scopeParts.checked, editedRows, unsyncedRows).map(starts.withReceipt));
   const attention = $derived(loader.currentAccess && loader.data && shell.pulse?.otherScopeNeedsYou(shell.scope, loader.data));
   const inCheckedScope = (c: Connection) => checkedBinding(scopeParts.inScope, c);
   const scopedStarts = $derived(starts.publications.filter((pending) => inCheckedScope(pending.connection)));
@@ -181,7 +183,7 @@
     overview?.repositories?.some((repo) => repo.connectionId === c.id && repo.id === c.repoId))));
 
   $effect.pre(() => {
-    if (!composer.createBusy) { newerStarts.clear(); starts.receipts.clear(); }
+    if (!composer.createBusy) newerStarts.clear();
     if (editing && !inCheckedScope(editing.connection)) editing = null;
     if (discussion.connection && !inCheckedScope(discussion.connection)) discussion.clear();
     if (loader.signedOut || owner !== shell.drafts) {
@@ -201,18 +203,25 @@
     if (entry) { linkedIssue = null; untrack(() => void showIssue(entry)); }
   });
 
+  function observeIssues() {
+    const reconcile = starts.observeReceipts();
+    return (entries: IssuesData['rows']) => {
+      const overlays = [...editedRows, ...createdRows];
+      for (const { connection, item, current } of entries) {
+        if (!current) continue;
+        // Saved fields can outlive a page, but must not mask its run or restore a withdrawn offer.
+        for (const overlay of overlays) {
+          if (overlay.item.key !== item.key || !sameConnectionBinding(overlay.connection, connection)) continue;
+          if (item.run === undefined) delete overlay.item.run;
+          else overlay.item.run = item.run;
+        }
+        reconcile(connection.id, item.key);
+      }
+    };
+  }
+
   function recordRun({ connection, item }: ScopedIssue, runId: string, published: boolean) {
-    const key = issueRowId(connection.id, item.key);
-    // The queue may change before the pending publication returns its issue key.
-    if (composer.createBusy && !published) starts.receipts.set(key, { connection, binding: owner.forConnection(connection.id), runId });
-    if (expandedKey === key) startedRunId = runId;
-    const link = <T extends ScopedIssue>(row: T): T =>
-      sameConnectionBinding(row.connection, connection) && row.item.key === item.key
-        ? { ...row, item: { ...row.item, run: { runId, relation: 'parent' } } } : row;
-    createdRows = createdRows.map(link);
-    editedRows = editedRows.map(link);
-    publishedRows = publishedRows.map(link);
-    rowsOverride = loadedRows.map(link);
+    if (expandedKey === issueRowId(connection.id, item.key)) startedRunId = runId;
     if (published) syncNote = { connection, message: `Created work item #${item.key} in ${connection.name} and started a run.` };
   }
 
@@ -324,14 +333,16 @@
     });
   });
 
-  async function loadMore(list: readonly TruncatedSnapshot[], current: readonly ScopedIssue[]) {
+  async function loadMore(list: readonly TruncatedSnapshot[]) {
     const generation = snapshotGeneration, snapshot = loader.data;
+    const reconcile = observeIssues();
     const currentPage = () => !loader.signal.aborted && generation === snapshotGeneration && snapshot === loader.data;
     loadingMore = true;
     try {
       const more = await fetchMoreIssueSnapshotPages(list, stateFilter, loader.signal);
       if (!currentPage()) return;
-      rowsOverride = [...current.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
+      reconcile(more.entries);
+      rowsOverride = [...loadedRows.filter((r) => !more.reloadedIds.has(r.connection.id)), ...more.entries];
       publishedRows = pendingPublications(shell, scopeParts.checked, more.entries);
       remainingTruncated = more.truncated;
     } catch (error) { if (currentPage()) throw error; }
@@ -459,7 +470,7 @@
     <Coverage unchecked={scopeParts.unchecked} checked={scopeParts.checked.length} onChecked={() => void loader.load()} />
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
-      {expandedKey} {discussion} currentAccess={!!access} {startedRunId}
+      {expandedKey} {discussion} currentAccess={!!access} {startedRunId} withReceipt={starts.withReceipt}
       launchFor={(entry) => rowAccess ? starts.forRow(entry, rowAccess.signal) : null}
       startState={starts.stateFor} refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
@@ -467,7 +478,7 @@
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}
       manualSyncDisabled={manualSyncTargets.length === 0} {duplicateCollisions} onSignedOut={loader.markSignedOut}
       lifetime={loader.signal} {remember} {onLocalChange} onToggleIssue={showIssue} onEditIssue={(entry) => { editing = entry; }}
-      onLoadMore={() => void loadMore(truncatedRepos, loadedRows)}
+      onLoadMore={() => void loadMore(truncatedRepos)}
       onSyncScope={() => void syncScope()} onResolveCollision={resolveCollision} />
   {/if}
 </div>

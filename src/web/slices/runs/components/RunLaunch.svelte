@@ -118,8 +118,11 @@
       options = loaded;
       if (requiresChoice) configure();
     } catch (error) {
-      if (signal.aborted || requested !== connectionId || onAccessLost(error)) return;
+      if (signal.aborted || requested !== connectionId) return;
       const access = accessProblem(error);
+      // Access recovery can close the panel before the owner can choose again.
+      if (access === 'ACCESS_UNVERIFIED') control?.accessUnverified();
+      if (onAccessLost(error)) return;
       if (access) withdraw(access);
       else loadFailed = true;
     } finally { reading = false; }

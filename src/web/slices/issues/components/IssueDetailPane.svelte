@@ -121,12 +121,12 @@
       <svg class="ext-icon" aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d={icons.external} /></svg>
     </a>
     {/if}
-    {#if startedRunId}
-      <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
-    {:else if issue.run && !launch?.state}
-      <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
+    {#if issue.run && !launch?.state}
+      <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>
+        {issue.run.runId === startedRunId ? 'Open started run' : 'Open run'}
+      </a>
     {:else if issue.state === 'open' && launch && (issue.run === null || startRefusal || launch.state)}
-      {#key startRefusal}
+      {#key `${startRefusal}:${issue.run === null}`}
         <RunLaunch
           connectionId={entry.connection.id}
           initialRefusal={startRefusal}

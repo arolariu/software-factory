@@ -503,7 +503,7 @@ it('creates and starts a run with defaults while disabling every create action',
       issueRequests++;
       await issueGate;
       return Response.json({
-        issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: true } },
+        issue: { ...sampleIssue, key: '90', title: 'Create and start', run: null, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } },
         description: { format: 'markdown', content: '' },
       }, { status: 201 });
     }
@@ -1157,6 +1157,136 @@ it.each(['accepted', 'lost', 'refused'])('settles a reconfigured start whose rep
   expect(target.textContent).not.toContain('needs more permissions');
   expect(publications).toBe(1);
   expect(reads).toBe(2);
+});
+
+it.each([
+  { read: 'Load more', timing: 'before', result: 'append', expected: 'started' },
+  { read: 'Load more', timing: 'during', result: 'append', expected: 'started' },
+  { read: 'Sync', timing: 'during', result: 'current', expected: 'started' },
+  { read: 'Sync', timing: 'after', result: 'current', expected: 'started' },
+  { read: 'Sync', timing: 'before', result: 'current', expected: null },
+  { read: 'Sync', timing: 'before', result: 'stale', expected: 'started' },
+  { read: 'Sync', timing: 'before', result: 'reconnected', expected: null },
+  { read: 'Sync', timing: 'after', result: 'active', expected: 'replacement' },
+  { read: 'Snapshot replacement', timing: 'during', result: 'current', expected: 'started' },
+  { read: 'Snapshot replacement', timing: 'before', result: 'current', expected: null },
+  { read: 'Snapshot replacement', timing: 'before', result: 'stale', expected: 'started' },
+])('reconciles a collapsed issue receipt arriving $timing $read ($result)', async ({ read, timing, result, expected }) => {
+  const receipt = Promise.withResolvers<Response>(), pending = Promise.withResolvers<Response>();
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const more = { ...row, key: '11', title: 'Additional issue' };
+  const replacement = { ...row, run: { runId: 'replacement', relation: 'parent' } };
+  const showToast = vi.fn();
+  const starts: string[] = [];
+  let generation = 1, reading = false, first = true;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [{ ...connections[0], generation }] });
+    if (url.includes('/issues?')) {
+      if (url.endsWith('cursor=stale')) return Response.json({ freshness: 'stale', items: [row], nextCursor: null });
+      const n = Number(new URL(url, location.href).searchParams.get('cursor') ?? 1);
+      if (n === 11 && read === 'Snapshot replacement') return Response.json({ code: 'SNAPSHOT_CHANGED' }, { status: 409 });
+      if (n === 11 || (n === 1 && !first)) {
+        reading = true;
+        return pending.promise;
+      }
+      first = false;
+      return Response.json({
+        freshness: 'current', items: [n === 1 ? row : { ...row, key: String(n), title: `Issue ${n}` }],
+        nextCursor: read === 'Sync' ? null : String(n + 1),
+      });
+    }
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: !reading ? row : result === 'active' ? replacement : timing === 'during'
+        ? { ...row, run: { runId: 'started', relation: 'parent' } } : row,
+      description: { format: 'text', content: 'Discussion' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync' }, { status: 202 });
+    if (url.endsWith('/operations/sync')) return Response.json({ state: 'completed', problemCode: null });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : Response.json({ runId: 'next', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast }) });
+  const title = page.getByRole('button', { name: row.title });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  const link = page.getByRole('link', { name: 'Run in flight' });
+  async function confirm() {
+    receipt.resolve(Response.json({ runId: 'started', state: 'planning' }, { status: 202 }));
+    await expect.poll(() => showToast.mock.calls.length).toBe(1);
+    if (timing !== 'after') await expect.element(link).toHaveAttribute('href', '/runs/started');
+  }
+  await title.click();
+  await start.click();
+  await expect.poll(() => starts.length).toBe(1);
+  await title.click();
+  if (timing === 'before') await confirm();
+  if (result === 'reconnected') generation++;
+  await page.getByRole('button', { name: read === 'Sync' ? 'Sync' : 'Load more', exact: true }).click();
+  await expect.poll(() => reading).toBe(true);
+  if (timing === 'during') await confirm();
+  const updated = result === 'active' ? replacement : row;
+  pending.resolve(Response.json(read === 'Snapshot replacement' && result === 'stale' ? {
+    freshness: 'current', items: [more], nextCursor: 'stale',
+  } : {
+    freshness: result === 'stale' || result === 'reconnected' ? 'stale' : 'current',
+    items: result === 'append' ? [more] : [updated, more], nextCursor: null,
+  }));
+  await expect.element(page.getByRole('button', { name: more.title })).toBeVisible();
+  if (timing === 'after') await confirm();
+  expect(link.query()?.getAttribute('href') ?? null).toBe(expected && `/runs/${expected}`);
+  await title.click();
+  await expect.element(page.getByText('Discussion', { exact: true })).toBeVisible();
+  if (expected) {
+    await expect.element(page.getByRole('link', { name: 'Open run' })).toHaveAttribute('href', `/runs/${expected}`);
+    expect(start.query()).toBeNull();
+    expect(starts).toHaveLength(1);
+  } else {
+    await start.click();
+    await expect.element(link).toHaveAttribute('href', '/runs/next');
+    expect(JSON.parse(starts[1]!)).toMatchObject({ workItemKey: row.key, expectedConnectionGeneration: generation });
+  }
+});
+
+it.each([
+  ['default', 'enabled'], ['custom', 'enabled'], ['custom', 'disabled'], ['custom', 'failed'], ['custom', 'expired'],
+] as const)('does not dispatch a %s publication start without issue eligibility when options are %s', async (kind, offer) => {
+  const issue = { ...sampleIssue, run: undefined, launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' } };
+  const writes: string[] = [];
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (init?.method === 'POST') writes.push(url);
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issues')) return Response.json({ issue, description: { format: 'text', content: '' } }, { status: 201 });
+    if (url.includes('/run-options')) {
+      if (!writes.length || offer === 'enabled') return Response.json(runOptions);
+      if (offer === 'failed') return new Response(null, { status: 503 });
+      if (offer === 'expired') return Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
+      const off = { available: false, reasonCode: 'RUNS_DISABLED' };
+      return Response.json({ ...deniedOffer, start: off, workModes: { github_managed: off, factory_managed: off } });
+    }
+    if (url.endsWith('/runs')) return Response.json({ runId: 'unexpected', state: 'planning' }, { status: 202 });
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  const create = page.getByRole('button', { name: 'New work item' });
+  await create.click();
+  await page.getByLabelText('Title').fill(issue.title);
+  if (kind === 'custom') {
+    await page.getByRole('button', { name: 'Create work item and start custom agentic run' }).click();
+    await page.getByRole('button', { name: 'Create work item and start run', exact: true }).click();
+  } else await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+  await expect.element(create).toBeEnabled();
+  expect(writes).toEqual(['/api/connections/c1/issues']);
+  const reason = offer === 'disabled' ? /Team runs are turned off/ : offer === 'expired' ? /access could not be verified/ : /Sync issues/;
+  await expect.element(page.getByRole('alert')).toMatchTextContent(reason);
+  if (offer === 'disabled') await expect.element(page.getByRole('link', { name: 'Open settings' })).toHaveAttribute('href', '/settings#runtimes');
+  expect(target.textContent).not.toMatch(/Start run|Retry starting run/);
 });
 
 it('shows the Team runs refusal after publication and reveal when the issue omits run', async () => {

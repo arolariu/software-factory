@@ -4,6 +4,7 @@ import type { ControlRoomRun } from '../runs/control-room-client.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
   Connection,
+  SnapshotEntry,
   SnapshotFailure,
   SyncConnectionsResult,
   TruncatedSnapshot,
@@ -71,7 +72,7 @@ export interface CreatedIssue extends ScopedIssue {
 export interface IssuesData {
   episode: string;
   connections: Connection[];
-  rows: ScopedIssue[];
+  rows: SnapshotEntry<IssueRow>[];
   unsynced: Connection[];
   syncing: Connection[];
   failed: Connection[];

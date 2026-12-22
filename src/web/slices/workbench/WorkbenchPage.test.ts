@@ -781,6 +781,59 @@ it.each(['refused', 'uncertain'])('recovers the %s start after Sync rechecks Wor
   }
 });
 
+it('requires a new runtime choice across Workbench remounts when Reload options loses verification', async () => {
+  let offers = 0;
+  const starts: string[] = [];
+  browse('/connections/r.1/issues', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.includes('/run-options')) return ++offers === 2
+      ? Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 })
+      : Response.json({ ...runOptions, defaults: { ...runOptions.defaults, workMode: 'github_managed' } });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return Response.json({ state: 'completed' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)).workMode);
+      return Response.json({ runId: 'chosen', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  const factory = page.getByRole('radio', { name: 'Factory-managed (local SDK)' });
+  const start = page.getByRole('button', { name: 'Start run', exact: true });
+  async function expectNoDefault() {
+    await expect.element(start).toBeDisabled();
+    await expect.element(github).not.toBeChecked();
+    await expect.element(factory).not.toBeChecked();
+  }
+  async function reopen() {
+    await press(issue.title);
+    await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified/);
+    expect(start.query()).toBeNull();
+    await press('Check repository access');
+    await expectNoDefault();
+  }
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await expect.element(github).toBeChecked();
+  await factory.click();
+  await press('Reload options');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/could not be verified.*Sync/);
+  await press('Sync');
+  await reopen();
+  await press('Reload options');
+  await expectNoDefault();
+  await press(issue.title);
+  await reopen();
+  expect(starts).toEqual([]);
+  await factory.click();
+  await press('Start run');
+  await expect.element(page.getByText('Run started.')).toBeVisible();
+  expect(starts).toEqual(['factory_managed']);
+});
+
 it('retires an unconfirmed start when Refresh list finds a reconnected repository', async () => {
   let generation = 1, lists = 0;
   const starts: string[] = [];
@@ -809,6 +862,65 @@ it('retires an unconfirmed start when Refresh list finds a reconnected repositor
   await expect.element(retry).toBeVisible();
   expect(starts.map(body => JSON.parse(body).expectedConnectionGeneration)).toEqual([1, 2]);
   expect(JSON.parse(starts[0]!).startRequestId).not.toBe(JSON.parse(starts[1]!).startRequestId);
+});
+
+it.each(['confirmed', 'late', 'pending', 'reopening'])('reconciles an open Workbench issue after Sync with a %s start', async (timing) => {
+  const operation = Promise.withResolvers<Response>(), next = Promise.withResolvers<Response>();
+  const receipt = Promise.withResolvers<Response>(), reopened = Promise.withResolvers<Response>();
+  const accepted = () => Response.json({ runId: 'started', state: 'planning' }, { status: 202 });
+  const detail = runIssue('42', null);
+  const starts: string[] = [];
+  let reads = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return ++reads === 1 ? Response.json(snapshot([detail.issue])) : next.promise;
+    if (url.endsWith('/issues/42')) return starts.length ? reopened.promise : Response.json(detail);
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return operation.promise;
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : accepted();
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press('Sync');
+  await press(issue.title);
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  if (timing === 'confirmed' || timing === 'reopening') {
+    receipt.resolve(accepted());
+    await expect.element(page.getByText('Run started.')).toBeVisible();
+  }
+  if (timing === 'reopening') {
+    await press(issue.title);
+    await press(issue.title);
+    await expect.element(page.getByText('Loading issue details...')).toBeVisible();
+  }
+  operation.resolve(Response.json({ state: 'completed' }));
+  await expect.poll(() => reads).toBe(2);
+  if (timing === 'late') {
+    receipt.resolve(accepted());
+    await expect.element(page.getByText('Run started.')).toBeVisible();
+  }
+  const updated = timing === 'late' ? detail : runIssue('42', { runId: 'started', relation: 'parent' });
+  next.resolve(Response.json(snapshot([updated.issue])));
+  await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  if (timing === 'reopening') {
+    reopened.resolve(Response.json(detail));
+    await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  }
+  if (timing === 'pending') {
+    await expect.element(page.getByRole('button', { name: 'Starting run...' })).toBeDisabled();
+    receipt.resolve(new Response(null, { status: 500 }));
+    await press('Retry start');
+    await expect.poll(() => starts.length).toBe(2);
+    expect(starts[1]).toBe(starts[0]);
+  }
+  await expect.poll(() => target.querySelector('.evidence .run-notice a')?.getAttribute('href'))
+    .toBe('/connections/r.1/runs?run=started');
+  expect(target.textContent).not.toContain('Start run');
 });
 
 it.each(['stopped', 'replaced'])('does not mask a %s run after the owner refreshes the Workbench', async (change) => {
@@ -986,6 +1098,50 @@ it('clears repository evidence when run options lose access', async () => {
   await vi.waitFor(() => expect(target.textContent).toContain('Repository access was denied'));
   expect(target.textContent).not.toContain('Document startup');
   expect(target.textContent).not.toContain('Could not check run options');
+});
+
+it.each(['reopen', 'Sync'])('keeps run refusal recovery when Workbench loses issue eligibility on %s', async (action) => {
+  const operation = Promise.withResolvers<Response>();
+  let starts = 0;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([starts ? issue : runIssue('42', null).issue]));
+    if (url.endsWith('/issues/42')) return Response.json(starts ? issueDetail(false) : runIssue('42', null));
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/sync')) return Response.json({ operationId: 'sync-1' }, { status: 202 });
+    if (url.endsWith('/operations/sync-1')) return operation.promise;
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts++;
+      return Response.json({
+        code: 'CAPABILITY_UNAVAILABLE', fields: [{ field: 'workMode', code: 'RUNS_DISABLED' }],
+      }, { status: 409 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  if (action === 'Sync') await press('Sync');
+  await press(issue.title);
+  await press('Start run');
+  const settings = page.getByRole('link', { name: 'Open settings' });
+  await expect.element(settings).toHaveAttribute('href', '/settings#runtimes');
+  if (action === 'Sync') {
+    await press('Retry loading options');
+    await page.getByRole('radio', { name: 'Factory-managed (local SDK)' }).click();
+    await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+    operation.resolve(Response.json({ state: 'completed' }));
+    await expect.element(page.getByRole('button', { name: 'Sync', exact: true })).toBeEnabled();
+  } else {
+    await press(issue.title);
+    await press(issue.title);
+    await expect.element(page.getByText('Startup instructions.')).toBeVisible();
+  }
+  expect(target.textContent).not.toContain('Start run');
+  expect(target.textContent).toContain('Team runs are turned off');
+  await expect.element(settings).toHaveAttribute('href', '/settings#runtimes');
+  await press('Retry loading options');
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/Sync issues/);
+  expect(target.textContent).not.toMatch(/Task launch|Start run/);
+  expect(starts).toBe(1);
 });
 
 it('keeps the task launcher when runs are not offered', async () => {

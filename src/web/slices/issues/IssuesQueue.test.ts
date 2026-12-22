@@ -364,6 +364,43 @@ it('holds the inspected issue across a poll, distinguishes partial pages and foc
   } finally { vi.useRealTimers(); }
 });
 
+it('links a late run confirmation on an inspected issue omitted by a partial poll', async () => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const other = { ...connections[0]!, id: 'c2', repoId: 'r2', name: 'org/other' };
+  const receipt = Promise.withResolvers<Response>();
+  let partial = false, starts = 0;
+  const showToast = vi.fn();
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [connections[0], other] });
+    if (url.includes('/c2/issues?')) return Response.json({ freshness: 'syncing', items: null, nextCursor: null });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', items: partial ? [] : [row], nextCursor: partial ? 'more' : null,
+    });
+    if (url.endsWith('/issues/42')) return Response.json({
+      issue: row, description: { format: 'text', content: 'Read this' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/runs') && init?.method === 'POST') { starts++; return receipt.promise; }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({ showToast }) });
+    await page.getByRole('button', { name: row.title }).click();
+    await page.getByRole('button', { name: 'Start run', exact: true }).click();
+    await expect.poll(() => starts).toBe(1);
+    partial = true;
+    await vi.advanceTimersByTimeAsync(4100);
+    await expect.element(page.getByText(/inspected item is not loaded/i)).toBeVisible();
+    receipt.resolve(Response.json({ state: 'planning', runId: 'late' }, { status: 202 }));
+    await expect.poll(() => showToast.mock.calls.length).toBe(1);
+    await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/late');
+    await expect.element(page.getByRole('link', { name: 'Run in flight' })).toHaveAttribute('href', '/runs/late');
+    expect(page.getByRole('button', { name: 'Start run', exact: true }).query()).toBeNull();
+  } finally { vi.useRealTimers(); }
+});
+
 it('refetches the expanded discussion on Back without stealing focus from a new search', async () => {
   const old = location.href;
   history.replaceState(null, '', '/issues?repo=r1');
@@ -574,6 +611,56 @@ it('retains the saved issue over a stale snapshot and hides it outside checked s
   await expect.element(page.getByText('Updated issue', { exact: true })).toBeVisible();
   snapshot = { ...sampleIssue, title: 'Later update', revision: 'rev-3' }; version++; updateScope();
   await expect.element(page.getByText('Later update', { exact: true })).toBeVisible();
+});
+
+it.each(['active', 'no offer', 'stopped'])('keeps the saved title but uses the current run status from Load more (%s)', async (status) => {
+  vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const saved = { ...row, title: 'Saved issue', revision: 'rev-2' };
+  const latest = { ...row, run: status === 'active' ? { runId: 'started', relation: 'parent' } : status === 'stopped' ? null : undefined };
+  let edited = false, starts = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: connections });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'fixture' });
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts++;
+      return Response.json({ runId: 'started', state: 'planning' }, { status: 202 });
+    }
+    if (url.includes('/issues?')) {
+      const cursor = Number(new URL(url, location.href).searchParams.get('cursor') ?? 1);
+      const items = !edited ? [row] : cursor === 11 ? [latest] : [{ ...row, key: String(cursor), title: `Issue ${cursor}` }];
+      return Response.json({ freshness: 'current', items, nextCursor: edited && cursor < 11 ? String(cursor + 1) : null });
+    }
+    if (init?.method === 'PATCH') { edited = true; return Response.json({ issue: saved }); }
+    if (url.includes('/issues/42')) return Response.json({
+      issue: row, description: { format: 'markdown', content: '' }, comments: { items: [], nextCursor: null },
+      edit: { available: true, revision: row.revision, fields: [{ name: 'title', required: true, generation: 'available', value: row.title }] },
+    });
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+    await page.getByRole('button', { name: 'Edit work item #42' }).click();
+    await page.getByLabelText('Title', { exact: true }).fill(saved.title);
+    await page.getByRole('button', { name: 'Save changes' }).click();
+    const more = page.getByRole('button', { name: 'Load more', exact: true });
+    await expect.element(more).toBeVisible();
+    const title = page.getByRole('button', { name: saved.title });
+    await title.click();
+    const start = page.getByRole('button', { name: 'Start run', exact: true });
+    await start.click();
+    const link = page.getByRole('link', { name: 'Run in flight' });
+    await expect.element(link).toHaveAttribute('href', '/runs/started');
+    await more.click();
+    await expect.element(more).not.toBeInTheDocument();
+    await expect.element(title).toBeVisible();
+    if (status === 'active') await expect.element(link).toHaveAttribute('href', '/runs/started');
+    else expect(link.query()).toBeNull();
+    if (status === 'stopped') await expect.element(start).toBeEnabled();
+    else expect(start.query()).toBeNull();
+    expect(starts).toBe(1);
+  } finally { vi.useRealTimers(); }
 });
 
 it.each(['later revision', 'closed'] as const)('reconciles an edited issue when the next snapshot has a %s', async (outcome) => {

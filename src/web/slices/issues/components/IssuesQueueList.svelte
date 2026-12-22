@@ -47,6 +47,7 @@
     discussion,
     currentAccess,
     startedRunId,
+    withReceipt,
     launchFor,
     startState,
     refusedStarts,
@@ -86,6 +87,7 @@
     discussion: ReturnType<typeof createDiscussion>;
     currentAccess: boolean;
     startedRunId: string | null;
+    withReceipt: (entry: ScopedIssue) => ScopedIssue;
     launchFor: (entry: ScopedIssue) => RunLaunchControl | null;
     startState: (key: string) => RunLaunchControl['state'];
     refusedStarts: ReadonlyMap<string, RefusedRunStart>;
@@ -117,7 +119,8 @@
       expanded: () => expandedKey, close: (row) => onToggleIssue(row), checked: () => checked,
       partial: () => truncatedRepos, unavailable: () => [...failedRepos, ...notSyncedRepos, ...syncingRepos],
     });
-  const filtered = $derived(inspection.rows);
+  // A partial poll can retain an inspected row that is no longer part of the current page.
+  const filtered = $derived(inspection.rows.map(withReceipt));
   let collisionBusy = $state(false), collisionNotice = $state(''), collisionError = $state('');
   let searchInput = $state<HTMLInputElement>();
   let pending = $state.raw<ReturnType<typeof collisionReview>>();
