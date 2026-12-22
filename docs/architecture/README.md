@@ -177,8 +177,8 @@ shared schema does not by itself make a capability available.
 - [Server startup](../../src/server/main.ts) locks the data directory, backs up an existing
   older database before migrating it and checks the schema. If [credential
   references remain or cleanup is pending](data-model.md#migrations), the portal
-  must open and verify the existing vault before serving. Having the key is
-  not enough to initialize a replacement. Workers
+  must open and verify the existing vault before serving. A missing retired
+  entry needs a deletion receipt in that vault, not just a matching key. Workers
   start after the listener binds. Shutdown drains requests and workers before
   closing the stores and releasing the lock.
 
@@ -355,9 +355,11 @@ gets a notice with the reason and an action to reveal the issue. The portal
 clears filters only on request. Issues and Workbench [keep the command](../../src/web/slices/issues/run-starts.svelte.ts)
 outside the expanded row. They check the owner and connection after fetching
 CSRF, link a late receipt and retain an unconfirmed request for exact retry.
-A Workbench refresh started after confirmation can replace the receipt
-with current run status. If Sync exposes an issue before its publication
-reply arrives, a later row start takes precedence over the original request.
+Each current Workbench page, including **Load more**, can replace receipts
+that existed when its read began. An older read cannot erase a late receipt.
+If Sync exposes an issue before its publication reply arrives, a later row
+start takes precedence even after the owner changes filters. A failed access
+refresh leaves the row available for inspection, not for starting another run.
 A reconnect retires the old request. If Issues sees the new connection before
 the portal does, **Refresh connections** updates the portal without starting work.
 A withdrawn model or changed issue is a refusal, not an uncertain write.
@@ -376,7 +378,8 @@ Operational warnings use neutral labels, reserving amber for decisions.
 
 1. [Admission](../../src/server/slices/runs/capabilities.ts) rechecks the open issue,
    connection, permissions, Copilot account and selected runtime, including
-   a fresh host Git check for factory-managed starts. GitHub.com
+   a fresh host Git check for factory-managed starts. It rechecks Team runs
+   policy after the final provider reads and before recording a new run. GitHub.com
    supports `github_managed` and `factory_managed`. Classic Git offers only
    `factory_managed`. The [run store](../../src/server/slices/runs/store/store.ts)
    records the selection and starts the run in `planning`.
@@ -533,6 +536,8 @@ copies cannot coordinate writers. Stop the earlier instance first.
 [Jobs](../../src/server/slices/jobs/) are recurring or manual Copilot work, not issue runs.
 The scheduler checks the job's runtime and output policy, then claims scheduled slots
 on the artifact branch so multiple installations do not all run the same occurrence.
+If the definition changes before the claim lands, the scheduler leaves the
+slot unclaimed and evaluates the new schedule on the next tick.
 The [job format](../../src/shared/slices/jobs/yaml-schema.ts) retains empty `skills`
 and `mcpServers` arrays. A nonempty selection is invalid, not permission to
 change the definition or execute on another runtime.
@@ -558,6 +563,7 @@ the schedule may already be active. The
 [portal](../../src/web/slices/jobs/job-confirmations.ts) keeps the submitted
 name, settings, instructions and request ID in memory for that owner and
 repository across navigation. A poll or **Sync** can offer **View saved job**.
+Opening a same-name job does not dismiss a warning about a blocked write.
 An empty job list does not authorize a retry. **Sync** asks the server to
 [check the original request](data-model.md#sync-and-ownership). After a full
 reload the server can still reconcile a blocked write, but cannot recover

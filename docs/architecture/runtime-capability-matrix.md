@@ -52,6 +52,7 @@ to bypass both the offer and host Git caches. Ordinary reads retain their
 60-second cache. An expired access check instead offers **Check repository
 access** before reloading. None of these actions starts a run. After a
 refusal or access recovery the owner must select a runtime again.
+If an Issues refresh fails, retained rows cannot start runs or bypass that choice.
 Reloading options in **Custom agentic run** does not restore a default
 while that choice is pending. A withdrawn model is identified
 in the corresponding role's `model` field. If Team runs are off, a published
@@ -67,9 +68,15 @@ request. Issues and Workbench retain the attempt while its row is collapsed.
 
 The portal sends `expectedConnectionGeneration` on starts and retries when
 the connection lists a generation. Admission checks it before reading the
-target and checks the binding again after the final provider reads. If the
-queue and portal disagree after a reconnect, refresh connections before
-starting new work. The old command cannot cross that boundary.
+target and checks the binding and Team runs policy again after the final
+provider reads. A newly disallowed start creates neither a run nor a receipt.
+An existing receipt can still answer the original request. If the queue and
+portal disagree after a reconnect, refresh connections before starting new
+work. The old command cannot cross that boundary.
+
+A mirrored run keeps its original runtime across [Sync and takeover](diagrams/s14-run-takeover.md).
+Every session must use the run's runtime. A higher snapshot version or
+ownership epoch cannot authorize a change.
 
 | Requirement | Factory-managed | GitHub-managed |
 |---|---|---|

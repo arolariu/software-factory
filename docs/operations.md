@@ -331,6 +331,8 @@ Use **Reload options** to check again without reopening the issue, or
 even in **Custom agentic run**. If the repository was reconnected, use
 **Refresh connections**, reopen the issue and review the launch. Refreshing
 does not start a run. If you published the issue, it stays published.
+If a refresh failed, wait for a successful access check before starting
+from the retained queue. A previous refusal still requires a fresh choice.
 If the queue hides that issue, use **Show work item** in the refusal notice.
 The action says when it will also clear filters. You can still publish other
 work items while a prerequisite is unavailable.
@@ -387,6 +389,11 @@ was written, other schedules can proceed. A reload loses the original form,
 and a server restart can close a reserved request. Check the saved jobs
 before creating another schedule.
 
+If **Job writes are blocked** appears alongside **View saved job**, the
+name alone does not confirm the write. Compare the saved definition with
+the artifact branch and sync again. Opening the job does not resolve the
+conflict or authorize another write.
+
 Visual evidence is off by default. When required for frontend work on either runtime,
 describe the previous state and the intended result in a `## Before and after`
 section. Issue drafts can use `BEFORE_SCREENSHOT_URL` and `AFTER_SCREENSHOT_URL`
@@ -441,7 +448,9 @@ Listing a server's tools does not authorize any session to invoke them.
   unreadable or invalid, or a live entry is missing, stop the factory.
   Restore both databases from the same backup with the matching key. Do not
   create an empty vault, even if you still have the key. Restart the new
-  build to retry any pending cleanup.
+  build to retry any pending cleanup. A retired entry missing from the vault
+  needs a matching deletion receipt. If neither exists, restore the complete
+  pre-upgrade backup rather than clearing the queue.
 - **After an interrupted write**, inspect the linked issue, pull request or
   artifact branch. Use the recovery action offered by the run. A timeout does
   not mean the write failed. Stopping a run does not remove its pull request.

@@ -31,7 +31,7 @@ sequenceDiagram
     end
     A->>Branch: Verify the head and read jobs
     alt Another definition occupies the slug and our write is unsettled
-      A-->>Owner: Report the conflict and keep writes blocked
+      A-->>Owner: Keep the blocked write warning visible while inspecting the job
     else Job found
       A-->>Owner: View saved job
     else No matching job
@@ -59,7 +59,13 @@ sequenceDiagram
   Branch-->>A: Claim committed
   Branch-->>B: Head changed
   B->>Branch: Refresh and verify existing claim
-  B->>B: Skip claimed occurrence
+  alt Another installation claimed the slot
+    B->>B: Skip claimed occurrence
+  else Definition changed
+    B->>B: Select a due slot from the new definition on the next tick
+  else Unrelated change
+    B->>B: Recheck availability before retrying the same claim
+  end
   A->>SDK: Run versioned instructions
   SDK-->>A: Proposed issue drafts
   A->>Branch: Record execution and drafts

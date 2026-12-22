@@ -35,7 +35,7 @@ sequenceDiagram
         Store->>Store: Allow owner-verified additions only, never import or publish
       end
       alt Verified fast-forward
-        Store->>DB: Apply remote changes
+        Store->>DB: Apply remote changes only to matching run identities and runtimes
         Store-->>Outbox: Re-evaluate pending local updates
       else Drift
         Store->>DB: Record drift and hold writes
@@ -53,6 +53,8 @@ checks size and UTF-8. The [compatibility check](../../../src/server/slices/arti
 compares a canonical digest of the entire v53 run schema. JSON whitespace
 and object key order do not matter, but changed values, added fields and
 reordered arrays do. Only the current schema validates run records.
+The parser rejects sessions that disagree with the run's runtime. Hydration
+also rejects a different runtime for a known run before replacing local history.
 
 The [owner-verified path](../../../src/server/slices/artifacts/github/provenance.ts)
 can advance past an added `workers/<id>/meta-<revision>.json` from a previous

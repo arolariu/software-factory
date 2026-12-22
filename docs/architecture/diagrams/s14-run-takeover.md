@@ -10,6 +10,9 @@ sequenceDiagram
   participant A as Previous installation
   Owner->>B: Preview takeover
   B->>GH: Inspect current run and ownership
+  break Runtime differs from the local mirror or a session
+    B-->>Owner: Refuse takeover without changing ownership
+  end
   opt Classic Git
     B->>B: Verify history, plan, reviews, effects and Git ancestry
     B-->>Owner: Show unsigned checkpoint, target and run tips
@@ -18,7 +21,7 @@ sequenceDiagram
   B-->>Owner: Present state and provenance
   Owner->>B: Confirm with request ID, epoch and reviewed blob for resume
   B->>GH: Re-read run
-  alt Stale or terminal
+  alt Stale, terminal or conflicting runtime
     B-->>Owner: Refuse takeover and refresh
   else Eligible
     B->>B: Persist takeover intent

@@ -34,7 +34,9 @@ directly.
 | [MCP definitions](../../src/server/slices/mcp-servers/) | `mcp_servers`, `mcp_server_versions`, `mcp_server_secrets`, `mcp_tool_listings` |
 | [Single-session tasks](../../src/server/slices/tasks/) | `tasks`, `task_observations`, `task_starts`, `task_controls`, `task_sdk_usage`, `task_start_options` |
 
-The vault contains `credential_entries` and `vault_marker`, not application tables.
+The vault contains `credential_entries`, `vault_marker` and, after the first
+credential retirement, `credential_deletion_receipts`. It has its own lifecycle
+independent of the application schema version.
 AES-256-GCM binds each encrypted value to its reference and purpose. The marker checks
 the key. Vault writes commit separately: on application failure delete the new reference;
 retire the old one **after** commit ([grant replacement](../../src/server/slices/identity/module.ts)).
@@ -244,16 +246,22 @@ checks for pending cleanup and surviving grant, authorization flow or MCP
 secret references. Either requires an existing vault with a stored marker
 matching the key. Before deleting anything, Identity checks each live entry
 by ID without decrypting its contents. A different vault initialized with
-the same key cannot substitute for missing entries. A retired entry or a
-completed flow's cleanup target may already have been deleted.
+the same key cannot substitute for missing entries. A completed authorization
+flow's cleanup target may already have been deleted.
 
 A missing or mismatched vault, a missing live entry or an unreadable key
 stops startup without clearing the queue, creating a key or initializing a
 marker. An application database with no references or pending cleanup can
-still initialize a new vault. Each deletion uses
-`synchronous = FULL` before the application
-acknowledges the reference. If the process stops between those commits, the
-next start can safely repeat the deletion in the verified vault.
+still initialize a new vault.
+
+For pending upgrade cleanup, Identity deletes the retired entries and records
+the SHA-256 digest of each deleted reference in one vault transaction with
+`synchronous = FULL`. A missing entry requires a matching deletion receipt.
+If either proof is missing, the transaction rolls back and the application
+queue remains intact. Only after the vault commit does Identity acknowledge
+the references in the application database. If startup stops between commits,
+the receipts let the next start finish without guessing whether a replacement
+vault was empty or the deletion already succeeded.
 
 1. Leave existing SQL unchanged. Files `001` through `014` use the original style.
    Name new files `YYYYMMDDHHMMSS-<module>-<slug>.sql`.

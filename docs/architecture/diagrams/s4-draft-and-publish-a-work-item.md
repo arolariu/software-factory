@@ -129,7 +129,7 @@ sequenceDiagram
     Factory-->>Portal: Issue details or problem
     opt Created issue with a requested run
       break Sync already exposed the issue and the owner started it
-        Portal-->>Owner: Keep the newer command or receipt, no second start
+        Portal-->>Owner: Keep the newer choice even if the row is now filtered out
       end
       break Queue and portal see different generations of the connection
         Portal-->>Owner: Refresh connections and reopen the published issue
@@ -140,10 +140,11 @@ sequenceDiagram
       opt An actionable launch is available
         Portal->>Factory: Fetch CSRF
         Portal->>Portal: Recheck the pending command, owner and connection
-        break Original binding retired
+        break Row access stale or original binding retired
           Portal-->>Owner: No start sent
         end
         Portal->>Factory: Start with a separate request ID and the reviewed connection generation
+        Factory->>Factory: Recheck the binding and Team runs policy after provider reads
       end
       alt No usable offer or a definite refusal
         Portal-->>Owner: Keep the issue, explain why and allow new work items
