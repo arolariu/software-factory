@@ -6,7 +6,7 @@ import {
   shutdownBackendTelemetry,
 } from './core/bootstrap.js';
 import { timingSafeEqual } from 'node:crypto';
-import { accessSync, constants, existsSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, copyFileSync, mkdirSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { context, ROOT_CONTEXT, SpanStatusCode, trace } from '@opentelemetry/api';
@@ -25,10 +25,14 @@ import { openDatabase } from './core/persistence/open.js';
 import { recordSafeFailure } from './core/telemetry/errors.js';
 import type { BackendTelemetry } from './core/telemetry/sdk.js';
 import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
-import { CredentialCleanupError, inspectCatalogWithSdk } from './slices/identity/module.js';
+import {
+  assertCanStartWithoutVault,
+  CredentialCleanupError,
+  CredentialRestoreError,
+  inspectCatalogWithSdk,
+} from './slices/identity/module.js';
 import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
-  assertDesktopVaultKeyInitialization,
   openManagementRuntime,
   type ManagementOptions,
 } from './core/composition/management-runtime.js';
@@ -113,7 +117,7 @@ export function classifyStartupFailureCode(error: unknown): string | undefined {
   if (isBlockedUpgrade(error)) return 'UPGRADE_BLOCKED';
   if (error instanceof CredentialCleanupError) return 'CREDENTIAL_CLEANUP_FAILED';
   if (error instanceof OwnerAppError) return 'OWNER_APP_INVALID';
-  if (error instanceof ManagementVaultError) return 'VAULT_ERROR';
+  if (error instanceof CredentialRestoreError || error instanceof ManagementVaultError) return 'VAULT_ERROR';
   if (error instanceof DataDirectoryUnavailableError) return 'DATA_DIRECTORY_UNAVAILABLE';
   if (error instanceof Error && Object.hasOwn(startupFailureCodes, error.message)) {
     return startupFailureCodes[error.message];
@@ -248,10 +252,14 @@ export async function startServer(options: StartupOptions) {
           mkdirSync(backupDir, { recursive: true, mode: 0o700 });
           await opened.backup(join(backupDir, 'factory.sqlite'));
           const vaultFile = join(dataDir, 'credentials.sqlite');
-          if (existsSync(vaultFile)) {
-            const vaultDb = openDatabase(vaultFile);
+          const vaultInfo = statSync(vaultFile, { throwIfNoEntry: false });
+          if (vaultInfo) {
+            const destination = join(backupDir, 'credentials.sqlite');
+            // Enabling WAL on an empty file would initialize it before checking application references.
+            if (vaultInfo.size === 0) return copyFileSync(vaultFile, destination);
+            const vaultDb = openDatabase(vaultFile, 'vault', { fileMustExist: true });
             try {
-              await vaultDb.backup(join(backupDir, 'credentials.sqlite'));
+              await vaultDb.backup(destination);
             } finally {
               vaultDb.close();
             }
@@ -269,10 +277,8 @@ export async function startServer(options: StartupOptions) {
       createFactoryInstanceStore(db).get();
       if (options.management && options.identity) throw new Error(conflictingIdentityMode);
       if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
-      if (desktop?.requestVaultKey) {
-        assertDesktopVaultKeyInitialization(db);
-        await desktop.requestVaultKey();
-      }
+      if (desktop?.requestVaultKey || (!managed && !options.identity)) assertCanStartWithoutVault(db);
+      if (desktop?.requestVaultKey) await desktop.requestVaultKey();
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',
@@ -424,6 +430,8 @@ export async function runCli(
         stderrStream.write('Keep using the previous version for unsupported run or job history. If only pending writes block the upgrade, reconcile them there and retry.\n');
       } else if (failureCode === 'CREDENTIAL_CLEANUP_FAILED') {
         stderrStream.write(`${CredentialCleanupError.recovery}\n`);
+      } else if (error instanceof CredentialRestoreError) {
+        stderrStream.write(`${CredentialRestoreError.recovery}\n`);
       }
     } catch {
       // Never fail CLI error reporting if stderr is closed or unwritable.

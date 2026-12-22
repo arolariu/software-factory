@@ -20,11 +20,11 @@ async function signedInOwner() {
   db.prepare("INSERT INTO management_owner VALUES (1,'github','github.com','42',?)").run(binding);
   db.exec(`INSERT INTO users VALUES ('owner');
     INSERT INTO identities (id,user_id,provider,issuer,subject) VALUES ('identity','owner','github','portal:github.com','42')`);
+  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
   db.prepare(`INSERT INTO delegated_grants (id,user_id,identity_id,host_id,purpose,registration_binding,credential_ref)
     VALUES ('grant','owner','identity','github.com','portal',?,'vault-ref')`).run(binding);
   db.prepare("INSERT INTO portal_sessions VALUES (?,'csrf-fixture','owner','identity','github.com',?,?)")
     .run(sha256Hex('owner-session'), binding, Date.now() + 60_000);
-  const management = openManagementRuntime(db, root, { publicOrigin: origin, githubClientId: 'factory-client' });
   if (!management.portal) throw new Error('Missing management portal');
   const app = await buildApp({
     db, management, portal: management.portal, staticRoot: root, build: { revision: null, builtAt: null, runUrl: null },

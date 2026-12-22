@@ -6,6 +6,7 @@ import {
   randomUUID,
   timingSafeEqual,
 } from 'node:crypto';
+import { statSync } from 'node:fs';
 import type SQLite from 'better-sqlite3';
 import { openDatabase } from '../../core/persistence/open.js';
 import {
@@ -29,8 +30,12 @@ export function openCredentialVault(path: string, material: Uint8Array, existing
   if (material.byteLength !== VAULT_KEY_BYTE_LENGTH) {
     throw new Error('Credential encryption requires a 32-byte key.');
   }
+  if (existingOnly && statSync(path, { throwIfNoEntry: false })?.size === 0) {
+    throw new Error('The credential vault is empty.');
+  }
   const db = openDatabase(path, 'vault', { fileMustExist: existingOnly });
   const key = Buffer.from(material);
+  let readEntry: SQLite.Statement<[string], { nonce: Buffer; tag: Buffer; ciphertext: Buffer }>;
   try {
     // Vault changes must survive power loss before the separate application DB can acknowledge them.
     db.pragma('synchronous = FULL');
@@ -42,6 +47,8 @@ export function openCredentialVault(path: string, material: Uint8Array, existing
         id INTEGER PRIMARY KEY CHECK (id=1), salt BLOB NOT NULL, mac BLOB NOT NULL
       )`);
     }
+    // Validate the entry schema at open without scanning or decrypting any credentials.
+    readEntry = db.prepare('SELECT nonce, tag, ciphertext FROM credential_entries WHERE id = ?');
     db.transaction(() => {
       const marker = db
         .prepare<[], { salt: Buffer; mac: Buffer }>('SELECT salt,mac FROM vault_marker WHERE id=1')
@@ -83,11 +90,7 @@ export function openCredentialVault(path: string, material: Uint8Array, existing
       return ref;
     },
     get<T = Tokens>(ref: string, binding: string): T | null {
-      const row = db
-        .prepare<[string], { nonce: Buffer; tag: Buffer; ciphertext: Buffer }>(
-          'SELECT nonce, tag, ciphertext FROM credential_entries WHERE id = ?',
-        )
-        .get(ref);
+      const row = readEntry.get(ref);
       if (!row) return null;
       const decipher = createDecipheriv(VAULT_CIPHER_ALGORITHM, key, row.nonce);
       decipher.setAAD(aad(ref, binding));
@@ -119,11 +122,21 @@ export function drainRetiredCredentials(db: SQLite.Database, vault: Pick<Credent
   }
 }
 
-export class CredentialCleanupError extends Error {
-  static readonly recovery = 'Check that both databases are writable. If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.';
+const restoreVault = 'If the vault is missing or invalid, restore both databases from the same backup and use the matching vault key before restarting.';
 
-  constructor(cause?: unknown) {
-    super(`Credential cleanup failed. ${CredentialCleanupError.recovery}`, { cause });
+export class CredentialCleanupError extends Error {
+  static readonly recovery = `Check that both databases are writable. ${restoreVault}`;
+
+  constructor() {
+    super(`Credential cleanup failed. ${CredentialCleanupError.recovery}`);
+  }
+}
+
+export class CredentialRestoreError extends Error {
+  static readonly recovery = `Existing credentials require the original vault and key. ${restoreVault}`;
+
+  constructor() {
+    super(CredentialRestoreError.recovery);
   }
 }
 
@@ -131,17 +144,34 @@ export function hasPendingCredentialCleanup(db: SQLite.Database): boolean {
   return db.prepare('SELECT 1 FROM identity_retired_credentials LIMIT 1').get() !== undefined;
 }
 
+function hasSurvivingCredentials(db: SQLite.Database): boolean {
+  return db.prepare(`
+    SELECT 1 FROM delegated_grants
+    UNION ALL SELECT 1 FROM management_flows WHERE credential_ref IS NOT NULL
+    UNION ALL SELECT 1 FROM identity_linked_flows WHERE credential_ref IS NOT NULL OR cleanup_ref IS NOT NULL
+    UNION ALL SELECT 1 FROM mcp_server_secrets
+    LIMIT 1
+  `).get() !== undefined;
+}
+
+/** Check after migration under the instance lock, before publishing a key or starting without a vault. */
+export function assertCanStartWithoutVault(db: SQLite.Database): void {
+  if (hasPendingCredentialCleanup(db)) throw new CredentialCleanupError();
+  if (hasSurvivingCredentials(db)) throw new CredentialRestoreError();
+}
+
 export function openApplicationVault(db: SQLite.Database, path: string, material: Uint8Array): CredentialVault {
-  if (!hasPendingCredentialCleanup(db)) return openCredentialVault(path, material);
+  const cleanup = hasPendingCredentialCleanup(db);
+  if (!cleanup && !hasSurvivingCredentials(db)) return openCredentialVault(path, material);
   // An absent entry is a safe replay only after verifying the pre-existing vault.
   let vault: CredentialVault | undefined;
   try {
     vault = openCredentialVault(path, material, true);
-    drainRetiredCredentials(db, vault);
+    if (cleanup) drainRetiredCredentials(db, vault);
     return vault;
-  } catch (cause) {
+  } catch {
     vault?.close();
-    throw new CredentialCleanupError(cause);
+    throw cleanup ? new CredentialCleanupError() : new CredentialRestoreError();
   }
 }
 

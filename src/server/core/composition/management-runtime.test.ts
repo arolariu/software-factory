@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { logs } from '@opentelemetry/api';
@@ -6,6 +6,7 @@ import { InMemoryLogRecordExporter, LoggerProvider, SimpleLogRecordProcessor } f
 import { afterEach, expect, it, vi } from 'vitest';
 import { openCredentialVault } from '../../slices/identity/credentials.js';
 import { createRegistry } from '../../slices/identity/github-hosts.js';
+import { openDatabase } from '../persistence/open.js';
 import { openMigratedFileTestDb } from '../persistence/test-db.test-helper.js';
 import { ManagementVaultError, openManagementRuntime } from './management-runtime.js';
 
@@ -24,6 +25,34 @@ function workspace() {
   });
   return { root, db };
 }
+
+it.each(['missing key', 'blank', 'unmarked', 'missing entries table', 'wrong key'])(
+  'requires a complete matching hosted vault for a saved setup flow (%s)',
+  async (failure) => {
+    const { root, db } = workspace();
+    db.exec("INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)");
+    const path = join(root, 'credentials.sqlite');
+    const keyPath = join(root, 'management-vault.key');
+    const key = Buffer.alloc(32, 1);
+    if (failure !== 'missing key') writeFileSync(keyPath, key, { mode: 0o600 });
+    if (failure !== 'blank') {
+      openCredentialVault(path, failure === 'wrong key' ? Buffer.alloc(32, 2) : key).close();
+    }
+    const vault = openDatabase(path);
+    try {
+      if (failure === 'unmarked') vault.exec('DELETE FROM vault_marker');
+      if (failure === 'missing entries table') vault.exec('DROP TABLE credential_entries');
+      const start = async () => openManagementRuntime(db, root, { publicOrigin: 'https://factory.example' }).close();
+      await expect(start()).rejects.toThrow('restore both databases from the same backup');
+      if (failure === 'missing key') expect(existsSync(keyPath)).toBe(false);
+      if (failure === 'blank') expect(vault.prepare("SELECT 1 FROM sqlite_schema WHERE type='table'").get()).toBeUndefined();
+      if (failure === 'unmarked') expect(vault.prepare('SELECT 1 FROM vault_marker').get()).toBeUndefined();
+      if (failure === 'missing entries table') {
+        expect(vault.prepare("SELECT 1 FROM sqlite_schema WHERE name='credential_entries'").get()).toBeUndefined();
+      }
+    } finally { vault.close(); }
+  },
+);
 
 it('propagates hosted key/vault errors directly and wraps native loadVaultKey failures', () => {
   const { root, db } = workspace();

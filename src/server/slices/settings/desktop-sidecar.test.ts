@@ -230,7 +230,10 @@ it('refuses native key publication for an app-only v53 restore and on the pendin
 });
 
 it('requests a first native key under the DB lock for an initialized app with no credential references', async () => {
-  openMigratedFileTestDb(join(dataDir, 'factory.sqlite')).close();
+  const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
+  try {
+    db.exec("INSERT INTO management_flows VALUES ('reserved','session','pending','{}',NULL,1,1,1)");
+  } finally { db.close(); }
   const control = new PassThrough();
   const readiness = new PassThrough();
   const request = once(readiness, 'data');
@@ -250,7 +253,7 @@ it('requests a first native key under the DB lock for an initialized app with no
   openCredentialVault(join(dataDir, 'credentials.sqlite'), Buffer.alloc(32, 7), true).close();
 });
 
-it('does not request a replacement key for a missing vault with live credential references', async () => {
+it.each(['missing', 'retained'])('refuses a missing referenced vault with a %s native key', async (key) => {
   const db = openMigratedFileTestDb(join(dataDir, 'factory.sqlite'));
   try {
     db.exec(`INSERT INTO management_flows VALUES ('flow','session','pending','{}','live-ref',1,1,1)`);
@@ -258,9 +261,9 @@ it('does not request a replacement key for a missing vault with live credential 
   const control = new PassThrough();
   const readiness = new PassThrough();
   const response = once(readiness, 'data');
-  const stopped = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir, vaultKeyPreflight: true }))
-    .rejects.toThrow();
-  control.write(Buffer.alloc(32, 5));
+  const stopped = expect(runDesktopSidecar(control, readiness, { dataDir, artifactDir, vaultKeyPreflight: key === 'missing' }))
+    .rejects.toThrow('restore both databases from the same backup');
+  control.write(Buffer.alloc(key === 'missing' ? 32 : 64, 5));
   const [line] = await response;
   control.end();
   await stopped;

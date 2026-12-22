@@ -25,6 +25,7 @@ describe('openCredentialVault and withVaultCompensation', () => {
           WHEN (SELECT synchronous FROM pragma_synchronous) < 2
           BEGIN SELECT RAISE(ABORT, 'vault deletion is not durable'); END`);
       } finally { guard.close(); }
+      db.prepare("INSERT INTO management_flows VALUES ('flow','session','pending','{}',?,1,1,1)").run(ownerRef);
       db.prepare('INSERT INTO identity_retired_credentials VALUES (?)').run(retiredRef);
       const absent = join(directory, 'absent.sqlite');
       expect(() => openApplicationVault(db, absent, key)).toThrow('Credential cleanup failed');

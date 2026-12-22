@@ -10,6 +10,7 @@ import {
   createArtifactVisualUploader,
 } from '../../slices/artifacts/module.js';
 import {
+  assertCanStartWithoutVault,
   createCopilotCatalog,
   createIdentity,
   createOAuthTransport,
@@ -90,6 +91,7 @@ export function openIdentityPortal(
   try {
     key = readFileSync(files.keyFile);
   } catch {
+    assertCanStartWithoutVault(db);
     throw new Error(INVALID_CREDENTIAL_KEY_MESSAGE);
   }
   const cursorKey = createHmac('sha256', key).update(REPOSITORY_CURSORS_HMAC_DOMAIN).digest();
