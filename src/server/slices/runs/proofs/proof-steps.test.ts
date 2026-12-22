@@ -1,10 +1,9 @@
 import { expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../core/http/problems.js';
-import type { CloudEvent } from '../../tasks/module.js';
 import { classifyChecks } from '../checks.js';
 import { createFakePorts, type FakePull, type FakeSession, type FakeState } from '../fake-ports.js';
 import type { AgentTask, SessionUsage } from '../types.js';
-import { proofs, type ProofContext, type ProofReceipt } from './proof-steps.js';
+import { proofs, type CloudEvent, type ProofContext, type ProofReceipt } from './proof-steps.js';
 
 // The real checks reader, which a test can make disagree once.
 vi.mock('../checks.js', async (importOriginal) => {

@@ -46,6 +46,8 @@ src/server/core/copilot/**
 !src/server/core/copilot/constants.ts
 !src/server/core/copilot/runtime.test.ts
 !src/server/core/copilot/runtime.ts
+!src/server/core/copilot/usage.test.ts
+!src/server/core/copilot/usage.ts
 !src/server/core/http/
 src/server/core/http/**
 !src/server/core/http/constants.ts
@@ -678,7 +680,6 @@ src/server/slices/skills/**
 src/server/slices/tasks/**
 !src/server/slices/tasks/cloud-launch.test.ts
 !src/server/slices/tasks/cloud-launch.ts
-!src/server/slices/tasks/cloud-session-link.ts
 !src/server/slices/tasks/cloud-task-status.test.ts
 !src/server/slices/tasks/cloud-task-status.ts
 !src/server/slices/tasks/constants.ts

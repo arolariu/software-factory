@@ -1,42 +1,13 @@
 import { addAbortListener } from 'node:events';
 import { createSdk, withCopilotRuntime } from '../../core/copilot/runtime.js';
+import { readCopilotUsage } from '../../core/copilot/usage.js';
 import { ApiFailure } from '../../core/http/problems.js';
-import { verifiedCloudSessionUrl } from './cloud-session-link.js';
+import { verifiedCloudSessionUrl, type CloudEvent } from '../runs/module.js';
 import {
   CLOUD_PROBE_DEADLINE_MS,
   CLOUD_PROBE_RUNTIME_TIMEOUT_MS,
   CLOUD_USAGE_SAMPLE_TIMEOUT_MS,
 } from './constants.js';
-import { readCopilotUsage } from './store/usage.js';
-
-/** Copilot SDK session event observed during remote cloud task dispatch. */
-export type CloudEvent = {
-  type: string;
-  id?: string;
-  agentId?: string;
-  timestamp?: string;
-  data?: {
-    producer?: string;
-    clientTurnId?: string;
-    messageId?: string;
-    turnId?: string;
-    interactionId?: string;
-    parentToolCallId?: string;
-    infoType?: string;
-    url?: string;
-    content?: string;
-    toolName?: string;
-    toolRequests?: readonly unknown[];
-    errorType?: string;
-    errorCode?: string;
-    warningType?: string;
-    originatingMessageId?: string;
-    requestId?: string;
-    mode?: string;
-    aborted?: boolean;
-    reason?: string;
-  };
-};
 
 /** Input parameters for launching and confirming a remote Copilot cloud session turn. */
 export type CloudRequest = {

@@ -473,7 +473,6 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/store/outcomes.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/supervised-launch.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-launch.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-session-link.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/cloud-task-status.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/github-cloud-admission.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/server/slices/tasks/launch-preferences.ts'))).toBe(true);

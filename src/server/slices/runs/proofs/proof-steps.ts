@@ -1,5 +1,4 @@
 import { ApiFailure } from '../../../core/http/problems.js';
-import type { CloudEvent } from '../../tasks/module.js';
 import { classifyChecks, gatedRunsFor, heldRunsFor, isHeldRun, runningRunsFor, touchesWorkflows } from '../checks.js';
 import { isCopilotLogin, linkEvidence } from '../evidence.js';
 import { followUp, implementerInstructions, marker, pieceIssueBody, plannerPrompt, reviewerPrompt } from '../instructions/shared-instructions.js';
@@ -9,6 +8,35 @@ import type {
   WorkflowRunInfo,
 } from '../types.js';
 import { parseVerdict } from '../verdict.js';
+
+/** Copilot SDK session event observed during remote cloud task dispatch. */
+export type CloudEvent = {
+  type: string;
+  id?: string;
+  agentId?: string;
+  timestamp?: string;
+  data?: {
+    producer?: string;
+    clientTurnId?: string;
+    messageId?: string;
+    turnId?: string;
+    interactionId?: string;
+    parentToolCallId?: string;
+    infoType?: string;
+    url?: string;
+    content?: string;
+    toolName?: string;
+    toolRequests?: readonly unknown[];
+    errorType?: string;
+    errorCode?: string;
+    warningType?: string;
+    originatingMessageId?: string;
+    requestId?: string;
+    mode?: string;
+    aborted?: boolean;
+    reason?: string;
+  };
+};
 
 export interface ProofContext { ports: RunPorts; repo: { owner: string; name: string; id: string; defaultBranch: string };
   viewer: { login: string; id: string }; model: string; reviewerModel: string; newId: () => string; now: () => number;

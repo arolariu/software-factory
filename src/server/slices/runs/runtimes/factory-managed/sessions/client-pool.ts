@@ -1,7 +1,7 @@
 import { addAbortListener } from 'node:events';
+import { readCopilotUsage } from '../../../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { recordCircuitBreak, recordPermissionDecision } from '../../../../../core/telemetry/domain.js';
-import { readCopilotUsage } from '../../../../tasks/module.js';
 import type { ActivityIngestPort } from '../../../activity/types.js';
 import type { RunStore } from '../../../store/store.js';
 import type { LocalPassKind, SessionUsage } from '../../../types.js';

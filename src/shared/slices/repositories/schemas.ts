@@ -28,6 +28,15 @@ export const SyncRequestSchema = strictObject({
   trigger: Type.Optional(names(...SYNC_TRIGGERS)),
 });
 
+/** Schema for a repository withheld from cross-repository reads because its access is unverified. */
+export const WithheldRepositorySchema = strictObject({
+  id,
+  connectionId: id,
+  name: nonempty,
+  provider,
+});
+export type WithheldRepositoryDto = Static<typeof WithheldRepositorySchema>;
+
 const connectionFields = {
   id,
   repoId: id,

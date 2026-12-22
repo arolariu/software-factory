@@ -21,6 +21,7 @@ import {
   withCopilotRuntime,
   type RuntimeFactory,
 } from '../../../core/copilot/runtime.js';
+import { readCopilotUsage } from '../../../core/copilot/usage.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
 import { sha256Hex } from '../../../core/security/digest.js';
@@ -30,7 +31,6 @@ import {
   selectRepositoryDocumentation,
   type RepositoryDocumentationEntry,
 } from '../../repositories/module.js';
-import { readCopilotUsage } from '../../tasks/module.js';
 import {
   DEFAULT_EXECUTION_TIMEOUT_MS,
   DEFAULT_START_TIMEOUT_MS,

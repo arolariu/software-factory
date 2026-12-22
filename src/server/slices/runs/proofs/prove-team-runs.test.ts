@@ -4,9 +4,8 @@ import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, expect, it, vi } from 'vitest';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
-import type { CloudEvent } from '../../tasks/module.js';
 import { createGitHubRest } from '../../../core/provider/github-rest.js';
-import type { ProofReceipt, TaskArtifact } from './proof-steps.js';
+import type { CloudEvent, ProofReceipt, TaskArtifact } from './proof-steps.js';
 import { agentTaskReader, runProofCli, sdkSessionTools, terminalIo } from './prove-team-runs.js';
 
 vi.mock('node:timers/promises', () => ({ setTimeout: async () => {} }));

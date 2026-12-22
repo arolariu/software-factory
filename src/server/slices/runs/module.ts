@@ -42,6 +42,8 @@ export { documentPaths } from './runtimes/github-managed/documents.js';
 export { runBranchName } from './runtimes/factory-managed/workspace/git-ops.js';
 export { fileIdFor, maxLiveFiles, previewBytes, reviewedFile } from './pull-file.js';
 export { MAX_PULL_FILE_PREVIEW_BYTES } from './constants.js';
+export { verifiedCloudSessionUrl } from './session-url.js';
+export type { CloudEvent } from './proofs/proof-steps.js';
 import { createRunReads } from './reads.js';
 import type { RunRoutesPort } from './routes.js';
 import {

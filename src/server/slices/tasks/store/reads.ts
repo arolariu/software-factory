@@ -10,7 +10,7 @@ import type {
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
 import { createCursorCodec } from '../../repositories/module.js';
-import { verifiedCloudSessionUrl } from '../cloud-session-link.js';
+import { verifiedCloudSessionUrl } from '../../runs/module.js';
 import { DEFAULT_TASKS_PAGE_LIMIT, OBSERVATION_LIFETIME_MS } from '../constants.js';
 
 type Summary = ActiveSessionSummary;

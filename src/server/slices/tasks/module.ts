@@ -24,11 +24,9 @@ import { ApiFailure } from '../../core/http/problems.js';
 import {
   probeCloudTask,
   probeCloudTaskWithSdk,
-  type CloudEvent,
   type CloudLaunchClient,
   type CloudRequest,
 } from './cloud-launch.js';
-import { verifiedCloudSessionUrl } from './cloud-session-link.js';
 import {
   readCloudTaskEvidence,
   type CloudOutcome,
@@ -52,7 +50,7 @@ import type { TaskRoutesPort } from './routes.js';
 import { createTaskOutcomes } from './store/outcomes.js';
 import { createTaskReads, type TaskReadAccess } from './store/reads.js';
 import { createTaskStarts, type StartBinding, type StartClaim } from './store/start.js';
-import { createTaskUsage, readCopilotUsage, type UsageAccessReader, type UsageTarget } from './store/usage.js';
+import { createTaskUsage, type UsageAccessReader, type UsageTarget } from './store/usage.js';
 import { createSupervisedLaunch, startClaimKey, type LaunchRuntime } from './supervised-launch.js';
 
 export {
@@ -68,13 +66,10 @@ export {
   probeCloudTask,
   probeCloudTaskWithSdk,
   readCloudTaskEvidence,
-  readCopilotUsage,
   startClaimKey,
-  verifiedCloudSessionUrl,
   type AdmissionPorts,
   type CloudAccount,
   type CloudConnection,
-  type CloudEvent,
   type CloudLaunchClient,
   type CloudOutcome,
   type CloudRequest,

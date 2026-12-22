@@ -7,7 +7,7 @@ import {
 } from '../../../shared/slices/tasks/schemas.js';
 import { bearerHeaders } from '../../core/provider/http.js';
 import { isGitHubName } from '../identity/module.js';
-import { verifiedCloudSessionUrl } from './cloud-session-link.js';
+import { verifiedCloudSessionUrl } from '../runs/module.js';
 import { CLOUD_STATUS_TIMEOUT_MS, GITHUB_AGENTS_API_VERSION } from './constants.js';
 
 /** Target repository, owner, and session coordinates verified before querying GitHub cloud task status. */

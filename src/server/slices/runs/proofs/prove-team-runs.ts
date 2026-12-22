@@ -9,13 +9,12 @@ import { authorizeCopilotCheck } from '../../identity/copilot-access.js';
 import { inspectCatalogWithSdk } from '../../identity/copilot-catalog.js';
 import { createSdk, withCopilotRuntime, type Runtime, type RuntimeFactory } from '../../../core/copilot/runtime.js';
 import { createGitHubDeviceFlow, githubDeviceApproval } from '../../identity/device-flow.js';
-import type { CloudEvent } from '../../tasks/module.js';
 import { createAgentTasks } from '../github/agent-tasks.js';
 import { createGitHubPort } from '../github/github-port.js';
 import { createGitHubRest, payload, type GitHubRest } from '../../../core/provider/github-rest.js';
 import { pickReviewer } from '../models.js';
 import type { GitHubPort } from '../types.js';
-import { proofs, type ProofContext, type ProofReceipt, type TaskArtifact } from './proof-steps.js';
+import { proofs, type CloudEvent, type ProofContext, type ProofReceipt, type TaskArtifact } from './proof-steps.js';
 
 type Deny = { kind: 'denied-no-approval-rule-and-could-not-request-from-user' };
 export interface SessionToolsClient {

@@ -2,6 +2,7 @@ import type SQLite from 'better-sqlite3';
 import Type from 'typebox';
 import Value from 'typebox/value';
 import type { Requester } from '../../../../shared/core/types.js';
+import { readCopilotUsage } from '../../../core/copilot/usage.js';
 import { MAX_OBSERVED_AT_MS } from '../constants.js';
 
 /** Bound task, session, connection, and Copilot grant coordinates required to record SDK usage. */
@@ -18,23 +19,7 @@ export type UsageTarget = {
 /** Grant access-state lookup callback for a repository connection. */
 export type UsageAccessReader = (connectionId: string, requester: Requester) => 'valid' | 'denied' | 'unverified';
 
-const measures = Type.Object({
-  aiCreditsStatus: Type.Optional(Type.Unknown()),
-  totalNanoAiu: Type.Optional(Type.Unknown()),
-  totalPremiumRequestCost: Type.Optional(Type.Unknown()),
-});
-const amount = { minimum: 0, maximum: Number.MAX_SAFE_INTEGER };
-const whole = Type.Integer(amount);
-const fractional = Type.Number(amount);
 const observedAt = Type.Integer({ minimum: 0, maximum: MAX_OBSERVED_AT_MS });
-
-/** Extracts verified `nanoAiu` and/or `premiumRequests` metrics from a raw Copilot SDK usage payload. */
-export function readCopilotUsage(raw: unknown) {
-  if (!Value.Check(measures, raw)) return null;
-  const nanoAiu = raw.aiCreditsStatus === 'complete' && Value.Check(whole, raw.totalNanoAiu) ? raw.totalNanoAiu : null;
-  const premiumRequests = Value.Check(fractional, raw.totalPremiumRequestCost) ? raw.totalPremiumRequestCost : null;
-  return nanoAiu === null && premiumRequests === null ? null : { nanoAiu, premiumRequests };
-}
 
 /** Creates the SQLite `task_sdk_usage` store bound to `db` and `readAccess`. */
 export function createTaskUsage(db: SQLite.Database, readAccess: UsageAccessReader) {

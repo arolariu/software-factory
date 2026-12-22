@@ -1,5 +1,6 @@
 import { expect, it, vi } from 'vitest';
-import { probeCloudTask, type CloudEvent, type CloudLaunchClient } from './cloud-launch.js';
+import type { CloudEvent } from '../runs/module.js';
+import { probeCloudTask, type CloudLaunchClient } from './cloud-launch.js';
 
 function fixture() {
   const listeners = new Set<(event: CloudEvent) => void>();

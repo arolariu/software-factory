@@ -13,7 +13,7 @@ import {
   strictObject,
   urlSchema as url,
 } from '../../core/schemas.js';
-import { WithheldRepositorySchema } from '../tasks/schemas.js';
+import { WithheldRepositorySchema } from '../repositories/schemas.js';
 import {
   ACTIVITY_LIMIT_PATTERN,
   ACTIVITY_SEQ_PATTERN,

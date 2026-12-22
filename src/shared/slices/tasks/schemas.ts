@@ -11,6 +11,7 @@ import {
   strictObject,
   urlSchema as url,
 } from '../../core/schemas.js';
+import { WithheldRepositorySchema } from '../repositories/schemas.js';
 import {
   CLOUD_AGENT_TASK_STATES,
   CLOUD_USAGE_UNITS,
@@ -33,15 +34,6 @@ const sessionState = names(...TASK_SESSION_STATES);
 const taskState = names(...TASK_STATES);
 const terminalTaskState = names(...TASK_TERMINAL_STATES);
 const sessionRole = names(...SESSION_ROLES);
-
-/** Schema for a repository withheld from cross-repository reads because its access is unverified. */
-export const WithheldRepositorySchema = strictObject({
-  id,
-  connectionId: id,
-  name: nonempty,
-  provider,
-});
-export type WithheldRepositoryDto = Static<typeof WithheldRepositorySchema>;
 
 /** Discriminated owner reference (`task` vs `run`) for an active session row. */
 export const SessionOwnerSchema = Type.Union([

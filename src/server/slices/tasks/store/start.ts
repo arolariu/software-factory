@@ -4,7 +4,7 @@ import type { Requester } from '../../../../shared/core/types.js';
 import type { StartTask } from '../../../../shared/slices/tasks/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { sha256Hex } from '../../../core/security/digest.js';
-import { verifiedCloudSessionUrl } from '../cloud-session-link.js';
+import { verifiedCloudSessionUrl } from '../../runs/module.js';
 import { POSITIVE_WORK_ITEM_KEY_PATTERN } from '../constants.js';
 import { launchPreferences, type LaunchPreferences } from '../launch-preferences.js';
 
