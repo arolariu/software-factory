@@ -2194,13 +2194,29 @@ it('withdraws a checked retry when a poll replaces the verified head during CSRF
   await expect.element(retry).toBeEnabled();
 });
 
+it('reports an unverified repository after a reload even without a retained creation request', async () => {
+  const repo = makeRepo({ syncErrorCode: 'ACCESS_UNVERIFIED' });
+  const { writes } = installMockApi({ jobs: [], repositories: [repo] });
+  app = mount(JobsPage, { target, props, context: shellContext({}) });
+  const sync = page.getByRole('button', { name: 'Sync', exact: true });
+  await sync.click();
+  await expect.element(sync).toBeEnabled();
+  await expect.element(page.getByRole('alert')).toMatchTextContent(/org\/repo-a.*access.*sync/i);
+  expect(page.getByText(/Synced 1 repository/).elements()).toHaveLength(0);
+  repo.syncErrorCode = null;
+  await sync.click();
+  await expect.element(page.getByText(/Synced 1 repository/)).toBeVisible();
+  expect(page.getByRole('alert').elements()).toHaveLength(0);
+  expect(writes).toEqual(['POST /api/jobs/sync', 'POST /api/jobs/sync']);
+});
+
 it.each([503, 408, 409])('retries only the original job creation after a verified Sync following HTTP %i', async (status) => {
   const repo = makeRepo();
   const state: MockServerState = {
     jobs: [], repositories: [repo],
     nextError: { pathMatch: '/conn-1/jobs', status, code: status === 409 ? 'ATTACHMENT_UNCERTAIN' : 'PROVIDER_ERROR', title: 'Unavailable' },
   };
-  const { calls, writes } = installMockApi(state);
+  const { calls, writes, spy } = installMockApi(state);
   const context = shellContext({ drafts: createDrafts(() => false) });
   app = mount(JobsPage, { target, props, context });
   await page.getByRole('button', { name: 'New job', exact: true }).click();
@@ -2238,6 +2254,9 @@ it.each([503, 408, 409])('retries only the original job creation after a verifie
     instructions: 'Review the release dependencies.',
   });
   expect(attempts[1]!.body).toEqual(attempts[0]!.body);
+  const heads = spy.mock.calls.filter(([url]) => String(url) === '/api/connections/conn-1/jobs')
+    .map(([, init]) => new Headers(init?.headers).get('If-Match'));
+  expect(heads).toEqual([null, `"${repo.syncedHeadSha}"`]);
   expect(retry.elements()).toHaveLength(0);
 });
 

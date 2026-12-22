@@ -97,7 +97,7 @@ export async function submitJobCreate(
       dispatch();
       requests.set(key, { request, template, state: 'sending' });
       sent = true;
-    }, template && 'clone_template');
+    }, template && 'clone_template', retry?.hold.checkedHead ?? undefined);
     if (!confirmsCreation(created, repo, request)) throw new TypeError('The job creation was not confirmed.');
     if (!valid()) {
       requests.set(key, { request, template, state: 'confirmed' });
@@ -166,7 +166,16 @@ export async function syncJobsForReview(drafts: ShellPorts['drafts'], signal: Ab
       held.set(job.id, { ...request, state: 'retryable' });
     }
   }
-  return result;
+  const unchecked = result.repositories.filter((repo) => isRepoReadyForJobs(repo) && repo.syncErrorCode);
+  const withoutNotice = unchecked.filter((repo) => !checks.some((item) => jobTargetKey(item.repo) === jobTargetKey(repo)));
+  return {
+    snapshot: result,
+    errorNotice: withoutNotice.length
+      ? `Could not verify jobs on ${withoutNotice.map((repo) => repo.name).join(', ')}. Check write access and the artifact branch, then sync again.`
+      : '',
+    statusNotice: unchecked.length ? '' : result.syncedCount === 1
+      ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`,
+  };
 }
 
 export function savedJobPrompt(job: ScheduledJob): ConfirmRequest {

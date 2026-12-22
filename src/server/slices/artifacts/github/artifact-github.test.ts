@@ -5109,25 +5109,59 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     async function scheduledJobFixture() {
       const f = createFixture();
       await f.service.ensureBranch(alice, 'conn-1');
-      const { port } = createJobsModule({
+      const open = () => createJobsModule({
         db: f.db, artifacts: f.service, now: () => f.clock.now,
         listConnections: () => [{ id: 'conn-1', repoId: 'repo-1', name: 'org/repo', provider: 'github', host: 'github.com' }],
         resolveRepository: async () => null,
         resolveCopilotToken: async () => null,
         createIssue: async () => { throw new Error('Unexpected issue publication'); },
-      });
+      }).port;
+      const port = open();
       await port.sync(alice);
       const input = {
         name: 'weekly', requestId: 'weekly-1', description: 'Weekly review', instructions: 'Check dependencies.',
         contract: { ...sampleContract, runtime: 'github_managed', outputPolicy: 'draft_pr' } as const,
       };
-      const sync = () => port.sync(alice, {
+      const sync = (current = port) => current.sync(alice, {
         pendingCreates: [{ connectionId: 'conn-1', name: input.name, requestId: input.requestId }],
       });
       const create = () => port.create(alice, 'conn-1', input);
       const writes = () => f.requests.filter((request) => request.path === '/graphql').length;
-      return { f, input, sync, create, writes, port };
+      return { f, input, sync, create, writes, port, open };
     }
+
+    it('recovers a lost creation on ordinary Sync after reload without submitting it or blocking another job', async () => {
+      const { f, input, create, writes, open } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      f.clock.now += 60_000;
+      const restarted = open();
+      const snapshot = await restarted.sync(alice);
+      expect(snapshot.items).toEqual([]);
+      expect(snapshot.repositories[0]?.creationCheck).toBeUndefined();
+      expect(f.effects.listUnsettled('conn-1')).toHaveLength(0);
+      expect(writes()).toBe(1);
+      await expect(restarted.create(alice, 'conn-1', { ...input, name: 'daily', requestId: 'separate' }))
+        .resolves.toMatchObject({ id: 'daily', status: 'active' });
+      expect(writes()).toBe(2);
+      expect((await restarted.list(alice)).items.map(job => job.id)).toEqual(['daily']);
+    });
+
+    it('requires affirmative push access for creation recovery with or without a browser-held request', async () => {
+      const { f, create, sync, writes, port } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      f.hooks.onRepo = () => Response.json({ id: 7, default_branch: 'main', permissions: { pull: true } });
+      expect((await sync()).repositories[0]?.syncErrorCode).toBe('ACCESS_UNVERIFIED');
+      expect((await port.sync(alice)).repositories[0]?.syncErrorCode).toBe('ACCESS_UNVERIFIED');
+      expect(f.effects.listUnsettled('conn-1')).toHaveLength(1);
+      f.hooks.onRepo = undefined;
+      expect((await port.sync(alice)).repositories[0]?.syncErrorCode).toBeNull();
+      expect(f.effects.listUnsettled('conn-1')).toHaveLength(0);
+      expect(writes()).toBe(1);
+    });
 
     it('distinguishes rate limiting after job creation from a refused write and recovers the one saved schedule', async () => {
       const { f, create, sync, writes, port, input } = await scheduledJobFixture();
@@ -5178,9 +5212,10 @@ describe('artifact-github', { timeout: 30_000 }, () => {
     });
 
     it('does not release a recorded commit candidate when verification cannot find its contents', async () => {
-      const { f, create, sync, writes } = await scheduledJobFixture();
+      const { f, create, sync, writes, port } = await scheduledJobFixture();
       f.hooks.onPatchRef = () => Response.json({ data: { createCommitOnBranch: { commit: { oid: fakeSha('unknown') } } } });
       await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      await port.sync(alice);
       expect((await sync()).repositories[0]?.creationCheck?.status).toBe('unconfirmed');
       expect(f.effects.listUnsettled('conn-1')[0]?.evidence?.providerRef).toBe(ARTIFACT_CANDIDATE_REF);
       expect(writes()).toBe(1);
@@ -5197,6 +5232,65 @@ describe('artifact-github', { timeout: 30_000 }, () => {
       f.hooks.onPatchRef = undefined;
       await expect(port.create(alice, 'conn-1', { ...input, requestId: 'separate', name: 'daily' }))
         .resolves.toMatchObject({ id: 'daily' });
+    });
+
+    it.each([0, 60_000])('closes an approved retry after restart even when the clock advances only %i ms', async (elapsed) => {
+      const { f, create, input, sync, writes, open } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      const approved = (await sync()).repositories[0]!;
+      expect(approved.creationCheck?.status).toBe('retryable');
+      f.clock.now += elapsed;
+      const restarted = open();
+      await expect(restarted.create(alice, 'conn-1', input, approved.syncedHeadSha!))
+        .rejects.toMatchObject({ code: 'REQUEST_ID_REUSED' });
+      expect((await sync(restarted)).repositories[0]?.creationCheck?.status).toBe('closed');
+      expect(writes()).toBe(1);
+      await expect(restarted.create(alice, 'conn-1', { ...input, requestId: 'separate', name: 'daily' }))
+        .resolves.toMatchObject({ id: 'daily' });
+    });
+
+    it('accepts a checked first delivery if the original request never reached the server', async () => {
+      const { input, port, sync, writes } = await scheduledJobFixture();
+      const approved = (await sync()).repositories[0]!;
+      await expect(port.create(alice, 'conn-1', input, approved.syncedHeadSha!)).resolves.toMatchObject({ id: 'weekly' });
+      expect(writes()).toBe(1);
+    });
+
+    it('keeps the approved head binding if a client omits the retry precondition', async () => {
+      const { f, create, port, sync, writes } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      expect((await sync()).repositories[0]?.creationCheck?.status).toBe('retryable');
+      f.pushCommit(branchName, {
+        'attachments/11111111-1111-4111-8111-111111111111.png': samplePng,
+      }, { verified: true, authorId: 1 });
+      await port.sync(alice);
+      await expect(create()).rejects.toMatchObject({ code: 'JOB_CHANGED' });
+      expect(writes()).toBe(1);
+    });
+
+    it.each(['background sync', 'CAS conflict'])('does not move an approved creation onto a new head after %s', async (race) => {
+      const { f, create, input, port, sync, writes } = await scheduledJobFixture();
+      f.hooks.onPatchRef = () => new Response('unavailable', { status: 500 });
+      await expect(create()).rejects.toMatchObject({ code: 'ATTACHMENT_UNCERTAIN' });
+      f.hooks.onPatchRef = undefined;
+      const approved = (await sync()).repositories[0]!;
+      expect(approved.creationCheck?.status).toBe('retryable');
+      const next = f.pushCommit(branchName, {
+        'attachments/11111111-1111-4111-8111-111111111111.png': samplePng,
+      }, { verified: true, authorId: 1 });
+      if (race === 'background sync') await port.sync(alice);
+      await expect(port.create(alice, 'conn-1', input, approved.syncedHeadSha!)).rejects.toMatchObject({ code: 'JOB_CHANGED' });
+      expect(f.refs.get(branchName)).toBe(next);
+      expect((await port.list(alice)).items).toHaveLength(0);
+      expect(writes()).toBe(race === 'background sync' ? 1 : 2);
+      const refreshed = (await sync()).repositories[0]!;
+      expect(refreshed).toMatchObject({ syncedHeadSha: next, creationCheck: { status: 'retryable' } });
+      await expect(port.create(alice, 'conn-1', input, refreshed.syncedHeadSha!)).resolves.toMatchObject({ status: 'active' });
+      expect(f.commits.get(f.refs.get(branchName)!)?.parents).toEqual([next]);
     });
 
     it('routes putArtifact and commitArtifacts through a single GraphQL createCommitOnBranch mutation while keeping orphan init on REST', async () => {

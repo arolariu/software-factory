@@ -1,5 +1,6 @@
 import { ATTACHMENT_MAX_BYTES } from '../../../../shared/slices/artifacts/attachments.js';
 import { artifactNamespaces } from '../../../../shared/slices/artifacts/manifest.js';
+import { classifyJobPath } from '../../../../shared/slices/jobs/yaml-schema.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { ARTIFACT_CANDIDATE_REF, MAX_EFFECT_ATTEMPTS } from '../constants.js';
 import {
@@ -142,6 +143,21 @@ export function createArtifactGitHubService({
         lifecycle.inspectBranchWithDeltaLocked(requester, resolved))).status;
     },
 
+    hasArtifactWrite(requester, connectionId, scopeId, requestId) {
+      return effects.findByKey(requester.id, connectionId, scopeId, 'put_artifact', requestId) !== undefined;
+    },
+
+    unsettledJobDefinition(requester, connectionId) {
+      for (const effect of effects.listUnsettled(connectionId, 'put_artifact')) {
+        if (effect.userId !== requester.id || effect.namespace !== 'jobs' || effect.state !== 'uncertain') continue;
+        const path = classifyJobPath(effect.repositoryPath);
+        if (path?.kind === 'job' && path.jobId === effect.scopeId) {
+          return { jobId: path.jobId, requestId: effect.requestId };
+        }
+      }
+      return undefined;
+    },
+
     async checkJobCreation(requester, connectionId, jobId, requestId, headSha) {
       return access.withGitHubAccess(requester, connectionId, async ({ connection, token, subject }) => {
         const branch = branches.getForUser(connectionId, requester.id);
@@ -160,7 +176,8 @@ export function createArtifactGitHubService({
         // and tombstones) at the verified head. The eventual write still uses Git CAS.
         const api = access.client(connection, token, requester, connectionId, responseLimit(INSPECT_MAX_BYTES), undefined, subject);
         try {
-          if ((await api.verifyRepository()).pushAllowed === false) throw new ApiFailure('ACCESS_DENIED');
+          const { pushAllowed } = await api.verifyRepository();
+          if (pushAllowed !== true) throw new ApiFailure(pushAllowed === false ? 'ACCESS_DENIED' : 'ACCESS_UNVERIFIED');
           const remote = await api.ref(branch.branchName);
           if (!remote || remote === 'not_modified' || remote.sha !== headSha) return 'unconfirmed';
           const tree = await listNamespaceTreeAt(api, headSha, 'jobs');

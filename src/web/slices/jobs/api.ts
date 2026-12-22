@@ -74,12 +74,14 @@ async function mutateJson<T>(
   signal?: AbortSignal,
   traceContext?: Context,
   beforeDispatch?: () => void,
+  checkedHead?: string,
 ): Promise<T> {
   const parentCtx = traceContext ?? context.active();
   const csrfToken = await fetchCsrfToken(signal, parentCtx);
   beforeDispatch?.();
   const headers: Record<string, string> = { 'X-CSRF-Token': csrfToken };
   if (body !== undefined) headers['Content-Type'] = 'application/json';
+  if (checkedHead !== undefined) headers['If-Match'] = `"${checkedHead}"`;
   const response = await tracedFetch(
     url,
     {
@@ -128,6 +130,7 @@ export function createJob(
   signal?: AbortSignal,
   traceContext?: Context,
   beforeDispatch?: () => void,
+  checkedHead?: string,
 ): Promise<JobDto> {
   return mutateJson<JobDto>(
     `${connPath(connectionId)}/jobs`,
@@ -136,6 +139,7 @@ export function createJob(
     signal,
     traceContext,
     beforeDispatch,
+    checkedHead,
   );
 }
 
@@ -456,6 +460,7 @@ export function runCreateJobAction(
   signal: AbortSignal,
   beforeDispatch: () => void,
   operationName?: string,
+  checkedHead?: string,
 ): Promise<JobDto> {
   return trackAction(
     'ui.action.job.create',
@@ -465,7 +470,7 @@ export function runCreateJobAction(
       'job.runtime': input.contract.runtime,
       ...(operationName ? { 'operation.name': operationName } : {}),
     },
-    (ctx) => createJob(connectionId, input, signal, ctx, beforeDispatch),
+    (ctx) => createJob(connectionId, input, signal, ctx, beforeDispatch, checkedHead),
   );
 }
 

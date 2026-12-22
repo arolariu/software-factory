@@ -81,7 +81,8 @@ export interface JobsModuleDeps
   db: SQLite.Database;
   artifacts: Pick<
     ArtifactGitHubService,
-    'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha' | 'checkJobCreation'
+    'commitArtifacts' | 'getBranchStatus' | 'syncBranch' | 'listNamespaceTree' | 'readBlobBySha'
+    | 'checkJobCreation' | 'unsettledJobDefinition' | 'hasArtifactWrite'
   >;
   listConnections(requester: Requester): readonly JobConnectionInfo[] | Promise<readonly JobConnectionInfo[]>;
   getConnection?(
@@ -247,15 +248,19 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
     for (const repo of snapshot.repositories) {
       const { connectionId, syncedHeadSha, artifactBranch } = repo;
       if (input.connectionId && input.connectionId !== connectionId) continue;
-      const pending = input.pendingCreates?.find((item) => item.connectionId === connectionId);
-      if (!pending || !syncedHeadSha || repo.syncErrorCode || artifactBranch?.state !== 'ready' ||
+      if (!syncedHeadSha || repo.syncErrorCode || artifactBranch?.state !== 'ready' ||
           artifactBranch.lastFactoryCommitSha !== syncedHeadSha || artifactBranch.observedHeadSha !== syncedHeadSha) continue;
-      const { requestId } = pending;
-      const jobId = slugifyJobName(pending.name);
+      // A reload loses the tab's payload, not the write blocking the repository.
+      const pending = input.pendingCreates?.find((item) => item.connectionId === connectionId);
+      const target = pending ? { jobId: slugifyJobName(pending.name), requestId: pending.requestId }
+        : artifacts.unsettledJobDefinition(requester, connectionId);
+      if (!target) continue;
+      const { requestId, jobId } = target;
       if (!jobId) throw new ApiFailure('INVALID_REQUEST');
       try {
         const status = await crud.checkCreation(requester, connectionId, jobId, requestId, syncedHeadSha);
-        repo.creationCheck = { requestId, status };
+        if (pending) repo.creationCheck = { requestId, status };
+        else if (status === 'unconfirmed') repo.syncErrorCode = 'ARTIFACT_BRANCH_NEEDS_RECOVERY';
       } catch (error) {
         if (!(error instanceof ApiFailure)) throw error;
         repo.syncErrorCode = error.code;
@@ -267,7 +272,7 @@ export function createJobsModule(deps: JobsModuleDeps): JobsModule {
   const port: JobRoutesPort = {
     list,
     sync: syncJobs,
-    create: (requester, connectionId, input) => crud.createJob(requester, connectionId, input),
+    create: crud.createJob,
     updateContract: (requester, connectionId, jobId, input) =>
       crud.updateContract(requester, connectionId, jobId, input),
     saveVersion: (requester, connectionId, jobId, input) =>

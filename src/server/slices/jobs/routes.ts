@@ -39,7 +39,7 @@ import {
 export interface JobRoutesPort {
   list(requester: Requester): MaybePromise<JobsListResponse>;
   sync(requester: Requester, input?: JobsSyncRequest): MaybePromise<JobsSyncResponse>;
-  create(requester: Requester, connectionId: string, input: CreateJobRequest): MaybePromise<JobDto>;
+  create(requester: Requester, connectionId: string, input: CreateJobRequest, checkedHead?: string): MaybePromise<JobDto>;
   updateContract(
     requester: Requester,
     connectionId: string,
@@ -137,11 +137,13 @@ export function registerJobRoutes(app: FastifyInstance, options: JobRoutesOption
     { params: ByIdParams, body: CreateJobRequest, bodyLimit: SMALL_JSON_BODY_LIMIT },
     async (request, reply) => {
       const { requester } = await guards.requireWrite(request);
+      const match = request.headers['if-match'];
+      if (match !== undefined && !/^"[0-9a-f]{40}"$/.test(match)) throw new ApiFailure('INVALID_REQUEST');
       return registrar.sendJson(
         reply,
         201,
         JobDto,
-        await requireJobs().create(requester, request.params.id, request.body),
+        await requireJobs().create(requester, request.params.id, request.body, match?.slice(1, -1)),
       );
     },
   );

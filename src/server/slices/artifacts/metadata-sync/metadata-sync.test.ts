@@ -66,6 +66,8 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
     inspectBranch: vi.fn(),
     inspectBranchWithDelta: vi.fn(),
     syncBranch: vi.fn(),
+    hasArtifactWrite: vi.fn(),
+    unsettledJobDefinition: vi.fn(),
     checkJobCreation: vi.fn(),
     getDriftDiff: vi.fn(),
     acknowledgeDrift: vi.fn(),

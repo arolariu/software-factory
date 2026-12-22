@@ -39,7 +39,7 @@ export type { JobCrudService, JobTargetRepository };
 
 /** Dependencies required to construct {@link createJobCrudService}. */
 export interface JobCrudDependencies {
-  artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus' | 'checkJobCreation'>;
+  artifacts: Pick<ArtifactGitHubService, 'commitArtifacts' | 'getBranchStatus' | 'checkJobCreation' | 'hasArtifactWrite'>;
   store: Pick<
     JobStore,
     | 'getBranchSync'
@@ -231,6 +231,7 @@ interface IdempotencyEntry {
   fingerprint: string;
   timestampIso: string;
   creation: string | undefined;
+  checkedHead?: string;
   promise: Promise<unknown> | undefined;
 }
 
@@ -314,10 +315,12 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
       commitInput: Omit<CommitArtifactsInput, 'expectedBaseSha'>;
       applyProjection: (commitSha: string, fileShas: Record<string, string>) => T;
     },
+    checkedHead?: string,
   ): Promise<T> {
     for (let attempt = 0; attempt < 2; attempt += 1) {
-      const { commitInput, applyProjection } = prepare(attempt);
       const expectedBaseSha = store.getBranchSync(connectionId)?.syncedHeadSha ?? null;
+      if (checkedHead !== undefined && checkedHead !== expectedBaseSha) throw new ApiFailure('JOB_CHANGED');
+      const { commitInput, applyProjection } = prepare(attempt);
 
       try {
         const committed = await artifacts.commitArtifacts(requester, connectionId, {
@@ -337,7 +340,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
         if (!(error instanceof ArtifactStaleHeadError)) {
           throw error;
         }
-        if (attempt > 0) {
+        if (checkedHead !== undefined || attempt > 0) {
           throw new ApiFailure('JOB_CHANGED');
         }
         const synced = await sync.syncConnection(requester, connectionId, { force: true });
@@ -386,11 +389,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
       if (entry && (entry.creation !== jobId || entry.promise)) return 'unconfirmed';
       const result = await artifacts.checkJobCreation(requester, connectionId, jobId, requestId, headSha);
       // A reserved write requires the original timestamp and request fingerprint.
-      if (result === 'reserved') return entry ? 'retryable' : 'closed';
-      return result === 'missing' ? 'retryable' : result;
+      if (result === 'reserved' && !entry) return 'closed';
+      if (result !== 'missing' && result !== 'reserved') return result;
+      if (entry) entry.checkedHead = headSha;
+      return 'retryable';
     },
 
-    async createJob(requester, connectionId, input) {
+    async createJob(requester, connectionId, input, checkedHead) {
       const connection = await resolveGitHubConnection(requester, connectionId);
       const name = input.name.trim();
       if (name.length === 0 || name.length > 128 || controlCharRegex.test(name)) {
@@ -407,6 +412,13 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
 
       const contract = validateContract(input.contract);
       const instructions = validateInstructions(input.instructions);
+
+      const prior = idempotencyCache.get(requestKey(requester, connectionId, input.requestId));
+      // A cold cache is not proof of a new request. Never regenerate a reserved creation's YAML.
+      if (!prior && artifacts.hasArtifactWrite(requester, connectionId, jobId, input.requestId)) {
+        throw new ApiFailure('REQUEST_ID_REUSED');
+      }
+      if (checkedHead && prior?.checkedHead && checkedHead !== prior.checkedHead) throw new ApiFailure('JOB_CHANGED');
 
       const fingerprint = requestFingerprint({
         op: 'createJob',
@@ -475,7 +487,7 @@ export function createJobCrudService(deps: JobCrudDependencies): JobCrudService 
               return toJobDto(store.getJob(requester.id, connectionId, jobId)!, target);
             },
           };
-        });
+        }, checkedHead ?? prior?.checkedHead);
       }, jobId);
     },
 

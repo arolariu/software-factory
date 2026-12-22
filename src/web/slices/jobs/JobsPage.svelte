@@ -212,12 +212,12 @@
   }
 
   async function handleSync() {
-    syncing = true; errorNotice = '';
+    syncing = true; errorNotice = ''; statusNotice = '';
     try {
       const result = await syncJobsForReview(ownerDrafts, signal, pendingCreates);
       list.cancel(); syncFailed = false; staleJobs.clear();
-      applySnapshot(result);
-      statusNotice = result.syncedCount === 1 ? 'Synced 1 repository from GitHub.' : `Synced ${result.syncedCount} repositories from GitHub.`;
+      applySnapshot(result.snapshot);
+      ({ statusNotice, errorNotice } = result);
     } catch (error) { syncFailed = true; errorNotice = formatJobsError(error, 'Could not sync jobs from GitHub.'); } finally { syncing = false; }
   }
 
