@@ -18,7 +18,7 @@ use std::{
 use zeroize::Zeroizing;
 
 use platform::{InstanceLock, OwnedChild, RuntimePaths};
-use readiness::read_ready;
+use readiness::{read_key_request, read_ready};
 
 mod platform;
 mod readiness;
@@ -71,8 +71,6 @@ impl Sidecar {
             .map_err(|error| startup_error("instance lock", error))?;
         let runtime =
             RuntimePaths::resolve(stage).map_err(|error| startup_error("runtime paths", error))?;
-        let key = factory_desktop_vault_key::load_or_initialize(&data_dir)
-            .map_err(|error| startup_error("vault key", error))?;
         let mut token = Zeroizing::new([0_u8; 32]);
         getrandom::fill(token.as_mut_slice())
             .map_err(|_| io::Error::other("Could not generate the desktop channel token."))?;
@@ -86,49 +84,58 @@ impl Sidecar {
         }
         command
             .arg(runtime.sidecar())
-            .arg(&data_dir)
             .current_dir(runtime.stage())
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null());
-        if let Some(client_id) = github_client_id {
-            command.arg(client_id);
-        }
-
-        let mut child = OwnedChild::spawn(&mut command)
-            .map_err(|error| startup_error("sidecar launch", error))?;
-        let control = child.take_stdin();
-        let output = child.take_stdout();
-        let stopping = Arc::new(AtomicBool::new(false));
-        let mut started = Self {
-            child,
-            control,
-            lock: Some(lock),
-            token,
-            port: 0,
-            stopping,
+        let mut launch = |preflight: bool| -> io::Result<_> {
+            if preflight {
+                command.arg("--vault-key-preflight");
+            }
+            command.arg(&data_dir).args(github_client_id);
+            let mut child = OwnedChild::spawn(&mut command)
+                .map_err(|error| startup_error("sidecar launch", error))?;
+            let mut input = child
+                .take_stdin()
+                .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
+            let output = child
+                .take_stdout()
+                .ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
+            input
+                .write_all(token.as_slice())
+                .map_err(|error| startup_error("startup frame", error))?;
+            Ok((child, input, output))
         };
-        let input = started
-            .control
-            .as_mut()
-            .ok_or_else(|| io::Error::other("Desktop control pipe is unavailable."))?;
-        let output =
-            output.ok_or_else(|| io::Error::other("Desktop readiness pipe is unavailable."))?;
 
-        let mut frame = Zeroizing::new([0_u8; 64]);
-        frame[..32].copy_from_slice(started.token.as_slice());
-        frame[32..].copy_from_slice(key.as_slice());
+        // Keep the same sidecar and its database lock through key publication.
+        let mut checked = None;
+        let key = factory_desktop_vault_key::load_or_initialize(&data_dir, || {
+            let (child, input, output) = launch(true)?;
+            let ((), output) = wait_for_frame(output, |pipe| read_key_request(pipe))?;
+            checked = Some((child, input, output));
+            Ok(())
+        })
+        .map_err(|error| startup_error("vault key", error))?;
+        let (child, mut input, output) = match checked {
+            Some(process) => process,
+            None => launch(false)?,
+        };
         input
-            .write_all(frame.as_slice())
+            .write_all(key.as_slice())
             .and_then(|_| input.flush())
             .map_err(|error| startup_error("startup frame", error))?;
-        drop(frame);
         drop(key);
 
-        let (port, remaining_output) = started
-            .wait_for_readiness(output, START_TIMEOUT)
+        let (port, remaining_output) = wait_for_frame(output, |pipe| read_ready(pipe))
             .map_err(|error| startup_error("readiness", error))?;
-        started.port = port;
+        let started = Self {
+            child,
+            control: Some(input),
+            lock: Some(lock),
+            token,
+            port,
+            stopping: Arc::new(AtomicBool::new(false)),
+        };
         watch_sidecar_output(remaining_output, Arc::clone(&started.stopping), on_exit);
         Ok(started)
     }
@@ -153,45 +160,28 @@ impl Sidecar {
         self.lock.take();
         Ok(status)
     }
+}
 
-    fn wait_for_readiness(
-        &mut self,
-        mut output: ChildStdout,
-        timeout: Duration,
-    ) -> io::Result<(u16, ChildStdout)> {
-        let (send, receive) = mpsc::sync_channel(1);
-        thread::Builder::new()
-            .name("factory-desktop-ready".into())
-            .spawn(move || {
-                let result = read_ready(&mut output);
-                let _ = send.send((result, output));
-            })?;
-        match receive.recv_timeout(timeout) {
-            Ok((Ok(port), output)) => Ok((port, output)),
-            Ok((Err(error), _)) => {
-                self.stopping.store(true, Ordering::Release);
-                self.control.take();
-                let _ = self.child.force_stop_tree();
-                Err(error)
-            }
-            Err(mpsc::RecvTimeoutError::Timeout) => {
-                self.stopping.store(true, Ordering::Release);
-                self.control.take();
-                let _ = self.child.force_stop_tree();
-                Err(io::Error::new(
-                    io::ErrorKind::TimedOut,
-                    "Desktop readiness was not received.",
-                ))
-            }
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                self.stopping.store(true, Ordering::Release);
-                self.control.take();
-                let _ = self.child.force_stop_tree();
-                Err(io::Error::other(
-                    "Desktop readiness pipe closed unexpectedly.",
-                ))
-            }
-        }
+fn wait_for_frame<T: Send + 'static>(
+    mut output: ChildStdout,
+    read: impl FnOnce(&mut ChildStdout) -> io::Result<T> + Send + 'static,
+) -> io::Result<(T, ChildStdout)> {
+    let (send, receive) = mpsc::sync_channel(1);
+    thread::Builder::new()
+        .name("factory-desktop-ready".into())
+        .spawn(move || {
+            let result = read(&mut output);
+            let _ = send.send((result, output));
+        })?;
+    match receive.recv_timeout(START_TIMEOUT) {
+        Ok((frame, output)) => Ok((frame?, output)),
+        Err(mpsc::RecvTimeoutError::Timeout) => Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "Desktop readiness was not received.",
+        )),
+        Err(mpsc::RecvTimeoutError::Disconnected) => Err(io::Error::other(
+            "Desktop readiness pipe closed unexpectedly.",
+        )),
     }
 }
 

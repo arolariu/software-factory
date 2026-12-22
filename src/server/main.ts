@@ -28,6 +28,7 @@ import type { TelemetryStdoutStream } from './core/telemetry/sink.js';
 import { CredentialCleanupError, inspectCatalogWithSdk } from './slices/identity/module.js';
 import { openIdentityPortal, type IdentityFiles } from './core/composition/portal.js';
 import {
+  assertDesktopVaultKeyInitialization,
   openManagementRuntime,
   type ManagementOptions,
 } from './core/composition/management-runtime.js';
@@ -55,7 +56,7 @@ interface StartupOptions {
   logger?: boolean;
   identity?: IdentityFiles;
   management?: ManagementOptions;
-  desktop?: { channelToken: string };
+  desktop?: { channelToken: string; requestVaultKey?: () => Promise<void> };
   cloudTrial?: TrialTarget;
   telemetry?: BackendTelemetry;
   attachTelemetryFile?: boolean;
@@ -268,6 +269,10 @@ export async function startServer(options: StartupOptions) {
       createFactoryInstanceStore(db).get();
       if (options.management && options.identity) throw new Error(conflictingIdentityMode);
       if (options.identity && createSetupStore(db).owner()) throw new Error(claimedLegacyIdentityUnsupported);
+      if (desktop?.requestVaultKey) {
+        assertDesktopVaultKeyInitialization(db);
+        await desktop.requestVaultKey();
+      }
       if (managed) management = openManagementRuntime(db, dataDir, {
         ...managed,
         release: build.revision ?? 'development',

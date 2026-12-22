@@ -55,6 +55,19 @@ export {
   type ManagementOptions,
 };
 
+/** Called under the instance lock after migration, before the supervisor publishes a missing key. */
+export function assertDesktopVaultKeyInitialization(db: SQLite.Database): void {
+  if (hasPendingCredentialCleanup(db)) throw new CredentialCleanupError();
+  // Surviving references also distinguish a partial restore from a clean, preinitialized database.
+  if (db.prepare(`
+    SELECT 1 FROM delegated_grants
+    UNION ALL SELECT 1 FROM management_flows WHERE credential_ref IS NOT NULL
+    UNION ALL SELECT 1 FROM identity_linked_flows WHERE credential_ref IS NOT NULL OR cleanup_ref IS NOT NULL
+    UNION ALL SELECT 1 FROM mcp_server_secrets
+    LIMIT 1
+  `).get()) throw new ManagementVaultError('Existing credentials require the original vault and key.');
+}
+
 /**
  * Opens the managed Factory runtime: validates the canonical public origin and owner GitHub App,
  * opens the credential vault, composes customization stores (`skills`, `agents`, `mcp-servers`,
@@ -99,6 +112,7 @@ export function openManagementRuntime(
         ? options.loadVaultKey(vaultExists)
         : loadOrInitializeVaultKey(join(dataDir, MANAGEMENT_VAULT_KEY_FILENAME), vaultExists);
     } catch (error) {
+      if (hasPendingCredentialCleanup(db)) throw new CredentialCleanupError(error);
       if (!options.loadVaultKey) throw error;
       throw new ManagementVaultError(NATIVE_VAULT_KEY_ERROR_MESSAGE);
     }

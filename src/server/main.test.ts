@@ -94,6 +94,53 @@ const nativeKey = () => Buffer.alloc(32, 7);
 const desktopOrigin = 'https://factory.localhost';
 const desktop = { channelToken: 'ab'.repeat(32) };
 
+function prepareV53Cleanup(appPath: string, retired: string) {
+  const db = openDatabase(appPath);
+  try {
+    migrate(db, migrations.slice(0, 53));
+    db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
+  } finally { db.close(); }
+}
+
+it.each(['missing', 'unreadable'])('reports v53 cleanup recovery when the hosted vault key is %s', async (failure) => {
+  const appPath = join(dataDir, 'factory.sqlite');
+  const vaultPath = join(dataDir, 'credentials.sqlite');
+  const keyPath = join(dataDir, 'management-vault.key');
+  const vault = openCredentialVault(vaultPath, nativeKey());
+  const retired = vault.put('retired', { fixture: 1 });
+  vault.close();
+  prepareV53Cleanup(appPath, retired);
+  if (failure === 'unreadable') mkdirSync(keyPath);
+
+  const previous = process.exitCode;
+  const telemetry = createTestTelemetry();
+  let message = '';
+  try {
+    const server = await runCli({ FACTORY_DATA_DIR: dataDir, PORT: await unusedPort() }, [], artifactDir, {
+      telemetry, stderr: { write: (chunk) => { message += String(chunk); return true; } },
+    });
+    await server?.close();
+    expect(server).toBeUndefined();
+    expect(process.exitCode).toBe(1);
+    expect(message).toContain('Factory startup failed: CREDENTIAL_CLEANUP_FAILED\n');
+    expect(message).toContain('restore both databases from the same backup and use the matching vault key');
+    expect(message).not.toContain(retired);
+    expect(message).not.toContain(dataDir);
+    expect(existsSync(keyPath)).toBe(failure === 'unreadable');
+    const upgraded = openDatabase(appPath);
+    try {
+      expect(upgraded.pragma('user_version', { simple: true })).toBe(schemaVersion);
+      expect(upgraded.prepare('SELECT credential_ref FROM identity_retired_credentials').pluck().all()).toEqual([retired]);
+    } finally { upgraded.close(); }
+    const retained = openCredentialVault(vaultPath, nativeKey(), true);
+    try { expect(retained.get(retired, 'retired')).toEqual({ fixture: 1 }); }
+    finally { retained.close(); }
+  } finally {
+    process.exitCode = previous;
+    await telemetry.shutdown();
+  }
+});
+
 it.each(['missing', 'empty', 'unmarked', 'wrong key'])('retains v53 cleanup until the original vault returns (%s)', async (failure) => {
   const original = join(root, 'original.sqlite');
   const vaultPath = join(dataDir, 'credentials.sqlite');
@@ -102,10 +149,7 @@ it.each(['missing', 'empty', 'unmarked', 'wrong key'])('retains v53 cleanup unti
   const retired = vault.put('retired', { fixture: 1 });
   const owner = vault.put('owner', { fixture: 2 });
   vault.close();
-  const db = openDatabase(appPath);
-  migrate(db, migrations.slice(0, 53));
-  db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
-  db.close();
+  prepareV53Cleanup(appPath, retired);
   if (failure === 'empty') openDatabase(vaultPath).close();
   if (failure === 'unmarked') {
     openCredentialVault(vaultPath, nativeKey()).close();
@@ -147,10 +191,7 @@ it('fails startup on interrupted v53 vault cleanup and retries before serving ev
   const retired = vault.put('retired', { fixture: 1 });
   const owner = vault.put('owner', { fixture: 2 });
   vault.close();
-  const db = openDatabase(appPath);
-  migrate(db, migrations.slice(0, 53));
-  db.prepare('INSERT INTO byoc_settings (singleton,gateway_key_ref,updated_at) VALUES (1,?,1)').run(retired);
-  db.close();
+  prepareV53Cleanup(appPath, retired);
   const blocked = openDatabase(vaultPath);
   blocked.exec(`CREATE TRIGGER interrupt BEFORE DELETE ON credential_entries
     BEGIN SELECT RAISE(ABORT, 'interrupted'); END`);

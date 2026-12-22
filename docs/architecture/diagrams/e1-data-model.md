@@ -48,8 +48,10 @@ erDiagram
 
 This is a subset of `factory.sqlite` (schema `v54`), not a migration specification. The vault
 is a separate database referenced by opaque IDs, not cross-database foreign keys.
-With credential cleanup pending, Identity opens only an existing, initialized
-vault and verifies its marker. It acknowledges each reference after the vault
+With credential cleanup pending, Identity requires the original key and an
+existing, initialized vault with a verified marker. [Desktop startup](d1-deployment.md)
+checks for pending references before creating a missing key for an existing
+database. Identity acknowledges each reference after the vault
 deletion, never against a newly created database.
 Hosted connector bindings retain profile and connection generations; replacing a
 profile or grant does not transfer historical work to its replacement.

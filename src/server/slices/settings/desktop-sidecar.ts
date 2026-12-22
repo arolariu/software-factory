@@ -50,6 +50,7 @@ export function terminateOwnedProcessGroup(
  * Runs the Tauri desktop sidecar lifecycle: reads the 64-byte channel+vault startup frame from
  * `control`, boots the loopback-bound Factory server, writes `ready <port>\n` (or `error <code>\n`)
  * to `readiness`, and shuts down cleanly when `control` closes or `options.signal` aborts.
+ * For a vault-key preflight the supervisor waits for `key\n` before sending the second 32 bytes.
  */
 export async function runDesktopSidecar(
   control: Readable,
@@ -58,53 +59,52 @@ export async function runDesktopSidecar(
 ) {
   const reader = control.iterator({ destroyOnReturn: false });
   const frame = Buffer.alloc(DESKTOP_STARTUP_FRAME_BYTES);
-  const timeout = setTimeout(
-    () => control.destroy(new Error(INVALID_DESKTOP_STARTUP_FRAME_MESSAGE)),
-    DESKTOP_STARTUP_FRAME_TIMEOUT_MS,
-  ).unref();
-  let server: Awaited<ReturnType<typeof startServer>> | undefined;
-  let onAbort: (() => void) | undefined;
-  try {
-    await domainOperation(
-      'desktop.sidecar.ipc',
-      {},
-      async () => {
-        let offset = 0;
-        while (offset < frame.length) {
+  const shutdown = Promise.withResolvers<boolean>();
+  let parentClosed = false;
+  const finish = (clean: boolean) => {
+    parentClosed = true;
+    shutdown.resolve(clean);
+  };
+  const writeReadiness = (line: string) => new Promise<void>((resolve, reject) => {
+    readiness.write(line, (error) => error ? reject(error) : resolve());
+  });
+  let offset = 0;
+  const readFrameThrough = async (end: number) => {
+    const timeout = setTimeout(
+      () => control.destroy(new Error(INVALID_DESKTOP_STARTUP_FRAME_MESSAGE)),
+      DESKTOP_STARTUP_FRAME_TIMEOUT_MS,
+    ).unref();
+    try {
+      await domainOperation('desktop.sidecar.ipc', {}, async () => {
+        while (offset < end) {
           const { value, done } = await reader.next();
-          if (done || !Buffer.isBuffer(value) || offset + value.length > frame.length) {
+          if (done || !Buffer.isBuffer(value) || offset + value.length > end) {
             throw new Error(INVALID_DESKTOP_STARTUP_FRAME_MESSAGE);
           }
           offset += value.copy(frame, offset);
         }
-      },
-      () => false,
-      false,
-    );
-    clearTimeout(timeout);
-    let parentClosed = false;
-    const shutdown = Promise.withResolvers<boolean>();
+      }, () => false, false);
+    } finally {
+      clearTimeout(timeout);
+    }
+    if (offset === frame.length) {
+      void reader.next().then((result) => finish(result.done === true), () => finish(false));
+    }
+  };
+  const requestVaultKey = async () => {
+    if (parentClosed) throw new Error(INVALID_DESKTOP_CONTROL_STREAM_MESSAGE);
+    await writeReadiness('key\n');
+    await readFrameThrough(frame.length);
+  };
+  let server: Awaited<ReturnType<typeof startServer>> | undefined;
+  let onAbort: (() => void) | undefined;
+  try {
+    await readFrameThrough(options.vaultKeyPreflight ? DESKTOP_CHANNEL_TOKEN_BYTES : frame.length);
     if (options.signal) {
-      onAbort = () => {
-        parentClosed = true;
-        shutdown.resolve(true);
-      };
+      onAbort = () => finish(true);
       if (options.signal.aborted) onAbort();
       else options.signal.addEventListener('abort', onAbort, { once: true });
     }
-    const closed = Promise.race([
-      shutdown.promise,
-      reader.next().then(
-        (result) => {
-          parentClosed = true;
-          return result.done === true;
-        },
-        () => {
-          parentClosed = true;
-          return false;
-        },
-      ),
-    ]);
     try {
       const env = options.env ?? process.env;
       const repositoryAutoSync = parseRepositoryAutoSyncPolicy(env);
@@ -118,6 +118,7 @@ export async function runDesktopSidecar(
           : {}),
         desktop: {
           channelToken: frame.toString('hex', 0, DESKTOP_CHANNEL_TOKEN_BYTES),
+          ...(options.vaultKeyPreflight ? { requestVaultKey } : {}),
         },
         management: {
           publicOrigin: desktopOrigin,
@@ -138,17 +139,11 @@ export async function runDesktopSidecar(
     frame.fill(0);
     if (!parentClosed) {
       const port = new URL(server.address).port;
-      await new Promise<void>((resolve, reject) => {
-        readiness.write(`ready ${port}\n`, (error) => {
-          if (error) reject(error);
-          else resolve();
-        });
-      });
+      await writeReadiness(`ready ${port}\n`);
     }
-    if (!(await closed)) throw new Error(INVALID_DESKTOP_CONTROL_STREAM_MESSAGE);
+    if (!(await shutdown.promise)) throw new Error(INVALID_DESKTOP_CONTROL_STREAM_MESSAGE);
   } finally {
     if (onAbort) options.signal?.removeEventListener('abort', onAbort);
-    clearTimeout(timeout);
     frame.fill(0);
     control.destroy();
     try {
@@ -160,7 +155,8 @@ export async function runDesktopSidecar(
 }
 
 if (import.meta.main) {
-  const [, , dataDir, githubClientId] = process.argv;
+  const vaultKeyPreflight = process.argv[2] === '--vault-key-preflight';
+  const [dataDir, githubClientId] = process.argv.slice(vaultKeyPreflight ? 3 : 2);
   if (!dataDir) {
     process.exitCode = 1;
     await shutdownBackendTelemetry();
@@ -171,6 +167,7 @@ if (import.meta.main) {
     try {
       await runDesktopSidecar(process.stdin, process.stdout, {
         dataDir,
+        vaultKeyPreflight,
         artifactDir: fileURLToPath(new URL('../../../', import.meta.url)),
         signal: controller.signal,
         ...(githubClientId === undefined ? {} : { githubClientId }),

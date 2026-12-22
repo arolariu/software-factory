@@ -112,7 +112,6 @@ fi
 
 node_version=24.22.3
 npm_version=12.2.3
-rust_toolchain=1.95.0
 revision=$(git -C "$repo" rev-parse --verify HEAD)
 stage="$repo/src-tauri/target/desktop-resources"
 cache_dir="$repo/src-tauri/target/desktop-cache"
@@ -274,11 +273,6 @@ for directory in "$stage/node_modules/@img"/sharp-*; do
   fi
 done
 
-rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
-cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
-export RUSTC=$rustc_binary
-export CARGO=$cargo_binary
-
 node_dir=$(dirname -- "$node_executable")
 mkdir -p -- "$stage/$node_dir"
 cp -- "$packaged_node" "$stage/$node_executable"
@@ -314,6 +308,17 @@ printf '{"target":"%s","revision":"%s","node":"%s"}\n' \
   '
 ) || fail 'The staged sharp native runtime failed its smoke check'
 
+if [[ $mode == stage ]]; then
+  printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"
+  exit 0
+fi
+
+rust_toolchain=1.95.0
+rustc_binary=$(rustup which --toolchain "$rust_toolchain" rustc)
+cargo_binary=$(rustup which --toolchain "$rust_toolchain" cargo)
+export RUSTC=$rustc_binary
+export CARGO=$cargo_binary
+
 tauri_args=(
   --config src-tauri/app/tauri.conf.json
   --config src-tauri/app/tauri.package.conf.json
@@ -321,10 +326,6 @@ tauri_args=(
   --target "$target"
 )
 
-if [[ $mode == stage ]]; then
-  printf 'Staged %s desktop runtime in %s\n' "$target" "$stage"
-  exit 0
-fi
 if [[ $mode == dev ]]; then
   (
     cd "$repo"
