@@ -623,6 +623,7 @@ it('backfills work_item_metadata idempotently from published attachment_batches 
 
   const runSerializer = vi.fn<() => RunBranchSnapshot | null>(() => null);
   const artifacts = makeArtifactsMock({
+    listMetadataTree: async () => [],
     putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => ({
       commitSha: sha('b'),
       headEtag: '"etag-2"',
@@ -1608,6 +1609,8 @@ it('catches serialization failures per item in flushDueOutbox, deferring only th
     observedHeadSha: sha('d'),
     etag: '"etag-d"',
   });
+  branches.markHydrated('conn-1', sha('a'));
+  branches.markHydrated('conn-2', sha('d'));
   const connection2: RepositoryAccess = {
     ...connection,
     id: 'conn-2',

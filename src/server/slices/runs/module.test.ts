@@ -338,6 +338,42 @@ function changeTeamRunsOnIssueRead(mode: TeamRunSettings['mode']) {
   return world;
 }
 
+it('answers an overlapping retry with the committed run even if assignment is no longer available', async () => {
+  const { runs, ports, db } = fixture();
+  const reading = Promise.withResolvers<void>();
+  const finish = Promise.withResolvers<void>();
+  const nextCheck = Promise.withResolvers<boolean>();
+  const readIssue = ports.github.issue;
+  vi.spyOn(ports.github, 'issue').mockImplementationOnce(async (number) => {
+    reading.resolve();
+    await finish.promise;
+    return readIssue(number);
+  });
+  vi.spyOn(ports.github, 'copilotAssignable').mockResolvedValueOnce(true).mockReturnValue(nextCheck.promise);
+  const input = startRun({ expectedConnectionGeneration: 1 });
+  const first = runs.port.start(alice, 'conn', input);
+  await reading.promise;
+  const retry = runs.port.start(alice, 'conn', { ...input });
+  finish.resolve();
+  const accepted = await first;
+  nextCheck.resolve(false);
+  expect(await retry).toEqual(accepted);
+  expect(db.prepare('SELECT run_id FROM run_requests').pluck().all()).toEqual([accepted.runId]);
+  expect(await runs.port.start(alice, 'conn', input)).toEqual(accepted);
+});
+
+it('does not let a changed request take a pending start ID', async () => {
+  const { runs, ports } = fixture();
+  const input = startRun();
+  const check = Promise.withResolvers<boolean>();
+  vi.spyOn(ports.github, 'copilotAssignable').mockReturnValueOnce(check.promise);
+  const first = runs.port.start(alice, 'conn', input);
+  const [conflict] = await Promise.allSettled([runs.port.start(alice, 'conn', { ...input, workMode: 'factory_managed' })]);
+  check.resolve(true);
+  expect(await first).toMatchObject({ state: 'planning' });
+  expect(conflict).toMatchObject({ status: 'rejected', reason: { code: 'REQUEST_ID_REUSED' } });
+});
+
 it.each([
   ['factory_managed', 'off', 'RUNS_DISABLED'],
   ['github_managed', 'off', 'RUNS_DISABLED'],
@@ -355,6 +391,7 @@ it.each([
   await runs.runNext();
   expect(enqueued).toEqual([]);
   expect(ports.state.issues[0]?.assignment).toBeNull();
+  expect(await runs.port.start(alice, 'conn', input)).toMatchObject({ state: 'planning' });
 });
 
 it('admits a still-allowed runtime and replays its receipt even after Team runs turns off', async () => {
@@ -1252,8 +1289,10 @@ it('integrates directly with MetadataSyncService to refresh work-items/<key>.jso
   const flushedFiles: Array<{ repositoryPath: string; bytes: Buffer }> = [];
   const gitBlob = (bytes: Buffer) => createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
   const artifacts = {
+    listMetadataTree: async () => [],
     putMetadataBatch: vi.fn(async (_req: unknown, _connId: string, input: PutMetadataBatchInput) => {
       flushedFiles.push(...input.files);
+      branches.advanceHead('conn', { commitSha: 'b'.repeat(40), etag: '"etag-2"' });
       return {
         commitSha: 'b'.repeat(40),
         headEtag: '"etag-2"',

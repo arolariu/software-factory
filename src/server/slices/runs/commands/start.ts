@@ -27,15 +27,14 @@ const accepted = ({ runId }: Receipt): RunAcceptedDto => ({ runId, state: 'plann
  */
 export function createStartRunCommand(deps: StartRunCommandDeps) {
   const { store, capabilities, fingerprint } = deps;
+  const inFlight = new Map<string, { signed: string; result: Promise<RunAcceptedDto> }>();
 
-  return async function start(
+  async function admit(
     requester: Requester,
     connectionId: string,
     input: StartRunDto,
+    signed: string,
   ): Promise<RunAcceptedDto> {
-    const signed = fingerprint('start', connectionId, input);
-    const receipt = store.receipt(requester.id, input.startRequestId, 'start', signed);
-    if (receipt) return accepted(receipt);
     const run = await capabilities.admit(requester, connectionId, input);
     const localInstance = deps.instance?.get();
     let createdRunId: string | null = null;
@@ -59,5 +58,26 @@ export function createStartRunCommand(deps: StartRunCommandDeps) {
       deps.onRunChanged?.(createdRunId, { urgent: true, initial: true, stateChanged: true });
     }
     return accepted(outcome);
+  }
+
+  return async function start(
+    requester: Requester,
+    connectionId: string,
+    input: StartRunDto,
+  ): Promise<RunAcceptedDto> {
+    const signed = fingerprint('start', connectionId, input);
+    const receipt = store.receipt(requester.id, input.startRequestId, 'start', signed);
+    if (receipt) return accepted(receipt);
+
+    // A second admission could fail while the first is committing the same request.
+    const key = JSON.stringify([requester.id, input.startRequestId]);
+    const pending = inFlight.get(key);
+    if (pending) {
+      if (pending.signed !== signed) throw new ApiFailure('REQUEST_ID_REUSED');
+      return pending.result;
+    }
+    const result = admit(requester, connectionId, input, signed).finally(() => inFlight.delete(key));
+    inFlight.set(key, { signed, result });
+    return result;
   };
 }

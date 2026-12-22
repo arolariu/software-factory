@@ -5270,7 +5270,7 @@ it('verifies signed owner commit provenance before stepping down a locally owned
   }
 }, 15_000);
 
-it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
+it.each(['schema', 'runtime', 'provider'] as const)('blocks rejected %s hydration until a repaired branch is verified and ownership steps down', async (conflict) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, server, connection, headers, transport, principal: requester } = world;
   try {
@@ -5373,7 +5373,12 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
 
     const invalidSchema = Buffer.from('{"type":"string"}');
     const invalidSchemaSha = createHash('sha1').update(`blob ${invalidSchema.length}\0`).update(invalidSchema).digest('hex');
+    const manifest = Buffer.from(JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: nowIso,
+    })));
+    const manifestSha = gitBlobSha(manifest);
     const mergeCalls: string[] = [];
+    let metadataWrites = 0;
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
       const method = (init?.method ?? 'GET').toUpperCase();
@@ -5386,6 +5391,23 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
         return new Headers(init?.headers).get('if-none-match') === etag
           ? new Response(null, { status: 304, headers: { etag } })
           : Response.json({ object: { sha } }, { headers: { etag } });
+      }
+      if (url.pathname.endsWith('/contents/manifest.json')) return Response.json({ type: 'file', sha: manifestSha });
+      if (url.pathname.endsWith(`/git/blobs/${manifestSha}`)) {
+        return Response.json({ sha: manifestSha, size: manifest.length, encoding: 'base64', content: manifest.toString('base64') });
+      }
+      if (url.pathname.endsWith(`/git/commits/${commit2}`)) {
+        return Response.json({ tree: { sha: '9'.repeat(40) }, parents: [{ sha: commit1 }] });
+      }
+      if (url.pathname.endsWith(`/git/trees/${'9'.repeat(40)}`)) {
+        return Response.json({ truncated: false, tree: [
+          { path: 'manifest.json', type: 'blob', sha: manifestSha, size: manifest.length },
+          { path: 'runs', type: 'tree', sha: '8'.repeat(40) },
+        ] });
+      }
+      if (url.pathname === '/graphql' && method === 'POST') {
+        metadataWrites++;
+        return Response.json({ data: { createCommitOnBranch: { commit: { oid: '4'.repeat(40) } } } });
       }
       if (url.pathname === `/repos/me/disposable/git/trees/${currentHead}` && url.searchParams.get('recursive') === '1') {
         return Response.json({
@@ -5403,6 +5425,7 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
         });
       }
       if (url.pathname === `/repos/me/disposable/git/blobs/${takeoverSha}` && method === 'GET') {
+        if (conflict === 'provider' && currentHead === commit2) return new Response(null, { status: 503 });
         return Response.json({
           sha: takeoverSha,
           size: takeoverBytes.length,
@@ -5425,7 +5448,7 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
       return new Response('', { status: 404 });
     });
 
-    if (conflict === 'runtime') auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runId, 1, { urgent: true });
+    auth.metadataSync.enqueueRunSnapshot(connection.id, requester.id, runId, 1, { urgent: true });
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
     try {
       for (const requestId of ['req-rejected-snapshot-1', 'req-rejected-snapshot-2']) {
@@ -5451,12 +5474,17 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
     ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit1 });
-    if (conflict === 'runtime') {
-      await auth.metadataSync.flushDueOutbox();
-      expect(data.prepare(
-        "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
-      ).get(connection.id, runId)).toEqual({ last_error_code: 'ARTIFACT_BRANCH_DRIFTED' });
-    }
+    const jobs = await auth.portal.slices.jobs!.sync(requester, { connectionId: connection.id });
+    await auth.metadataSync.flushDueOutbox();
+    expect(metadataWrites).toBe(0);
+    if (conflict === 'runtime') expect(jobs.repositories[0]?.syncErrorCode).toBe('EXTERNAL_COMMITS_DETECTED');
+    const deferred = { runtime: 'ARTIFACT_BRANCH_DRIFTED', schema: 'METADATA_SCHEMA_INVALID', provider: 'PROVIDER_ERROR' };
+    expect(data.prepare(
+      "SELECT last_error_code FROM artifact_metadata_outbox WHERE connection_id = ? AND entity_kind = 'run' AND entity_key = ?",
+    ).get(connection.id, runId)).toEqual({ last_error_code: deferred[conflict] });
+    expect(data.prepare(
+      'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
+    ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit1 });
 
     moved = true;
     const refresh = vi.spyOn(auth.metadataSync, 'refreshConnection').mockImplementationOnce(async () => {
@@ -5492,6 +5520,7 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
     expect(mergeRes.json().code).toBe('RUN_MIRRORED');
     expect(mergeCalls).toEqual([]);
     expect(runStore.run(runId)).toMatchObject({ syncMode: 'mirrored', ownershipEpoch: 2 });
+    expect(data.prepare('SELECT entity_key FROM artifact_metadata_outbox WHERE entity_key = ?').get(runId)).toBeUndefined();
     expect(data.prepare(
       'SELECT last_hydrated_commit_sha FROM artifact_branches WHERE connection_id = ?',
     ).get(connection.id)).toEqual({ last_hydrated_commit_sha: commit3 });
@@ -5500,7 +5529,7 @@ it.each(['schema', 'runtime'])('blocks rejected %s hydration until a repaired br
   }
 }, 15_000);
 
-it('recovers and publishes a synced run mutated before crash via durable snapshot_version > synced_snapshot_version on startup backfill', async () => {
+it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup backfill with a %s head while waiting to write', async (head) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, connection, transport, principal: requester } = world;
   try {
@@ -5529,6 +5558,7 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
       ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, '"etag-1"', ?, ?)
     `).run(connection.id, requester.id, head1, head1, head1, head1, Date.now(), Date.now());
 
+    let remoteHead = head1;
     let committedSnapshot: Record<string, unknown> | null = null;
     transport.mockImplementation(async (href, init) => {
       const url = new URL(String(href));
@@ -5537,11 +5567,11 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
         return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
       }
       if (url.pathname.endsWith('/git/ref/heads/software-factory-artifacts-me') && method === 'GET') {
-        return Response.json({ object: { sha: head1 } }, { headers: { etag: '"etag-1"' } });
+        return Response.json({ object: { sha: remoteHead } }, { headers: { etag: `"${remoteHead}"` } });
       }
-      if (url.pathname === `/repos/me/disposable/git/trees/${head1}` && url.searchParams.get('recursive') === '1') {
+      if (url.pathname === `/repos/me/disposable/git/trees/${remoteHead}` && url.searchParams.get('recursive') === '1') {
         return Response.json({
-          sha: head1, truncated: false,
+          sha: remoteHead, truncated: false,
           tree: [{ path: `runs/${runId}.json`, type: 'blob', sha: initialSha, size: 1 }],
         });
       }
@@ -5565,9 +5595,22 @@ it('recovers and publishes a synced run mutated before crash via durable snapsho
     ).get(connection.id, runId) as { target_version: number } | undefined;
     expect(outboxRow).toEqual({ target_version: 2 });
 
-    // Force immediate due and flush -> commits v2 snapshot and advances synced_snapshot_version to 2
     data.prepare('UPDATE artifact_metadata_outbox SET next_attempt_at = 0').run();
-    await auth.metadataSync.flushDueOutbox();
+    const flushing = auth.metadataSync.flushDueOutbox();
+    if (head === 'changed') {
+      // A concurrent branch inspection wins the write lock after the old owner serialized its run.
+      remoteHead = '3'.repeat(40);
+      data.prepare('UPDATE artifact_branches SET last_factory_commit_sha=?, observed_head_sha=?, etag=NULL WHERE connection_id=?')
+        .run(remoteHead, remoteHead, connection.id);
+    }
+    await flushing;
+    if (head === 'changed') {
+      expect(transport.mock.calls.some(([href]) => new URL(String(href)).pathname === '/graphql')).toBe(false);
+      expect(runStore.run(runId)?.syncedSnapshotVersion).toBe(1);
+      expect(data.prepare('SELECT last_error_code FROM artifact_metadata_outbox WHERE entity_key = ?').get(runId))
+        .toEqual({ last_error_code: 'RUN_STATE_CHANGED' });
+      return;
+    }
 
     expect(committedSnapshot).toMatchObject({
       runId,
