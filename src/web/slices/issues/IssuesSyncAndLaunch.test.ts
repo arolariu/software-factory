@@ -664,6 +664,72 @@ it('rechecks an expired grant on the existing issue even when the shell still th
   } finally { history.replaceState(null, '', previous); }
 });
 
+it.each(['row', 'publication'])('explains a stale shell after reconnect before a %s start', async (origin) => {
+  const previous = location.href;
+  history.replaceState(null, '', '/issues');
+  const row = { ...sampleIssue, run: null, launch: { available: true } };
+  const created = { ...row, key: '93', title: 'New issue after reconnect' };
+  const starts: string[] = [];
+  let generation = 1, published = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/me') return Response.json({ user: { id: 'owner', displayName: 'Owner', avatarUrl: null }, accounts: [] });
+    if (url === '/api/connections' || url === '/api/access-checks') {
+      return Response.json({ items: [{ ...connections[0], generation }] });
+    }
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.includes('/issues?')) return Response.json({
+      freshness: 'current', items: url.includes('state=closed') ? [] : published ? [created, row] : [row], nextCursor: null,
+    });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      published++;
+      return Response.json({ issue: created, description: { format: 'text', content: '' } }, { status: 201 });
+    }
+    if (url.endsWith('/issues/42') || url.endsWith('/issues/93')) return Response.json({
+      issue: url.endsWith('/93') ? created : row, description: { format: 'text', content: '' }, comments: { items: [], nextCursor: null },
+    });
+    if (url.includes('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(JSON.parse(String(init.body)).workItemKey);
+      return Response.json({ runId: 'after-reconnect', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  try {
+    instance = mount(AppShell, { target });
+    const existing = page.getByRole('button', { name: row.title });
+    await expect.element(existing).toBeVisible();
+    generation++;
+    await page.getByRole('button', { name: 'Closed', exact: true }).click();
+    await expect.element(page.getByText('No closed issues match')).toBeVisible();
+    await page.getByRole('button', { name: 'Open', exact: true }).click();
+    await expect.element(existing).toBeVisible();
+    const start = page.getByRole('button', { name: 'Start run', exact: true });
+    if (origin === 'row') {
+      await existing.click();
+      await start.click();
+    } else {
+      await page.getByRole('button', { name: 'New work item' }).click();
+      await page.getByLabelText('Title').fill(created.title);
+      await page.getByRole('button', { name: 'Create work item and start agentic run' }).click();
+      await expect.element(page.getByText(/Created work item #93/)).toBeVisible();
+    }
+    await expect.element(page.getByText(/reconnected.*refresh/i)).toHaveAttribute('role', 'alert');
+    expect(starts).toEqual([]);
+    await expect.element(start).not.toBeInTheDocument();
+    await page.getByRole('button', { name: 'Refresh connections' }).click();
+    const subject = origin === 'row' ? row : created;
+    const title = page.getByRole('button', { name: subject.title });
+    await expect.element(title).toHaveAttribute('aria-expanded', 'false');
+    expect(starts).toEqual([]);
+    await title.click();
+    await start.click();
+    await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/after-reconnect');
+    expect(starts).toEqual([subject.key]);
+    expect(published).toBe(origin === 'row' ? 0 : 1);
+  } finally { history.replaceState(null, '', previous); }
+});
+
 it.each([
   { kind: 'default' }, { kind: 'custom' }, { kind: 'filtered' }, { kind: 'collapsed' },
   { kind: 'withdrawn planner', status: 400, problem: { code: 'INVALID_REQUEST', fields: [{ field: 'planner.model', code: 'MODEL_UNAVAILABLE' }] },
@@ -1204,6 +1270,50 @@ it('keeps an unconfirmed start receipt retryable without changing its request', 
   expect(starts[1]).toEqual(starts[0]);
   expect(optionReads).toBe(1);
   await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/run-93');
+});
+
+it('retries an unconfirmed Classic Git checkpoint without publishing or choosing a different launch', async () => {
+  const local = { ...connections[0]!, provider: 'local_git', host: 'local', repositoryUrl: '/issues?repo=r1' };
+  const starts: string[] = [];
+  let published = 0;
+  vi.stubGlobal('fetch', async (url: string, init?: RequestInit) => {
+    if (url === '/api/connections') return Response.json({ items: [local] });
+    if (url.includes('/issues?')) return Response.json({ freshness: 'current', items: [], nextCursor: null });
+    if (url.endsWith('/issue-create-options')) return Response.json({ labels: [] });
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/run-options')) return Response.json({
+      ...runOptions, defaults: { ...runOptions.defaults, workMode: 'factory_managed' },
+      models: { ...runOptions.models, items: runOptions.models.items.map(model => ({ ...model, workModes: ['factory_managed'] })) },
+      workModes: { github_managed: { available: false, reasonCode: 'PLATFORM_UNSUPPORTED' }, factory_managed: { available: true } },
+    });
+    if (url.endsWith('/issues') && init?.method === 'POST') {
+      published++;
+      return Response.json({
+        issue: { ...sampleIssue, run: null, launch: { available: true } }, description: { format: 'text', content: '' },
+      }, { status: 201 });
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, {
+        status: 409, headers: { 'X-Effect-State': 'uncertain' },
+      }) : Response.json({ runId: 'local-run', state: 'planning' }, { status: 202 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  instance = mount(IssuesPage, { target, props: { read: readIssueQueue }, context: shellContext({}) });
+  await page.getByRole('button', { name: 'New work item' }).click();
+  await page.getByLabelText('Title').fill(sampleIssue.title);
+  await page.getByRole('button', { name: 'Create work item and start custom agentic run' }).click();
+  await page.getByLabelText('Custom instructions (optional)').fill('Check the cursor.');
+  await page.getByRole('button', { name: 'Create work item and start run', exact: true }).click();
+  await vi.waitFor(() => expect(target.textContent).toMatch(/unconfirmed.*switch.*artifact branch/i));
+  expect(target.textContent).not.toMatch(/did not start|merge in Git|No run/i);
+  await page.getByRole('button', { name: 'Retry starting run' }).click();
+  await expect.element(page.getByRole('link', { name: 'Open started run' })).toHaveAttribute('href', '/runs/local-run');
+  expect(published).toBe(1);
+  expect(starts).toHaveLength(2);
+  expect(starts[1]).toBe(starts[0]);
+  expect(JSON.parse(starts[0]!)).toMatchObject({ workMode: 'factory_managed', customInstructions: 'Check the cursor.' });
 });
 
 it('covers IssuesPage search, RunLaunch start, composer edge cases, coverage refresh, and scope-sync boundaries', async () => {

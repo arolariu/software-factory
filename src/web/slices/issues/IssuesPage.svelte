@@ -386,6 +386,7 @@
       <span>{starting ? 'The work item was created. Finishing the run start…'
         : pendingRun.launch ? `Work item #${pendingRun.issue.key} was created. Its run start is unconfirmed. Retrying uses the same request and will not create the work item again.`
         : `Work item #${pendingRun.issue.key} was created, but its run could not be started. The work item will not be created again.`}</span>
+      {#if !starting && pendingRun.retryHint}<span>{pendingRun.retryHint}</span>{/if}
       {#if pendingRun.retry}
         <button type="button" class="quiet-action" disabled={runStartBusy} onclick={() => starts.retry(pendingRun)}>
           {starting ? 'Starting…' : 'Retry starting run'}
@@ -437,7 +438,7 @@
     <IssuesQueueList {uid} scope={shell.scope} checked={scopeParts.checked} {stateFilter} {rows} {filtered}
       bind:query bind:sort bind:factoryOnly bind:hasRunOnly bind:unassignedOnly onClearFilters={clearFilters}
       {expandedKey} {discussion} currentAccess={!!loader.currentAccess} {startedRunId} launchFor={starts.forRow}
-      refusedStarts={scopedRefusals}
+      startState={starts.stateFor} refusedStarts={scopedRefusals}
       automaticSyncError={autoSync.automaticSyncError} automaticSyncFailures={autoSync.automaticSyncFailures}
       {automaticSyncProgressLabel} failedRepos={loader.data.failed}
       {truncatedRepos} {loadingMore} notSyncedRepos={loader.data.unsynced} syncingRepos={loader.data.syncing}

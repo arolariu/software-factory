@@ -64,6 +64,27 @@ async function adopt(fixture: Awaited<ReturnType<typeof connectedFixture>>) {
   return { ...service, db, connectionId, connector, git: (...args: string[]) => git(`--git-dir=${copy}`, ...args) };
 }
 
+it('distinguishes a blocked first checkpoint from refused admission and settles the original start', async () => {
+  const fixture = await connectedFixture();
+  const { connector, owner, connectionId, binding, git, data } = fixture;
+  const { runs } = runService(fixture);
+  await connector.workItems(connectionId, owner).create({ requestId: 'create', title: 'Document output' });
+  const linked = join(data, 'inspection');
+  git('worktree', 'add', '-q', linked, binding.artifactBranch);
+  const input = { workItemKey: '1', workMode: 'factory_managed' as const, copilotAccountId: 'model', startRequestId: 'start' };
+  await expect(runs.port.start(owner, connectionId, input)).rejects.toMatchObject({
+    code: 'LOCAL_GIT_CHECKED_OUT', effectState: 'uncertain',
+  });
+  const { items } = await runs.port.list(owner, connectionId, { state: 'active' });
+  expect(items).toMatchObject([{ workItemKey: '1', state: 'planning' }]);
+  await expect(runs.port.start(owner, connectionId, { ...input, startRequestId: 'different' }))
+    .rejects.toMatchObject({ code: 'RUN_ALREADY_ACTIVE', effectState: undefined });
+  git('worktree', 'remove', linked);
+  const receipt = await runs.port.start(owner, connectionId, input);
+  expect(receipt).toEqual({ runId: items[0]!.runId, state: 'planning' });
+  expect((await connector.checkpoints(binding).read(receipt.runId)).snapshot.status.state).toBe('planning');
+}, 90_000);
+
 it('resumes the original run only on the newly confirmed binding after a repository move', async () => {
   const fixture = await connectedFixture();
   const { connector, owner, connectionId, binding, git, initial, root, base } = fixture;

@@ -77,22 +77,39 @@ it('retries only the failed launch read in the same dialog', async () => {
   expect(onConfirm).not.toHaveBeenCalled();
 });
 
-it('offers a repository access check before reloading custom options on an expired grant', async () => {
+it.each(['initial load', 'reload'])('requires a fresh runtime choice after access expires on %s', async (when) => {
   const calls: string[] = [];
   const onConfirm = vi.fn();
   vi.stubGlobal('fetch', async (url: string) => {
     calls.push(url);
+    if (when === 'reload' && calls.length === 1) return Response.json(options);
     return calls.includes('check c1') ? Response.json(options) : Response.json({ code: 'ACCESS_UNVERIFIED' }, { status: 503 });
   });
   app = mount(CustomRunDialog, {
     target, props: { open: true, connectionId: 'c1', lifetime: new AbortController().signal, onConfirm },
     context: shellContext({ checkAccess: async (id) => { calls.push(`check ${id}`); } }),
   });
+  const reload = page.getByRole('button', { name: 'Reload options' });
+  const submit = page.getByRole('button', { name: 'Create work item and start run' });
+  if (when === 'reload') {
+    await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
+    await reload.click();
+  }
   await expect.element(page.getByRole('alert')).toMatchTextContent(/repository access could not be verified/i);
   await page.getByRole('button', { name: 'Check repository access' }).click();
+  await expect.element(reload).toBeVisible();
+  expect(calls.slice(-2)).toEqual(['check c1', '/api/connections/c1/run-options?refresh=1']);
+  const github = page.getByRole('radio', { name: 'GitHub-managed (@copilot)' });
+  await expect.element(submit).toHaveAttribute('aria-disabled', 'true');
+  await expect.element(github).not.toBeChecked();
+  await reload.click();
+  await expect.element(github).not.toBeChecked();
+  await expect.element(submit).toHaveAttribute('aria-disabled', 'true');
+  await github.click();
   await expect.element(page.getByLabelText('Planner model')).toHaveValue('gpt-5');
-  expect(calls).toEqual(['/api/connections/c1/run-options', 'check c1', '/api/connections/c1/run-options?refresh=1']);
   expect(onConfirm).not.toHaveBeenCalled();
+  await submit.click();
+  expect(onConfirm).toHaveBeenCalledWith(expect.objectContaining({ workMode: 'github_managed' }));
 });
 
 it('cancels on Escape without confirming and restores focus', async () => {

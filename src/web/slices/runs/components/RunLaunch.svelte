@@ -6,7 +6,7 @@
   import { useShell } from '../../../shell/context.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { prerequisiteHref, reasonText, workModeLabel } from '../labels.js';
-  import { confirmedRunId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, startRun } from '../api.js';
+  import { confirmedRunId, defaultRunLaunch, isWorkMode, launchFacts, readRunOptions, runStartRefusal, runStartRetryHint, startRun } from '../api.js';
   import type { RunLaunch, RunLaunchControl } from '../types.js';
 
   type Options = RunOptionsDto;
@@ -46,7 +46,7 @@
   let implementerEffort = $state('');
   let reviewerId = $state('');
   let mergerId = $state('');
-  let attempt = $state<{ input: StartRun; state: 'starting' | 'retry' }>();
+  let attempt = $state<{ input: StartRun; state: 'starting' | 'retry'; retryHint?: string | undefined }>();
   const status = $derived(control?.state ?? attempt?.state);
   let problem = $state('');
 
@@ -179,7 +179,7 @@
     } catch (error) {
       if (!current() || onAccessLost(error)) return;
       const refusal = runStartRefusal(error);
-      attempt = refusal ? undefined : { input, state: 'retry' };
+      attempt = refusal ? undefined : { input, state: 'retry', retryHint: runStartRetryHint(error) };
       if (refusal) withdraw(refusal);
     }
   }
@@ -199,7 +199,7 @@
   {#if status === 'starting'}
     <button class="primary" type="button" disabled>Starting run...</button>
   {:else if status === 'retry'}
-    <p role="status">Start wasn't confirmed. Retrying uses the same request.</p>
+    <p role="status">Start wasn't confirmed. Retrying uses the same request. {control?.retryHint ?? attempt?.retryHint ?? ''}</p>
     <button class="primary" type="button" onclick={retry}>Retry start</button>
   {:else if loadFailed}
     {@const fix = problem && prerequisiteHref(problem)}
@@ -207,9 +207,13 @@
       ? reasonText(problem, 'The selected run options are unavailable. Reload them before starting a run.')
       : 'Could not check run options.'}</p>
     {#if fix}<a href={fix}>Open settings</a>{/if}
-    <button type="button" onclick={() => void loadOptions(true)}>
-      {problem === 'ACCESS_UNVERIFIED' ? 'Check repository access' : 'Retry loading options'}
-    </button>
+    {#if problem === 'GENERATION_ADVANCED'}
+      <button type="button" onclick={() => void shell.refreshSession?.()}>Refresh connections</button>
+    {:else}
+      <button type="button" onclick={() => void loadOptions(true)}>
+        {problem === 'ACCESS_UNVERIFIED' ? 'Check repository access' : 'Retry loading options'}
+      </button>
+    {/if}
   {:else if !options}
     <p class="muted" role="status">Checking run options...</p>
   {:else}

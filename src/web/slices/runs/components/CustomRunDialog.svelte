@@ -27,7 +27,8 @@
   };
   let modelSelect = $state<HTMLSelectElement>();
   let options = $state<RunOptionsDto>();
-  let workMode = $state<WorkMode>();
+  // Undefined allows an initial default. Null waits for an explicit choice after access recovery.
+  let workMode = $state<WorkMode | null>();
   let model = $state('');
   let instructions = $state('');
   let loading = $state(false);
@@ -85,12 +86,14 @@
     if (!refresh) workMode = undefined;
     try {
       if (expired) {
+        workMode = null;
         await shell.checkAccess(subject, 'expired');
         signal.throwIfAborted();
       }
       const loaded = await readRunOptions(subject, refresh ? { refresh: '1' } : {}, signal);
       if (serial !== loadSerial || !open || signal.aborted || subject !== connectionId) return;
       options = loaded;
+      if (workMode === null) return;
       // Keep an existing choice on reload. A different host needs an explicit selection.
       if (workMode) {
         if (availableMode(loaded, workMode)) selectMode(workMode);
@@ -164,7 +167,7 @@
           {/if}
         {/each}
         {#if !modeAvailable}
-          <p class="notice" role="alert">The previous runtime is unavailable. Choose a runtime to continue.</p>
+          <p class="notice" role="alert">{workMode ? 'The previous runtime is unavailable. ' : ''}Choose a runtime to continue.</p>
         {:else if models.length === 0}
           <p class="notice" role="alert">No models are available for this run.</p>
         {:else}

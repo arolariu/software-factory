@@ -308,7 +308,13 @@ export function createRuns(deps: CreateRunsDeps) {
     options: capabilities.options,
     async start(requester, connectionId, input) {
       const result = await commands.start(requester, connectionId, input);
-      await flushCheckpoint(result.runId);
+      try {
+        await flushCheckpoint(result.runId);
+      } catch (error) {
+        // Admission and its receipt have committed. Replaying this request can finish the checkpoint.
+        if (error instanceof ApiFailure) error.effectState = 'uncertain';
+        throw error;
+      }
       return result;
     },
     list(requester, connectionId, query) {

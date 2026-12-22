@@ -8,6 +8,7 @@ export type RunLaunch = Omit<StartRunDto, 'startRequestId' | 'workItemKey'>;
 /** The queue owns the command even when its configuration panel is closed. */
 export interface RunLaunchControl {
   state: 'starting' | 'retry' | undefined;
+  retryHint?: string | undefined;
   start(launch: RunLaunch): void;
   retry(): void;
 }

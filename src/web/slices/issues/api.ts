@@ -353,6 +353,7 @@ export async function launchPendingIssueRun(
   signal: AbortSignal,
   isCancelled: () => boolean,
   traceContext?: Context,
+  onDispatch?: () => void,
 ): Promise<string | null> {
   const parentCtx = traceContext ?? context.active();
   const id = pending.connection.id;
@@ -370,6 +371,7 @@ export async function launchPendingIssueRun(
     () => {
       signal.throwIfAborted();
       if (isCancelled()) throw new DOMException('Run start retired', 'AbortError');
+      onDispatch?.();
     },
   );
   if (isCancelled()) return null;
@@ -380,12 +382,13 @@ export async function launchPendingIssueRun(
 export async function runTracedPendingStart(
   pending: PendingRunStart,
   execute: (traceContext: Context) => Promise<void>,
+  component = 'IssuesPage',
 ): Promise<void> {
   try {
     await trackAction(
       'ui.action.run.launch',
       {
-        'ui.component': 'IssuesPage',
+        'ui.component': component,
         'connection.id': pending.connection.id,
         ...(pending.launch ? { 'run.mode': pending.launch.workMode } : {}),
       },

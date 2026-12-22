@@ -55,7 +55,7 @@ export async function readRunOptions(
 
 /** Admission can fail before the write, but a server error can also follow a committed receipt. */
 export function runStartRefusal(error: unknown): string | undefined {
-  if (!(error instanceof PortalReadError)) return;
+  if (!(error instanceof PortalReadError) || error.effectUncertain) return;
   const { status, code, fields } = error;
   // This 503 specifically means the access check stopped admission.
   if (status === 503 && code === 'ACCESS_UNVERIFIED') return code;
@@ -68,6 +68,12 @@ export function runStartRefusal(error: unknown): string | undefined {
       ? 'MODEL_UNAVAILABLE' : 'INVALID_RUN_OPTIONS';
   }
   return accessProblem(error) || code || undefined;
+}
+
+export function runStartRetryHint(error: unknown): string | undefined {
+  return error instanceof PortalReadError && error.effectUncertain && error.code === 'LOCAL_GIT_CHECKED_OUT'
+    ? 'Switch every worktree away from the artifact branch before retrying.'
+    : undefined;
 }
 
 /** Starts a new supervised team run (`POST /api/connections/:id/runs`). */

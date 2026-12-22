@@ -5,6 +5,8 @@
   import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
   import type { IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import type { OperationAcceptedDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
+  import { issueRowId } from '../issues/model.js';
+  import { createIssueRunStarts } from '../issues/run-starts.svelte.js';
   import IssueTaskLaunch, { type StartAttempt } from '../tasks/IssueTaskLaunch.svelte';
   import ActiveRuns from '../runs/components/ActiveRuns.svelte';
   import { reasonText } from '../runs/labels.js';
@@ -43,7 +45,7 @@
   let selected = $state<Connection>();
   let snapshot = $state<Snapshot>();
   let detail = $state<IssueDetailDto>();
-  let startedRunId = $state<string>();
+  let panel = $state.raw(new AbortController());
   let expanded = $state<string>();
   let alert = $state('');
   let detailAlert = $state('');
@@ -97,9 +99,8 @@
     return code !== null && runCodes.has(code) ? { code, runId: null } : null;
   }
 
-  // What the open issue's panel says in place of Start run: that the requester's own start went through, which is no refusal, or
-  // why the issue can't start a run.
-  function runNotice(issue: IssueRow): { text: string; runId: string | null } | null {
+  function runNotice(issue: IssueRow, key: string): { text: string; runId: string | null } | null {
+    const startedRunId = starts.receipts.get(key)?.runId;
     if (startedRunId) return { text: 'Run started.', runId: startedRunId };
     const block = runBlock(issue);
     return block && { text: reasonText(block.code), runId: block.runId };
@@ -108,6 +109,7 @@
   function clearAccess(error: unknown, repo?: Connection) {
     const code = accessProblem(error);
     if (!code) return false;
+    starts.retain(code === 'AUTH_REQUIRED' || !repo ? [] : repos.filter((item) => item.id !== repo.id));
     if (code === 'AUTH_REQUIRED') { repos = []; startAttempts.clear(); }
     else if (repo) for (const key of startAttempts.keys()) {
       if (key.startsWith(`${encodeURIComponent(repo.id)}/`)) startAttempts.delete(key);
@@ -135,10 +137,10 @@
   }
 
   function closeDetail() {
+    panel.abort();
     detailVersion.next();
     expanded = undefined;
     detail = undefined;
-    startedRunId = undefined;
     detailAlert = '';
     commentBusy = false;
   }
@@ -176,6 +178,7 @@
   }, async (outcome) => {
     if (!outcome.ok) return listFailed(outcome.error);
     const { connections, selected: repo, runs, snapshot: pending, signal } = outcome.value;
+    starts.retain(connections);
     repos = connections;
     selected = repo;
     listSignal = signal;
@@ -202,6 +205,7 @@
       }, WORKBENCH_SYNC_POLL_MS);
     }
   });
+  const starts = createIssueRunStarts({ signal: lifetime.signal, clearAccess });
   const busy = $derived(lifetime.pending || paging);
   onDestroy(() => { capability?.abort(); clearTimeout(syncPoll); });
 
@@ -253,6 +257,7 @@
     const wasOpen = expanded === key;
     closeDetail();
     if (wasOpen) return;
+    panel = new AbortController();
     expanded = key;
     void readIssue(repo, key);
   }
@@ -391,15 +396,21 @@
                 {#if detail}
                   {@render providerText(detail.description)}
                   {#if detail.issue?.state === 'open'}
-                    {@const notice = runNotice(detail.issue)}
-                    {#if notice}
+                    {@const key = issueRowId(repo.id, detail.issue.key)}
+                    {@const notice = runNotice(detail.issue, key)}
+                    {@const launch = starts.forRow({ connection: repo, item: detail.issue }, panel.signal)!}
+                    {#if notice && !launch.state}
                       <div class="run-notice">
                         <p role="status">{notice.text}</p>
                         {#if notice.runId}<a onclick={navigate} href={runPath(repo.id, notice.runId)}>View run</a>{/if}
                       </div>
-                    {:else if detail.issue.run === null}
-                      <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
-                        onStarted={(id) => { startedRunId = id; }} onAccessLost={(error) => clearAccess(error, repo)} />
+                    {:else if detail.issue.run === null || launch.state}
+                      {@const refusal = starts.refused.get(key)?.reason}
+                      {#key refusal}
+                        <RunLaunch issue={detail.issue} connectionId={repo.id} lifetime={lifetime.signal}
+                          control={launch}
+                          initialRefusal={refusal} onAccessLost={(error) => clearAccess(error, repo)} />
+                      {/key}
                     {:else}
                       <IssueTaskLaunch issue={detail.issue} connectionId={repo.id} attempts={startAttempts} lifetime={lifetime.signal}
                         onAccessLost={(error) => clearAccess(error, repo)} />

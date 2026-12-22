@@ -51,7 +51,7 @@ afterEach(async () => {
   }
 });
 
-const repo = { id: 'r.1', name: 'Factory', provider: 'github', state: 'connected' };
+const repo = { id: 'r.1', repoId: 'factory', generation: 1, name: 'Factory', provider: 'github', state: 'connected', access: 'checked' };
 const issue = {
   key: '42', title: 'Document startup', url: 'https://github.com/org/repo/issues/42', state: 'open', author: { displayName: 'Issue author' },
   createdAt: builtAt, assignees: [], launch: { available: false, reasonCode: 'CAPABILITY_UNAVAILABLE' },
@@ -538,6 +538,113 @@ const runIssue = (key: string, run: { runId: string; relation: 'parent' | 'piece
   const code = reasonCode ?? (run && (run.relation === 'parent' ? 'RUN_ALREADY_ACTIVE' : 'PIECE_OF_ACTIVE_RUN'));
   return { ...detail, issue: { ...detail.issue, key, run, ...(code && { launch: { available: false, reasonCode: code } }) } };
 };
+
+it.each(['accepted', 'unconfirmed', 'blocked checkpoint'])('keeps a late %s run start with the original workbench issue', async (result) => {
+  const receipt = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  const accepted = () => Response.json({ runId: 'late-run', state: 'planning' }, { status: 202 });
+  const other = { ...issue, key: '43', title: 'Index search' };
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue, other]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', result === 'blocked checkpoint' && starts.length
+      ? { runId: 'late-run', relation: 'parent' } : null));
+    if (url.endsWith('/issues/43')) return Response.json(runIssue('43', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return starts.length === 1 ? receipt.promise : accepted();
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await page.getByRole('button', { name: 'Configure run' }).click();
+  await page.getByLabelText('Planner model').selectOptions('claude-sonnet-4.5');
+  await press('Start run');
+  await expect.poll(() => starts.length).toBe(1);
+  await press(issue.title);
+  await press(other.title);
+  receipt.resolve(result === 'accepted' ? accepted() : result === 'blocked checkpoint'
+    ? Response.json({ code: 'LOCAL_GIT_CHECKED_OUT' }, { status: 409, headers: { 'X-Effect-State': 'uncertain' } })
+    : new Response(null, { status: 500 }));
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toMatch(/Run started|Retry start/);
+  await press(issue.title);
+  if (result !== 'accepted') {
+    if (result === 'blocked checkpoint') await vi.waitFor(() => expect(target.textContent).toMatch(/switch.*artifact branch/i));
+    await press('Retry start');
+    await expect.poll(() => starts.length).toBe(2);
+    expect(JSON.parse(starts[0]!)).toMatchObject({
+      workItemKey: '42', startRequestId: expect.any(String), planner: { model: 'claude-sonnet-4.5' },
+    });
+    expect(starts[1]).toBe(starts[0]);
+  }
+  await expect.element(page.getByRole('link', { name: 'View run' })).toHaveAttribute('href', '/connections/r.1/runs?run=late-run');
+  expect(target.textContent).not.toContain('Start run');
+  expect(starts).toHaveLength(result === 'accepted' ? 1 : 2);
+});
+
+it.each(['start', 'retry'])('cancels a workbench %s closed during CSRF without losing an earlier request', async (phase) => {
+  const csrf = Promise.withResolvers<Response>();
+  const starts: string[] = [];
+  let waiting = false;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) {
+      if (phase === 'retry' && !starts.length) return Response.json({ csrfToken: 'ok' });
+      waiting = true;
+      return csrf.promise;
+    }
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      starts.push(String(init.body));
+      return new Response(null, { status: 500 });
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  if (phase === 'retry') await press('Retry start');
+  await vi.waitFor(() => expect(waiting).toBe(true));
+  await press(issue.title);
+  csrf.resolve(Response.json({ csrfToken: 'ok' }));
+  await press(issue.title);
+  await expect.element(page.getByRole('button', { name: phase === 'retry' ? 'Retry start' : 'Start run', exact: true })).toBeEnabled();
+  expect(starts).toHaveLength(phase === 'retry' ? 1 : 0);
+});
+
+it('retires a dispatched run when workbench access is lost before the receipt', async () => {
+  const receipt = Promise.withResolvers<Response>();
+  let denied = false, posted = false;
+  browse('/', (url, init) => {
+    if (url === '/api/connections') return Response.json({ items: [repo] });
+    if (url.endsWith('?state=open')) return denied
+      ? Response.json({ code: 'ACCESS_DENIED' }, { status: 403 }) : Response.json(snapshot([issue]));
+    if (url.endsWith('/issues/42')) return Response.json(runIssue('42', null));
+    if (url.endsWith('/run-options')) return Response.json(runOptions);
+    if (url.endsWith('/csrf')) return Response.json({ csrfToken: 'ok' });
+    if (url.endsWith('/runs') && init?.method === 'POST') {
+      posted = true;
+      return receipt.promise;
+    }
+    return new Response(null, { status: 404 });
+  });
+  await press(issue.title);
+  await press('Start run');
+  await vi.waitFor(() => expect(posted).toBe(true));
+  denied = true;
+  await press('Refresh list');
+  await expect.element(page.getByText(/Repository access was denied/)).toBeVisible();
+  receipt.resolve(Response.json({ runId: 'retired-run', state: 'planning' }, { status: 202 }));
+  denied = false;
+  await press('Refresh list');
+  await press(issue.title);
+  await expect.element(page.getByRole('button', { name: 'Start run', exact: true })).toBeEnabled();
+  expect(target.textContent).not.toMatch(/Run started|Retry start/);
+});
 
 it('shows Start run when the issue offers runs', async () => {
   const taskOptions = vi.fn();

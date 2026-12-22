@@ -272,6 +272,9 @@ it('notes a same-family reviewer', async () => {
 it.each([
   ['a network failure', () => Promise.reject(new TypeError('Failed to fetch'))],
   ['a server error after commit', () => Response.json({ code: 'INTERNAL_ERROR' }, { status: 500 })],
+  ['a checkpoint conflict after commit', () => Response.json({ code: 'RUN_STATE_CHANGED' }, {
+    status: 409, headers: { 'X-Effect-State': 'uncertain' },
+  })],
   ['a timeout', () => Response.json({ code: 'TIMEOUT' }, { status: 408 })],
   ['a response with no readable refusal code', () => new Response(null, { status: 409 })],
   ['rate limiting', () => Response.json({ code: 'RATE_LIMITED' }, { status: 429 })],

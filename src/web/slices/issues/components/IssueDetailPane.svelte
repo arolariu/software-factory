@@ -123,7 +123,7 @@
     {/if}
     {#if startedRunId}
       <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(startedRunId)}`}>Open started run</a>
-    {:else if issue.run}
+    {:else if issue.run && !launch?.state}
       <a class="primary" use:remember={`detail:${rowKey}`} href={`/runs/${encodeURIComponent(issue.run.runId)}`}>Open run</a>
     {:else if issue.state === 'open' && launch && (issue.run === null || startRefusal || launch.state)}
       {#key startRefusal}

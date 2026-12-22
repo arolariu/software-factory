@@ -48,6 +48,7 @@
     currentAccess,
     startedRunId,
     launchFor,
+    startState,
     refusedStarts,
     automaticSyncError,
     automaticSyncFailures,
@@ -86,6 +87,7 @@
     currentAccess: boolean;
     startedRunId: string | null;
     launchFor: (entry: ScopedIssue) => RunLaunchControl | null;
+    startState: (key: string) => RunLaunchControl['state'];
     refusedStarts: ReadonlyMap<string, RefusedRunStart>;
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
@@ -280,6 +282,7 @@
             {@const issue = entry.item}
             {@const reason = hiddenMatch(query, [`#${issue.key}`, issue.title, entry.connection.name], { Author: issue.author?.displayName })}
             {@const rowKey = issueRowId(entry.connection.id, issue.key)}
+            {@const launchState = startState(rowKey)}
             {@const isOpen = expandedKey === rowKey}
             <tr class:open-row={isOpen}>
               <td class="mono"><HighlightText text={`#${issue.key}`} {query} /></td>
@@ -307,6 +310,8 @@
                   </a>
                 {:else if issue.linkedPr}
                   <a href={issue.linkedPr.url} target={entry.connection.provider === 'local_git' ? undefined : '_blank'} rel="noreferrer">{`PR #${issue.linkedPr.key}`}</a>
+                {:else if launchState}
+                  <span class="muted">{launchState === 'starting' ? 'Starting run…' : 'Start unconfirmed'}</span>
                 {:else}
                   <span class="muted">{issue.state === 'open' ? 'No run' : '—'}</span>
                 {/if}
