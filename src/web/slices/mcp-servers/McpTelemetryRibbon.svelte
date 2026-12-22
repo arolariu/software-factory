@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { plural } from '../workbench/scope-sync.js';
+  import { plural } from '../../shell/queue/scope-sync.js';
   import type { McpFleetSummary } from './infographic.js';
 
   const { summary, archived }: { summary: McpFleetSummary; archived: boolean } = $props();

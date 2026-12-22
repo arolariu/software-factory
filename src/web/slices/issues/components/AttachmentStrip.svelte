@@ -9,7 +9,7 @@
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import ImageLightbox from '../../../shell/ui/ImageLightbox.svelte';
   import { isPreviewImage } from '../../../shell/ui/markdown.js';
-  import type { Connection } from '../../workbench/scope-sync.js';
+  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import { COMPOSER_BODY_MAX_LENGTH } from '../constants.js';
   import {
     encodeBytesBase64,

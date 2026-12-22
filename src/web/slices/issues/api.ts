@@ -29,7 +29,7 @@ import {
   type SyncConnectionsResult,
   type SyncProgress,
   type TruncatedSnapshot,
-} from '../workbench/scope-sync.js';
+} from '../../shell/queue/scope-sync.js';
 import {
   BASE64_ENCODE_CHUNK_BYTES,
   COMPOSER_PROMPT_MAX_LENGTH,

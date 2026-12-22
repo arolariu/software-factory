@@ -23,7 +23,7 @@
   import ErrorBoundary from '../../shell/ui/ErrorBoundary.svelte';
   import { timeRangeLabel, timeRanges } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import { scopeContextLabel } from '../workbench/scope-sync.js';
+  import { scopeContextLabel } from '../../shell/queue/scope-sync.js';
   import InsightsAnalytics from './components/InsightsAnalytics.svelte';
   import InsightsRunsDrawer from './components/InsightsRunsDrawer.svelte';
   import { attributionTables, summaryToCsv } from './export-data.js';

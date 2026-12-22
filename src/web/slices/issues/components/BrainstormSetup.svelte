@@ -8,7 +8,7 @@
   import type { DraftIssueDto } from '../../../../shared/slices/issues/schemas.js';
   import { useShell } from '../../../shell/context.js';
   import { accessProblem, problemCode } from '../../../shell/http/client.js';
-  import type { Connection } from '../../workbench/scope-sync.js';
+  import type { Connection } from '../../../shell/queue/scope-sync.js';
   import { boardProblem, brainstormOptions, commandRejected, startBrainstorm, suggestBrainstormModel } from '../brainstorm-api.js';
   import { brainstormStarts, type BrainstormOrigin } from '../composer-drafts.svelte.js';
   import { COMPOSER_PROMPT_MAX_LENGTH } from '../constants.js';

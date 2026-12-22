@@ -1,7 +1,7 @@
 import { onMount, tick, untrack } from 'svelte';
 import { useShell } from '../../shell/context.js';
 import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
-import type { Connection } from '../workbench/scope-sync.js';
+import type { Connection } from '../../shell/queue/scope-sync.js';
 import { supportsBrainstorm } from './brainstorm-api.js';
 import { createComposerDrafts, hasDraftWork } from './composer-drafts.svelte.js';
 import { composerSlotKey } from './model.js';

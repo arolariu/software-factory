@@ -1,9 +1,9 @@
 import { context, type Context } from '@opentelemetry/api';
 import type { CsrfDto } from '../../../shared/slices/identity/schemas.js';
 import type { ConnectionsDto, OperationDto } from '../../../shared/slices/repositories/schemas.js';
-import { accessProblem, PortalReadError, problemCode, readPortal } from '../../shell/http/client.js';
-import type { Freshness } from '../../shell/layout/freshness.js';
-import { logUiEvent } from '../../shell/telemetry/logger.js';
+import { accessProblem, PortalReadError, problemCode, readPortal } from '../http/client.js';
+import type { Freshness } from '../layout/freshness.js';
+import { logUiEvent } from '../telemetry/logger.js';
 import {
   MAX_SNAPSHOT_PAGES,
   SCOPE_SYNC_MAX_WAIT_MS,

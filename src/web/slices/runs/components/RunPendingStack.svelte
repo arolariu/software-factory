@@ -6,7 +6,7 @@
   import { reasonStatus } from '../../../shell/ui/status-families.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import When from '../../../shell/ui/When.svelte';
-  import { plural } from '../../workbench/scope-sync.js';
+  import { plural } from '../../../shell/queue/scope-sync.js';
   import {
     pendingFamily,
     type PendingItem,

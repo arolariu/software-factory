@@ -5,7 +5,7 @@
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { triggerDownload } from '../../../shell/ui/download.js';
   import { exportCoverage, runsToCsv } from '../export-data.js';
-  import { plural } from '../../workbench/scope-sync.js';
+  import { plural } from '../../../shell/queue/scope-sync.js';
   import { trackAction } from '../../../shell/telemetry/actions.js';
   import { INSIGHTS_DRAWER_INITIAL_HEIGHT_PX } from '../constants.js';
   import RunComparison from './RunComparison.svelte';

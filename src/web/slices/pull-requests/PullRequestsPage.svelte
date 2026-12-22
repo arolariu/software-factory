@@ -28,15 +28,15 @@
   import CopyButton from '../../shell/ui/CopyButton.svelte';
   import MiddleTruncate from '../../shell/ui/MiddleTruncate.svelte';
   import HighlightText from '../../shell/ui/HighlightText.svelte';
-  import { createFilterReset, hiddenMatch } from '../workbench/queue-filters.svelte.js';
-  import { createQueueInspection } from '../workbench/queue-inspection.svelte.js';
+  import { createFilterReset, hiddenMatch } from '../../shell/queue/queue-filters.svelte.js';
+  import { createQueueInspection } from '../../shell/queue/queue-inspection.svelte.js';
   import StatusChip from '../../shell/ui/StatusChip.svelte';
   import { runStatus, type Status } from '../../shell/ui/status-families.js';
   import When from '../../shell/ui/When.svelte';
   import {
     loadMoreSnapshotPages, plural, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     failedSyncTargets, mergeSync, type SyncConnectionsResult, type TruncatedSnapshot,
-  } from '../workbench/scope-sync.js';
+  } from '../../shell/queue/scope-sync.js';
   import {
     ACTIVE_PULL_REQUEST_STATUS_FILTERS,
     CLOSED_PULL_REQUEST_STATUS_FILTERS,

@@ -975,6 +975,13 @@ src/web/shell/layout/**
 !src/web/shell/layout/ShellActivity.svelte
 !src/web/shell/layout/SignedOutPanel.svelte
 !src/web/shell/layout/TopBar.svelte
+!src/web/shell/queue/
+src/web/shell/queue/**
+!src/web/shell/queue/constants.ts
+!src/web/shell/queue/inspection-tracker.svelte.ts
+!src/web/shell/queue/queue-filters.svelte.ts
+!src/web/shell/queue/queue-inspection.svelte.ts
+!src/web/shell/queue/scope-sync.ts
 !src/web/shell/routing/
 src/web/shell/routing/**
 !src/web/shell/routing/access.test.ts
@@ -1321,9 +1328,6 @@ src/web/slices/tasks/**
 src/web/slices/workbench/**
 !src/web/slices/workbench/api.ts
 !src/web/slices/workbench/constants.ts
-!src/web/slices/workbench/queue-filters.svelte.ts
-!src/web/slices/workbench/queue-inspection.svelte.ts
-!src/web/slices/workbench/scope-sync.ts
 !src/web/slices/workbench/WorkbenchPage.svelte
 !src/web/slices/workbench/WorkbenchPage.test.ts
 !scripts/

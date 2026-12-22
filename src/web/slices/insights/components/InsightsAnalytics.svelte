@@ -2,7 +2,7 @@
   import { modelProvider, modelProviders } from '../../../../shared/slices/insights/analytics.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import ShareRing from '../../../shell/ui/ShareRing.svelte';
-  import { plural } from '../../workbench/scope-sync.js';
+  import { plural } from '../../../shell/queue/scope-sync.js';
   import { INSIGHTS_STAGE_ORDER } from '../constants.js';
   import {
     boundedRatio,

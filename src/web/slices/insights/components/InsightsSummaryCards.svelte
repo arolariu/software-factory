@@ -1,7 +1,7 @@
 <script lang="ts">
   import { formatAiCreditsUsdEstimate } from '../../../shell/ui/units.js';
   import { pinPanel } from '../../../shell/ui/tooltip.svelte.js';
-  import { plural } from '../../workbench/scope-sync.js';
+  import { plural } from '../../../shell/queue/scope-sync.js';
   import {
     attributionSplit,
     formatCreditsCompact,

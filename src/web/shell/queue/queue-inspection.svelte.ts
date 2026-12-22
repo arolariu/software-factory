@@ -1,5 +1,5 @@
 import { tick, untrack } from 'svelte';
-import { createInspectionTracker } from '../runs/stable-snapshot.svelte.js';
+import { createInspectionTracker } from './inspection-tracker.svelte.js';
 import type { Connection, TruncatedSnapshot } from './scope-sync.js';
 
 type Row = { connection: Connection; item: { key: string } };

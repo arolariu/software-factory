@@ -21,7 +21,7 @@ import {
   type SnapshotFailure,
   type SyncConnectionsResult,
   type TruncatedSnapshot,
-} from '../workbench/scope-sync.js';
+} from '../../shell/queue/scope-sync.js';
 import { fetchIssueDetail, fetchScopedIssuesSnapshot } from './api.js';
 import {
   COMPOSER_DRAFT_BODY_MAX_LENGTH,

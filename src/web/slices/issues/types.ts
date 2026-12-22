@@ -8,7 +8,7 @@ import type {
   SnapshotFailure,
   SyncConnectionsResult,
   TruncatedSnapshot,
-} from '../workbench/scope-sync.js';
+} from '../../shell/queue/scope-sync.js';
 
 /** Issue view filter tab states on `IssuesPage.svelte`. */
 export type IssueStateFilter = 'open' | 'closed' | 'archived';

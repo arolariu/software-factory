@@ -395,7 +395,7 @@ describe('scanArchitectureViolations', () => {
     expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/pull-requests/PullRequestsPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/constants.ts'))).toBe(true);
-    expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/scope-sync.ts'))).toBe(true);
+    expect(existsSync(resolve(repoRoot, 'src/web/shell/queue/scope-sync.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/web/slices/workbench/WorkbenchPage.svelte'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/constants.ts'))).toBe(true);
     expect(existsSync(resolve(repoRoot, 'src/shared/slices/issues/draft.ts'))).toBe(true);

@@ -12,7 +12,7 @@
   import type { IssueCreatedDto, IssueDetailDto } from '../../../shared/slices/issues/schemas.js';
   import { readRunsOverview, type RunsOverview } from '../runs/control-room-client.js';
   import { createPageLoader } from '../runs/page-loader.svelte.js';
-  import { createFilterReset } from '../workbench/queue-filters.svelte.js';
+  import { createFilterReset } from '../../shell/queue/queue-filters.svelte.js';
   import type { CollisionGuard } from '../runs/stop-review.js';
   import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
   import { useShell } from '../../shell/context.js';
@@ -26,7 +26,7 @@
   import {
     failedSyncTargets, mergeSync, scopeContextLabel, splitScopeConnections, syncConnections, syncDetails,
     type Connection, type SnapshotFailure, type TruncatedSnapshot,
-  } from '../workbench/scope-sync.js';
+  } from '../../shell/queue/scope-sync.js';
   import {
     fetchMoreIssueSnapshotPages, logAutoSyncStartFailed, logIssuesSnapshotFailures, runTracedManualSync, stopCollidingIssueRun,
   } from './api.js';

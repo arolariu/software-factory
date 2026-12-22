@@ -1,5 +1,5 @@
 import { onDestroy } from 'svelte';
-import { useShell } from '../../shell/context.js';
+import { useShell } from '../context.js';
 
 /** A fresh snapshot invalidates even an edit followed by a return to the same filters. */
 export function createFilterReset<T>(view: () => string, read: () => T, apply: (value: T) => void, empty: T) {
