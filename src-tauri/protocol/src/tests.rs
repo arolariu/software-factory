@@ -1,3 +1,4 @@
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use super::{
@@ -7,6 +8,27 @@ use super::{
 
 const CONTRACT: &str = include_str!("../../../src/shared/core/desktop.ts");
 const SAMPLES: &str = include_str!("../../../src/shared/core/desktop.samples.json");
+
+/// The fields that a message can leave out, each with its type. Every other field is required.
+const OPTIONAL: [(&str, &str); 5] = [
+    ("settings.write", "notifyWaiting"),
+    ("settings.write", "notifyFailed"),
+    ("settings.write", "notifyFinished"),
+    ("settings.write", "startAtLogin"),
+    ("settings.write", "keepAwake"),
+];
+
+/// A message that a later version 1 could have. Its `note` can be missing. It's written as `null`
+/// then, to show that what `read` takes doesn't depend on what `write` would make of it.
+#[derive(Debug, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "type", content = "data", rename_all = "camelCase")]
+enum Later {
+    Progress { percent: u32, note: Option<String> },
+}
+
+impl Message for Later {
+    const TYPES: &'static [&'static str] = &["progress"];
+}
 
 fn samples(channel: &str, list: &str) -> Vec<Value> {
     let channels: Value = serde_json::from_str(SAMPLES).unwrap();
@@ -75,25 +97,50 @@ fn follows_the_samples<T: Message>(channel: &str) {
     }
 }
 
-/// Adds a field to every object in the samples, and leaves out every field in turn.
-fn takes_a_field_more_but_not_a_field_less<T: Message>(channel: &str) {
-    let is_read =
-        |message: &Value| matches!(read::<T>(message.to_string().as_bytes()), Read::Message(_));
-    for sample in samples(channel, "current") {
-        for place in ["", "/data", "/data/waiting/0"] {
-            let Some(fields) = sample.pointer(place).and_then(Value::as_object) else {
-                continue;
-            };
-            let mut longer = sample.clone();
-            longer.pointer_mut(place).unwrap()["later"] = json!({ "any": ["thing"] });
-            assert!(is_read(&longer), "{longer}");
+/// Every object in a message, the message itself included, after the JSON pointer to it.
+fn objects(message: &Value) -> Vec<(String, &Map<String, Value>)> {
+    let mut found = Vec::new();
+    let mut places = vec![String::new()];
+    while let Some(place) = places.pop() {
+        match message.pointer(&place).unwrap() {
+            Value::Object(fields) => {
+                places.extend(fields.keys().map(|name| format!("{place}/{name}")));
+                found.push((place, fields));
+            }
+            Value::Array(entries) => {
+                places.extend((0..entries.len()).map(|index| format!("{place}/{index}")));
+            }
+            _ => {}
+        }
+    }
+    found
+}
 
-            let optional = place == "/data" && sample["type"] == "settings.write";
+/// What `write` makes of a message, or nothing if `read` doesn't take it.
+fn rewritten<T: Message>(message: &Value) -> Option<Value> {
+    match read::<T>(message.to_string().as_bytes()) {
+        Read::Message(known) => Some(serde_json::from_str(&write(&known)).unwrap()),
+        _ => None,
+    }
+}
+
+/// Adds a field to every object in the samples, and leaves out every field in turn. What can still
+/// be read has to come back without the added field, and without anything for the missing one.
+fn takes_a_field_more_but_not_a_field_less<T: Message>(channel: &str) {
+    for sample in samples(channel, "current") {
+        let message_type = sample["type"].as_str().unwrap();
+        for (place, fields) in objects(&sample) {
+            let mut longer = sample.clone();
+            longer.pointer_mut(&place).unwrap()["later"] = json!({ "any": ["thing"] });
+            assert_eq!(rewritten::<T>(&longer).as_ref(), Some(&sample), "{longer}");
+
             for name in fields.keys() {
                 let mut shorter = sample.clone();
-                let object = shorter.pointer_mut(place).unwrap().as_object_mut().unwrap();
-                object.remove(name);
-                assert_eq!(is_read(&shorter), optional, "{shorter}");
+                let object = shorter.pointer_mut(&place).and_then(Value::as_object_mut);
+                object.unwrap().remove(name);
+                let optional = OPTIONAL.contains(&(message_type, name));
+                let expected = optional.then(|| shorter.clone());
+                assert_eq!(rewritten::<T>(&shorter), expected, "without {place}/{name}");
             }
         }
     }
@@ -119,6 +166,16 @@ fn ignores_an_unknown_field_and_refuses_a_missing_one() {
     takes_a_field_more_but_not_a_field_less::<Reply>("reply");
     takes_a_field_more_but_not_a_field_less::<PageEvent>("page");
     takes_a_field_more_but_not_a_field_less::<Answer>("answer");
+}
+
+#[test]
+fn reads_a_message_without_an_optional_field() {
+    let progress = br#"{"v":1,"type":"progress","data":{"percent":40}}"#;
+    let known = Later::Progress {
+        percent: 40,
+        note: None,
+    };
+    assert_eq!(read(progress), Read::Message(known));
 }
 
 #[test]

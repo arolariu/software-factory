@@ -17,7 +17,8 @@ pub const MAX_LINE_BYTES: usize = 256 * 1024;
 #[derive(Debug, Clone, PartialEq)]
 pub enum Read<T> {
     Message(T),
-    /// The name of a type that isn't known here. A later version 1 can add types.
+    /// The name of a type that isn't known here. A later version 1 can add types. It's the sender's
+    /// own text, at any length, so escape and shorten it before it goes in a log.
     Unknown(String),
     /// Why it isn't a message. This text can go in a log, because it never quotes what it refuses.
     Refused(&'static str),
@@ -26,14 +27,17 @@ pub enum Read<T> {
 /// The messages of one channel, as an enum tagged with `type` and `data`.
 ///
 /// A message without data still needs braces, like `Quit {}`, because serde would write a plain
-/// `Quit` without its `data`. A field that can be missing is an `Option` that isn't written when
-/// it's `None`, as in [`SettingsChange`].
+/// `Quit` without its `data`. A field that can be missing is an `Option` with
+/// `skip_serializing_if`, as in [`SettingsChange`]. Without that, `write` would send a `null`,
+/// which the contract doesn't have.
 pub trait Message: Serialize + DeserializeOwned {
     /// Every `type` in the enum. It tells a type that isn't known here from a broken message.
     const TYPES: &'static [&'static str];
 }
 
 /// Reads one message. It ignores fields it doesn't know, because a later version 1 can add them.
+///
+/// The caller has to limit the size, because reading can take over a hundred times as much memory.
 pub fn read<T: Message>(bytes: &[u8]) -> Read<T> {
     let Ok(message @ Value::Object(_)) = serde_json::from_slice(bytes) else {
         return Read::Refused("not a JSON object");
@@ -62,15 +66,16 @@ pub fn read<T: Message>(bytes: &[u8]) -> Read<T> {
     }
 }
 
-/// Whether everything in `known` is in `sent` too, in the same shape.
+/// Whether everything that's in both `known` and `sent` has the same shape.
 ///
 /// Serde is more lenient than the contract. By position, it fills a struct from an array and takes
-/// a number for a listed value. It also takes `{"in":null}` for `"in"`.
+/// a number for a listed value. It also takes `{"in":null}` for `"in"`. A field that `sent` lacks
+/// is an optional one, because serde refuses a message without a required one.
 fn has_same_shape(known: &Value, sent: &Value) -> bool {
     match (known, sent) {
         (Value::Object(known), Value::Object(sent)) => known.iter().all(|(name, field)| {
             sent.get(name)
-                .is_some_and(|sent| has_same_shape(field, sent))
+                .is_none_or(|sent| has_same_shape(field, sent))
         }),
         (Value::Array(known), Value::Array(sent)) => known
             .iter()
