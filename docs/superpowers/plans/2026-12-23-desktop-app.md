@@ -411,8 +411,9 @@ minutes.
   export const DESKTOP_ACTION_HEADER = 'x-factory-desktop-action';
 
   // One leading slash: `//host` and `/\host` would leave the portal.
-  const path = (maxLength: number) => Type.String({ maxLength, pattern: '^/(?![/\\\\])[^\\p{Cc}]*$' });
-  const text = (maxLength: number) => Type.String({ minLength: 1, maxLength });
+  const path = (maxLength: number) => Type.String({ maxLength, pattern: '^/(?![/\\\\])[^\\p{Cc}\\p{Cs}]*$' });
+  // Half an emoji: Rust can't read it.
+  const text = (maxLength: number) => Type.String({ minLength: 1, maxLength, pattern: '^\\P{Cs}*$' });
   const count = Type.Integer({ minimum: 0 });
   const flag = Type.Boolean();
   const kind = names('run', 'job', 'discussion');                    // open: values can be added
@@ -616,7 +617,8 @@ minutes.
 **Files:**
 - Create: `src-tauri/app/src/page.rs`, `src/web/shell/desktop.ts`,
   `docs/adr/0038-the-server-drives-the-desktop-app.md`
-- Modify: `src-tauri/app/src/{main,window,storage}.rs`, `src/web/shell/{context.ts,AppShell.svelte}`,
+- Modify: `src-tauri/app/Cargo.toml` and `Cargo.lock` (the protocol crate), `src-tauri/app/src/{main,window,storage}.rs`,
+  `src/server/core/architecture-rules.test.ts`, `src/web/shell/{context.ts,AppShell.svelte}`,
   `src/web/shell/layout/ShellBanners.svelte`, `src/web/slices/issues/IssueEditDialog.svelte`,
   `.containerignore`, `docs/adr/README.md`, `docs/architecture/README.md` ("Deployment"), `GLOSSARY.md`
 - Test: `page.rs` tests, `storage.rs` tests, `src/web/shell/desktop.test.ts`, `src/web/shell/AppShell.test.ts`
@@ -716,7 +718,10 @@ minutes.
     when it starts listening and on every such event.
   - `deliver` returns `window.__factoryDesktop?.receive(<json>)`. Call `page_started` and `page_finished`
     from `.on_page_load`.
-  - In `.on_new_window`, a portal address becomes an `open` event. Others still go to the browser.
+  - In `.on_new_window`, a portal address becomes an `open` event. Others still go to the browser. Keep refusing `file:`
+    there: on Windows it's the only thing between a dropped file and the window.
+  - Add an architecture test that the portal never calls `alert`, `confirm` or `prompt`. The dialog plugin replaces the
+    first two in the page with ones that return a promise, so `if (confirm(…))` would always go ahead.
   - `desktop.ts` imports types only from the contract, so TypeBox stays out of the portal's bundle.
 
 - [ ] **Step 5: Record the decision**
@@ -777,7 +782,8 @@ The proxy's port is the page's address. It has to outlive the server for the pag
   }
   ```
 
-  Add one that `PUT /__factory_desktop_storage` still answers `204` while no server is attached.
+  Add one that `PUT /__factory_desktop_storage` still answers `204` while no server is attached. Change the picker test
+  from Task 3 to `attach`. `fake_server` always answers with an empty body: send a short one, and check it once.
 
 - [ ] **Step 2: Run, implement, run**
 
@@ -875,13 +881,16 @@ The proxy's port is the page's address. It has to outlive the server for the pag
   folder and asks again. The app no longer exits when the server does, so remove `RUNTIME_EXIT_CODE` and
   `StartupFailure::Runtime`. `StartupIssue::RuntimeExited` now reads: "The background service keeps
   stopping. Try again, or look in the logs to see why. Your page is still open, so nothing you typed is lost."
-  Until Task 10, `Failed` still shows the old dialog and exits.
+  Until Task 10, `Failed` shows `issue.message()` with the dialog plugin and exits from its callback. Don't use `rfd`
+  there: on Linux, `rfd` on the main thread after the app has ended waits for GTK forever, so nothing appears and the
+  process never exits. `rfd` stays only for a failing `Builder::build` on Windows and macOS; Linux prints the message.
 
 - [ ] **Step 4: Add the log**
 
   Register `tauri-plugin-log` with one `LogDir` target named `desktop`, 2 MB files, `KeepSome(3)`, level
   `Warn`, and `Info` for our own crates. Log how long the window and the server took to appear, each stop
-  with its issue, each restart and giving up.
+  with its issue, each restart and giving up. In `docs/operations.md`, also say that packages and plain `cargo run`
+  binaries use the installed app's data, and only `npm run desktop:dev` doesn't.
 
 - [ ] **Step 5: Run the tests and try it**
 
@@ -975,6 +984,9 @@ The proxy's port is the page's address. It has to outlive the server for the pag
     case it arrived before the page did.
   - If the data folder or the proxy fails, keep the window. **Try again** opens them, then recreates
     the window, because its start-up script needs the proxy's address.
+  - While you're in `window.rs`: `keep_in_reach` leaves 100 pixels to grab, but the caption buttons take the last 153 on
+    Windows. Use about 200. In `main.rs`, keep only the first reason for leaving out `VISIBLE`; the plugin never hides a
+    window.
 
 - [ ] **Step 4: Run the tests and try it**
 
@@ -1047,7 +1059,8 @@ the app, end its server once and then four times, and use all three buttons on b
 - [ ] **Step 4: Use it in the packaging script**
 
   Stage `dist/web`, `dist/agents`, `dist/build.json` and the bundle instead of all of `dist`. After the
-  staged `npm ci --omit=dev`, call `keepOnlyPackages` with the packages the bundler returned. Drop the
+  staged `npm ci --omit=dev`, call `keepOnlyPackages` with the packages the bundler returned. In the app's `tests.rs`,
+  also check that the development argument appears only in the script's development path. Drop the
   list of trial and proof files it deletes today, because they're no longer copied.
 
 - [ ] **Step 5: Run the staged server's tests**
@@ -1251,7 +1264,7 @@ Three small reads that only touch the database, because they run every five seco
     now?: () => number;
   }
   export function createDesktopFeed(deps: DesktopFeedDeps): DesktopFeed;
-  /** Removes control characters, line breaks and text-direction marks, then cuts to `max` characters. */
+  /** Mends half an emoji, removes control characters, line breaks and text-direction marks, then cuts to `max` characters. */
   export function plainText(value: string, max: number): string;
   ```
 
@@ -1288,7 +1301,7 @@ Three small reads that only touch the database, because they run every five seco
     expect(feed.ended()).toEqual([]);
   });
   it.each([
-    ['Fix\u202Egnp.exe\u202C', 'Fixgnp.exe'], ['a\r\nb\tc', 'a b c'], ['   ', 'Untitled'],
+    ['Fix\u202Egnp.exe\u202C', 'Fixgnp.exe'], ['a\r\nb\tc', 'a b c'], ['   ', 'Untitled'], ['Party \ud83c', 'Party \ufffd'],
     ['👩‍💻'.repeat(60), `${[...'👩‍💻'.repeat(60)].slice(0, 119).join('')}…`],
   ])('cleans %j', (title, shown) => { expect(plainText(title, 120)).toBe(shown); });
   ```
@@ -1453,9 +1466,9 @@ Three small reads that only touch the database, because they run every five seco
       pub fn set_phase(&self, phase: Phase);
       pub fn set_status(&self, status: Status);
       pub fn view(&self) -> TrayView;
-      pub fn local_sessions(&self) -> u32;
+      pub fn local_sessions(&self) -> u32;    // 0 unless the server is running: sessions end with it
   }
-  /// Shows the window on `href`. Creates it if it doesn't exist.
+  /// Shows the window on `href`. Creates it if it doesn't exist. Calling it twice at once makes one window.
   pub fn show<R: Runtime>(app: &AppHandle<R>, href: Option<PortalPath>);
   pub fn badge_rgba(count: u32, decision: bool) -> (Vec<u8>, u32, u32);
   pub fn tray_is_available() -> bool;
@@ -1506,6 +1519,9 @@ Three small reads that only touch the database, because they run every five seco
     progress, a line, **Open Software Factory**, **Settings**, **Quit**. An item's menu ID is `open:<href>`. With
     more than 20 waiting, end the submenu with **See all**, which opens the first item's `list_href`.
   - A left click opens the window on Windows, and opens the menu on macOS and Linux.
+  - From now on a second launch calls `show(app, None)`. Task 22 can start the app without a window, and starting it again
+    is the obvious way to open it. On Linux the mock runtime panics in `gtk_window()`, so no test may call
+    `bring_forward` with a mock window there.
   - The title, badge and tray all use `view.waiting`. The badge is `set_overlay_icon` on Windows and
     `set_badge_count` elsewhere. The count goes in the tooltip on Windows and beside the icon on macOS and Linux.
   - Badge colors: decisions `#ffc061` with `#242949` digits, actions `#535b76` with white. Draw digits from a small
@@ -1656,7 +1672,9 @@ Three small reads that only touch the database, because they run every five seco
 
   Run: `ui src/web/slices/jobs/JobsPage.test.ts`. Expected: FAIL, then PASS. Start `selectedJobKey` from
   `shell.url`; `applySnapshot` already falls back when the job isn't listed. `selectJob` calls
-  `shell.replaceView('/jobs')` when the address names a job. The file has a 500-line limit.
+  `shell.replaceView('/jobs')` when the address names a job. The file has a 500-line limit and is at it: change existing
+  lines, or move code to `model.ts`. A second link while the page is open works by itself, because `navigation.go` mounts
+  the page again.
 
 - [ ] **Step 3: Commit** `feat(jobs): link to a job`
 
@@ -1782,6 +1800,8 @@ Click a notification late. Sign out: the tray says so and no title is left in it
   - The dialog is titled "Quit Software Factory?" with **Quit** and **Keep running**. A second request while it's
     open does nothing.
   - `AppShell` answers true when `drafts.areas()` or `navigation.pendingReasons()` isn't empty.
+  - Remember a launch that arrives while the app is quitting, and start again once the server has stopped. Otherwise that
+    launch is lost and nothing is left on screen.
 
 - [ ] **Step 3: Commit** `feat(desktop): ask before quitting interrupts work`
 
@@ -1999,8 +2019,7 @@ during a session, then check the run can be retried. Sign out and in with starti
   ```ts
   export function readDesktopSettings(signal: AbortSignal): Promise<DesktopSettingsView>;
   export function saveDesktopSettings(change: Partial<DesktopSettings>, signal: AbortSignal): Promise<DesktopSettingsView>;
-  export type RevealTarget = { target: 'workspace'; runId: string } | { target: 'saved'; id: string } | { target: 'data' | 'logs' };
-  export function revealInFiles(target: RevealTarget, signal: AbortSignal): Promise<void>;
+  export function revealInFiles(target: RevealDesktop, signal: AbortSignal): Promise<void>;     // the type of the schema in Task 23
   export const fileManager: Readonly<Record<DesktopPlatform, string>>;   // Explorer, Finder, Files
   ```
 
@@ -2037,6 +2056,8 @@ during a session, then check the run can be retried. Sign out and in with starti
     folder and logs, each with **Show in Explorer**, Finder or Files).
   - Each switch saves by itself. There's no **Save** button. In a browser, `#desktop` opens **Connections**.
   - `SettingsPage.svelte` has a 500-line limit, so the tab loads and saves its own data.
+  - Read replies tolerantly and test the reader with the `reply` samples. The contract's schemas are strict and only for
+    senders: one would refuse a later reply with a new field.
 
 - [ ] **Step 3: Commit** `feat(desktop): add the Desktop settings tab`
 
