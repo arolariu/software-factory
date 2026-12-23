@@ -3,7 +3,7 @@ import { join, resolve, sep } from 'node:path';
 import fastifyStatic from '@fastify/static';
 import type SQLite from 'better-sqlite3';
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify';
-import { BuildSchema, HealthSchema } from '../../shared/core/schemas.js';
+import { BuildSchema, HealthSchema, type BuildDto } from '../../shared/core/schemas.js';
 import { registerManagementRoutes } from './composition/management-routes.js';
 import { registerPortalRoutes } from './composition/portal-routes.js';
 import type { ManagementRoutes, PortalOptions } from './composition/types.js';
@@ -18,18 +18,11 @@ import { logEvent } from './telemetry/logger.js';
 import { registerTelemetryRoutes } from './telemetry/routes.js';
 import { startBackendTelemetry, type BackendTelemetry } from './telemetry/sdk.js';
 
-/** Build provenance metadata served by `GET /api/build`. */
-export interface BuildMetadata {
-  revision: string | null;
-  builtAt: string | null;
-  runUrl: string | null;
-}
-
 /** Options passed to {@link buildApp} when constructing the Fastify HTTP server instance. */
 export interface BuildAppOptions {
   db: SQLite.Database;
   staticRoot: string;
-  build: BuildMetadata;
+  build: BuildDto;
   isDraining?: (() => boolean) | undefined;
   logger?: boolean | undefined;
   portal?: PortalOptions | undefined;

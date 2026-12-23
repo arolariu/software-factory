@@ -6,7 +6,6 @@
   },
   "duplicate-shape": {
     "AgentFrontmatter = AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "BuildDto = BuildMetadata": ["src/server/core/app.ts", "src/shared/core/schemas.ts"],
     "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
     "PullRequestRowDto = PullRow": ["src/shared/slices/pull-requests/schemas.ts", "src/web/slices/pull-requests/api.ts"],
     "RunOwnership = RunOwnershipDto": ["src/shared/slices/runs/schemas.ts", "src/web/slices/runs/types.ts"],
