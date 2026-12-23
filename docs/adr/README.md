@@ -42,6 +42,7 @@ Paths in historical **Context** sections may refer to earlier layouts.
 | [0022](0022-one-github-app-one-owner-grant-and-short-lived-tokens.md) | One owner grant | The GitHub App is shared; grants still have separate purposes ([grant flows](../architecture/diagrams/s1-sign-in-claim-and-grants.md)). File-configured identity is removed |
 | [0023](0023-agents-and-platform-text-are-untrusted-at-every-boundary.md) | Trust boundaries | [Threat model](../architecture/threat-model.md); no implied risk sign-off |
 | [0024](0024-the-factory-pins-sdk-runtime-and-protocol-versions.md) | Dependency and protocol pins | Check the manifests and lockfiles for actual versions |
+| [0025](0025-pull-requests-run-tests-coverage-and-a-build.md) | Checks on every pull request | The [pull request workflow](../../.github/workflows/pull-request.yml) runs them; `main` doesn't require them yet |
 | [0029](0029-scheduled-jobs-on-the-artifact-branch.md) | Versioned jobs and scheduled slot claims | Extends [artifact storage](../architecture/data-model.md#artifact-branch); see [schedule changes during a claim](../architecture/README.md#schedule-a-job), [creation recovery after reload and head-bound retries](../architecture/data-model.md#sync-and-ownership) and [manual run reconciliation](../architecture/diagrams/s15-job-claims.md#manual-runs) |
 | [0030](0030-factory-managed-local-sdk-orchestrator.md) | Local planning, implementation, review, conflict handling and activity | Replaces the 0013 proposal; amends 0004, 0010 and the retry design in 0018. `run_activity_events` is the only store for local session events |
 | [0031](0031-vendor-neutral-opentelemetry-with-unified-console-sink.md) | Sanitized OpenTelemetry output | Replaces the issue 122 proposal; extends 0023. [T2](../architecture/diagrams/t2-telemetry-flow.md) shows the SDK startup boundary. |
@@ -73,12 +74,6 @@ The owner retired these proposals on 2026-12-21 with [0037](0037-two-execution-r
 - [0019](0019-byoc-runs-dispatch-sessions-to-one-runner-within-an-account-limit.md) Lease scheduling
 - [0027](0027-byoc-runner-embedded-ui-and-per-user-service.md) Per-user service distribution
 - [0028](0028-factory-gateway-uses-stdio-pipes-and-publishes-worker-metadata.md) Transport bridge and publication
-
-## Reserved numbers
-
-**0025** is reserved for CI and quality gates. The [desktop workflow](../../.github/workflows/desktop-ci.yml)
-runs on pushes to `main`;
-the reservation is not a required-check policy.
 
 ## Issue decisions
 

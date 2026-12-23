@@ -44,7 +44,7 @@ A Software Factory instance belongs to one person, its owner: the GitHub account
 ## Consequences
 
 - One behaviour per capability: no flag matrix in code or tests.
-- `main` stays shippable. The discipline moves to PR review and CI (ADR 0025, planned).
+- `main` stays shippable. The discipline moves to PR review and CI ([ADR 0025](0025-pull-requests-run-tests-coverage-and-a-build.md), proposed).
 - Tables keep their user keys, but no code path serves a second user.
 - The owner-claimed (management) mode is the product, no longer a preview. Whether the file-configured legacy identity mode stays as a second way to set up identity is decided in ADR 0022; it doesn't change rule 1.
 - `npm start` stays a development mode (ADR 0005, point 9). Its development shortcuts are not product switches.

@@ -1,0 +1,47 @@
+name: Pull request
+
+on:
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pull-request-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  check:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-22.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Server tests
+            # Temporary files stay in memory: the suite creates many small databases and Git repositories.
+            run: TMPDIR=/dev/shm npm run coverage:server
+          - name: Portal tests
+            browser: true
+            run: npm run coverage:web
+          - name: Build and E2E
+            browser: true
+            run: |
+              npm run check
+              npm run build
+              npm run test:browser
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 24.22.3
+          cache: npm
+      - run: npm install --global npm@12.2.3
+      - run: npm ci --ignore-scripts --strict-peer-deps
+      - if: matrix.browser
+        run: npm exec -- playwright install --with-deps chromium
+      - name: Run checks
+        run: ${{ matrix.run }}
