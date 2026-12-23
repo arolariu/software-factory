@@ -106,6 +106,8 @@ export interface MetadataSyncOptions {
       ) => RunBranchSnapshot | null)
     | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
+  /** Whether the run's current version was already published to the branch. */
+  isRunPublished?: ((runId: string) => boolean) | undefined;
   newestOwnedRun?:
     | ((connectionId: string, userId: string) => { runId: string; snapshotVersion: number } | undefined)
     | undefined;
@@ -250,6 +252,7 @@ export function createMetadataSyncService(options: MetadataSyncOptions): Metadat
     listWorkItemRuns,
     runSerializer,
     onRunSnapshotSynced,
+    isRunPublished: options.isRunPublished,
     enqueueFormatUpgrade,
     now,
   });

@@ -128,6 +128,8 @@ export interface FastForwardDelta {
 export interface PutMetadataFile {
   repositoryPath: string;
   bytes: Buffer;
+  /** The blob that already holds this record's version. While the branch has it, the file counts as unchanged. */
+  publishedBlobSha?: string;
 }
 
 /** Input payload for batched metadata commits via `putMetadataBatch`. */

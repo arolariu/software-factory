@@ -130,7 +130,7 @@ export function createMetadataBatchWriter(deps: {
             let additions: PutMetadataFile[] = [];
             for (const file of activeFiles) {
               const existing = entries.get(file.repositoryPath);
-              if (!existing || existing.type !== 'blob' || existing.sha !== gitBlobSha(file.bytes)) {
+              if (existing?.type !== 'blob' || (existing.sha !== file.publishedBlobSha && existing.sha !== gitBlobSha(file.bytes))) {
                 additions.push(file);
               }
             }
@@ -194,6 +194,9 @@ export function createMetadataBatchWriter(deps: {
               upgradedManifestVersion = ARTIFACT_MANIFEST_SCHEMA_VERSION;
             }
 
+            const blobShaOf = (file: PutMetadataFile) =>
+              additions.includes(file) ? gitBlobSha(file.bytes) : entries.get(file.repositoryPath)!.sha;
+
             const totalAdditionBytes = additions.reduce((sum, file) => sum + file.bytes.length, 0);
             if (additions.length + deletions.length > MAX_METADATA_BATCH_FILES || totalAdditionBytes > MAX_METADATA_BATCH_BYTES) {
               throw new ApiFailure('INVALID_REQUEST');
@@ -216,7 +219,7 @@ export function createMetadataBatchWriter(deps: {
                   headEtag: normalizeEtag(remote.etag),
                   blobs: activeFiles.map((file) => ({
                     repositoryPath: file.repositoryPath,
-                    blobSha: gitBlobSha(file.bytes),
+                    blobSha: blobShaOf(file),
                   })),
                 };
               }
@@ -252,7 +255,7 @@ export function createMetadataBatchWriter(deps: {
                   ...additions.filter((file) => !activeFiles.some((active) => active.repositoryPath === file.repositoryPath)),
                 ].map((file) => ({
                   repositoryPath: file.repositoryPath,
-                  blobSha: gitBlobSha(file.bytes),
+                  blobSha: blobShaOf(file),
                 })),
               };
             } catch (error) {

@@ -1993,6 +1993,18 @@ it('finds the newest run this instance owns for a connection', () => {
   expect(runs.newestOwnedRun('conn', 'bob')).toBeUndefined();
 });
 
+it('reports a run published only while its current version is on the branch', () => {
+  const { runs, db, clock } = fixture();
+  const store = createRunStore(db, () => clock.now);
+  const { id, snapshotVersion } = seedRun(db, store);
+  expect(runs.isRunPublished('missing')).toBe(false);
+  expect(runs.isRunPublished(id)).toBe(false);
+  runs.markSnapshotSynced(id, 'a'.repeat(40), snapshotVersion);
+  expect(runs.isRunPublished(id)).toBe(true);
+  store.bumpSnapshotVersion(id);
+  expect(runs.isRunPublished(id)).toBe(false);
+});
+
 it('evaluates wouldStepDownOwnedRun, listWorkItemRuns tie-breaks, and takeoverPort validation/read/fallback branches', async () => {
   const db = openMigratedTestDb();
   databases.push(db);

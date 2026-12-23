@@ -93,7 +93,9 @@ A poll also upgrades an idle branch that still has a v1 manifest or one of those
 previous run schemas. It queues one known record, and the
 [ordinary metadata write](../../../src/server/slices/artifacts/github/metadata-batch-writer.ts)
 replaces the manifest and schemas in the same commit, even if the record is
-unchanged. Each head is checked once per process, so further polls neither queue
+unchanged. If the branch is already current and still holds that version of the
+record, the write completes without a commit, even though a new run snapshot
+would carry a later heartbeat. Each head is checked once per process, so further polls neither queue
 more work nor shorten a failed write's backoff. A drifted, held or partly
 hydrated branch is never upgraded. Neither is a branch without a known record;
 its first write uses the current format.

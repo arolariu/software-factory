@@ -196,6 +196,7 @@ export function createConfiguredPortal(
       onRunSnapshotSynced: (runId, blobSha, syncedVersion) => {
         teamRuns?.markSnapshotSynced(runId, blobSha, syncedVersion);
       },
+      isRunPublished: (runId) => teamRuns?.isRunPublished(runId) ?? false,
       newestOwnedRun: (connectionId, userId) => teamRuns?.newestOwnedRun(connectionId, userId),
       ownsRun: (requester, connection, runId) => teamRuns?.ownedEpoch(runId, requester.id, connection) !== undefined,
       runHydrator: async (requester, connection, snapshot, blobSha, headSha, disputed) => {

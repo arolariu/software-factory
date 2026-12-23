@@ -76,6 +76,7 @@ export function createMetadataOutboxWorker(deps: {
   listWorkItemRuns?: ((connectionId: string, workItemKey: string) => WorkItemBranchMetadata['runs']) | undefined;
   runSerializer?: ((connection: ArtifactRepositoryAccess, userId: string, runId: string) => RunBranchSnapshot | null) | undefined;
   onRunSnapshotSynced?: ((runId: string, blobSha: string, syncedVersion?: number) => void) | undefined;
+  isRunPublished?: ((runId: string) => boolean) | undefined;
   localCheckpointWriter?: LocalCheckpointWriter | undefined;
   enqueueFormatUpgrade(connectionId: string, userId: string): boolean;
   now: () => number;
@@ -368,7 +369,11 @@ export function createMetadataOutboxWorker(deps: {
           );
           continue;
         }
-        batchFiles.push({ repositoryPath: item.repositoryPath, bytes });
+        // Every snapshot has a new heartbeat, so its bytes cannot show that this version is already on the branch.
+        const publishedBlobSha = deps.isRunPublished?.(item.entityKey)
+          ? metadata.listSyncedBlobs(group.connectionId).get(item.repositoryPath)?.blobSha
+          : undefined;
+        batchFiles.push({ repositoryPath: item.repositoryPath, bytes, ...(publishedBlobSha && { publishedBlobSha }) });
         batchItems.push(item);
         runSnapshotVersions.set(item.repositoryPath, snapshot.snapshotVersion);
         batchBytes += bytes.length;

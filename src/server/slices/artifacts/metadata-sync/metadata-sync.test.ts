@@ -90,6 +90,53 @@ function makeArtifactsMock(overrides: Partial<ArtifactGitHubService> = {}): Arti
   };
 }
 
+const sampleSnapshot: RunBranchSnapshot = {
+  schemaVersion: 1,
+  kind: 'software-factory-run',
+  runId: 'run-42',
+  provider: 'github',
+  repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
+  ownership: {
+    deviceId: 'dev-1',
+    deviceName: 'Desktop',
+    epoch: 1,
+    claimedAt: '2026-12-10T10:00:00.000Z',
+    lastHeartbeatAt: '2026-12-10T10:00:00.000Z',
+  },
+  snapshotVersion: 1,
+  updatedAt: '2026-12-10T10:00:00.000Z',
+  createdAt: '2026-12-10T10:00:00.000Z',
+  requester: { login: 'octo', githubId: '999' },
+  workItem: { key: '42', parentIssueNumber: 42, title: 'Feature', issueUrl: 'https://github.com/octo/widgets/issues/42' },
+  config: {
+    workMode: 'github_managed',
+    customInstructions: null,
+    planner: { model: 'claude-opus-4.6', reasoningEffort: null },
+    implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
+    merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
+    conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
+  },
+  status: {
+    state: 'working',
+    resumeState: null,
+    attentionCode: null,
+    attentionNote: null,
+    pendingFeedback: null,
+    planCorrectionUsed: false,
+    pull: null,
+  },
+  revisions: [],
+  pieces: [],
+  sessions: [],
+  reviewRounds: [],
+  costCheckpoints: [],
+  conflictStage: null,
+  conflictAttempts: [],
+  effects: [],
+  activity: [],
+};
+
 function seedReadyBranch(manifestVersion = 1, commitSha = sha('a')) {
   const branches = createArtifactBranchStore(db, () => clock);
   branches.ensureRecord({
@@ -675,53 +722,6 @@ it('handles fast-forward retries post-lock, error deferral, run snapshot hooks, 
   const branches = seedReadyBranch(2, sha('a'));
   const metadata = createMetadataStore(db, () => clock);
   const instance = createFactoryInstanceStore(db, { defaultHostname: () => 'Desktop', newId: () => 'dev-1', now: () => clock });
-
-  const sampleSnapshot: RunBranchSnapshot = {
-    schemaVersion: 1,
-    kind: 'software-factory-run',
-    runId: 'run-42',
-    provider: 'github',
-    repository: { repositoryId: '123456', owner: 'octo', name: 'widgets', defaultBranch: 'main' },
-    ownership: {
-      deviceId: 'dev-1',
-      deviceName: 'Desktop',
-      epoch: 1,
-      claimedAt: '2026-12-10T10:00:00.000Z',
-      lastHeartbeatAt: '2026-12-10T10:00:00.000Z',
-    },
-    snapshotVersion: 1,
-    updatedAt: '2026-12-10T10:00:00.000Z',
-    createdAt: '2026-12-10T10:00:00.000Z',
-    requester: { login: 'octo', githubId: '999' },
-    workItem: { key: '42', parentIssueNumber: 42, title: 'Feature', issueUrl: 'https://github.com/octo/widgets/issues/42' },
-    config: {
-      workMode: 'github_managed',
-      customInstructions: null,
-      planner: { model: 'claude-opus-4.6', reasoningEffort: null },
-      implementer: { model: 'gpt-5.3-codex', reasoningEffort: null },
-      reviewer: { model: 'claude-sonnet-4.6', reasoningEffort: null, sameFamily: false },
-      merger: { model: 'gpt-5.3-codex', reasoningEffort: null },
-      conflictLimits: { maxAttempts: 3, timeoutMs: 60_000 },
-    },
-    status: {
-      state: 'working',
-      resumeState: null,
-      attentionCode: null,
-      attentionNote: null,
-      pendingFeedback: null,
-      planCorrectionUsed: false,
-      pull: null,
-    },
-    revisions: [],
-    pieces: [],
-    sessions: [],
-    reviewRounds: [],
-    costCheckpoints: [],
-    conflictStage: null,
-    conflictAttempts: [],
-    effects: [],
-    activity: [],
-  };
 
   const remoteRunBytes = Buffer.from(JSON.stringify(sampleSnapshot), 'utf8');
   const remoteRunSha = gitBlob(remoteRunBytes);
@@ -2049,16 +2049,18 @@ it('covers work-item serialization defaults/errors, batch byte splitting, missin
 // The GitHub endpoints that verification and metadata commits use. Each commit holds its whole tree.
 function fakeGitHub(files: Record<string, string | Uint8Array>) {
   const commits = new Map<string, Map<string, Buffer>>();
+  const history: string[] = [];
   let head = '';
   const push = (changes: Record<string, string | Uint8Array>) => {
     const tree = new Map(commits.get(head));
     for (const [path, content] of Object.entries(changes)) tree.set(path, Buffer.from(content as string));
     head = createHash('sha1').update(`commit:${commits.size}`).digest('hex');
     commits.set(head, tree);
+    history.push(head);
     return head;
   };
   push(files);
-  const hooks: { onRequest?: ((path: string) => Response | undefined) | undefined } = {};
+  const hooks: { onRequest?: ((path: string) => Response | undefined) | undefined; loseCommitResponse?: boolean } = {};
   const fetcher: typeof fetch = async (url, init) => {
     const { pathname, searchParams } = new URL(String(url));
     const path = decodeURIComponent(pathname.replace('/repos/octo/widgets', ''));
@@ -2067,9 +2069,15 @@ function fakeGitHub(files: Record<string, string | Uint8Array>) {
     if (custom) return custom;
     if (path === '/graphql') {
       const { input } = JSON.parse(String(init?.body)).variables;
-      expect(input.expectedHeadOid).toBe(head);
+      if (input.expectedHeadOid !== head) {
+        return Response.json({ errors: [{ type: 'UNPROCESSABLE', message: 'Expected head OID does not match' }] });
+      }
       const oid = push(Object.fromEntries(input.fileChanges.additions.map((file: { path: string; contents: string }) =>
         [file.path, Buffer.from(file.contents, 'base64')])));
+      if (hooks.loseCommitResponse) {
+        hooks.loseCommitResponse = false;
+        throw new TypeError('fetch failed');
+      }
       return Response.json({ data: { createCommitOnBranch: { commit: { oid } } } });
     }
     if (path === '') return Response.json({ id: 123456, node_id: 'R_1', default_branch: 'main', permissions: { push: true } });
@@ -2089,7 +2097,30 @@ function fakeGitHub(files: Record<string, string | Uint8Array>) {
         ? Response.json({ sha, size: bytes.length, encoding: 'base64', content: bytes.toString('base64') })
         : missing();
     }
+    if (path.startsWith('/git/commits/')) {
+      const parent = history[history.indexOf(path.slice('/git/commits/'.length)) - 1];
+      return Response.json({ tree: { sha: path.slice('/git/commits/'.length) }, parents: parent ? [{ sha: parent }] : [] });
+    }
+    if (path.startsWith('/compare/')) {
+      const [base, tip] = path.slice('/compare/'.length).split('...') as [string, string];
+      const before = commits.get(base)!;
+      const ahead = history.slice(history.indexOf(base) + 1, history.indexOf(tip) + 1);
+      return Response.json({
+        status: 'ahead', base_commit: { sha: base }, ahead_by: ahead.length, total_commits: ahead.length,
+        commits: ahead.map((sha) => ({
+          sha, parents: [{ sha: history[history.indexOf(sha) - 1] }], author: { id: 999 }, committer: { login: 'web-flow' },
+          commit: { verification: { verified: true } },
+        })),
+        files: [...commits.get(tip)!].filter(([name, bytes]) => !before.get(name)?.equals(bytes)).map(([filename, bytes]) =>
+          ({ filename, status: before.has(filename) ? 'modified' : 'added', sha: gitBlob(bytes) })),
+      });
+    }
     const tree = commits.get(path.slice('/git/trees/'.length));
+    if (tree && !searchParams.has('recursive')) {
+      const roots = new Set([...tree.keys()].map((name) => name.split('/')[0]!));
+      return Response.json({ truncated: false, tree: [...roots].map((name) =>
+        ({ path: name, type: tree.has(name) ? 'blob' : 'tree', sha: sha('f') })) });
+    }
     return tree
       ? Response.json({ truncated: false, tree: [...tree].map(([name, bytes]) =>
         ({ path: name, type: 'blob', sha: gitBlob(bytes), size: bytes.length })) })
@@ -2113,8 +2144,11 @@ const v1Manifest = {
 const manifestJson = (manifest: object) => `${JSON.stringify(manifest, null, 2)}\n`;
 const readRunSchema = (version: string) => readFileSync(new URL(`../${version}-run-schema.test.json`, import.meta.url));
 
-// A hydrated branch in the current format whose one work item is already published, then changed to `format`.
-async function upgradeFixture(format: Record<string, string | Uint8Array> = {}, manifestVersion = 2) {
+// A hydrated branch in the current format whose work item and run are already published, then changed to `format`.
+// Without `run`, the work item is the only record. As in the product, every serialized run has a new heartbeat.
+async function upgradeFixture(
+  format: Record<string, string | Uint8Array> = {}, manifestVersion = 2, run?: { version: number; synced: number },
+) {
   const github = fakeGitHub({ [ARTIFACT_MANIFEST_PATH]: manifestJson(currentManifest) });
   const branches = seedReadyBranch(2, [...github.commits.keys()][0]);
   branches.markHydrated('conn-1', branches.get('conn-1')!.lastFactoryCommitSha!);
@@ -2130,12 +2164,24 @@ async function upgradeFixture(format: Record<string, string | Uint8Array> = {}, 
     resolveConnection: (id) => (id === 'conn-1' ? connection : undefined),
     resolveOwnerAlias: async () => ({ ownerAlias: 'octo' }),
     now: () => clock,
+    ...(run && {
+      runSerializer: () => ({
+        ...sampleSnapshot, snapshotVersion: run.version,
+        ownership: { ...sampleSnapshot.ownership, lastHeartbeatAt: new Date(clock).toISOString() },
+      }),
+      isRunPublished: () => run.synced >= run.version,
+      onRunSnapshotSynced: (_runId, _blobSha, version) => { run.synced = version!; },
+      newestOwnedRun: () => ({ runId: 'run-42', snapshotVersion: run.version }),
+      runHydrator: () => 'ignored',
+    }),
   });
   const sync = start();
+  if (run) sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', run.version);
   sync.recordCreatedWorkItem(requester, connection, {
     workItemKey: '42', issueUrl: 'https://github.com/octo/widgets/issues/42', title: 'Published', origin: 'composer', createdAt: clock,
   });
   await sync.flushDueOutbox();
+  clock += 1_000;
   const head = github.push(format);
   branches.advanceHead('conn-1', { commitSha: head, manifestVersion });
   branches.markHydrated('conn-1', head);
@@ -2246,4 +2292,103 @@ it('prefers the newest owned run, then the newest work item, for a format upgrad
   run = { runId: 'run-9', snapshotVersion: 4 };
   expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
   expect(queued()).toEqual([['run', 'run-9', 4]]);
+});
+
+const publishedVersion = (github: ReturnType<typeof fakeGitHub>) =>
+  JSON.parse(github.tree().get('runs/run-42.json')!.toString('utf8')).snapshotVersion;
+const currentRunSchema = getBranchMetadataSchemaArtifacts().find(({ namespace }) => namespace === 'runs')!;
+
+it.each([
+  { format: 'v1 manifest', files: { [ARTIFACT_MANIFEST_PATH]: manifestJson(v1Manifest) }, manifestVersion: 1 },
+  { format: 'v54 schema', files: { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, manifestVersion: 2 },
+])('upgrades a $format with one commit of a run, however often it is queued', async ({ files, manifestVersion }) => {
+  const { github, metadata, sync, published } = await upgradeFixture(files, manifestVersion, { version: 4, synced: 0 });
+  await sync.pollBranches();
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(github.tree().get(ARTIFACT_MANIFEST_PATH)!.toString('utf8')).toBe(manifestJson(currentManifest));
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+
+  // The branch is current now, so queuing the same run again completes without a commit.
+  clock += 1_000;
+  expect(sync.enqueueFormatUpgrade('conn-1', 'user-1')).toBe(true);
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(github.commits.size).toBe(published + 1);
+});
+
+it('commits nothing for a queued upgrade when another write upgraded the branch first', async () => {
+  const run = { version: 4, synced: 0 };
+  const { github, branches, metadata, sync, published } = await upgradeFixture(
+    { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+  await sync.pollBranches();
+  const before = github.tree().get('runs/run-42.json')!;
+
+  // Another device upgrades the branch with its own run.
+  const upgraded = github.push({
+    [RUN_METADATA_SCHEMA_PATH]: currentRunSchema.bytes,
+    'runs/run-other.json': JSON.stringify({ ...sampleSnapshot, runId: 'run-other' }),
+  });
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastFactoryCommitSha: upgraded, lastHydratedCommitSha: upgraded });
+  expect(github.tree().get('runs/run-42.json')).toEqual(before);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(metadata.listSyncedBlobs('conn-1').get('runs/run-42.json')?.blobSha).toBe(gitBlob(before));
+
+  // On this device, the upgrade is queued while a flush of another record is under way.
+  const old = github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') });
+  branches.advanceHead('conn-1', { commitSha: old });
+  branches.markHydrated('conn-1', old);
+  metadata.enqueueOutbox({ connectionId: 'conn-1', userId: 'user-1', entityKind: 'work_item', entityKey: '42',
+    repositoryPath: 'work-items/42.json', targetVersion: clock });
+  let queued = false;
+  github.hooks.onRequest = () => {
+    if (!queued) queued = sync.enqueueFormatUpgrade('conn-1', 'user-1');
+    return undefined;
+  };
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 3);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+it.each([
+  { retry: 'the same version', newer: false, commits: 1 },
+  { retry: 'a newer version queued meanwhile', newer: true, commits: 2 },
+])('ends a lost upgrade response with one upgrade commit, then publishes only $retry', async ({ newer, commits }) => {
+  const run = { version: 4, synced: 0 };
+  const { github, metadata, sync, published } = await upgradeFixture(
+    { [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }, 2, run);
+  await sync.pollBranches();
+  github.hooks.loseCommitResponse = true;
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  if (newer) {
+    run.version = 5;
+    sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 5);
+  }
+  for (let retry = 0; retry < 3; retry += 1) {
+    clock += 10 * 60_000;
+    await sync.flushDueOutbox();
+  }
+  expect(github.commits.size).toBe(published + commits);
+  expect(publishedVersion(github)).toBe(run.version);
+  expect(github.tree().get(RUN_METADATA_SCHEMA_PATH)).toEqual(Buffer.from(currentRunSchema.bytes));
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(run.synced).toBe(run.version);
+});
+
+it('still publishes an already synced run that the branch no longer holds', async () => {
+  const run = { version: 4, synced: 0 };
+  const { github, metadata, sync, published } = await upgradeFixture(
+    { 'runs/run-42.json': JSON.stringify({ ...sampleSnapshot, snapshotVersion: 3 }) }, 2, run);
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 4);
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(published + 1);
+  expect(publishedVersion(github)).toBe(4);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
 });

@@ -908,6 +908,11 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     return local.ownershipEpoch;
   }
 
+  function isRunPublished(runId: string): boolean {
+    const run = store.run(runId);
+    return !!run?.remoteBlobSha && run.syncedSnapshotVersion >= run.snapshotVersion;
+  }
+
   // A newer ownership claim needs verification even when its runtime will prevent hydration.
   function wouldStepDownOwnedRun(input: {
     snapshot: RunBranchSnapshot;
@@ -950,6 +955,7 @@ export function createRunBranchSync(deps: RunBranchSyncDeps) {
     pendingTakeoverConnections,
     listWorkItemRuns,
     ownedEpoch,
+    isRunPublished,
     newestOwnedRun: (connectionId: string, requesterId: string) => newestOwnedRunStmt.get(connectionId, requesterId),
     wouldStepDownOwnedRun,
     hydrateRemoteRunSnapshot,
