@@ -9,17 +9,83 @@ version: 1
 claimedByInstanceId: inst-7cd322e8
 leaseExpiresAt: 2026-12-23T09:45:16.189Z
 startedAt: 2026-12-23T09:00:16.189Z
-finishedAt: null
-durationSec: 0
+finishedAt: 2026-12-23T09:00:59.898Z
+durationSec: 44
 runtime: factory_managed
 model: gpt-6.2-astra
 reasoningEffort: high
 outputPolicy: draft_issues
-credits: null
-outcome: running
-summary: Run started.
+credits: 12.1264
+outcome: needs_decision
+summary: "Drafted one work item for launch recovery, where four December 22 fixes touched the same user flow. The 15
+  Desktop and BYOC Runner failures belong under #163. No source checkout was available to confirm code duplication."
 errorDetail: null
 externalRef: null
-inputSnapshot: null
-output: null
-drafts: []
+inputSnapshot:
+  targetBranch: main
+  instructionsDigest: 92c8198c2952d5fd3b22994d9801637d7bc18225672791c2209b844a0661611e
+  contextSummary: "arolariu/software-factory @ main (ebc1d4a): 20 open PRs, 18 open issues, 15 failed workflow runs, 15
+    recent commits, 0 docs"
+  contextDigest: 9e23f04e010c8cd602a33338770b8de380fd571457952bfbec7968e0acf6dcaf
+output:
+  reportMarkdown: >-
+    # Daily grooming — December 23
+
+
+    The snapshot identifies one refactoring candidate: how the Issues tab recovers a pending launch after the view
+    changes. It contains no source files or workflow logs, so I could not pull `main`, inspect each project, or confirm
+    a code smell at `ebc1d4ad3032`.
+
+
+    | Area | Evidence | Disposition |
+
+    |---|---|---|
+
+    | Issues tab: launch recovery | Four fixes on December 22 addressed filtering and refresh (`b2482dcd6cc0`),
+    recovering the exact start (`e58a5be073f6`), pending verification (`3bf285e20f20`), and reconciling consent with
+    receipts (`f00b5ff4a5d9`). | One draft below. Check whether these paths make the same decision before extracting
+    shared logic. |
+
+    | Desktop and BYOC Runner: CI reliability | Both workflows failed on seven shared commits. An eighth Desktop failure
+    occurred at the snapshot head ([run
+    51163638631](https://github.com/arolariu/software-factory/actions/runs/51163638631)); no BYOC result is shown for
+    that head. | Keep diagnosis in #163 and draft PR #164. Compare the first failing step in each workflow before
+    treating the failures as related. |
+
+    | Core utilities and Git reads | Open PR #167 covers diff, YAML, cache, queue, and cron logic; #175 covers coverage
+    tooling and batched Git reads. | Review those PRs rather than opening parallel refactoring issues. |
+  truncated: false
+drafts:
+  - id: draft-1
+    kind: issue
+    title: Clarify how the Issues tab recovers a pending launch
+    summary: Trace one confirmed launch through filtering, refresh, and receipt arrival. Add missing regression coverage and
+      consolidate recovery decisions only where the current code repeats them.
+    body: >-
+      **Proposed assignee:** @​arolariu
+
+
+      Four December 22 fixes touched different points in the same launch: `b2482dcd6cc0`, `e58a5be073f6`,
+      `3bf285e20f20`, and `f00b5ff4a5d9`. The question is whether filtering and refresh independently decide which start
+      belongs to the user's confirmation. The commit history alone does not establish duplication.
+
+
+      **Acceptance criteria**
+
+
+      1. Trace both paths on current `main`, citing the handlers and existing tests that determine whether a launch is
+      pending or has a receipt. Check #178 for overlap before editing.
+
+      2. Cover this sequence in an existing test suite if it is not already covered: confirm a start, filter the issue
+      out and back in, then refresh while verification is pending. Neither view change should submit a second start;
+      when the receipt arrives, the issue should show the originally confirmed run.
+
+      3. If the paths repeat the same recovery decision, keep it in one place without changing launch policy. If they
+      already share it, retain only the missing test coverage; if coverage is also present, close with references.
+    labels:
+      - frontend
+      - agentic-run
+    status: pending
+    publishedAt: null
+    publishedUrl: null
+    publishedNumber: null
