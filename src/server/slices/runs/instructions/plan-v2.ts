@@ -2,7 +2,7 @@ import Type, { type Static } from 'typebox';
 import Value from 'typebox/value';
 import { strictObject } from '../../../../shared/core/schemas.js';
 import { MAX_JSON_BLOCK_BYTES, RUN_LIMITS } from '../constants.js';
-import type { Plan, PlanPiece } from '../types.js';
+import type { Plan } from '../types.js';
 import {
   extractMarkdownHeadings,
   formatTypeBoxDiagnostics,
@@ -33,8 +33,6 @@ export type PlanDocumentProblem =
   | 'PLAN_ISSUE_MISMATCH'
   | 'PLAN_TARGET_PATH_INVALID';
 
-export type PlanPieceV2 = PlanPiece;
-export type PlanV2 = Plan;
 
 /** Structural character, count, and byte bounds enforced on v2 plan documents. */
 export const planV2Limits = {
@@ -322,7 +320,7 @@ export function validatePlanDocuments(input: {
   adrText: string | null;
   expectedIssueNumber: number;
   planDirectory: string;
-}): { ok: true; plan: PlanV2 } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] } {
+}): { ok: true; plan: Plan } | { ok: false; problem: PlanDocumentProblem; diagnostics: ValidationDiagnostic[] } {
   const { planText, adrText, expectedIssueNumber, planDirectory } = input;
 
   // Layer 1: required files and Markdown structure outside fenced code blocks.
@@ -504,7 +502,7 @@ export function validatePlanDocuments(input: {
     return { ok: false, problem: 'PLAN_TARGET_PATH_INVALID', diagnostics: targetPathErrors.slice(0, maxDiagnostics) };
   }
 
-  const plan: PlanV2 = {
+  const plan: Plan = {
     schemaVersion: 2,
     issueNumber: parsed.issueNumber,
     summary: parsed.summary.trim(),

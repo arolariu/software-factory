@@ -7,8 +7,9 @@ import { createRunStore, type NewRun } from '../../store/store.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
-import { planProblemNote, validatePlanDocuments, type PlanV2 } from '../../instructions/plan-v2.js';
+import { planProblemNote, validatePlanDocuments } from '../../instructions/plan-v2.js';
 import type { PhaseContext } from '../../phase.js';
+import type { Plan } from '../../types.js';
 import { takeUpMs } from './copilot-sessions.js';
 import * as ghInstructions from './instructions.js';
 import { renderGitHubInstruction, type GitHubInstructionSpec } from './instructions.js';
@@ -22,7 +23,7 @@ afterEach(() => {
 });
 
 const fence = '```';
-const plan: PlanV2 = {
+const plan: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream rows, then page them.',
@@ -49,7 +50,7 @@ const plan: PlanV2 = {
     },
   ],
 };
-const revised: PlanV2 = { ...plan, summary: 'Stream rows; leave paging for later.', pieces: plan.pieces.slice(0, 1) };
+const revised: Plan = { ...plan, summary: 'Stream rows; leave paging for later.', pieces: plan.pieces.slice(0, 1) };
 const planPath = 'docs/plans/issue-42/plan.md';
 const adrPath = 'docs/plans/issue-42/adr.md';
 const planBody = [

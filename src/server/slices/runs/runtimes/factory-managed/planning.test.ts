@@ -2,7 +2,6 @@ import { join, resolve } from 'node:path';
 import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../core/http/problems.js';
-import { type PlanV2 } from '../../instructions/plan-v2.js';
 import { openMigratedTestDb } from '../../../../core/persistence/test-db.test-helper.js';
 import { createRunEffects } from '../../store/run-effects.js';
 import { createRunStore, type NewRun } from '../../store/store.js';
@@ -10,7 +9,7 @@ import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, fakeBaseMainSha, seedRun } from '../../fake-ports.js';
 import { marker } from '../../instructions/shared-instructions.js';
 import type { PhaseContext } from '../../phase.js';
-import type { PullFile, RunPorts } from '../../types.js';
+import type { Plan, PullFile, RunPorts } from '../../types.js';
 import {
   commitSubject,
   pullMarkerSubject,
@@ -32,7 +31,7 @@ afterEach(() => {
 });
 
 const fence = '```';
-const planV2: PlanV2 = {
+const planV2: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream CSV rows incrementally, then expose paged API results.',
@@ -54,7 +53,7 @@ const planV2: PlanV2 = {
   ],
 };
 
-const revisedPlanV2: PlanV2 = {
+const revisedPlanV2: Plan = {
   ...planV2,
   summary: 'Stream CSV rows incrementally with configurable batch size.',
 };

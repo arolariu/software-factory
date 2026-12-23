@@ -10,14 +10,13 @@ import { createRunCommands } from '../../commands/commands.js';
 import { createEffectsRunner } from '../../effects-runner.js';
 import { createFakePorts, planOf, seedRun, verdictOf } from '../../fake-ports.js';
 import { decisionComment, marker } from '../../instructions/shared-instructions.js';
-import type { PlanPieceV2, PlanV2 } from '../../instructions/plan-v2.js';
-import { verdictProblemNote, type VerdictV2 } from '../../instructions/verdict-v2.js';
+import { verdictProblemNote } from '../../instructions/verdict-v2.js';
 import { fillPlan, upgradeStoredRuns, type LegacyPlan } from '../../legacy-upgrade.js';
 import type { PhaseContext } from '../../phase.js';
 import { gateNotes } from '../../pull-checks.js';
 import { CHECKS_WAIT_MS, COPILOT_REVIEW_WAIT_MS, RECONCILE_DELAY_MS, RUN_LIMITS } from '../../constants.js';
 import { totalUsage } from '../../usage.js';
-import type { CheckRun, Finding, PieceRecord, Plan, Verdict, WorkflowRunInfo } from '../../types.js';
+import type { CheckRun, Finding, PieceRecord, Plan, PlanPiece, Verdict, WorkflowRunInfo } from '../../types.js';
 import { takeUpMs } from './copilot-sessions.js';
 import { reviewPath } from './documents.js';
 import * as ghInstructions from './instructions.js';
@@ -33,7 +32,7 @@ afterEach(() => {
 
 const fence = '```';
 // The plan lists piece b before piece a, which b depends on.
-const plan: PlanV2 = {
+const plan: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream rows, then page them.',
@@ -60,7 +59,7 @@ const plan: PlanV2 = {
     },
   ],
 };
-const pieceA = plan.pieces[1] as PlanPieceV2;
+const pieceA = plan.pieces[1] as PlanPiece;
 const planContext = {
   summary: plan.summary,
   goal: plan.goal,
@@ -91,7 +90,7 @@ const findings: Finding[] = [
   { severity: 'high', criterionIndex: 1, path: 'src/rows.ts', line: 12, summary: 'The parser collects every row.', suggestion: 'Yield each row.' },
   { severity: 'low', path: 'docs/imports.md', summary: "The docs don't say rows stream.", suggestion: 'Say so.' },
 ];
-const makeVerdict = (kind: 'approve' | 'changes_requested', pieceId: string, round: number, headSha: string): VerdictV2 =>
+const makeVerdict = (kind: 'approve' | 'changes_requested', pieceId: string, round: number, headSha: string): Verdict =>
   kind === 'approve'
     ? {
       schemaVersion: 2, pieceId, round, headSha, verdict: 'approve',

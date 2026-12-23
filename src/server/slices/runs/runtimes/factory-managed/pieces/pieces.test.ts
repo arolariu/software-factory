@@ -4,8 +4,7 @@ import type SQLite from 'better-sqlite3';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ApiFailure } from '../../../../../core/http/problems.js';
 import { RUN_LIMITS } from '../../../constants.js';
-import type { PlanV2 } from '../../../instructions/plan-v2.js';
-import { verdictProblemNote, type VerdictV2 } from '../../../instructions/verdict-v2.js';
+import { verdictProblemNote } from '../../../instructions/verdict-v2.js';
 import { openMigratedTestDb } from '../../../../../core/persistence/test-db.test-helper.js';
 import { createActivityEventBus } from '../../../activity/bus.js';
 import { createActivityIngest } from '../../../activity/ingest.js';
@@ -17,7 +16,7 @@ import { reviewPath } from '../../github-managed/documents.js';
 import { upgradeStoredRuns, type LegacyPlan } from '../../../legacy-upgrade.js';
 import { pieceInstructionContext, pieceNotes } from '../../../piece-context.js';
 import type { PhaseContext } from '../../../phase.js';
-import type { Plan, PullFile, PullInfo, RunPorts } from '../../../types.js';
+import type { Plan, PullFile, PullInfo, RunPorts, Verdict } from '../../../types.js';
 import { commitSubject, workspaceRetentionMs, type LocalPhaseContext } from '../context.js';
 import { toPullRequestHostPort } from '../host-port.js';
 import * as localInstructions from '../instructions/builders.js';
@@ -40,7 +39,7 @@ afterEach(async () => {
 const fence = '```';
 const planHeadSha = '1111111111111111111111111111111111111111';
 
-const twoPiecePlanV2: PlanV2 = {
+const twoPiecePlanV2: Plan = {
   schemaVersion: 2,
   issueNumber: 42,
   summary: 'Stream CSV rows incrementally, then expose paged API results.',
@@ -72,12 +71,12 @@ const twoPiecePlanV2: PlanV2 = {
   ],
 };
 
-const singlePiecePlanV2: PlanV2 = {
+const singlePiecePlanV2: Plan = {
   ...twoPiecePlanV2,
   pieces: [twoPiecePlanV2.pieces[0]!],
 };
 
-const reviewMarkdown = (verdict: VerdictV2) => [
+const reviewMarkdown = (verdict: Verdict) => [
   '# Piece Review',
   '',
   'Reviewed the implementation against all acceptance criteria and verified tests.',
@@ -87,7 +86,7 @@ const reviewMarkdown = (verdict: VerdictV2) => [
   fence,
 ].join('\n');
 
-const approveVerdict = (pieceId: string, round: number, headSha: string): VerdictV2 => ({
+const approveVerdict = (pieceId: string, round: number, headSha: string): Verdict => ({
   schemaVersion: 2,
   pieceId,
   round,
@@ -99,7 +98,7 @@ const approveVerdict = (pieceId: string, round: number, headSha: string): Verdic
   findings: [],
 });
 
-const changesRequestedVerdict = (pieceId: string, round: number, headSha: string): VerdictV2 => ({
+const changesRequestedVerdict = (pieceId: string, round: number, headSha: string): Verdict => ({
   schemaVersion: 2,
   pieceId,
   round,

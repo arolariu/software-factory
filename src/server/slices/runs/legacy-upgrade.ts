@@ -6,7 +6,7 @@ import type { RunBranchSnapshot } from '../../../shared/slices/artifacts/branch-
 import { recordSafeFailure } from '../../core/telemetry/errors.js';
 import { logEvent } from '../../core/telemetry/logger.js';
 import { MAX_STORED_DOCUMENT_CHARS } from './constants.js';
-import { planDocumentV2Schema, planV2Limits, type PlanV2 } from './instructions/plan-v2.js';
+import { planDocumentV2Schema, planV2Limits } from './instructions/plan-v2.js';
 import { nonBlankString, pieceIdSchema } from './instructions/primitives.js';
 import { classifyFrontendWorkItem } from './instructions/visual-evidence-policy.js';
 import type { RunStore } from './store/store.js';
@@ -40,7 +40,7 @@ export type LegacyVerdict = Pick<Verdict, 'verdict' | 'findings'> & Partial<Verd
 const fits = (value: unknown) => JSON.stringify(value).length <= MAX_STORED_DOCUMENT_CHARS;
 
 /** Adds only the v2 fields a plan lacks, without claiming the original plan recorded them. */
-function withMissingFields(plan: PublishedPlan, issueNumber: number): PlanV2 {
+function withMissingFields(plan: PublishedPlan, issueNumber: number): Plan {
   // A shortened v2 plan lost paths and constraints the owner approved. An empty list fails the strict schema on purpose,
   // so its run stops at PLAN_INCOMPATIBLE. A v1 plan never had them, so any path is allowed.
   const targetPaths = plan.schemaVersion === 2 ? [] : ['**'];
@@ -70,7 +70,7 @@ function withMissingFields(plan: PublishedPlan, issueNumber: number): PlanV2 {
 }
 
 /** Returns a strict v2 plan from a v1 or v2 plan, or `null` when the plan is neither. */
-export function upgradePlan(plan: unknown, issueNumber: number): PlanV2 | null {
+export function upgradePlan(plan: unknown, issueNumber: number): Plan | null {
   if (Value.Check(planDocumentV2Schema, plan)) return plan;
   if (!Value.Check(legacyPlanV1Schema, plan)) return null;
   const upgraded = withMissingFields(plan, issueNumber);
