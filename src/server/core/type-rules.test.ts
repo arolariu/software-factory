@@ -184,6 +184,35 @@ describe('scanTypeViolations', { timeout: 60_000 }, () => {
       })).toEqual([]);
     });
 
+    it('accepts a use through a destructured dynamic import', () => {
+      const schema = (name: string) => `export const ${name} = { a: '' };\nexport type ${name} = typeof ${name};\n`;
+      expect(scan({
+        'src/server/a.ts': `${schema('Thing')}${schema('Renamed')}${schema('Produced')}`,
+        'src/server/a.test.ts': "const { Thing, Renamed: Local } = await import('./a.js');\n",
+        'src/server/b.ts': "export async function b() {\n  const { Produced } = await import('./a.js');\n  return Produced;\n}\n",
+      })).toEqual([]);
+    });
+
+    it('reports a type that is only imported or named inside a comment', () => {
+      const a = 'export type Held = string;\nexport const a: Held = "";\nexport const url = "";\n';
+      expect(summarize(scan({
+        'src/web/a.ts': a,
+        'src/web/A.svelte': "<script lang=\"ts\">\n  // import type { Held } from './a.js';\n</script>\n<!-- import type { Held } from './a.js'; -->\n",
+        'src/web/a.test.ts': "import {\n  // Held\n  a, /* Held */\n} from './a.js';\n// const { Held } = await import('./a.js');\n",
+      }))).toEqual(['unused-export: Held']);
+    });
+
+    it('does not take comment markers inside strings for comments', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type Quoted = string;\nexport type Globbed = string;\nexport type Templated = string;\n',
+        'src/web/a.test.ts': [
+          "const a = 'https://a.test'; let b: import('./a.js').Quoted;",
+          'const c = "src/*"; let d: import(\'./a.js\').Globbed; const e = "*/";',
+          "const f = `//${a}`; let g: import('./a.js').Templated;",
+        ].join('\n'),
+      })).toEqual([]);
+    });
+
     it('reports a type whose name only appears as a word in files that import something else from its module', () => {
       const a = 'export type Held = string;\nexport const a: Held = "";\n';
       expect(summarize(scan({
@@ -437,6 +466,17 @@ describe('repository types', () => {
     expect(compare([violation], {})).toMatchObject({ added: ['unused-export: Options: Unused. (src/b.ts:4)'], moved: [] });
   });
 
+  function readBaseline(): Baseline {
+    return JSON.parse(readFileSync(resolve(import.meta.dirname, 'type-rules.baseline.test.json'), 'utf8')) as Baseline;
+  }
+
+  it('accepts known violations of unchecked-json only', () => {
+    expect(
+      Object.keys(readBaseline()),
+      'Every other rule applies without a baseline. Fix the violation or add an exception with a reason',
+    ).toEqual(['unchecked-json']);
+  });
+
   /** Scans in a separate process: coverage makes the compiler several times slower, and a long scan would block this worker. */
   async function scanRepository(): Promise<TypeViolation[]> {
     const urlOf = (file: string) => JSON.stringify(pathToFileURL(resolve(import.meta.dirname, file)).href);
@@ -452,10 +492,7 @@ describe('repository types', () => {
   }
 
   it('has exactly the violations in the baseline', async () => {
-    const baseline = JSON.parse(
-      readFileSync(resolve(import.meta.dirname, 'type-rules.baseline.test.json'), 'utf8'),
-    ) as Baseline;
-    const { added, moved, fixed, found, known } = compare(await scanRepository(), baseline);
+    const { added, moved, fixed, found, known } = compare(await scanRepository(), readBaseline());
 
     expect(added, 'New violations. Fix them; do not add them to the baseline').toEqual([]);
     expect(fixed, 'Fixed violations. Delete them from type-rules.baseline.test.json').toEqual([]);

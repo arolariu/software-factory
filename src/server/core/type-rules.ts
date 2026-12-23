@@ -142,13 +142,23 @@ function loadProject(rootDir: string): Project {
   return { rootDir, checker, files, types, textFiles: fileNames.filter((name) => !isProduction(name)) };
 }
 
+/** Blanks out comments. Strings are matched too, so that a `//` inside one does not start a comment. */
+function withoutComments(text: string): string {
+  return text.replaceAll(
+    /'(?:\\.|[^'\\\n])*'|"(?:\\.|[^"\\\n])*"|`(?:\\.|[^`\\])*`|\/\/.*|\/\*[\s\S]*?\*\/|<!--[\s\S]*?-->/g,
+    (match) => (/^['"`]/.test(match) ? match : ' '),
+  );
+}
+
 /** Lists the names a Svelte component or test takes from each module, as `[specifier, name]`. */
-function namesFromText(text: string): (readonly [specifier: string, name: string])[] {
+function namesFromText(source: string): (readonly [specifier: string, name: string])[] {
+  const text = withoutComments(source);
   const names: (readonly [string, string])[] = [];
+  const addList = (specifier: string, list: string): void => {
+    for (const [name] of list.replaceAll(/(?:\bas\b|:)\s*[\w$]+/g, '').matchAll(/[\w$]+/g)) names.push([specifier, name]);
+  };
   for (const [, clause, specifier] of text.matchAll(/\b(?:import|export)\b((?:\{[^}]*\}|[^'";{])*?)\bfrom\s*['"](\.[^'"]+)['"]/g)) {
-    for (const [, list] of clause!.matchAll(/\{([^}]*)\}/g)) {
-      for (const [name] of list!.replaceAll(/\bas\s+[\w$]+/g, '').matchAll(/[\w$]+/g)) names.push([specifier!, name]);
-    }
+    for (const [, list] of clause!.matchAll(/\{([^}]*)\}/g)) addList(specifier!, list!);
     const namespace = /\*\s*as\s+([\w$]+)/.exec(clause!)?.[1];
     if (namespace === undefined) continue;
     for (const [, left, name] of text.matchAll(/([\w$]+)\.([\w$]+)/g)) {
@@ -157,6 +167,9 @@ function namesFromText(text: string): (readonly [specifier: string, name: string
   }
   for (const [, specifier, name] of text.matchAll(/\bimport\(\s*['"](\.[^'"]+)['"]\s*\)\s*\.\s*([\w$]+)/g)) {
     names.push([specifier!, name!]);
+  }
+  for (const [, list, specifier] of text.matchAll(/\{([^{}]*)\}\s*=\s*await\s+import\(\s*['"](\.[^'"]+)['"]\s*\)/g)) {
+    addList(specifier!, list!);
   }
   return names;
 }
@@ -172,7 +185,10 @@ function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
       if (ts.isImportSpecifier(node)) importedNames.add(node.name.text);
       if (!ts.isIdentifier(node) || ts.isImportSpecifier(node.parent) || ts.isExportSpecifier(node.parent)) return;
       if (!typeNames.has(node.text) && !importedNames.has(node.text)) return;
-      const found = checker.getSymbolAtLocation(node);
+      // In `const { Thing } = await import('./a.js')` the name declares a local variable; its export is the property.
+      const found = ts.isBindingElement(node.parent) && node.parent.name === node
+        ? checker.getTypeAtLocation(node.parent.parent).getProperty(node.text)
+        : checker.getSymbolAtLocation(node);
       const type = found && types.get(resolveAlias(checker, found));
       if (type !== undefined && type.declaration.getSourceFile() !== file) used.add(type.symbol);
     });
