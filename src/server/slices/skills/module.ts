@@ -1,9 +1,9 @@
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
-import type { MarkdownGenerator } from '../../core/copilot/generation.js';
+import type { MarkdownGenerator, MarkdownGeneratorOptions } from '../../core/copilot/generation.js';
 import type { CustomizationAuditSink } from '../../core/security/customization-audit.js';
 import { builtInSkills, type BuiltInSkill } from './builtins.js';
-import { createSkillGenerator, type SkillGeneratorOptions } from './generation.js';
+import { createSkillGenerator } from './generation.js';
 import { createSkillStore, type SkillStore } from './store.js';
 
 export {
@@ -21,13 +21,11 @@ export {
   skillLimits,
   skillNamePattern,
   type ParsedSkill,
-  type SkillFileInput,
 } from './format.js';
 export {
   buildSkillGenerationPrompt,
   createSkillGenerator,
   stripSkillMarkdownFence,
-  type SkillGeneratorOptions,
 } from './generation.js';
 export {
   createSkillStore,
@@ -51,7 +49,7 @@ interface SkillsModuleOptions {
   /** Optional audit sink recording metadata-only rows into `management_audit`. */
   readonly audit?: CustomizationAuditSink | undefined;
   /** Optional Copilot token resolver enabling AI `SKILL.md` proposal generation. */
-  readonly generation?: SkillGeneratorOptions | undefined;
+  readonly generation?: MarkdownGeneratorOptions | undefined;
 }
 
 /** Public cross-slice domain module surface produced by {@link createSkillsModule}. */

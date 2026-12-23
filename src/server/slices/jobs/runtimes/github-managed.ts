@@ -34,7 +34,6 @@ export type {
   GitHubManagedJobExecutor,
   GitHubManagedLaunchInput,
   GitHubManagedPollInput,
-  JobRepositoryAccess as GitHubManagedRepoAccess,
 };
 
 /** Dependencies required to construct {@link createGitHubManagedJobExecutor}. */

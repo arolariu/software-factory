@@ -27,14 +27,12 @@ import {
 
 export type { CostBucketId, ModelProvider };
 
-/** Wire DTO for `GET /api/insights`. */
-export type InsightsSummary = InsightsDto;
-/** Single timeline bucket DTO inside `InsightsSummary['timeline']`. */
-export type InsightsTimelineBucket = NonNullable<InsightsSummary['timeline']>[number];
-/** Single scatter point DTO inside `InsightsSummary['distribution']`. */
-export type InsightsRunPoint = NonNullable<InsightsSummary['distribution']>['runPoints'][number];
-/** Single highest-cost run DTO inside `InsightsSummary['topRuns']`. */
-export type InsightsTopRun = NonNullable<InsightsSummary['topRuns']>[number];
+/** Single timeline bucket DTO inside `InsightsDto['timeline']`. */
+export type InsightsTimelineBucket = NonNullable<InsightsDto['timeline']>[number];
+/** Single scatter point DTO inside `InsightsDto['distribution']`. */
+export type InsightsRunPoint = NonNullable<InsightsDto['distribution']>['runPoints'][number];
+/** Single highest-cost run DTO inside `InsightsDto['topRuns']`. */
+export type InsightsTopRun = NonNullable<InsightsDto['topRuns']>[number];
 /** Primary visualization metric selector on the Insights page. */
 export type InsightsMetric = 'credits' | 'usd' | 'sessions' | 'runs';
 /** Dimension lens selector on the Contribution panel. */
@@ -54,7 +52,7 @@ export interface InsightsFilter {
 }
 
 type Flow = Pick<
-  InsightsSummary['modelStages'][number],
+  InsightsDto['modelStages'][number],
   'stage' | 'model' | 'credits' | 'sessions' | 'runs' | 'unmeasuredSessions'
 >;
 
@@ -86,9 +84,9 @@ export interface HoverTarget {
 }
 
 type ContributionAggregate =
-  | InsightsSummary['models'][number]
-  | InsightsSummary['stages'][number]
-  | InsightsSummary['costBuckets'][number];
+  | InsightsDto['models'][number]
+  | InsightsDto['stages'][number]
+  | InsightsDto['costBuckets'][number];
 
 /** Normalized row rendered in the Contribution chart/table. */
 interface ContributionRow {
@@ -300,7 +298,7 @@ export function measurementBreakdown(
 }
 
 /** Computes attributed vs `Unknown` model credit shares from `summary`. */
-export function attributionSplit(summary: InsightsSummary): AttributionSplit {
+export function attributionSplit(summary: InsightsDto): AttributionSplit {
   let knownCredits = 0;
   let unknownCredits = 0;
   let hasUnknown = false;
@@ -427,7 +425,7 @@ export function hasActiveFilters(filter: InsightsFilter | null): boolean {
 export type FilterDimension = Exclude<keyof InsightsFilter, 'from' | 'to' | 'timeLabel'> | 'time';
 
 /** Builds display chips for all active dimensions in `filter`. */
-export function filterChips(filter: InsightsFilter, summary: InsightsSummary) {
+export function filterChips(filter: InsightsFilter, summary: InsightsDto) {
   const chips: { dimension: FilterDimension; label: string; value: string }[] = [];
   if (filter.timeLabel) chips.push({ dimension: 'time', label: 'Time', value: filter.timeLabel });
   if (filter.provider) {
@@ -463,7 +461,7 @@ export function withoutFilter(filter: InsightsFilter, dimension: FilterDimension
 
 /** Projects `summary` into normalized {@link ContributionRow} entries for `lens`. */
 export function contributionRows(
-  summary: InsightsSummary,
+  summary: InsightsDto,
   lens: ContributionLens,
   excludeUnknown = false,
 ): ContributionRow[] {

@@ -9,8 +9,7 @@
   import { defaultRunLaunch, isWorkMode, launchFacts, readRunOptions } from '../api.js';
   import type { RunLaunch, RunLaunchControl } from '../types.js';
 
-  type Options = RunOptionsDto;
-  type WorkMode = keyof Options['workModes'];
+  type WorkMode = keyof RunOptionsDto['workModes'];
 
   let { issue, connectionId, lifetime, onAccessLost, initialRefusal, control }: {
     issue: IssueDetailDto['issue']; connectionId: string; lifetime: AbortSignal;
@@ -26,7 +25,7 @@
     ['github_managed', `${WORK_MODE_LABELS.github_managed} (@copilot)`],
     ['factory_managed', `${WORK_MODE_LABELS.factory_managed} (local SDK)`],
   ] as const;
-  let options = $state<Options>();
+  let options = $state<RunOptionsDto>();
   const supportedModes = $derived(modes.filter(([mode]) => {
     const status = options?.workModes[mode];
     return !status || status.available || status.reasonCode !== 'PLATFORM_UNSUPPORTED';
@@ -142,12 +141,12 @@
   }
 </script>
 
-{#snippet modelOptions(choices: Options['models']['items'])}
+{#snippet modelOptions(choices: RunOptionsDto['models']['items'])}
   <option value="">Choose a model</option>
   {#each choices as model (model.id)}<option value={model.id}>{model.name}</option>{/each}
 {/snippet}
 
-{#snippet effortOptions(model: Options['models']['items'][number] | undefined)}
+{#snippet effortOptions(model: RunOptionsDto['models']['items'][number] | undefined)}
   <option value="">Default</option>
   {#each model?.supportedEfforts ?? [] as choice (choice)}<option>{choice}</option>{/each}
 {/snippet}

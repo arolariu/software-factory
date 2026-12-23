@@ -17,7 +17,7 @@ import type { DraftContext, IssueIdentityPort } from '../types.js';
 import { issueUpdateFingerprint } from '../updates-store.js';
 import { discussionProblem, runDiscussion } from './discussion.js';
 import { createSdkWorkerFactory, resolveRoster, validateModels } from './peer.js';
-import { createBrainstormPool, type PeerLease, type WorkerFactory } from './pool.js';
+import { createBrainstormPool, type BrainstormWorkerFactory, type PeerLease } from './pool.js';
 import type { createBrainstormPublisher } from './publisher.js';
 import type { BoardBinding, BrainstormStore, LibraryQuery, RecoveryContext, RoundKey } from './store.js';
 
@@ -34,7 +34,7 @@ export interface BrainstormServiceDeps {
   store: BrainstormStore;
   identity: Omit<IssueIdentityPort, 'readTokens'>;
   catalog?: ((owner: Requester, accountId: string) => Promise<Pick<CopilotCatalogDto, 'models'>>) | undefined;
-  workerFactory?: WorkerFactory | undefined;
+  workerFactory?: BrainstormWorkerFactory | undefined;
   loadDraftContext: IssueDraftCoordinator['loadDraftContext'];
   prepareCandidate(draft: DraftedIssueDto, provider: BoardBinding['provider']): DraftedIssueDto;
   publisher: ReturnType<typeof createBrainstormPublisher>;

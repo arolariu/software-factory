@@ -20,7 +20,6 @@ export type {
   PruneMissingPathsResult,
   RecoverInterruptedJobsResult,
   StartedDraftPublish,
-  StartedGitHubLaunch,
   StartedJobEffect,
 } from '../types.js';
 

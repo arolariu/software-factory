@@ -50,8 +50,6 @@ export interface ActivityEventInput {
   occurredAt?: number;
 }
 
-export type NewActivityEvent = ActivityEventInput;
-
 export interface ActivityEventRecord {
   seq: number;
   runId: string;

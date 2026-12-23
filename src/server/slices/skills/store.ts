@@ -31,7 +31,6 @@ import {
   SkillInvalid,
   skillNamePattern,
   type ParsedSkill,
-  type SkillFileInput,
 } from './format.js';
 
 interface SkillRecord {
@@ -83,7 +82,7 @@ const toRow = (skill: SkillRecord): SkillRow => ({
   updatedAt: iso(skill.updated_at),
 });
 
-function parse(files: readonly SkillFileInput[]): ParsedSkill {
+function parse(files: readonly SkillFile[]): ParsedSkill {
   try {
     return parseSkill(files);
   } catch (error) {

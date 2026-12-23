@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { COST_BUCKETS } from '../../../shared/slices/insights/constants.js';
+import type { InsightsDto } from '../../../shared/slices/insights/schemas.js';
 import {
   attributionSplit,
   boundedRatio,
@@ -19,7 +20,6 @@ import {
   outcomeTone,
   periodDelta,
   sparklinePaths,
-  type InsightsSummary,
 } from './model.js';
 
 const aggregate = {
@@ -33,7 +33,7 @@ const aggregate = {
   unmeasuredSessions: 1,
 };
 
-const summary: InsightsSummary = {
+const summary: InsightsDto = {
   range: '7d',
   repositories: [{ id: 'r1', connectionId: 'c1', name: 'catalog', provider: 'github' }],
   unchecked: [],
@@ -56,7 +56,7 @@ const summary: InsightsSummary = {
     ...bucket,
     runs: index + 1,
     credits: index === 0 ? 0 : index * 5.5,
-  })) as InsightsSummary['costBuckets'],
+  })) as InsightsDto['costBuckets'],
 };
 
 it('formats lower-bound credits without rounding up or overstating precision', () => {
@@ -190,7 +190,7 @@ it('computes attribution splits, period deltas, sparkline paths, outcome tones, 
   expect(measurementBreakdown(Number.NaN, Number.NaN, Number.NaN)).toEqual({ fullyMeasured: 0, partlyMeasured: 0, notMeasured: 0 });
   expect(linearTrendValues([Number.NaN, 10])).toEqual([0, 10]);
 
-  const customStageSummary: InsightsSummary = {
+  const customStageSummary: InsightsDto = {
     ...summary,
     models: [
       { model: 'Unknown', ...aggregate, credits: 1.5 },

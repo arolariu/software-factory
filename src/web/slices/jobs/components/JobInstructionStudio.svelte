@@ -1,5 +1,6 @@
 <script lang="ts">
   import { lineDiff } from '../../../../shared/core/line-diff.js';
+  import type { JobDto, JobExecutionDto } from '../../../../shared/slices/jobs/schemas.js';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import { LEDGER_FILTERS, STUDIO_TABS } from '../constants.js';
@@ -13,9 +14,7 @@
     runPendingDraftCount,
     runTileMetric,
     runTileTone,
-    type JobExecution,
     type LedgerFilter,
-    type ScheduledJob,
     type StudioTab,
   } from '../model.js';
   import JobRunEvidence from './JobRunEvidence.svelte';
@@ -40,7 +39,7 @@
     onSaveNewVersion,
   }: {
     uid: string;
-    job: ScheduledJob;
+    job: JobDto;
     busy: boolean;
     studioTab: StudioTab;
     editorExpanded: boolean;
@@ -51,8 +50,8 @@
     changeNote: string;
     ledgerFilter: LedgerFilter;
     selectedRunNumber: number | null;
-    latestRun: JobExecution | undefined;
-    onSelectVersion: (entry: ScheduledJob['versions'][number]) => void;
+    latestRun: JobExecutionDto | undefined;
+    onSelectVersion: (entry: JobDto['versions'][number]) => void;
     onDiscardInstructionEdits: () => void;
     onSaveNewVersion: (latestVersion: number) => void;
   } = $props();

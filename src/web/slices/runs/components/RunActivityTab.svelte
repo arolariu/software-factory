@@ -29,7 +29,6 @@
   import ActivityEventTree from './ActivityEventTree.svelte';
   import ActivityFilterBar from './ActivityFilterBar.svelte';
 
-  type ActivityEvent = RunActivityEventDto;
   type LevelCounts = RunActivityDto['levelCounts'];
 
   let {
@@ -92,7 +91,7 @@
   const isTerminalRun = $derived(TERMINAL_RUN_STATE_SET.has(runState));
   const isMirrored = $derived(mirrored || serverMirrored);
   const query = $derived(search.trim().toLowerCase());
-  const matches = (event: ActivityEvent) => !query || event.title.toLowerCase().includes(query) ||
+  const matches = (event: RunActivityEventDto) => !query || event.title.toLowerCase().includes(query) ||
     Object.keys(event.payload).some((key) => key.toLowerCase().includes(query));
   const filtered = $derived(query ? events.filter(matches) : events);
   const timelineRoots = $derived(buildActivityTimeline(filtered));
@@ -131,7 +130,7 @@
     levelCounts = { ...levelCounts, [level]: levelCounts[level] + 1 };
   }
 
-  function appendEvent(incoming: ActivityEvent): void {
+  function appendEvent(incoming: RunActivityEventDto): void {
     incrementLevelCount(incoming.seq, incoming.level);
     activity.append(incoming, matches(incoming), autoScroll);
     if (activity.frozen || browsingHistory) return;

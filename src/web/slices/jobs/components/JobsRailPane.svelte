@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { JobDto, JobRepositoryStatusDto } from '../../../../shared/slices/jobs/schemas.js';
   import { tabKeys } from '../../../shell/ui/keys.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import {
@@ -12,9 +13,7 @@
     runTileTone,
     starterTemplates,
     type FilterMode,
-    type JobRepositoryStatus,
     type RailMode,
-    type ScheduledJob,
   } from '../model.js';
 
   let {
@@ -45,9 +44,9 @@
     railMode: RailMode;
     creating: boolean;
     submitting: boolean;
-    jobs: readonly ScheduledJob[];
-    filteredJobs: readonly ScheduledJob[];
-    repositories: readonly JobRepositoryStatus[];
+    jobs: readonly JobDto[];
+    filteredJobs: readonly JobDto[];
+    repositories: readonly JobRepositoryStatusDto[];
     selectedJobKey: string | null;
     selectedTemplateId: string;
     filterText: string;

@@ -123,6 +123,7 @@ export const JobScheduleProblemDto = strictObject({
   code: reasonCode,
   at,
 });
+export type JobScheduleProblemDto = Static<typeof JobScheduleProblemDto>;
 
 /** Wire DTO schema for a scheduled job returned by `/api/jobs*` and `/api/connections/:id/jobs*`. */
 export const JobDto = strictObject({

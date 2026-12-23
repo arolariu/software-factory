@@ -2,7 +2,7 @@ import { expect, it, vi } from 'vitest';
 import { COPILOT_FORCE_STOP_TIMEOUT_MS } from '../../../core/copilot/constants.js';
 import { DRAFT_SESSION_START_TIMEOUT_MS } from '../constants.js';
 import { createSdkWorkerFactory } from './peer.js';
-import { createBrainstormPool, type WorkerFactory } from './pool.js';
+import { createBrainstormPool, type BrainstormWorkerFactory } from './pool.js';
 import { rosterFor } from './store.js';
 
 const roster = rosterFor({ requestId: 'open', accountId: 'a', seed: { title: 'Export' }, agents: 3, primary: { model: 'm' } });
@@ -13,7 +13,7 @@ function workers() {
   let index = 0;
   let broken = 0;
   let denied = 0;
-  const factory: WorkerFactory = async () => {
+  const factory: BrainstormWorkerFactory = async () => {
     const id = ++index;
     return {
       async ping() { if (id === broken) throw new Error('offline'); },

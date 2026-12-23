@@ -1,5 +1,5 @@
 import type { Requester } from '../../../shared/core/types.js';
-import type { Runtime } from './runtime.js';
+import type { Runtime, RuntimeFactory } from './runtime.js';
 
 /** Minimal Copilot SDK session event observed during tool-less proposal generation. */
 export interface GenerationEvent {
@@ -47,4 +47,14 @@ export interface GenerationClient extends Runtime {
 /** Async function generating a validated Markdown proposal, such as `SKILL.md`, without persisting it. */
 export interface MarkdownGenerator {
   (requester: Requester, description: string, signal?: AbortSignal): Promise<string>;
+}
+
+/** Options of the generator that proposes one kind of Markdown definition. */
+export interface MarkdownGeneratorOptions {
+  /** Resolves an active Copilot OAuth/user token for `requester`. */
+  token(requester: Requester): Promise<string>;
+  /** Optional SDK runtime factory override for tests. */
+  create?: RuntimeFactory<GenerationClient> | undefined;
+  /** Optional generation deadline in milliseconds (default `65_000`). */
+  timeoutMs?: number | undefined;
 }

@@ -11,7 +11,7 @@
 
 <script lang="ts">
   import { onMount, tick, untrack } from 'svelte';
-  import type { InsightsRunDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
+  import type { InsightsDto, InsightsRunDto, InsightsRunsDto } from '../../../shared/slices/insights/schemas.js';
   import type { AnalyticsTimeRange } from '../../../shared/slices/insights/analytics.js';
   import { useShell } from '../../shell/context.js';
   import { accessProblem, problemCode, readPortal, requestVersion } from '../../shell/http/client.js';
@@ -37,11 +37,10 @@
     withoutFilter,
     type FilterDimension,
     type InsightsRunPoint,
-    type InsightsSummary,
     type InsightsTopRun,
   } from './model.js';
 
-  type Snapshot = { summary: InsightsSummary; range: AnalyticsTimeRange; scope: string | null };
+  type Snapshot = { summary: InsightsDto; range: AnalyticsTimeRange; scope: string | null };
 
   const { read }: { read: typeof readInsights } = $props();
   const shell = useShell();

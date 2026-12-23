@@ -49,8 +49,6 @@ import type {
 } from './types.js';
 import { durableUsage, totalUsage } from './usage.js';
 
-type Detail = RunDetailDto;
-
 /** Describes why an issue cannot start a new run and links to the requester's active run when visible. */
 interface IssueRun {
   reasonCode: 'RUN_ALREADY_ACTIVE' | 'PIECE_OF_ACTIVE_RUN';
@@ -78,7 +76,7 @@ const iso = (at: number) => new Date(at).toISOString();
 function planView(
   run: RunRecord,
   { revision, plan, headSha, outsideFiles, decision, feedback }: RevisionRecord,
-): NonNullable<Detail['plan']> {
+): NonNullable<RunDetailDto['plan']> {
   const pieces = plan.pieces.map(({ id, title, scope, acceptanceChecks, dependsOn }) => ({
     id,
     title,
@@ -98,7 +96,7 @@ function planView(
   return { revision, summary: plan.summary, pieces, decision, feedback, documents, outsideFiles };
 }
 
-function reviewView(rounds: readonly RoundRecord[]): Detail['pieces'][number]['review'] {
+function reviewView(rounds: readonly RoundRecord[]): RunDetailDto['pieces'][number]['review'] {
   const verdict = rounds.findLast((round) => round.verdict !== null)?.verdict;
   if (!verdict) return null;
   const findings = verdict.findings
@@ -172,7 +170,7 @@ function creditUsage(
   return usage;
 }
 
-function localDetailView(turn: LocalTurnRecord): NonNullable<Detail['sessions'][number]['local']> {
+function localDetailView(turn: LocalTurnRecord): NonNullable<RunDetailDto['sessions'][number]['local']> {
   const durationMs =
     turn.startedAt !== null && turn.endedAt !== null ? Math.max(0, turn.endedAt - turn.startedAt) : null;
   return {
@@ -253,7 +251,7 @@ function sessionView(
   run: RunRecord,
   session: SessionRecord,
   localTurn?: LocalTurnRecord,
-): Detail['sessions'][number] {
+): RunDetailDto['sessions'][number] {
   return {
     id: session.id,
     sessionId: session.sessionId,
@@ -332,9 +330,9 @@ export function createRunReads(deps: RunReadsDeps) {
     pieces: readonly PieceRecord[],
     sessions: readonly SessionRecord[],
     notes: ReadonlyMap<string, ActivityRecord>,
-    closedPrs: ReadonlyMap<string, Detail['pieces'][number]['previousPrs']>,
+    closedPrs: ReadonlyMap<string, RunDetailDto['pieces'][number]['previousPrs']>,
     localTurns: ReadonlyMap<string, LocalTurnRecord>,
-  ): Detail['pieces'][number] {
+  ): RunDetailDto['pieces'][number] {
     const active = (role: SessionRole) =>
       sessions.some((session) => session.active && session.role === role && session.pieceId === piece.pieceId);
     const rounds = store.rounds(run.id, piece.pieceId);
@@ -375,7 +373,7 @@ export function createRunReads(deps: RunReadsDeps) {
   }
 
   return {
-    detail(requester: Requester, runId: string): Detail {
+    detail(requester: Requester, runId: string): RunDetailDto {
       const run = store.run(runId);
       if (!visible(requester, run)) throw new ApiFailure('NOT_FOUND');
       const revisions = store.revisions(runId);

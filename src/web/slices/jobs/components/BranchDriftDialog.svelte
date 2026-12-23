@@ -1,4 +1,5 @@
 <script lang="ts">
+  import type { JobRepositoryStatusDto } from '../../../../shared/slices/jobs/schemas.js';
   import StatusChip from '../../../shell/ui/StatusChip.svelte';
   import DialogShell from '../../../shell/feedback/DialogShell.svelte';
   import MiddleTruncate from '../../../shell/ui/MiddleTruncate.svelte';
@@ -14,7 +15,6 @@
     repoBranchLabel,
     repoBranchTone,
     type DriftReviewState,
-    type JobRepositoryStatus,
   } from '../model.js';
 
   const {
@@ -29,13 +29,13 @@
     onLoadMoreDrift,
     onCloseDrift,
   }: {
-    attentionRepos: readonly JobRepositoryStatus[];
+    attentionRepos: readonly JobRepositoryStatusDto[];
     driftReview: DriftReviewState | null;
     busy: boolean;
     errorNotice: string;
-    onOpenDriftReview: (repo: JobRepositoryStatus) => void;
-    onInitializeBranch: (repo: JobRepositoryStatus) => void;
-    onRecheckBranch: (repo: JobRepositoryStatus) => void;
+    onOpenDriftReview: (repo: JobRepositoryStatusDto) => void;
+    onInitializeBranch: (repo: JobRepositoryStatusDto) => void;
+    onRecheckBranch: (repo: JobRepositoryStatusDto) => void;
     onAcknowledgeDrift: (review: DriftReviewState) => void;
     onLoadMoreDrift: (review: DriftReviewState, all?: boolean) => void;
     onCloseDrift: () => void;

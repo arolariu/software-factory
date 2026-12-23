@@ -2,9 +2,10 @@ import { mount, unmount } from 'svelte';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { page, userEvent } from 'vitest/browser';
 import { COST_BUCKETS } from '../../../../shared/slices/insights/constants.js';
+import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
 import TooltipHost from '../../../shell/ui/TooltipHost.svelte';
 import InsightsAnalytics from './InsightsAnalytics.svelte';
-import type { InsightsFilter, InsightsSummary } from '../model.js';
+import type { InsightsFilter } from '../model.js';
 
 let target: HTMLDivElement;
 let instance: ReturnType<typeof mount> | undefined;
@@ -34,7 +35,7 @@ const aggregate = {
   unmeasuredSessions: 2,
 };
 
-const summary: InsightsSummary = {
+const summary: InsightsDto = {
   range: '7d',
   repositories: [{ id: 'r1', connectionId: 'c1', name: 'catalog', provider: 'github' }],
   unchecked: [{ id: 'r2', connectionId: 'c2', name: 'unchecked', provider: 'github' }],
@@ -59,7 +60,7 @@ const summary: InsightsSummary = {
     ...bucket,
     runs: index === 0 ? 2 : index === 1 ? 1 : 0,
     credits: index === 0 ? 5.5 : index === 1 ? 100.25 : 0,
-  })) as InsightsSummary['costBuckets'],
+  })) as InsightsDto['costBuckets'],
   timeline: [
     {
       id: '2026-12-11T00:00:00.000Z', label: 'Dec 11', shortLabel: 'Fri',
@@ -154,7 +155,7 @@ it('offers a single Tab stop per sparkline with arrow-key inspection and one exp
 it('identifies the cost band sample and offers a full-size route to every matching run', async () => {
   const distribution = summary.distribution!;
   const onSelect = render({ ...summary,
-    costBuckets: summary.costBuckets.map((bucket, i) => i ? bucket : { ...bucket, runs: 60 }) as InsightsSummary['costBuckets'],
+    costBuckets: summary.costBuckets.map((bucket, i) => i ? bucket : { ...bucket, runs: 60 }) as InsightsDto['costBuckets'],
     distribution: { ...distribution, runPoints: Array.from({ length: 60 }, (_, i) => ({
       ...distribution.runPoints[0]!, runId: `run-${i}`,
     })) },
@@ -263,7 +264,7 @@ it('explains large AI-credit totals without exposing raw precision in the overvi
       unmeasuredRuns: 0,
       unmeasuredSessions: 0,
     }],
-  } satisfies InsightsSummary;
+  } satisfies InsightsDto;
   render(large);
   const overview = page.getByRole('region', { name: 'Insights overview' });
   await expect.element(overview.getByText('AI credits', { exact: true })).toBeVisible();
@@ -333,7 +334,7 @@ it('expresses stage percentages against unique sessions when memberships overlap
       { ...summary.stages[0]!, sessions: 2 },
       { ...summary.stages[1]!, stage: 'unknown', sessions: 1 },
     ],
-  } satisfies InsightsSummary;
+  } satisfies InsightsDto;
   render(overlapping);
   const contrib = page.getByRole('region', { name: 'Models' });
   await contrib.getByRole('button', { name: 'Stages', exact: true }).click();
@@ -362,8 +363,8 @@ it('marks a populated zero-credit bucket as lower-bound evidence', async () => {
   const zeroBucket = {
     ...summary,
     costBuckets: summary.costBuckets.map((bucket, index) =>
-      index === 0 ? { ...bucket, runs: 1, credits: 0 } : bucket) as InsightsSummary['costBuckets'],
-  } satisfies InsightsSummary;
+      index === 0 ? { ...bucket, runs: 1, credits: 0 } : bucket) as InsightsDto['costBuckets'],
+  } satisfies InsightsDto;
   render(zeroBucket);
   const contrib = page.getByRole('region', { name: 'Models' });
   await contrib.getByRole('button', { name: 'Table', exact: true }).click();
@@ -418,11 +419,11 @@ it('keeps wholly unmeasured usage explicit and chart-safe', async () => {
     modelStages: [{ model: 'Unknown', stage: 'unknown', ...aggregate, measuredRuns: 0, sessions: 2,
       credits: null, averageCreditsPerRun: null, premiumRequests: null, unmeasuredRuns: 2,
       unmeasuredSessions: 2 }],
-    costBuckets: COST_BUCKETS.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsSummary['costBuckets'],
+    costBuckets: COST_BUCKETS.map((bucket) => ({ ...bucket, runs: 0, credits: 0 })) as InsightsDto['costBuckets'],
     timeline: [],
     distribution: { medianCredits: null, p90Credits: null, runPoints: [] },
     topRuns: [],
-  } satisfies InsightsSummary;
+  } satisfies InsightsDto;
   render(unmeasured);
   await expect.element(page.getByText('2 runs · 0 measured · Not measured AI credits')).toBeVisible();
   await expect.element(page.getByText('Not measured').first()).toBeVisible();
@@ -584,7 +585,7 @@ it('exercises hover tooltips, keyboard activation, and table drills across timel
 });
 
 it('keeps timeline bars inside plot bounds when metric is runs and memberships overlap across models', async () => {
-  const overlappingRuns: InsightsSummary = {
+  const overlappingRuns: InsightsDto = {
     ...summary,
     timeline: [{
       id: '2026-12-06T00:00:00.000Z', label: 'Dec 6', shortLabel: 'Sun',
@@ -689,7 +690,7 @@ it('covers sessions/usd/runs metrics, multi-segment timelines, sankey overflow, 
     ],
   }));
 
-  const richSummary: InsightsSummary = {
+  const richSummary: InsightsDto = {
     ...summary,
     models: [
       ...summary.models,
@@ -829,7 +830,7 @@ it('renders Factory-managed-only buckets in the "By runtime" timeline series wit
     byModel: [{ model: 'gpt-5', credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
     byRuntime: [{ workMode: 'factory_managed' as const, credits: 9.5, sessions: 3, runs: 2, unmeasuredSessions: 0 }],
   };
-  const localOnlySummary: InsightsSummary = {
+  const localOnlySummary: InsightsDto = {
     ...summary,
     runtimes: [{ workMode: 'factory_managed', runs: 2, measuredRuns: 2, sessions: 3, credits: 9.5, unmeasuredSessions: 0 }],
     timeline: [localBucket],

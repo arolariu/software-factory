@@ -21,7 +21,7 @@ import {
   FIRST_TURN_TIMEOUT_MS, MARKDOWN_CODE_FENCE, MAX_FIELD_REPLY_LENGTH,
 } from '../constants.js';
 import { parseDraftResponse, type DraftContext, type OfflineDraftSession } from '../drafting/drafter.js';
-import type { WorkerFactory } from './pool.js';
+import type { BrainstormWorkerFactory } from './pool.js';
 import { rosterFor } from './store.js';
 
 export interface PeerRequest {
@@ -175,7 +175,7 @@ async function createBlankClient(options: BlankConfig): Promise<BlankClient> {
   return new CopilotClient(options);
 }
 
-export function createSdkWorkerFactory(create = createBlankClient): WorkerFactory {
+export function createSdkWorkerFactory(create = createBlankClient): BrainstormWorkerFactory {
   return async () => {
     const home = mkdtempDisposableSync(join(tmpdir(), 'factory-brainstorm-'));
     let client: BlankClient;

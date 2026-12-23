@@ -1,34 +1,33 @@
 import { context, type Context } from '@opentelemetry/api';
 import { ANALYTICS_TIME_WINDOWS } from '../../../shared/slices/insights/constants.js';
-import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
+import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import {
   analyticsTimeWindowLabel,
   type AnalyticsTimeRange,
 } from '../../../shared/slices/insights/analytics.js';
-import type { ControlRoomRunDto, PendingItemDto, RunsOverviewDto, RunStageDto } from '../../../shared/slices/runs/schemas.js';
+import type {
+  ControlRoomRunDto,
+  PendingItemDto,
+  RunOwnershipDto,
+  RunsOverviewDto,
+  RunStageDto,
+} from '../../../shared/slices/runs/schemas.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { Read } from '../../shell/http/pending.js';
 import { creditText } from '../../shell/ui/units.js';
 import { PIPELINE_STAGES, TERMINAL_RUN_STATE_SET } from './constants.js';
 import { teamRunsSettingsHref } from './labels.js';
-import type { RunOwnership } from './types.js';
-
-export type {
-  RunOwnership,
-};
-
-type PullRequestRow = NonNullable<PullRequestsResponseDto['items']>[number];
 
 /** Returns `true` when `ownership` indicates a live cross-device mirrored run. */
 export function isMirroredRun(
-  ownership: RunOwnership | undefined,
+  ownership: RunOwnershipDto | undefined,
   state?: ControlRoomRunDto['state'],
 ): boolean {
   return ownership?.syncMode === 'mirrored' && (state === undefined || !isRunTerminal(state));
 }
 
 /** Formats the active remote device badge label for a mirrored run. */
-export function mirroredDeviceLabel(ownership: RunOwnership | undefined): string {
+export function mirroredDeviceLabel(ownership: RunOwnershipDto | undefined): string {
   const name = ownership?.deviceName?.trim();
   return name ? `Active on ${name}` : 'Active on another device';
 }
@@ -75,7 +74,7 @@ function normalizedPullUrl(value: string): string {
 /** Matches a repository pull-request row to its most recent supervised run on `connectionId`. */
 export function resolvePullRequestRun(
   connectionId: string,
-  pull: Pick<PullRequestRow, 'key' | 'url'>,
+  pull: Pick<PullRequestRowDto, 'key' | 'url'>,
   runs: readonly ControlRoomRunDto[],
 ): ControlRoomRunDto | null {
   const scoped = runs.filter((run) => run.connectionId === connectionId && run.pull !== null);

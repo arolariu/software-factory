@@ -1,11 +1,11 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import type { Requester } from '../../../shared/core/types.js';
 import type {
   GenerationClient,
   GenerationEvent,
   GenerationSession,
   MarkdownGenerator,
+  MarkdownGeneratorOptions,
 } from '../../core/copilot/generation.js';
 import {
   createSdk,
@@ -19,16 +19,6 @@ import {
   MAX_SKILL_GENERATION_STOP_TIMEOUT_MS,
 } from './constants.js';
 import { parseSkill, SkillInvalid } from './format.js';
-
-/** Options for {@link createSkillGenerator}. */
-export interface SkillGeneratorOptions {
-  /** Resolves an active Copilot OAuth/user token for `requester`. */
-  token(requester: Requester): Promise<string>;
-  /** Optional SDK runtime factory override for tests. */
-  create?: RuntimeFactory<GenerationClient> | undefined;
-  /** Optional generation deadline in milliseconds (default `65_000`). */
-  timeoutMs?: number | undefined;
-}
 
 /** Builds a prompt fencing untrusted owner `description` text for `SKILL.md` proposal generation. */
 export function buildSkillGenerationPrompt(description: string, marker: string = randomUUID()): string {
@@ -135,7 +125,7 @@ class CopilotGenerationError extends Error {
 const createGenerationSdk = createSdk as unknown as RuntimeFactory<GenerationClient>;
 
 /** Creates a tool-less Copilot `SKILL.md` proposal generator validating output against {@link parseSkill}. */
-export function createSkillGenerator(options: SkillGeneratorOptions): MarkdownGenerator {
+export function createSkillGenerator(options: MarkdownGeneratorOptions): MarkdownGenerator {
   const { token, create = createGenerationSdk, timeoutMs = DEFAULT_SKILL_GENERATION_TIMEOUT_MS } = options;
   return async (requester, description, parent) =>
     domainOperation(

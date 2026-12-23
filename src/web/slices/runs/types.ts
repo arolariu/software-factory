@@ -1,6 +1,5 @@
 import type { ActivityCategory, ActivityLevelName, ActivityStatus, RuntimeSource } from '../../../shared/slices/runs/constants.js';
 import type {
-  ControlRoomRunDto,
   RunActivityEventDto,
   RunDetailDto,
   RunPullDto,
@@ -19,9 +18,6 @@ export interface RunLaunchControl {
   start(launch: RunLaunch): void;
   retry(): void;
 }
-
-/** Cross-device run ownership metadata (`owned` vs `mirrored`). */
-export type RunOwnership = NonNullable<ControlRoomRunDto['ownership']>;
 
 /** Single piece entry on `RunDetailDto['pieces']`. */
 export type Piece = RunDetailDto['pieces'][number];

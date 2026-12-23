@@ -12,6 +12,7 @@ import type {
   DeleteJobRequest,
   JobDto,
   JobExecutionDto,
+  JobScheduleProblemDto,
   SaveJobVersionRequest,
   SetJobStatusRequest,
   TriggerJobRunRequest,
@@ -90,12 +91,6 @@ export interface HydratedJobRun {
   drafts: JobRunDraft[];
 }
 
-/** Skipped schedule diagnostic recorded on `job_records`. */
-interface JobScheduleProblem {
-  code: string;
-  at: string;
-}
-
 /** Hydrated job record combining `job_records`, `job_versions`, and recent/pending `job_runs`. */
 export interface HydratedJobRecord {
   connectionId: string;
@@ -112,7 +107,7 @@ export interface HydratedJobRecord {
   contract: JobContractDocument;
   versions: HydratedJobVersion[];
   runs: HydratedJobRun[];
-  lastScheduleProblem: JobScheduleProblem | null;
+  lastScheduleProblem: JobScheduleProblemDto | null;
 }
 
 /** Unflushed local execution completion persisted in `job_pending_completions`. */
@@ -187,9 +182,6 @@ export type StartedDraftPublish =
   | { state: 'perform'; id: string }
   | (Exclude<StartedJobEffect, { state: 'perform' }> & { matchedBy: 'request' | 'target' });
 
-/** Discriminated state returned by `beginGitHubLaunch`. */
-export type StartedGitHubLaunch = StartedJobEffect;
-
 /** Counts of in-flight effect rows transitioned to `uncertain` on startup recovery. */
 export interface RecoverInterruptedJobsResult {
   draftPublishUncertain: number;
@@ -233,7 +225,7 @@ export interface JobStore {
   confirmDraftPublish(id: string, issueNumber: number, issueUrl: string): number;
   failDraftPublish(id: string, code: ApiFailure['code']): void;
   uncertainDraftPublish(id: string, code: ApiFailure['code']): void;
-  beginGitHubLaunch(input: BeginGitHubLaunchInput): StartedGitHubLaunch;
+  beginGitHubLaunch(input: BeginGitHubLaunchInput): StartedJobEffect;
   confirmGitHubLaunch(id: string, issueNumber: number, issueUrl: string): number;
   failGitHubLaunch(id: string, code: ApiFailure['code']): void;
   uncertainGitHubLaunch(id: string, code: ApiFailure['code']): void;

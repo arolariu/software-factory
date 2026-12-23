@@ -7,11 +7,12 @@ import type {
   IssueRowDto,
   UpdateIssueDto,
 } from '../../../../shared/slices/issues/schemas.js';
+import type { PullRequestRowDto } from '../../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../../core/http/problems.js';
 import { neutralizeGitHubText } from '../../../core/security/text-neutralizer.js';
 import { validateIssueChanges } from '../../repositories/module.js';
 import { validateIssueAttachments, type ArtifactEffectStore } from '../../artifacts/module.js';
-import type { IssueEdit, PullRequestRow } from '../../repositories/types.js';
+import type { IssueEdit } from '../../repositories/types.js';
 import type { LocalBinding } from './store.js';
 import { jsonEntry, listRecords, readRecord, type LocalTracker } from './tracker.js';
 
@@ -142,7 +143,7 @@ export function localWorkItems(binding: LocalBinding, tracker: LocalTracker, rep
       return items.sort((a, b) => Number(b.key) - Number(a.key))
         .map((item) => row(item, requests.find((pull) => pull.issueKey === item.key)));
     },
-    async pullRequests(): Promise<PullRequestRow[]> {
+    async pullRequests(): Promise<PullRequestRowDto[]> {
       return (await pulls(await tracker.currentHead())).map((pr) => ({
         key: pr.key, title: pr.title, url: `/runs/${pr.runId}`, sourceBranch: pr.headRef, targetBranch: pr.baseRef,
         state: pr.state === 'open' ? 'active' : pr.state, draft: pr.draft, author: null, origin: 'factory', session: null,

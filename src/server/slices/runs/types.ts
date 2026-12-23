@@ -27,7 +27,6 @@ export {
   numberToLevel,
   type ActivityLevel,
   type ActivityEventInput,
-  type NewActivityEvent,
   type ActivityEventRecord,
   type ActivityEventQuery,
   type ActivityLevelCounts,

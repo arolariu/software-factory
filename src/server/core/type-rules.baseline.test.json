@@ -1,27 +1,4 @@
 {
-  "duplicate-shape": {
-    "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
-    "PullRequestRowDto = PullRow": ["src/shared/slices/pull-requests/schemas.ts", "src/web/slices/pull-requests/api.ts"],
-    "SkillFile = SkillFileInput": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"]
-  },
-  "renamed-type": {
-    "ActivityEventInput = NewActivityEvent": ["src/server/slices/runs/activity/types.ts"],
-    "ArtifactBranchDrift = ArtifactBranchDriftResponse": ["src/shared/slices/artifacts/schemas.ts", "src/web/slices/jobs/model.ts"],
-    "BrainstormWorkerFactory = WorkerFactory": ["src/server/slices/issues/brainstorming/pool.ts", "src/server/slices/issues/module.ts"],
-    "Detail = RunDetailDto": ["src/server/slices/runs/reads.ts", "src/shared/slices/runs/schemas.ts"],
-    "FactoryManagedRepoAccess = JobRepositoryAccess": ["src/server/slices/jobs/runtimes/factory-managed.ts", "src/server/slices/jobs/types.ts"],
-    "GitHubManagedRepoAccess = JobRepositoryAccess": ["src/server/slices/jobs/runtimes/github-managed.ts", "src/server/slices/jobs/types.ts"],
-    "InsightsDto = InsightsSummary": ["src/shared/slices/insights/schemas.ts", "src/web/slices/insights/model.ts"],
-    "IssueUpdatesPort = IssueUpdatesStore": ["src/server/slices/issues/types.ts", "src/server/slices/repositories/types.ts"],
-    "JobContract = JobContractDocument": ["src/shared/slices/jobs/yaml-schema.ts", "src/web/slices/jobs/model.ts"],
-    "JobDto = ScheduledJob": ["src/shared/slices/jobs/schemas.ts", "src/web/slices/jobs/model.ts"],
-    "JobExecution = JobExecutionDto": ["src/shared/slices/jobs/schemas.ts", "src/web/slices/jobs/model.ts"],
-    "JobRepositoryStatus = JobRepositoryStatusDto": ["src/shared/slices/jobs/schemas.ts", "src/web/slices/jobs/model.ts"],
-    "JobRunDraft = StagedDraft": ["src/shared/slices/jobs/yaml-schema.ts", "src/web/slices/jobs/model.ts"],
-    "Options = RunOptionsDto": ["src/server/slices/runs/capabilities.ts", "src/shared/slices/runs/schemas.ts"],
-    "PullRequestRow = PullRequestRowDto": ["src/server/slices/repositories/types.ts", "src/shared/slices/pull-requests/schemas.ts"],
-    "StartedGitHubLaunch = StartedJobEffect": ["src/server/slices/jobs/types.ts"]
-  },
   "unchecked-json": {
     "src/server/main.ts#readAssets": ["src/server/main.ts"],
     "src/server/slices/agents/store.ts#toRow": ["src/server/slices/agents/store.ts"],

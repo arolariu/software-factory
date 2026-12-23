@@ -9,7 +9,7 @@ import {
   MAX_SKILL_PATH_SEGMENTS,
   MAX_SKILL_TOTAL_BYTES,
 } from '../../../shared/slices/skills/constants.js';
-import type { SkillFrontmatter } from '../../../shared/slices/skills/schemas.js';
+import type { SkillFile, SkillFrontmatter } from '../../../shared/slices/skills/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
 import type { FileEncoding } from '../../core/customization.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
@@ -17,9 +17,6 @@ import {
   RECOGNIZED_SKILL_FRONTMATTER_KEYS,
   SCALAR_ONLY_SKILL_KEYS,
 } from './constants.js';
-
-/** Raw text or base64 file input accepted by {@link parseSkill}. */
-export type SkillFileInput = { path: string; text: string } | { path: string; base64: string };
 
 /** Validated file entry ready for persistence in `skill_files`. */
 interface StoredFile {
@@ -282,7 +279,7 @@ export function skillContentHash(files: readonly StoredFile[]): string {
 }
 
 /** Parses and validates a skill file bundle (`SKILL.md` + companion files), throwing {@link SkillInvalid} on errors. */
-export function parseSkill(files: readonly SkillFileInput[]): ParsedSkill {
+export function parseSkill(files: readonly SkillFile[]): ParsedSkill {
   if (files.length > skillLimits.files) throw new SkillInvalid([{ field: 'files', code: 'TOO_MANY_FILES' }]);
   const fields: { field: string; code: string }[] = [];
   const report: Report = (field, code) => {

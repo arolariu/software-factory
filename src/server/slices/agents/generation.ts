@@ -1,12 +1,12 @@
 import { randomUUID } from 'node:crypto';
 import { addAbortListener } from 'node:events';
-import type { Requester } from '../../../shared/core/types.js';
 import { AgentInvalid, parseAgentMd } from '../../../shared/slices/agents/format.js';
 import type {
   GenerationClient,
   GenerationEvent,
   GenerationSession,
   MarkdownGenerator,
+  MarkdownGeneratorOptions,
 } from '../../core/copilot/generation.js';
 import {
   createSdk,
@@ -20,16 +20,6 @@ import {
   DEFAULT_AGENT_GENERATION_TIMEOUT_MS,
   MAX_AGENT_GENERATION_STOP_TIMEOUT_MS,
 } from './constants.js';
-
-/** Options for {@link createAgentGenerator}. */
-export interface AgentGeneratorOptions {
-  /** Resolves an active Copilot OAuth/user token for `requester`. */
-  token(requester: Requester): Promise<string>;
-  /** Optional SDK runtime factory override for tests. */
-  create?: RuntimeFactory<GenerationClient> | undefined;
-  /** Optional generation deadline in milliseconds (default `65_000`). */
-  timeoutMs?: number | undefined;
-}
 
 /** Builds a prompt fencing untrusted owner `description` text for `.agent.md` proposal generation. */
 export function buildAgentGenerationPrompt(description: string, marker: string = randomUUID()): string {
@@ -131,7 +121,7 @@ class CopilotAgentGenerationError extends Error {
 const createGenerationSdk = createSdk as unknown as RuntimeFactory<GenerationClient>;
 
 /** Creates a tool-less Copilot `.agent.md` proposal generator validating output against {@link parseAgentMd}. */
-export function createAgentGenerator(options: AgentGeneratorOptions): MarkdownGenerator {
+export function createAgentGenerator(options: MarkdownGeneratorOptions): MarkdownGenerator {
   const { token, create = createGenerationSdk, timeoutMs = DEFAULT_AGENT_GENERATION_TIMEOUT_MS } = options;
   return async (requester, description, parent) =>
     domainOperation(

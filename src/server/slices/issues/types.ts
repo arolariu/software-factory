@@ -36,9 +36,6 @@ import type {
 
 export type { IssueUpdatesPort, RepositoryAccess, StartedIssueUpdate };
 
-/** Synchronous SQLite ledger port owning `repository_issue_updates`. */
-export type IssueUpdatesStore = IssueUpdatesPort;
-
 /** Context supplied to {@link buildDraftPrompt} and {@link WorkItemDrafter}. */
 export interface DraftContext {
   repoName: string;

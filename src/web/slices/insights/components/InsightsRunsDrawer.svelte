@@ -1,7 +1,7 @@
 <script lang="ts">
   import { tick } from 'svelte';
   import { modelProvider, type CostBucketId } from '../../../../shared/slices/insights/analytics.js';
-  import type { InsightsRunDto } from '../../../../shared/slices/insights/schemas.js';
+  import type { InsightsDto, InsightsRunDto } from '../../../../shared/slices/insights/schemas.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { triggerDownload } from '../../../shell/ui/download.js';
@@ -19,7 +19,6 @@
     type filterChips,
     type FilterDimension,
     type InsightsFilter,
-    type InsightsSummary,
   } from '../model.js';
 
   let {
@@ -44,7 +43,7 @@
   }: {
     queryRevision: number;
     open: boolean;
-    summary: InsightsSummary;
+    summary: InsightsDto;
     filter: InsightsFilter;
     items: readonly InsightsRunDto[];
     nextCursor: string | null;

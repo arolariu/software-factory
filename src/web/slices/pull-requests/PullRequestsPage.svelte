@@ -1,6 +1,7 @@
 <script module lang="ts">
   import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
-  import type { fetchScopedPullsSnapshot, PullRow, PullsData, ScopedPull } from './api.js';
+  import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
+  import type { fetchScopedPullsSnapshot, PullsData, ScopedPull } from './api.js';
   import { defineQueue } from '../../shell/context.js';
   import CrossScopeNotice, { type ElsewhereBookmark } from '../../shell/ui/CrossScopeNotice.svelte';
 
@@ -8,7 +9,7 @@
   const usePullQueue = defineQueue<{
     sort: PullSortKey;
     elsewhere: ElsewhereBookmark;
-    stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRow['origin']; draftOnly: boolean;
+    stateFilter: 'active' | 'closed'; query: string; originFilter: 'all' | PullRequestRowDto['origin']; draftOnly: boolean;
     filtersOpen: boolean; repository: string; runFilter: string; checkFilter: string; prFilter: string; expandedKey: string | null;
   }>();
 </script>
@@ -60,7 +61,7 @@
   let query = $state(saved?.query ?? '');
   let sort = $state<PullSortKey>(saved?.sort ?? 'default');
   let elsewhere = $state.raw(saved?.elsewhere ?? null);
-  let originFilter = $state<'all' | PullRow['origin']>(saved?.originFilter ?? 'all');
+  let originFilter = $state<'all' | PullRequestRowDto['origin']>(saved?.originFilter ?? 'all');
   let draftOnly = $state(saved?.draftOnly ?? false);
   let filtersOpen = $state(saved?.filtersOpen ?? false);
   let repository = $state(saved?.repository ?? '');
@@ -189,7 +190,7 @@
     const ticket = pages.next(), snapshot = loader.data;
     loadingMore = true;
     try {
-      const more = await loadMoreSnapshotPages<PullRow>(
+      const more = await loadMoreSnapshotPages<PullRequestRowDto>(
         list,
         (conn) => `/api/connections/${encodeURIComponent(conn.id)}/pull-requests?state=${stateFilter}`,
         loader.signal,
@@ -215,7 +216,7 @@
     { label: 'Checks', value: checkFilter, remove: () => { checkFilter = ''; } },
   ].filter(({ value }) => value));
 
-  function prChip(pull: PullRow): Status {
+  function prChip(pull: PullRequestRowDto): Status {
     if (pull.state === 'merged') return { family: 'done', label: 'Merged' };
     if (pull.state === 'closed') return { family: 'stopped', label: 'Closed' };
     return pull.draft ? { family: 'waiting', label: 'Draft' } : { family: 'ready', label: 'Open' };

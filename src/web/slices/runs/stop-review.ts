@@ -1,13 +1,14 @@
 import type {
   ControlRoomRunDto,
   RunDetailDto,
+  RunOwnershipDto,
   RunsOverviewDto,
   TakeoverPreviewDto,
 } from '../../../shared/slices/runs/schemas.js';
 import type { ShellPorts } from '../../shell/context.js';
 import type { ConfirmRequest } from '../../shell/feedback/confirm.svelte.js';
 import { PortalReadError } from '../../shell/http/client.js';
-import { isMirroredRun, isRunTerminal, type RunOwnership } from './control-room-client.js';
+import { isMirroredRun, isRunTerminal } from './control-room-client.js';
 
 export type StopTarget = Pick<ControlRoomRunDto, 'runId' | 'connectionId' | 'repoId' | 'workItemKey' | 'repoName' | 'ownership'>;
 export type StopResult = { target: StopTarget; state: 'accepted' | 'refused' | 'unconfirmed' | 'not_sent' };
@@ -51,13 +52,13 @@ function snapshot({ runId, connectionId, repoId, workItemKey, repoName, ownershi
   return { runId, connectionId, repoId, workItemKey, repoName, ...(ownership && { ownership: { ...ownership } }) };
 }
 
-function sameOwnership(a?: Partial<RunOwnership>, b?: Partial<RunOwnership>): boolean {
+function sameOwnership(a?: Partial<RunOwnershipDto>, b?: Partial<RunOwnershipDto>): boolean {
   return a?.syncMode === b?.syncMode && a?.epoch === b?.epoch &&
     a?.deviceId === b?.deviceId && a?.deviceName === b?.deviceName;
 }
 
 // Run detail exposes only the other attempt's ID and sync mode. Issues has both full owners.
-type CollisionPair = { first: StopTarget; second: { runId: string; ownership?: Partial<RunOwnership> } };
+type CollisionPair = { first: StopTarget; second: { runId: string; ownership?: Partial<RunOwnershipDto> } };
 export const REVIEW_DUPLICATES = 'The duplicate runs or access changed. Review both attempts again.';
 export type CollisionGuard = (preview?: Pick<TakeoverPreviewDto, 'runId' | 'state' | 'epoch' | 'ownerDeviceName' | 'local'>) => void;
 
@@ -65,7 +66,7 @@ export class CollisionReviewError extends DOMException {
   constructor(message = REVIEW_DUPLICATES) { super(message, 'AbortError'); }
 }
 
-export function collisionModes(first: RunOwnership['syncMode'], second: RunOwnership['syncMode']): boolean {
+export function collisionModes(first: RunOwnershipDto['syncMode'], second: RunOwnershipDto['syncMode']): boolean {
   return first === 'mirrored' ? second === 'owned' || second === 'mirrored'
     : first === 'owned' && second === 'mirrored';
 }

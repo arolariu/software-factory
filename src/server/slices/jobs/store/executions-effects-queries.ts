@@ -8,7 +8,6 @@ import type {
   JobStore,
   RecoverInterruptedJobsResult,
   StartedDraftPublish,
-  StartedGitHubLaunch,
   StartedJobEffect,
 } from '../types.js';
 
@@ -261,7 +260,7 @@ export function createExecutionsEffectsQueries(
     return { state: 'perform', id };
   }).immediate;
 
-  const beginGitHubLaunch = db.transaction((input: BeginGitHubLaunchInput): StartedGitHubLaunch => {
+  const beginGitHubLaunch = db.transaction((input: BeginGitHubLaunchInput): StartedJobEffect => {
     const existing = findLaunchByTarget.get(input.connectionId, input.jobId, input.runKey);
     if (existing) {
       return mapEffectRow(existing);

@@ -8,8 +8,6 @@
   import type { FoldedActivityNode } from '../types.js';
   import ActivityPayloadInspector from './ActivityPayloadInspector.svelte';
 
-  type ActivityEvent = RunActivityEventDto;
-
   const {
     viewMode,
     timelineRoots,
@@ -21,11 +19,11 @@
   }: {
     viewMode: 'timeline' | 'raw';
     timelineRoots: readonly FoldedActivityNode[];
-    chronologicalEvents: readonly ActivityEvent[];
+    chronologicalEvents: readonly RunActivityEventDto[];
     sessions: RunDetailDto['sessions'];
     activeSessionFilter: string | null;
     query: string;
-    contextSeq: number | null; surrounding: readonly ActivityEvent[]; onContext: (seq: number) => void;
+    contextSeq: number | null; surrounding: readonly RunActivityEventDto[]; onContext: (seq: number) => void;
   } = $props();
 
   let expandedDetails = $state<Record<string, boolean>>({});

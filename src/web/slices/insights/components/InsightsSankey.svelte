@@ -1,5 +1,6 @@
 <script lang="ts">
   import { MODEL_PROVIDERS } from '../../../../shared/slices/insights/constants.js';
+  import type { InsightsDto } from '../../../../shared/slices/insights/schemas.js';
   import { keyboardScroll } from '../../../shell/ui/keys.js';
   import { tooltip } from '../../../shell/ui/tooltip.svelte.js';
   import { PROVIDER_DISPLAY_NAMES, STAGE_COLORS, STAGE_DISPLAY_NAMES } from '../constants.js';
@@ -12,7 +13,6 @@
     type HoverTarget,
     type InsightsFilter,
     type InsightsMetric,
-    type InsightsSummary,
   } from '../model.js';
 
   let {
@@ -28,7 +28,7 @@
     onExpand,
   }: {
     grouped: boolean;
-    summary: InsightsSummary;
+    summary: InsightsDto;
     metric: InsightsMetric;
     excludeUnknown: boolean;
     filter: InsightsFilter | null;

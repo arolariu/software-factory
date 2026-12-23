@@ -38,9 +38,8 @@ export interface CapabilityDeps {
 }
 export type RunCapabilities = ReturnType<typeof createRunCapabilities>;
 
-type Options = RunOptionsDto;
-type Availability = Options['start'];
-type Model = Options['models']['items'][number];
+type Availability = RunOptionsDto['start'];
+type Model = RunOptionsDto['models']['items'][number];
 // The probe's verdict: a shared refusal reason, or independent refusal reasons for each work mode.
 interface Probe { start: string | null; githubManaged: string | null; factoryManaged: string | null; transient?: boolean }
 // Everything a start needs once shared checks have passed.
@@ -67,7 +66,7 @@ function supportedModes(connection: RunConnection): readonly WorkMode[] {
 }
 const issueNumber = /^[1-9][0-9]*$/;
 
-function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): Options {
+function closed({ accountId, reason, supported = RUN_WORK_MODES }: Refusal): RunOptionsDto {
   const refused = unavailable(reason);
   const forMode = (mode: WorkMode) => supported.includes(mode) ? refused : unavailable('PLATFORM_UNSUPPORTED');
   return {
@@ -247,7 +246,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
     };
   }
 
-  function present({ connection, accountId, githubManaged, factoryManaged, models, saved }: Offer): Options {
+  function present({ connection, accountId, githubManaged, factoryManaged, models, saved }: Offer): RunOptionsDto {
     const items = (models ?? []).map(({ id, name, supportedEfforts }) => ({
       id, name, family: modelFamily(id), supportedEfforts, workModes: [...supportedModes(connection)],
     }));
@@ -276,7 +275,7 @@ export function createRunCapabilities(deps: CapabilityDeps) {
   }
 
   return {
-    async options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): Promise<Options> {
+    async options(requester: Requester, connectionId: string, query: RunOptionsQueryDto): Promise<RunOptionsDto> {
       const offer = await check(requester, connectionId, query);
       return 'reason' in offer ? closed(offer) : present(offer);
     },

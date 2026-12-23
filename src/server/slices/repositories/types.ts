@@ -31,9 +31,6 @@ export type BoundRepositoryAccess = RepositoryAccess | (Omit<RepositoryAccess, '
   runModes: readonly ['factory_managed'];
 });
 
-/** Normalized pull-request snapshot row returned by repository providers. */
-export type PullRequestRow = PullRequestRowDto;
-
 /** Editable work-item capability and field metadata returned by `GET /api/connections/:id/issues/:key`. */
 export type IssueEdit = IssueDetailDto['edit'];
 
@@ -46,7 +43,7 @@ export type IssueView = 'open' | 'closed' | 'archived';
 /** Platform-agnostic repository read/edit provider contract implemented for GitHub and Azure DevOps. */
 export interface RepositoryProvider {
   issues(): Promise<IssueRowDto[]>;
-  pullRequests(): Promise<PullRequestRow[]>;
+  pullRequests(): Promise<PullRequestRowDto[]>;
   issue(key: string, limit: number, cursor: string | null): Promise<IssueDetailDto>;
   editWorkItem?(key: string): Promise<IssueEdit>;
   normalizeWorkItemChanges?(changes: IssueChanges): IssueChanges;

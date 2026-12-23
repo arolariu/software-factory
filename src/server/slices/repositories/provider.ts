@@ -3,7 +3,6 @@ import type {
   IssueChanges,
   IssueEdit,
   IssueView,
-  PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
 } from './types.js';
@@ -12,7 +11,6 @@ export type {
   IssueChanges,
   IssueEdit,
   IssueView,
-  PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
 };

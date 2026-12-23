@@ -1,4 +1,5 @@
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
@@ -21,7 +22,6 @@ import { GITHUB_DOTCOM_API_ORIGIN, GITHUB_PAGE_SIZE } from './constants.js';
 import type {
   IssueChanges,
   IssueEdit,
-  PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
 } from './types.js';
@@ -181,7 +181,7 @@ export function createGitHubProvider(
     return true;
   }
 
-  function pullRow(data: RecordValue): PullRequestRow {
+  function pullRow(data: RecordValue): PullRequestRowDto {
     const state = data['state'];
     if (state !== 'open' && state !== 'closed') throw invalid();
     const author = person(data['user']);

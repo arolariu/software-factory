@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest';
+import type { JobDto, JobExecutionDto, JobRepositoryStatusDto } from '../../../shared/slices/jobs/schemas.js';
+import type { ArtifactBranchDriftResponse } from '../../../shared/slices/artifacts/schemas.js';
 import * as jobsModel from './model.js';
 import { jobGuidance, scheduleProblem } from './contract-guidance.js';
 import {
@@ -26,13 +28,9 @@ import {
   slugifyJobName,
   starterTemplates,
   validateTimezone,
-  type ArtifactBranchDrift,
-  type JobExecution,
-  type JobRepositoryStatus,
-  type ScheduledJob,
 } from './model.js';
 
-function makeExecution(overrides: Partial<JobExecution> = {}): JobExecution {
+function makeExecution(overrides: Partial<JobExecutionDto> = {}): JobExecutionDto {
   return {
     runKey: 'manual-20261209T073000Z-abcdef',
     number: 1,
@@ -60,7 +58,7 @@ function makeExecution(overrides: Partial<JobExecution> = {}): JobExecution {
   };
 }
 
-function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
+function makeJob(overrides: Partial<JobDto> = {}): JobDto {
   const contract = {
     cron: '30 7 * * 1-5',
     timezone: 'UTC',
@@ -97,7 +95,7 @@ function makeJob(overrides: Partial<ScheduledJob> = {}): ScheduledJob {
   };
 }
 
-function makeRepo(overrides: Partial<JobRepositoryStatus> = {}): JobRepositoryStatus {
+function makeRepo(overrides: Partial<JobRepositoryStatusDto> = {}): JobRepositoryStatusDto {
   return {
     connectionId: 'conn-1',
     repositoryId: 'repo-1',
@@ -461,7 +459,7 @@ describe('jobs-model', () => {
   });
 
   it('evaluates drift acknowledgement readiness and older pending runs helpers', () => {
-    const baseDrift: ArtifactBranchDrift = {
+    const baseDrift: ArtifactBranchDriftResponse = {
       baseSha: 'a'.repeat(40),
       headSha: 'b'.repeat(40),
       files: [],

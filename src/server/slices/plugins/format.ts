@@ -14,11 +14,12 @@ import type {
   PluginPartKind,
   PluginPartsSummary,
 } from '../../../shared/slices/plugins/schemas.js';
+import type { SkillFile } from '../../../shared/slices/skills/schemas.js';
 import { skillNameRegex } from '../../../shared/slices/skills/skill-name.js';
 import type { FileEncoding } from '../../core/customization.js';
 import { countHiddenCharacters } from '../../core/security/hidden-characters.js';
 import { parseImport, ServerInvalid, type ImportedServer } from '../mcp-servers/module.js';
-import { parseSkill, SkillInvalid, type SkillFileInput } from '../skills/module.js';
+import { parseSkill, SkillInvalid } from '../skills/module.js';
 import {
   DEFAULT_PLUGIN_MCP_TIMEOUT_MS,
 } from './constants.js';
@@ -338,7 +339,7 @@ export function parsePlugin(input: {
     report('mcp.json', 'NOT_UTF8');
   }
 
-  const skillGroups = new Map<string, SkillFileInput[]>();
+  const skillGroups = new Map<string, SkillFile[]>();
   for (const entry of decoded) {
     if (!entry.path.startsWith('skills/')) continue;
     const rest = entry.path.slice('skills/'.length);

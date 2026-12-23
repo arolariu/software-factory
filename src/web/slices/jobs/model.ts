@@ -48,12 +48,6 @@ export {
 
 type AttentionFamily = 'decision' | 'working' | 'ready' | 'waiting' | 'failed';
 
-export type StagedDraft = JobRunDraft;
-export type JobExecution = JobExecutionDto;
-export type JobContract = JobContractDocument;
-export type ScheduledJob = JobDto;
-export type JobRepositoryStatus = JobRepositoryStatusDto;
-export type ArtifactBranchDrift = ArtifactBranchDriftResponse;
 export type { ArtifactBranchStatus };
 
 /** Active rail mode in `JobsRailPane.svelte`. */
@@ -72,7 +66,7 @@ export type LedgerFilter = (typeof LEDGER_FILTERS)[number];
 export interface DriftReviewState {
   connectionId: string;
   repoName: string;
-  drift: ArtifactBranchDrift;
+  drift: ArtifactBranchDriftResponse;
 }
 
 /** Mutable form state backing the new scheduled job creation view. */
@@ -93,10 +87,10 @@ export interface NewJobFormState {
 
 /** Parked contract draft stored in `shell.drafts` across job switches and navigation. */
 export class ContractDraft {
-  readonly contract: JobContract;
-  readonly baseline: JobContract;
+  readonly contract: JobContractDocument;
+  readonly baseline: JobContractDocument;
 
-  constructor(contract: JobContract, baseline: JobContract) {
+  constructor(contract: JobContractDocument, baseline: JobContractDocument) {
     this.contract = contract;
     this.baseline = baseline;
   }
@@ -133,8 +127,8 @@ export function createInitialNewJobForm(defaultModel = '', connectionId = ''): N
   };
 }
 
-/** Deep-clones a {@link JobContract} including `skills` and `mcpServers` arrays. */
-export function cloneContract(c: JobContract): JobContract {
+/** Deep-clones a {@link JobContractDocument} including `skills` and `mcpServers` arrays. */
+export function cloneContract(c: JobContractDocument): JobContractDocument {
   return {
     cron: c.cron,
     timezone: c.timezone,
@@ -149,7 +143,7 @@ export function cloneContract(c: JobContract): JobContract {
 }
 
 /** Computes human-readable `[fieldLabel, before, after]` tuples differing between `a` and `b`. */
-export function contractChanges(a: JobContract, b: JobContract): Array<[string, string, string]> {
+export function contractChanges(a: JobContractDocument, b: JobContractDocument): Array<[string, string, string]> {
   return (
     [
       ['Schedule', a.cron, b.cron],
@@ -163,8 +157,8 @@ export function contractChanges(a: JobContract, b: JobContract): Array<[string, 
   ).filter(([, before, after]) => before !== after);
 }
 
-/** Returns `true` when two {@link JobContract} values have identical field values. */
-export function contractsEqual(a: JobContract, b: JobContract): boolean {
+/** Returns `true` when two {@link JobContractDocument} values have identical field values. */
+export function contractsEqual(a: JobContractDocument, b: JobContractDocument): boolean {
   return contractChanges(a, b).length === 0;
 }
 
@@ -177,11 +171,11 @@ export function patchLineKind(line: string): 'added' | 'removed' | 'same' {
 
 /** Filters `jobs` by search query, status mode, and repository connection ID. */
 export function filterJobsList(
-  jobs: readonly ScheduledJob[],
+  jobs: readonly JobDto[],
   filterText: string,
   filterStatus: FilterMode,
   filterRepository: string,
-): ScheduledJob[] {
+): JobDto[] {
   const q = filterText.trim().toLowerCase();
   return jobs.filter((job) => {
     if (filterRepository && job.connectionId !== filterRepository) return false;
@@ -198,7 +192,7 @@ export function filterJobsList(
 }
 
 /** Sums measured AI credits across all job executions, rounded to 1 decimal place. */
-export function computeTotalMeasuredCredits(jobs: readonly ScheduledJob[]): number {
+export function computeTotalMeasuredCredits(jobs: readonly JobDto[]): number {
   let sum = 0;
   for (const job of jobs) {
     for (const run of job.executions) {
@@ -252,20 +246,20 @@ export function buildTemplateCreateInput(
 }
 
 /** Returns `true` when `repo` is a GitHub connection with a `ready` artifact branch. */
-export function isRepoReadyForJobs(repo: JobRepositoryStatus): boolean {
+export function isRepoReadyForJobs(repo: JobRepositoryStatusDto): boolean {
   return repo.provider === 'github' && repo.artifactBranch?.state === 'ready';
 }
 
 /** The verified head can advance without changing the repository or its artifact branch. */
-export function jobTargetKey(repo: JobRepositoryStatus) {
+export function jobTargetKey(repo: JobRepositoryStatusDto) {
   return JSON.stringify([repo.connectionId, repo.repositoryId, repo.host, repo.name, repo.artifactBranch?.branchName]);
 }
 
 /** A refresh may suggest a default, but must not move reviewed work to another repository. */
 export function refreshedJobTarget(
   connectionId: string,
-  previous: readonly JobRepositoryStatus[],
-  ready: readonly JobRepositoryStatus[],
+  previous: readonly JobRepositoryStatusDto[],
+  ready: readonly JobRepositoryStatusDto[],
   edited: boolean,
 ): string {
   const selected = previous.find((repo) => repo.connectionId === connectionId);
@@ -276,7 +270,7 @@ export function refreshedJobTarget(
 }
 
 /** Returns `true` when `repo` can initialize (or re-initialize after deletion) its artifact branch. */
-export function canInitializeRepoBranch(repo: JobRepositoryStatus): boolean {
+export function canInitializeRepoBranch(repo: JobRepositoryStatusDto): boolean {
   if (repo.provider !== 'github') return false;
   const branch = repo.artifactBranch;
   return (
@@ -287,14 +281,14 @@ export function canInitializeRepoBranch(repo: JobRepositoryStatus): boolean {
 }
 
 /** Returns `true` when `repo`'s artifact branch supports a `Recheck` probe. */
-export function canRecheckRepoBranch(repo: JobRepositoryStatus): boolean {
+export function canRecheckRepoBranch(repo: JobRepositoryStatusDto): boolean {
   if (repo.provider !== 'github' || !repo.artifactBranch) return false;
   const { state } = repo.artifactBranch;
   return state === 'ready' || state === 'provisioning' || state === 'needs_recovery' || state === 'drifted';
 }
 
 /** Returns `true` when `repo`'s artifact branch is drifted due to external commits and can be reviewed. */
-export function canReviewRepoDrift(repo: JobRepositoryStatus): boolean {
+export function canReviewRepoDrift(repo: JobRepositoryStatusDto): boolean {
   return (
     repo.provider === 'github'
     && repo.artifactBranch?.state === 'drifted'
@@ -303,22 +297,22 @@ export function canReviewRepoDrift(repo: JobRepositoryStatus): boolean {
 }
 
 /** Returns `true` when `drift` has unloaded pagination pages or omitted truncated files. */
-export function hasUnloadedDriftFiles(drift: ArtifactBranchDrift): boolean {
+export function hasUnloadedDriftFiles(drift: ArtifactBranchDriftResponse): boolean {
   return drift.hasMore || (drift.truncated && drift.omittedCount > 0);
 }
 
 /** Returns `true` when all changed files in `drift` are loaded and schema-valid. */
-export function canAcknowledgeDrift(drift: ArtifactBranchDrift): boolean {
+export function canAcknowledgeDrift(drift: ArtifactBranchDriftResponse): boolean {
   return drift.valid && !hasUnloadedDriftFiles(drift);
 }
 
 /** Counts unresolved (`pending` or `publishing`) drafts on a single execution. */
-export function runPendingDraftCount(run: JobExecution): number {
+export function runPendingDraftCount(run: JobExecutionDto): number {
   return run.drafts.filter((draft) => draft.status === 'pending' || draft.status === 'publishing').length;
 }
 
 /** Returns executions older than the latest `visibleCount` tiles that still have pending decisions. */
-export function olderPendingRunsFor(executions: readonly JobExecution[], visibleCount = 10): JobExecution[] {
+export function olderPendingRunsFor(executions: readonly JobExecutionDto[], visibleCount = 10): JobExecutionDto[] {
   if (executions.length <= visibleCount) return [];
   return executions
     .slice(0, -visibleCount)
@@ -326,14 +320,14 @@ export function olderPendingRunsFor(executions: readonly JobExecution[], visible
 }
 
 /** Formats a summary badge label for an older execution awaiting draft review. */
-export function olderPendingRunLabel(run: JobExecution): string {
+export function olderPendingRunLabel(run: JobExecutionDto): string {
   const count = runPendingDraftCount(run);
   if (count === 0) return `Older run #${run.number} · needs decision`;
   return `Older run #${run.number} · ${count} ${count === 1 ? 'draft' : 'drafts'}`;
 }
 
 /** Maps a repository's artifact-branch status to a `StatusChip` tone family. */
-export function repoBranchTone(repo: JobRepositoryStatus): AttentionFamily {
+export function repoBranchTone(repo: JobRepositoryStatusDto): AttentionFamily {
   if (repo.provider !== 'github' || !repo.artifactBranch) return 'waiting';
   const { state } = repo.artifactBranch;
   if (state === 'ready') return 'ready';
@@ -343,7 +337,7 @@ export function repoBranchTone(repo: JobRepositoryStatus): AttentionFamily {
 }
 
 /** Formats a concise status chip label for a repository's artifact branch. */
-export function repoBranchLabel(repo: JobRepositoryStatus): string {
+export function repoBranchLabel(repo: JobRepositoryStatusDto): string {
   if (repo.provider !== 'github') return 'GitHub required';
   if (!repo.artifactBranch || repo.artifactBranch.state === 'pending') return 'Branch not initialized';
   const { state } = repo.artifactBranch;
@@ -355,12 +349,12 @@ export function repoBranchLabel(repo: JobRepositoryStatus): string {
 }
 
 /** Builds a unique composite key (`connectionId:id`) for a scheduled job. */
-export function jobKey(job: Pick<ScheduledJob, 'connectionId' | 'id'>): string {
+export function jobKey(job: Pick<JobDto, 'connectionId' | 'id'>): string {
   return `${job.connectionId}:${job.id}`;
 }
 
 /** Counts unresolved (`pending` or `publishing`) drafts across all executions of `job`. */
-export function pendingDraftCount(job: ScheduledJob): number {
+export function pendingDraftCount(job: JobDto): number {
   let total = 0;
   for (const run of job.executions) {
     for (const draft of run.drafts) {
@@ -371,12 +365,12 @@ export function pendingDraftCount(job: ScheduledJob): number {
 }
 
 /** Returns `true` when any job in `jobs` has an execution in `'running'` outcome. */
-export function hasRunningExecution(jobs: readonly ScheduledJob[]): boolean {
+export function hasRunningExecution(jobs: readonly JobDto[]): boolean {
   return jobs.some((job) => job.executions.some((run) => run.outcome === 'running'));
 }
 
 /** Computes the primary attention chip (`family`, `label`, `pendingDrafts`) for `job`. */
-export function jobAttention(job: ScheduledJob): { family: AttentionFamily; label: string; pendingDrafts: number } {
+export function jobAttention(job: JobDto): { family: AttentionFamily; label: string; pendingDrafts: number } {
   const pendingDrafts = pendingDraftCount(job);
   if (pendingDrafts > 0) {
     return {
@@ -395,7 +389,7 @@ export function jobAttention(job: ScheduledJob): { family: AttentionFamily; labe
 }
 
 /** Computes mean measured AI credits across `executions`, rounded to 1 decimal place, or `null`. */
-export function averageCredits(executions: readonly JobExecution[]): number | null {
+export function averageCredits(executions: readonly JobExecutionDto[]): number | null {
   const measured = executions.map((e) => e.credits).filter((c): c is number => c !== null);
   if (measured.length === 0) return null;
   const total = measured.reduce((sum, val) => sum + val, 0);
@@ -403,7 +397,7 @@ export function averageCredits(executions: readonly JobExecution[]): number | nu
 }
 
 /** Computes integer pass percentage (`0..100`) across finished `executions`, or `null`. */
-export function passRate(executions: readonly JobExecution[]): number | null {
+export function passRate(executions: readonly JobExecutionDto[]): number | null {
   const finished = executions.filter((e) => e.outcome !== 'running');
   if (finished.length === 0) return null;
   const passed = finished.filter((e) => e.outcome === 'succeeded' || e.outcome === 'needs_decision').length;
@@ -419,7 +413,7 @@ export function formatDuration(seconds: number): string {
 }
 
 /** Maps a job execution outcome to a status tone family. */
-export function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
+export function runTileTone(outcome: JobExecutionDto['outcome']): 'ready' | 'failed' | 'decision' | 'working' {
   if (outcome === 'needs_decision') return 'decision';
   if (outcome === 'failed') return 'failed';
   if (outcome === 'running') return 'working';
@@ -427,7 +421,7 @@ export function runTileTone(outcome: JobExecution['outcome']): 'ready' | 'failed
 }
 
 /** Formats a human-readable outcome label for `outcome`. */
-export function outcomeLabel(outcome: JobExecution['outcome']): string {
+export function outcomeLabel(outcome: JobExecutionDto['outcome']): string {
   if (outcome === 'needs_decision') return 'Needs publish';
   if (outcome === 'failed') return 'Failed';
   if (outcome === 'running') return 'Running';
@@ -435,7 +429,7 @@ export function outcomeLabel(outcome: JobExecution['outcome']): string {
 }
 
 /** Formats measured or unmeasured AI credits for an execution (`compact` omits space/uses `—`). */
-export function formatRunCredits(run: JobExecution, compact = false): string {
+export function formatRunCredits(run: JobExecutionDto, compact = false): string {
   if (run.credits !== null) return compact ? `${run.credits}cr` : `${run.credits} cr`;
   return run.outcome === 'running' ? (compact ? 'live' : 'running') : compact ? '—' : 'unmeasured';
 }
@@ -455,7 +449,7 @@ export function formatShortDate(iso: string): string {
 }
 
 /** Formats a compact metric label (`N drafts`, `failed`, or credits) for an execution row. */
-export function runTileMetric(run: JobExecution): string {
+export function runTileMetric(run: JobExecutionDto): string {
   if (run.outcome === 'needs_decision') {
     const count = run.drafts.filter((d) => d.status === 'pending' || d.status === 'publishing').length || 1;
     return `${count} ${count === 1 ? 'draft' : 'drafts'}`;
@@ -465,7 +459,7 @@ export function runTileMetric(run: JobExecution): string {
 }
 
 /** Formats the secondary pass-rate and average-credit summary shown on a job rail row. */
-export function jobMetricsText(job: ScheduledJob): string {
+export function jobMetricsText(job: JobDto): string {
   const rate = passRate(job.executions);
   if (rate === null) return 'Not run yet';
   const avg = averageCredits(job.executions);
@@ -473,7 +467,7 @@ export function jobMetricsText(job: ScheduledJob): string {
 }
 
 /** Formats the health header summary combining next fire time, pass rate, and average credits. */
-export function healthMetaText(job: ScheduledJob, nextFire: string | undefined): string {
+export function healthMetaText(job: JobDto, nextFire: string | undefined): string {
   const lead =
     nextFire && job.status === 'active'
       ? `Next fire: ${nextFire}`
@@ -486,12 +480,12 @@ export function healthMetaText(job: ScheduledJob, nextFire: string | undefined):
 }
 
 /** Formats the summary heading for a job execution. */
-export function runSummaryHeading(run: JobExecution): string {
+export function runSummaryHeading(run: JobExecutionDto): string {
   return `Run #${run.number} (${formatShortDate(run.startedAt)} · ${formatDuration(run.durationSec)} · ${formatRunCredits(run)} · v${run.version}):`;
 }
 
 /** Formats the accessible label for an execution tile or ledger button. */
-export function runAriaLabel(run: JobExecution): string {
+export function runAriaLabel(run: JobExecutionDto): string {
   return `Execution #${run.number}, ${run.outcome.replace('_', ' ')}, ${formatRunCredits(run)}`;
 }
 
@@ -503,7 +497,7 @@ export function runNowTitle(running: boolean, branchReady: boolean): string {
 }
 
 /** Extracts ordered external GitHub links (`PR #N`, `Issue #N`, `Agent task`) from `ref`. */
-export function externalRefLinks(ref: JobExecution['externalRef']): Array<{ label: string; url: string }> {
+export function externalRefLinks(ref: JobExecutionDto['externalRef']): Array<{ label: string; url: string }> {
   if (!ref) return [];
   const links: Array<{ label: string; url: string }> = [];
   if (ref.pullUrl) links.push({ label: ref.pullNumber ? `PR #${ref.pullNumber}` : 'View PR', url: ref.pullUrl });
@@ -515,7 +509,7 @@ export function externalRefLinks(ref: JobExecution['externalRef']): Array<{ labe
 }
 
 /** Formats the anchor text for a published draft link (`Issue #N`, `PR #N`, or `View on GitHub`). */
-export function publishedDraftLabel(draft: StagedDraft): string {
+export function publishedDraftLabel(draft: JobRunDraft): string {
   if (!draft.publishedNumber) return 'View on GitHub';
   return draft.kind === 'pr' ? `PR #${draft.publishedNumber}` : `Issue #${draft.publishedNumber}`;
 }
@@ -559,7 +553,7 @@ export interface JobDraftStore {
 }
 
 /** Returns a stable revision key combining connection, job ID, `updatedAt`, and `currentVersion`. */
-export function jobRevisionKey(job: ScheduledJob): string {
+export function jobRevisionKey(job: JobDto): string {
   return `${jobKey(job)}:${job.updatedAt}:${job.currentVersion}`;
 }
 
@@ -581,7 +575,7 @@ export function readSavedInstructionDraft(key: string, store: JobDraftStore): [s
   );
 }
 
-export function restoreJobDrafts(job: ScheduledJob, store: JobDraftStore) {
+export function restoreJobDrafts(job: JobDto, store: JobDraftStore) {
   const key = jobKey(job);
   const version = job.versions.findLast(({ version }) => readSavedInstructionDraft(jobInstructionDraftKey(key, version), store));
   const saved = readSavedContractDraft(key, store);
@@ -590,7 +584,7 @@ export function restoreJobDrafts(job: ScheduledJob, store: JobDraftStore) {
 }
 
 /** A save can finish after the owner has edited the contract again and switched jobs. */
-export function reconcileParkedContract(store: JobDraftStore, original: ScheduledJob, submitted: JobContract, updated: JobContract) {
+export function reconcileParkedContract(store: JobDraftStore, original: JobDto, submitted: JobContractDocument, updated: JobContractDocument) {
   const key = jobKey(original);
   const parked = readSavedContractDraft(key, store);
   if (!parked || !contractsEqual(parked.baseline, original.contract)) return;
@@ -621,8 +615,8 @@ export function parkJobDrafts(
   draftInstructions: string,
   syncedInstructions: string,
   changeNote: string,
-  draftContract: JobContract | null,
-  syncedContract: JobContract | null,
+  draftContract: JobContractDocument | null,
+  syncedContract: JobContractDocument | null,
 ): void {
   parkInstructionDraft(store, baseKey, version, draftInstructions, syncedInstructions, changeNote);
   if (!store || !baseKey) return;
@@ -637,7 +631,7 @@ export function parkJobDrafts(
 /** Validates a blank new-job submission and builds its `CreateJobInput` or returns an error string. */
 export function buildBlankJobCreateInput(
   form: NewJobFormState,
-  existingJobs: readonly ScheduledJob[],
+  existingJobs: readonly JobDto[],
 ): { ok: true; input: CreateJobInput } | { ok: false; error: string } {
   const slug = slugifyJobName(form.name);
   if (!slug) return { ok: false, error: 'Enter a job name (for example nightly-security-sweep).' };

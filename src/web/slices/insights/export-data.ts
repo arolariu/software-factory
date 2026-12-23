@@ -1,5 +1,4 @@
-import type { InsightsRunDto } from '../../../shared/slices/insights/schemas.js';
-import type { InsightsSummary } from './model.js';
+import type { InsightsDto, InsightsRunDto } from '../../../shared/slices/insights/schemas.js';
 
 type Cell = string | number | null | undefined;
 
@@ -15,18 +14,18 @@ function csv(rows: Cell[][]) {
 }
 
 /** Export the attribution tables, not the individual runs behind the charts. */
-export function attributionTables(summary: InsightsSummary) {
+export function attributionTables(summary: InsightsDto) {
   const { range, totals, models, stages, modelStages, attributedStages, costBuckets, repoBreakdown, runtimes, outcomes } = summary;
   return { range, totals, models, stages, modelStages, attributedStages, costBuckets, repoBreakdown, runtimes, outcomes };
 }
 
 /** Give each aggregate a dimension and preserve unreported values as empty cells. */
-export function summaryToCsv(summary: InsightsSummary): string {
+export function summaryToCsv(summary: InsightsDto): string {
   const rows: Cell[][] = [[
     'range', 'dimension', 'label', 'stage', 'credits', 'runs', 'measured_runs', 'sessions', 'unmeasured_sessions',
     'unmeasured_runs', 'average_credits_per_run', 'premium_requests',
   ]];
-  function add(dimension: string, label: string, data: Partial<InsightsSummary['totals']>, stage = '') {
+  function add(dimension: string, label: string, data: Partial<InsightsDto['totals']>, stage = '') {
     rows.push([summary.range, dimension, label, stage, data.credits, data.runs, data.measuredRuns, data.sessions,
       data.unmeasuredSessions, data.unmeasuredRuns, data.averageCreditsPerRun, data.premiumRequests]);
   }

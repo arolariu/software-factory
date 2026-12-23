@@ -1,4 +1,5 @@
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { PullRequestRowDto } from '../../../shared/slices/pull-requests/schemas.js';
 import { ApiFailure } from '../../core/http/problems.js';
 import { record } from '../../core/provider/http.js';
 import { neutralizeGitHubText } from '../../core/security/text-neutralizer.js';
@@ -26,7 +27,6 @@ import {
 import type {
   IssueChanges,
   IssueEdit,
-  PullRequestRow,
   RepositoryAccess,
   RepositoryProvider,
 } from './types.js';
@@ -148,7 +148,7 @@ export function createAzureDevOpsProvider(
     return true;
   }
 
-  function pullRow(data: RecordValue): PullRequestRow {
+  function pullRow(data: RecordValue): PullRequestRowDto {
     const state = data['status'];
     if (state !== 'active' && state !== 'completed' && state !== 'abandoned') throw invalid();
     const author = person(data['createdBy']);

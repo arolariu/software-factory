@@ -9,7 +9,6 @@
   import { reasonText, workModeText } from '../labels.js';
   import { readCopilotAccounts, readTakeoverPreview, takeoverRun } from '../api.js';
 
-  type TakeoverPreview = TakeoverPreviewDto;
   type CopilotAccount = CopilotAccountsDto['items'][number];
 
   let { open = $bindable(false), runId, lifetime, onTakenOver }: {
@@ -21,7 +20,7 @@
 
   const fieldId = $props.id();
   let accountSelect = $state<HTMLSelectElement>();
-  let preview = $state<TakeoverPreview | null>(null);
+  let preview = $state<TakeoverPreviewDto | null>(null);
   let accounts = $state<CopilotAccount[]>([]);
   let selectedAccountId = $state('');
   let clearGuidance = $state(false);

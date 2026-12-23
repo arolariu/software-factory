@@ -12,7 +12,7 @@ import type {
   BrainstormNoticeDto, BrainstormRecoveryDto, DraftContextSource, StartBrainstormDto,
 } from '../../../../shared/slices/issues/brainstorm.js';
 import { createSdkWorkerFactory } from './peer.js';
-import type { WorkerFactory } from './pool.js';
+import type { BrainstormWorkerFactory } from './pool.js';
 import { createBrainstormPublisher } from './publisher.js';
 import { createBrainstormService } from './service.js';
 import { registerBrainstormRoutes } from './routes.js';
@@ -29,7 +29,7 @@ const effortTeam = { ...input, primary: { model: 'gpt-5', reasoningEffort: 'high
 function recoveryCommand({ action, planId, attempt }: BrainstormRecoveryDto, expectedSequence: number, requestId: string) {
   return { action, planId, attempt, expectedSequence, requestId };
 }
-function setup(workerFactory?: WorkerFactory, db = openMigratedTestDb()) {
+function setup(workerFactory?: BrainstormWorkerFactory, db = openMigratedTestDb()) {
   const store = createBrainstormStore(db);
   const wait = Promise.withResolvers<void>();
   const control = {
