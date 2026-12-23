@@ -572,15 +572,9 @@ export function buildLocalSessionConfig(deps: {
     recordFinding: (finding) =>
       store.atomic(() => {
         const existing = store.countRunFindings(input.runId);
-        if (existing >= finding.limit) return { recorded: false as const, count: existing };
+        if (existing >= finding.limit) return { recorded: false as const, reason: 'limit' as const, count: existing };
         const nextCount = existing + 1;
         const at = now();
-        store.addActivity(
-          input.runId,
-          'note',
-          bridge.safeRedact(`Reported finding in ${finding.path}: ${finding.summary}`, MAX_SUMMARY_CHARS),
-          input.pieceId,
-        );
         store.updateLocalTurn(input.sessionRowId, { heartbeatAt: at });
         store.updateSession(input.sessionRowId, { observedAt: at });
         const findingPayload = bridge.buildConsolePayload(
@@ -598,12 +592,19 @@ export function buildLocalSessionConfig(deps: {
           typeof findingPayload['summary'] === 'string'
             ? findingPayload['summary'].slice(0, 300)
             : 'Out-of-scope finding reported';
-        bridge.safeRecordActivity({
+        const stored = bridge.safeRecordActivity({
           runId: input.runId, pieceId: input.pieceId, sessionRowId: input.sessionRowId,
           runtimeSource: 'factory_managed', eventId: `supervisor:${input.sessionRowId}:status:${seq}`,
           sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info',
           title, payload: findingPayload, occurredAt: at,
         });
+        if (!stored) return { recorded: false as const, reason: 'not_stored' as const, count: existing };
+        store.addActivity(
+          input.runId,
+          'note',
+          bridge.safeRedact(`Reported finding in ${finding.path}: ${finding.summary}`, MAX_SUMMARY_CHARS),
+          input.pieceId,
+        );
         return { recorded: true as const, count: nextCount };
       }),
     onAskRequester: (escalation) => {

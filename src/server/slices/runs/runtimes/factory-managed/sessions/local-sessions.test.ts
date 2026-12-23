@@ -2774,4 +2774,43 @@ describe('createLocalSessionSupervisor', () => {
     handles[2]!.finish();
     await waitFor(() => !supervisor.isLive(implSession.id));
   });
+
+  it.each<[string, (setup: { db: SQLite.Database; fillActivity: () => void }) => void]>([
+    ["the session's activity is full", ({ fillActivity }) => fillActivity()],
+    ['the activity cannot be written', ({ db }) => db.exec(`
+      CREATE TEMP TRIGGER fail_finding BEFORE INSERT ON run_activity_events
+      WHEN json_extract(NEW.payload_json, '$.toolName') = 'report_finding'
+      BEGIN SELECT RAISE(ABORT, 'disk full'); END`)],
+  ])('tells the agent that a finding was not saved when %s', async (_case, breakActivity) => {
+    const { db, store, bus, clock } = createTestStore();
+    const activityIngest = createActivityIngest({ store, bus, now: () => clock.now, caps: { info: 20 } });
+    const { factory, handles } = createFakeClientFactory();
+    const supervisor = createLocalSessionSupervisor({
+      store, activityIngest, createClient: factory, platform: 'linux', now: () => (clock.now += 10),
+    });
+    const turn = seedTurn(store, 997);
+    supervisor.enqueue(turn);
+    await waitFor(() => handles.length === 1 && handles[0]!.sendPrompt !== null);
+    const tool = handles[0]!.sessionConfig.tools!.find(({ name }) => name === 'report_finding')!;
+    const report = async (summary: string) =>
+      JSON.parse((await tool.handler({ path: 'src/a.ts', summary, suggestion: 'Fix later' })).textResultForLlm);
+    const notes = () => store.activity(turn.runId, 100).filter(({ label }) => label.startsWith('Reported finding'));
+
+    expect(await report('Saved')).toEqual({ recorded: true, count: 1, remaining: 19 });
+    breakActivity({ db, fillActivity() {
+      let event = 0;
+      while (activityIngest.record({
+        runId: turn.runId, sessionRowId: turn.sessionRowId, runtimeSource: 'factory_managed', eventId: `fill:${event++}`,
+        sdkType: 'supervisor.status', category: 'lifecycle', level: 3, status: 'info', title: 'Fill', payload: {},
+      }) !== null);
+    } });
+    for (const summary of ['Lost', 'Lost again']) {
+      expect(await report(summary)).toEqual({ recorded: false, count: 1, reason: expect.stringMatching(/not saved/) });
+    }
+    expect(store.countRunFindings(turn.runId)).toBe(1);
+    expect(notes()).toHaveLength(1);
+
+    handles[0]!.finish();
+    await waitFor(() => !supervisor.isLive(turn.sessionRowId));
+  });
 });

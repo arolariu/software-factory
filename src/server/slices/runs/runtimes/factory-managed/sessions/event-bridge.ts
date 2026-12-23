@@ -164,11 +164,13 @@ export function createTurnConsoleBridge(deps: {
   const safeRedact = (text: string, maxChars: number): string =>
     redactAndTruncate(text, { maxChars, knownSecrets }).text;
 
-  const safeRecordActivity = (event: ActivityEventInput): void => {
+  /** Returns whether the event was stored: a full session tier or a failed write drops it. */
+  const safeRecordActivity = (event: ActivityEventInput): boolean => {
     try {
-      activityIngest.record(event);
+      return activityIngest.record(event) !== null;
     } catch {
       // Never let activity event persistence crash the SDK session emitter.
+      return false;
     }
   };
 

@@ -201,7 +201,7 @@ export interface RecordedFindingInput {
 
 export type RecordedFindingOutcome =
   | { recorded: true; count: number }
-  | { recorded: false; count: number };
+  | { recorded: false; reason: 'limit' | 'not_stored'; count: number };
 
 /** Creates role-scoped custom Copilot SDK tools (`read_run_context`, `ask_requester`, `report_finding`, etc.). */
 export function createLocalFactoryTools(options: {
@@ -656,6 +656,13 @@ export function createLocalFactoryTools(options: {
           suggestion: cleanSuggestion,
           limit: findingLimit,
         });
+        if (!outcome.recorded && outcome.reason === 'not_stored') {
+          return jsonSuccess({
+            recorded: false,
+            reason: "The finding was not saved: this session's activity log is full or could not be written. Continue your task.",
+            count: outcome.count,
+          });
+        }
         if (!outcome.recorded) {
           return jsonSuccess({
             recorded: false,
