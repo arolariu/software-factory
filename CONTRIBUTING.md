@@ -64,7 +64,7 @@ Search for an existing type before adding one. Each type has one definition, in 
 | Kind | Home | Example |
 |---|---|---|
 | Request or response | `src/shared/slices/<slice>/schemas.ts`, or a file beside it for a larger topic. Derived from its schema with `Static` | `RunDetailDto` |
-| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts` under `src/shared/slices/`; `src/shared/core/constants.ts` if no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
+| Fixed set of values used in several files | One `as const` list with its derived type, in the owning slice's `constants.ts`: under `src/server/slices/` or `src/web/slices/` if only the server or only the portal uses it, otherwise under `src/shared/slices/`. `src/shared/core/constants.ts` if both use it and no slice owns it | `RUN_MERGE_METHODS`, `MergeMethod` |
 | Server or portal type used by several files | `types.ts` of its slice; `src/server/core/` if several server slices share it | `JobBranchSyncRecord`, `FileEncoding` |
 | Database row | Private to the store that reads it | `WorkItemRow` |
 | What a module needs from another | The `types.ts` of the module that needs it | `IssueIdentityPort` |
@@ -139,9 +139,9 @@ runtime. Server tests isolate each file and prebundle TypeBox. The
 promise-based delays with one event-loop turn. Use
 `vi.unmock('node:timers/promises')` in suites that need real process deadlines.
 Don't give a single test its own time limit: the shared limits are there to
-catch a hang, not to measure speed. Files that mostly run Git allow five
-minutes per test, and the Classic Git and brainstorming E2E tests set 150
-seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
+catch a hang, not to measure speed. Files that mostly run Git and the type
+check allow five minutes per test, and the Classic Git and brainstorming E2E
+tests set 150 seconds. Portal tests load [Selawik](src/web/shell/test-fonts.test-helper.ts) in
 place of Segoe UI, so ordinary text wraps the same on every machine. Monospace
 text and symbols such as ≥ still use the machine's own fonts. Their
 `page.viewport()` also [waits two frames](src/web/shell/test-resize.test-helper.ts),

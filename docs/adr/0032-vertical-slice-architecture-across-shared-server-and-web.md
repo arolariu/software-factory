@@ -128,7 +128,7 @@ and `src/web/shell/AppShell.svelte`, enforced automatically on every test run.
   | Kind | Home |
   |---|---|
   | Request or response | The shared slice's `schemas.ts`, derived from its schema and named `…Dto` |
-  | Fixed set of values used in several files | One list with its derived type in the owning shared slice's `constants.ts`, or in `src/shared/core/constants.ts` |
+  | Fixed set of values used in several files | One list with its derived type in the owning slice's `constants.ts`: the server or portal slice if only that side uses it, otherwise the shared slice, or `src/shared/core/constants.ts` if no slice owns it |
   | Server or portal type used by several files | The slice's `types.ts`, or `src/server/core/` if several server slices share it |
   | Database row | Private to the store that reads it |
   | What a module needs from another | The `types.ts` of the module that needs it |
