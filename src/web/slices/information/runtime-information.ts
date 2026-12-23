@@ -7,7 +7,7 @@ export const runtimeIds = INFORMATION_RUNTIME_IDS;
 export type InformationRuntimeId = (typeof runtimeIds)[number];
 
 /** Structured capability summary for a single runtime row in the comparison table. */
-export interface RuntimeInformation {
+interface RuntimeInformation {
   name: string;
   repositorySupport: string;
   recommendedUse: string;

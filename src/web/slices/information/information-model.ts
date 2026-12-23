@@ -25,7 +25,7 @@ export function matchingExcerpt(record: InformationRecord, query: string): strin
 }
 
 /** Production stage identifier for stage-bound Information records. */
-export type InformationStageId = NonNullable<InformationRecord['stage']>;
+type InformationStageId = NonNullable<InformationRecord['stage']>;
 
 /** Step identifier in the 5-step thesis evidence chain. */
 export type EvidenceChainStepId = 'intent' | 'route' | 'work' | 'review' | 'proof';
