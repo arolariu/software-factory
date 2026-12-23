@@ -1,6 +1,7 @@
 <script lang="ts">
   import { onDestroy, tick } from 'svelte';
   import type { IssueDetailDto } from '../../../../shared/slices/issues/schemas.js';
+  import type { ConnectionItemDto } from '../../../../shared/slices/repositories/schemas.js';
   import { mirroredDeviceLabel } from '../../runs/control-room-client.js';
   import { reasonText } from '../../runs/labels.js';
   import type { RunLaunchControl } from '../../runs/types.js';
@@ -16,7 +17,6 @@
   import When from '../../../shell/ui/When.svelte';
   import {
     plural,
-    type Connection,
     type TruncatedSnapshot,
   } from '../../../shell/queue/scope-sync.js';
   import { issueRowId } from '../model.js';
@@ -77,7 +77,7 @@
     stateFilter: IssueStateFilter;
     rows: readonly ScopedIssue[];
     filtered: readonly ScopedIssue[];
-    checked: readonly Connection[];
+    checked: readonly ConnectionItemDto[];
     query: string;
     sort: IssueSortKey;
     factoryOnly: boolean;
@@ -94,11 +94,11 @@
     automaticSyncError: string;
     automaticSyncFailures: readonly AutomaticSyncFailureEntry[];
     automaticSyncProgressLabel: string | null;
-    failedRepos: readonly Connection[];
+    failedRepos: readonly ConnectionItemDto[];
     truncatedRepos: readonly TruncatedSnapshot[];
     loadingMore: boolean;
-    notSyncedRepos: readonly Connection[];
-    syncingRepos: readonly Connection[];
+    notSyncedRepos: readonly ConnectionItemDto[];
+    syncingRepos: readonly ConnectionItemDto[];
     manualSyncDisabled: boolean;
     duplicateCollisions: readonly DuplicateRunCollision[];
     onSignedOut: () => void;

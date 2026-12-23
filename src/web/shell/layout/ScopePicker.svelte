@@ -1,11 +1,12 @@
 <script lang="ts">
-  import { repositoryLabel, type Connection } from '../routing/scope.js';
+  import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+  import { repositoryLabel } from '../routing/scope.js';
   import { icons } from '../ui/icons.js';
   import { overflowTooltip, pinPanel } from '../ui/tooltip.svelte.js';
   import type { RepoPulseCount } from '../shell-pulse.svelte.js';
 
   let { connections, scope, open = $bindable(false), onChoose, checking = new Set(), onCheckAccess = () => {}, shortcut = null, repoCounts }: {
-    connections: readonly Connection[] | null;
+    connections: readonly ConnectionItemDto[] | null;
     scope: string | null;
     open?: boolean;
     onChoose: (repoId: string | null) => void;
@@ -15,7 +16,7 @@
     repoCounts?: ReadonlyMap<string, RepoPulseCount>;
   } = $props();
   const uid = $props.id();
-  const providers: Record<Connection['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps', local_git: 'Classic Git' };
+  const providers: Record<ConnectionItemDto['provider'], string> = { github: 'GitHub', azure_devops: 'Azure DevOps', local_git: 'Classic Git' };
   // A scope the connections don't list, while they're unknown or after it's gone, shows as All repositories.
   const current = $derived(connections?.find((connection) => connection.repoId === scope) ?? null);
   let root: HTMLDivElement;
@@ -26,7 +27,7 @@
   let needsOnly = $state(false);
   const searchable = $derived((connections?.length ?? 0) >= 6);
   const term = $derived(searchable && open ? query.trim().toLowerCase() : '');
-  const counts = (repo: Connection) => repo.state === 'connected' && repo.access === 'checked' ? repoCounts?.get(repo.repoId) : undefined;
+  const counts = (repo: ConnectionItemDto) => repo.state === 'connected' && repo.access === 'checked' ? repoCounts?.get(repo.repoId) : undefined;
   const visible = $derived((connections ?? []).filter((repo) => repositoryLabel(repo).toLowerCase().includes(term)
     && (!needsOnly || counts(repo)?.needsYou)));
 
@@ -74,7 +75,7 @@
 <svelte:window onkeydown={keys} />
 <svelte:document onclick={clickOutside} onfocusin={focusOutside} />
 
-{#snippet option(connection: Connection | null)}
+{#snippet option(connection: ConnectionItemDto | null)}
   {@const count = connection ? counts(connection) : undefined}
   {@const workload = count ? `${count.needsYou} ${count.needsYou === 1 ? 'needs' : 'need'} you / ${count.inFlight} in flight`
     : connection?.access === 'unchecked' ? 'Unchecked' : connection?.state === 'connected' && repoCounts ? 'Counts unavailable' : null}

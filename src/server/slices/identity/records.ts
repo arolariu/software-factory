@@ -87,7 +87,7 @@ export interface Intent {
 }
 
 /** Consumed `oauth_intents` row returned on atomic callback state redemption. */
-export interface Pending {
+export interface PendingAuthorization {
   host_id: string;
   registration_binding: string;
   intent_json: string;

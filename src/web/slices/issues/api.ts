@@ -11,7 +11,7 @@ import type {
   IssueDetailDto,
   IssueRowDto,
 } from '../../../shared/slices/issues/schemas.js';
-import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ConnectionItemDto, ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunOptionsDto } from '../../../shared/slices/runs/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import {
@@ -34,7 +34,6 @@ import {
   loadScopedSnapshots,
   splitScopeConnections,
   syncConnections,
-  type Connection,
   type SnapshotFailure,
   type SyncConnectionsResult,
   type SyncProgress,
@@ -525,7 +524,7 @@ export async function fetchScopedIssuesSnapshot(
 ): Promise<{
   data: IssuesData;
   freshness: Awaited<ReturnType<typeof loadScopedSnapshots<IssueRowDto>>>['freshness'];
-  targets: Connection[];
+  targets: ConnectionItemDto[];
 }> {
   const { items } = await readPortal<ConnectionsDto>('/api/connections', signal);
   const episode = `${scope ?? 'all'}:${view}`;
@@ -569,7 +568,7 @@ export async function fetchScopedIssuesSnapshot(
 
 /** Runs a traced manual Sync across `targets` (`ui.action.work.repo_sync`). */
 export function runTracedManualSync(
-  targets: readonly Connection[],
+  targets: readonly ConnectionItemDto[],
   signal: AbortSignal,
   onProgress: SyncProgress,
 ): Promise<SyncConnectionsResult> {

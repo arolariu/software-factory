@@ -2,6 +2,7 @@
   import type { ModelRole } from '../../../../shared/slices/runs/constants.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import type { RunDefaultsDto } from '../../../../shared/slices/runs/schemas.js';
+  import type { CatalogModelDto } from '../../../../shared/slices/identity/schemas.js';
   import { WORK_MODE_LABELS } from '../../runs/constants.js';
   import PaneDivider from '../../../shell/layout/PaneDivider.svelte';
   import { tabKeys } from '../../../shell/ui/keys.js';
@@ -14,7 +15,7 @@
     SETTINGS_PHASE_TABS,
     SETTINGS_SPLIT_MIN_WIDTH_PX,
   } from '../constants.js';
-  import type { CatalogModel, RunModelsState } from '../types.js';
+  import type { RunModelsState } from '../types.js';
 
   let {
     active,
@@ -52,7 +53,7 @@
     reviewerModel: string;
     mergerModel: string;
     stagedModelNote: string;
-    runModels: CatalogModel[];
+    runModels: CatalogModelDto[];
     runModelsState: RunModelsState;
     onSaveRunDefaults: () => void;
     onResetRunDefaults: () => void;

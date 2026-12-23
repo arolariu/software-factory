@@ -1,7 +1,7 @@
 import { onMount, tick, untrack } from 'svelte';
 import { useShell } from '../../shell/context.js';
 import { brainstormingPath, narrowed } from '../../shell/routing/routes.js';
-import type { Connection } from '../../shell/queue/scope-sync.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { supportsBrainstorm } from './brainstorm-api.js';
 import { createComposerDrafts, hasDraftWork } from './composer-drafts.svelte.js';
 import { composerSlotKey } from './model.js';
@@ -9,8 +9,8 @@ import type { ComposerDraftState } from './types.js';
 
 export function createComposerSession(view: {
   readonly composer: ComposerDraftState;
-  readonly checked: readonly Connection[];
-  readonly connections: readonly Connection[] | undefined;
+  readonly checked: readonly ConnectionItemDto[];
+  readonly connections: readonly ConnectionItemDto[] | undefined;
   readonly signedOut: boolean;
   readonly runStartBusy: boolean;
   readonly hasPendingStarts: boolean;
@@ -22,7 +22,7 @@ export function createComposerSession(view: {
   const shell = useShell();
   const composer = untrack(() => view.composer);
   let discarding = $state(false);
-  const preferred = (targets: Connection[]) => targets.find(c => c.id === composer.targetConnectionId) ?? targets[0];
+  const preferred = (targets: ConnectionItemDto[]) => targets.find(c => c.id === composer.targetConnectionId) ?? targets[0];
   const createTargets = $derived(view.checked.filter(c => c.provider === 'github' || c.provider === 'local_git'));
   const connection = $derived(preferred(createTargets) ?? null);
   const composerKey = $derived(composerSlotKey(connection));

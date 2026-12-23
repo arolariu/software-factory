@@ -24,7 +24,12 @@
 
 <script lang="ts">
   import type { ArtifactBranchStatus } from '../../../../shared/slices/artifacts/schemas.js';
-  import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../../shared/slices/identity/schemas.js';
+  import type {
+    AuthorizationIntent,
+    CatalogModelDto,
+    CopilotAccountsDto,
+    MeDto,
+  } from '../../../../shared/slices/identity/schemas.js';
   import type { ArtifactBranchReasonCode, ArtifactBranchState } from '../../../../shared/slices/artifacts/manifest.js';
   import type { InstanceSettings } from '../../../../shared/slices/settings/schemas.js';
   import When from '../../../shell/ui/When.svelte';
@@ -37,7 +42,6 @@
   } from '../constants.js';
   import type {
     ArtifactBranchAction,
-    CatalogModel,
     CopilotCatalogInspection,
     StatusFamily,
   } from '../types.js';
@@ -81,7 +85,7 @@
     onRunArtifactBranchAction: (connectionId: string, action: ArtifactBranchAction) => void;
     onCheckCatalog: (accountId: string) => void;
     onSetDefaultCopilotAccount: (accountId: string | null) => void;
-    onAssignCatalogModelToPhases: (model: CatalogModel) => void;
+    onAssignCatalogModelToPhases: (model: CatalogModelDto) => void;
   } = $props();
   let localGit: ReturnType<typeof LocalGitConnect>;
   let repositoryHeading: HTMLHeadingElement;

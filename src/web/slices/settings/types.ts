@@ -36,9 +36,6 @@ export interface DeviceApprovalFlow {
   };
 }
 
-/** Single Copilot model entry returned by `/api/copilot/accounts/:id/catalog`. */
-export type CatalogModel = NonNullable<CopilotCatalogDto['models']>[number];
-
 /** Loading/availability lifecycle state for the run-defaults model catalog dropdowns. */
 export type RunModelsState = 'loading' | 'unlinked' | 'reauth' | 'failed' | 'ready';
 

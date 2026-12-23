@@ -1,6 +1,11 @@
 <script lang="ts">
   import { onMount, tick } from 'svelte';
-  import type { AuthorizationIntent, CopilotAccountsDto, MeDto } from '../../../shared/slices/identity/schemas.js';
+  import type {
+    AuthorizationIntent,
+    CatalogModelDto,
+    CopilotAccountsDto,
+    MeDto,
+  } from '../../../shared/slices/identity/schemas.js';
   import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
   import type { ModelRole } from '../../../shared/slices/runs/constants.js';
   import { DEFAULT_FACTORY_MANAGED_CONCURRENT } from '../../../shared/slices/settings/constants.js';
@@ -31,7 +36,7 @@
     MAX_ARTIFACT_POLL_ATTEMPTS, runtimesTabSummary, SETTINGS_ACTION_ERROR_MESSAGE, SETTINGS_SAVED_TOAST_MESSAGE,
   } from './constants.js';
   import type {
-    ArtifactBranchAction, CatalogModel, CopilotCatalogInspection, DeviceApprovalFlow,
+    ArtifactBranchAction, CopilotCatalogInspection, DeviceApprovalFlow,
     RunModelsState, RuntimeTab, SettingsSnapshot,
   } from './types.js';
 
@@ -60,7 +65,7 @@
   let plannerModel = $state(''), implementerModel = $state('');
   let reviewerModel = $state(''), mergerModel = $state('');
   let stagedModelNote = $state('');
-  let runModels = $state<CatalogModel[]>([]);
+  let runModels = $state<CatalogModelDto[]>([]);
   let runModelsState = $state<RunModelsState>('loading');
   const runModelLoads = requestVersion();
   const runModelsAccount = $derived(
@@ -126,7 +131,7 @@
     }
   }
 
-  function assignCatalogModelToPhases(model: CatalogModel) {
+  function assignCatalogModelToPhases(model: CatalogModelDto) {
     plannerModel = model.id;
     implementerModel = model.id;
     reviewerModel = model.id;

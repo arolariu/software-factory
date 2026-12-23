@@ -1,7 +1,8 @@
 import { expect, it } from 'vitest';
-import { failedSyncTargets, mergeSync, syncDetails, type Connection, type SyncConnectionsResult } from './scope-sync.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
+import { failedSyncTargets, mergeSync, syncDetails, type SyncConnectionsResult } from './scope-sync.js';
 
-const repository = (id: string): Connection => ({
+const repository = (id: string): ConnectionItemDto => ({
   id, repoId: `r-${id}`, name: `contoso/${id}`, provider: 'github', host: 'github.com', repositoryUrl: `https://github.com/contoso/${id}`,
   accountLabel: 'me', state: 'connected', access: 'checked',
 });

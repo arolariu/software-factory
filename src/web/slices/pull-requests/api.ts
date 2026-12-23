@@ -1,17 +1,17 @@
 import type { PullRequestsResponseDto } from '../../../shared/slices/pull-requests/schemas.js';
-import type { ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
+import type { ConnectionItemDto, ConnectionsDto } from '../../../shared/slices/repositories/schemas.js';
 import { readPortal } from '../../shell/http/client.js';
 import type { LoadResult } from '../runs/page-loader.svelte.js';
-import { loadScopedSnapshots, splitScopeConnections, type Connection, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
+import { loadScopedSnapshots, splitScopeConnections, type TruncatedSnapshot } from '../../shell/queue/scope-sync.js';
 
 export type PullRow = NonNullable<PullRequestsResponseDto['items']>[number];
-export interface ScopedPull { connection: Connection; item: PullRow }
+export interface ScopedPull { connection: ConnectionItemDto; item: PullRow }
 export interface PullsData {
-  connections: Connection[];
+  connections: ConnectionItemDto[];
   rows: ScopedPull[];
-  unsynced: Connection[];
-  syncing: Connection[];
-  failed: Connection[];
+  unsynced: ConnectionItemDto[];
+  syncing: ConnectionItemDto[];
+  failed: ConnectionItemDto[];
   truncated: TruncatedSnapshot[];
 }
 

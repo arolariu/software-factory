@@ -4,10 +4,10 @@ import type {
   BrainstormHistoryDto, BrainstormOptionsDto, BrainstormRecoveryDto, BrainstormSummaryDto,
   BrainstormWorkspaceDto, StartBrainstormDto,
 } from '../../../shared/slices/issues/brainstorm.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { NANO_AIU_PER_CREDIT } from '../../shell/constants.js';
 import { PortalReadError, readPortal } from '../../shell/http/client.js';
 import type { Status } from '../../shell/ui/status-families.js';
-import type { Connection } from '../../shell/queue/scope-sync.js';
 import { fetchCsrfToken } from './api.js';
 
 const root = (id: string) => `/api/connections/${encodeURIComponent(id)}/issues/brainstorms`;
@@ -19,7 +19,7 @@ export function commandRejected(problem: unknown) {
   return problem instanceof PortalReadError && problem.status < 500 && problem.status !== 408 && problem.status !== 429;
 }
 
-export function supportsBrainstorm(connection: Connection) {
+export function supportsBrainstorm(connection: ConnectionItemDto) {
   return connection.provider === 'local_git' || (connection.provider === 'github' && connection.host === 'github.com');
 }
 

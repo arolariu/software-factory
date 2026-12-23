@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
-import type { Connection } from '../../shell/queue/scope-sync.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { logIssuesSnapshotFailures } from './api.js';
 import { draftParts } from './edit-values.js';
 import {
@@ -40,7 +40,7 @@ it('keeps both halves of a supplementary character together at the AI context bo
   expect(draftParts(`\u{1F642}${'a'.repeat(19_998)}`).omitted).toBe('');
 });
 
-const connA: Connection = {
+const connA: ConnectionItemDto = {
   id: 'c1',
   repoId: 'r1',
   name: 'contoso/api',
@@ -52,7 +52,7 @@ const connA: Connection = {
   access: 'checked',
 };
 
-const connB: Connection = {
+const connB: ConnectionItemDto = {
   ...connA,
   id: 'c2',
   repoId: 'r2',

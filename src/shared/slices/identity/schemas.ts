@@ -213,5 +213,8 @@ export type CopilotAccountsDto = Static<typeof CopilotAccountsResponse>;
 /** Static wire type for `POST /api/copilot/accounts/:id/catalog`. */
 export type CopilotCatalogDto = Static<typeof CopilotCatalogResponse>;
 
+/** Single model entry of a {@link CopilotCatalogDto}. */
+export type CatalogModelDto = NonNullable<CopilotCatalogDto['models']>[number];
+
 /** Static wire type for `PUT /api/copilot/accounts/default`. */
 export type CopilotDefaultDto = Static<typeof CopilotDefaultRequest>;

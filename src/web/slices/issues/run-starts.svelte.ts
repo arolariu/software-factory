@@ -1,10 +1,11 @@
 import type { Context } from '@opentelemetry/api';
 import { SvelteMap } from 'svelte/reactivity';
 import type { IssueRowDto } from '../../../shared/slices/issues/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import { useShell, type ShellPorts } from '../../shell/context.js';
 import { accessProblem } from '../../shell/http/client.js';
 import { currentAccessTarget } from '../../shell/routing/access.js';
-import { sameConnectionBinding, type Connection } from '../../shell/routing/scope.js';
+import { sameConnectionBinding } from '../../shell/routing/scope.js';
 import { runStartRefusal, runStartRetryHint } from '../runs/api.js';
 import type { RunLaunchControl } from '../runs/types.js';
 import { launchPendingIssueRun, runTracedPendingStart, UnavailableRunOffer } from './api.js';
@@ -30,7 +31,7 @@ type IssueQueue = {
   recordRun(entry: ScopedIssue, runId: string, published: boolean): void;
 };
 
-export function checkedBinding(connections: readonly Connection[], target: Connection) {
+export function checkedBinding(connections: readonly ConnectionItemDto[], target: ConnectionItemDto) {
   const current = currentAccessTarget(target, connections);
   return current?.state === 'connected' && current.access === 'checked';
 }
@@ -43,22 +44,22 @@ export function createIssueRunStarts(loader: StartOwner, queue: IssueQueue) {
   const receipts = new SvelteMap<string, Pick<Attempt, 'connection' | 'binding'> & { runId: string }>();
   const publications = $derived([...attempts.values()].filter(start => start.origin === 'publication'));
   const busy = $derived(publications.some(start => start.starting));
-  const inScope = (target: Connection) => shell.scope === null || shell.scope === target.repoId;
+  const inScope = (target: ConnectionItemDto) => shell.scope === null || shell.scope === target.repoId;
   const sameOwner = () => !loader.signal.aborted && !loader.signedOut && owner === shell.drafts;
-  const bindingFor = (connection: Connection) => owner.forConnection(connection.id);
-  const shellChecked = (target: Connection) => shell.connections === undefined || checkedBinding(shell.connections ?? [], target);
+  const bindingFor = (connection: ConnectionItemDto) => owner.forConnection(connection.id);
+  const shellChecked = (target: ConnectionItemDto) => shell.connections === undefined || checkedBinding(shell.connections ?? [], target);
   // A scope switch clears the displayed page while the next connection read is in flight.
-  let bindings: readonly Connection[] = [];
+  let bindings: readonly ConnectionItemDto[] = [];
 
-  function current(connection: Connection) {
+  function current(connection: ConnectionItemDto) {
     return sameOwner() && !!queue.access && checkedBinding(bindings, connection);
   }
 
-  function checked(connection: Connection) {
+  function checked(connection: ConnectionItemDto) {
     return current(connection) && shellChecked(connection);
   }
 
-  function canStart(connection: Connection, issue: IssueRowDto) {
+  function canStart(connection: ConnectionItemDto, issue: IssueRowDto) {
     if (!current(connection)) return false;
     if (shellChecked(connection)) return true;
     // A newer queue read cannot authorize a command against another shell binding.
@@ -70,7 +71,7 @@ export function createIssueRunStarts(loader: StartOwner, queue: IssueQueue) {
     return false;
   }
 
-  function retain(connections: readonly Connection[]) {
+  function retain(connections: readonly ConnectionItemDto[]) {
     bindings = connections;
     for (const records of [attempts, receipts, refused]) {
       for (const [key, start] of records) {

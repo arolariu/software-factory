@@ -1,9 +1,9 @@
 import type { CreateIssueDto, DraftedIssueDto, IssueDetailDto, IssueRowDto } from '../../../shared/slices/issues/schemas.js';
 import type { AttachmentUploadResponse } from '../../../shared/slices/artifacts/attachments.js';
 import type { ControlRoomRunDto } from '../../../shared/slices/runs/schemas.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 import type { RunLaunch as RunLaunchInput } from '../runs/api.js';
 import type {
-  Connection,
   SnapshotEntry,
   SnapshotFailure,
   SyncConnectionsResult,
@@ -51,7 +51,7 @@ export class IssueDraft {
 
 /** Work-item row paired with its owning repository connection. */
 export interface ScopedIssue {
-  connection: Connection;
+  connection: ConnectionItemDto;
   item: IssueRowDto;
 }
 
@@ -68,18 +68,18 @@ export interface CreatedIssue extends ScopedIssue {
 /** Loaded snapshot aggregate rendered by `IssuesPage.svelte`. */
 export interface IssuesData {
   episode: string;
-  connections: Connection[];
+  connections: ConnectionItemDto[];
   rows: SnapshotEntry<IssueRowDto>[];
-  unsynced: Connection[];
-  syncing: Connection[];
-  failed: Connection[];
+  unsynced: ConnectionItemDto[];
+  syncing: ConnectionItemDto[];
+  failed: ConnectionItemDto[];
   failures: SnapshotFailure[];
   truncated: TruncatedSnapshot[];
 }
 
 /** One owner command, retained until a receipt or a definite refusal. */
 export interface PendingRunStart {
-  connection: Connection;
+  connection: ConnectionItemDto;
   issue: IssueRowDto;
   requestId: string;
   launch: RunLaunchInput | undefined;
@@ -108,7 +108,7 @@ export interface AttachmentRecovery {
 
 /** Per-connection automatic Sync failure banner entry. */
 export interface AutomaticSyncFailureEntry {
-  connection: Connection;
+  connection: ConnectionItemDto;
   message: string;
   loadFailed: boolean;
 }
@@ -122,7 +122,7 @@ export interface DuplicateRunCollision {
 
 /** Scoped status banner note displayed after Sync, issue creation, or issue update. */
 export type SyncNote =
-  | { message: string; connection: Connection }
+  | { message: string; connection: ConnectionItemDto }
   | { message: string; view: object; result?: SyncConnectionsResult };
 
 export type UploadView = {

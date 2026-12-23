@@ -34,7 +34,7 @@ import {
   vaultBinding,
   type Grant,
   type Intent,
-  type Pending,
+  type PendingAuthorization,
   type Person,
   type Session,
 } from './records.js';
@@ -259,7 +259,7 @@ export function createIdentity({
     const session = getSession(sessionId);
     if (!session) throw new ApiFailure('INVALID_REQUEST');
     const pending = db
-      .prepare<[string, string, string, number], Pending>(`DELETE FROM oauth_intents
+      .prepare<[string, string, string, number], PendingAuthorization>(`DELETE FROM oauth_intents
       WHERE state_hash=? AND session_hash=? AND provider=? AND expires_at>?
       RETURNING host_id, registration_binding, intent_json, verifier`)
       .get(sha256Hex(input.state), sha256Hex(sessionId), provider, now());

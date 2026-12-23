@@ -2,19 +2,12 @@
   "duplicate-name": {
     "AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
     "AgentPhase": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
-    "CatalogModel": ["src/server/slices/runs/capabilities.ts", "src/web/slices/settings/types.ts"],
-    "Connection": ["src/server/slices/identity/records.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
-    "Connection (2)": ["src/server/slices/identity/records.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
-    "Pending": ["src/server/slices/identity/records.ts", "src/web/shell/http/pending.ts"],
     "SkillFrontmatter": ["src/server/slices/skills/format.ts", "src/shared/slices/skills/schemas.ts"]
   },
   "duplicate-shape": {
     "AgentFrontmatter = AgentFrontmatter": ["src/shared/slices/agents/format.ts", "src/shared/slices/agents/schemas.ts"],
     "ArtifactRepositoryAccess = RepositoryAccess": ["src/server/slices/artifacts/types.ts", "src/server/slices/repositories/types.ts"],
     "BuildDto = BuildMetadata": ["src/server/core/app.ts", "src/shared/core/schemas.ts"],
-    "Connection = Connection": ["src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
-    "Connection = ConnectionItemDto": ["src/shared/slices/repositories/schemas.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
-    "Connection = ConnectionItemDto (2)": ["src/shared/slices/repositories/schemas.ts", "src/web/shell/queue/scope-sync.ts", "src/web/shell/routing/scope.ts"],
     "CreatePublishedDraftIssueInput = DraftedIssueDto": ["src/server/slices/jobs/draft-publisher.ts", "src/shared/slices/issues/schemas.ts"],
     "JobBranchSyncRecord = SetJobBranchSyncInput": ["src/server/slices/jobs/types.ts"],
     "PullRequestRowDto = PullRow": ["src/shared/slices/pull-requests/schemas.ts", "src/web/slices/pull-requests/api.ts"],

@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { buildCommands, matchCommands, type Command } from './commands.js';
 import type { RailId } from './routes.js';
-import type { Connection } from './scope.js';
+import type { ConnectionItemDto } from '../../../shared/slices/repositories/schemas.js';
 
 const hrefs: Record<RailId, string> = {
   overview: '/overview', runs: '/runs?repo=ra', issues: '/issues?repo=ra',
@@ -11,11 +11,11 @@ const hrefs: Record<RailId, string> = {
   settings: '/settings',
 };
 
-const catalog: Connection = {
+const catalog: ConnectionItemDto = {
   id: 'a', repoId: 'ra', name: 'catalog-api', provider: 'github', host: 'github.com',
   repositoryUrl: 'https://github.com/contoso/catalog-api', accountLabel: 'me', state: 'connected', access: 'unchecked',
 };
-const portal: Connection = {
+const portal: ConnectionItemDto = {
   ...catalog, id: 'b:1', repoId: 'rb', name: 'web-portal', repositoryUrl: 'https://github.com/contoso/web-portal', access: 'checked',
 };
 
