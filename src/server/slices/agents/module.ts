@@ -22,7 +22,6 @@ export {
 } from './generation.js';
 export {
   createAgentGitMirror,
-  type AgentGitCommit,
   type AgentGitMirror,
 } from './git-mirror.js';
 export {
@@ -32,7 +31,7 @@ export {
 } from './store.js';
 
 /** Configuration dependencies for {@link createAgentsModule}. */
-export interface AgentsModuleOptions {
+interface AgentsModuleOptions {
   /** Open SQLite database backing `agents` and `agent_versions`. */
   readonly db: SQLite.Database;
   /** Owner authorization check invoked before reads and writes. */
@@ -56,7 +55,7 @@ export interface AgentsModuleOptions {
 }
 
 /** Public cross-slice domain module surface produced by {@link createAgentsModule}. */
-export interface AgentsModule {
+interface AgentsModule {
   readonly agents: AgentStore;
   readonly git: AgentGitMirror | undefined;
   readonly generateAgent: MarkdownGenerator | undefined;

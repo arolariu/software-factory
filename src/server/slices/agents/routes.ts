@@ -28,7 +28,7 @@ const ByAgentVersionParams = strictObject({
 });
 
 /** Route registration options for {@link registerAgentRoutes}. */
-export interface AgentRoutesOptions {
+interface AgentRoutesOptions {
   /** Agent store backing `/api/settings/agents*`. */
   readonly agents: AgentStore;
   /** Unified session and Origin/CSRF request guards. */
