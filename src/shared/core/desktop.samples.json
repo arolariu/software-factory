@@ -1,0 +1,265 @@
+{
+  "pipe": {
+    "current": [
+      { "v": 1, "type": "status", "data": { "signedIn": false, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 1 } },
+      {
+        "v": 1, "type": "status", "data": {
+          "signedIn": true, "waitingTotal": 1, "inProgress": 2, "localSessions": 1,
+          "waiting": [{
+            "id": "run:3f:plan", "kind": "run", "decision": true, "label": "Plan approval", "title": "Fix login timeout",
+            "place": "acme/web-portal #214", "href": "/runs/3f#pending-plan", "listHref": "/overview"
+          }]
+        }
+      },
+      {
+        "v": 1, "type": "status", "data": {
+          "signedIn": true, "waitingTotal": 2, "inProgress": 0, "localSessions": 0,
+          "waiting": [{
+            "id": "job:c1:daily:4", "kind": "job", "decision": true, "label": "2 drafts to publish", "title": "Daily groomer",
+            "place": "acme/web-portal", "href": "/jobs?job=c1%3Adaily", "listHref": "/jobs"
+          }, {
+            "id": "discussion:b1:paused", "kind": "discussion", "decision": false, "label": "Discussion paused", "title": "Allow emoji in names 🎉",
+            "place": "acme/web-portal", "href": "/issues/brainstorming/b1", "listHref": "/issues/brainstorming"
+          }]
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+          "place": "acme/web-portal #198", "href": "/runs/9c"
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "job:c1:daily:5", "kind": "job", "outcome": "finished", "label": "Job finished", "title": "Daily groomer",
+          "place": "acme/web-portal", "href": "/jobs?job=c1%3Adaily"
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "discussion:b2", "kind": "discussion", "outcome": "finished", "label": "Discussion finished", "title": "Rename \"Save\" to \"Done\"",
+          "place": "acme/web-portal", "href": "/issues/brainstorming/b2"
+        }
+      }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "progress", "data": { "id": "run:3f", "percent": 40 } } },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "status", "data": { "signedIn": true, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 0, "paused": 1 }
+        }
+      },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "status", "data": {
+            "signedIn": true, "waitingTotal": 1, "inProgress": 0, "localSessions": 0,
+            "waiting": [{
+              "id": "run:3f:plan", "kind": "run", "decision": true, "label": "Plan approval", "title": "Fix login timeout",
+              "place": "acme/web-portal #214", "href": "/runs/3f#pending-plan", "listHref": "/overview", "since": "2026-12-23T09:30:00Z"
+            }]
+          }
+        }
+      },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "status", "data": {
+            "signedIn": true, "waitingTotal": 1, "inProgress": 0, "localSessions": 0,
+            "waiting": [{
+              "id": "review:198", "kind": "review", "decision": true, "label": "Review requested", "title": "Add CSV export",
+              "place": "acme/web-portal #198", "href": "/pull-requests/198", "listHref": "/pull-requests"
+            }]
+          }
+        }
+      },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "ended", "data": {
+            "id": "job:c1:daily:6", "kind": "job", "outcome": "skipped", "label": "Job skipped", "title": "Daily groomer",
+            "place": "acme/web-portal", "href": "/jobs?job=c1%3Adaily"
+          }
+        }
+      },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "ended", "sentAt": "2026-12-23T09:30:00Z", "data": {
+            "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+            "place": "acme/web-portal #198", "href": "/runs/9c"
+          }
+        }
+      }
+    ],
+    "refused": [
+      { "v": 2, "type": "status", "data": { "signedIn": false, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 1 } },
+      { "type": "status", "data": { "signedIn": false, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 1 } },
+      { "v": 1, "data": { "signedIn": false, "waiting": [], "waitingTotal": 0, "inProgress": 0, "localSessions": 1 } },
+      { "v": 1, "type": "status" },
+      { "v": 1, "type": "status", "data": [] },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+          "place": "acme/web-portal #198", "href": "https://evil.example/"
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+          "place": "acme/web-portal #198", "href": "//evil.example"
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+          "place": "acme/web-portal #198", "href": "/\\evil.example"
+        }
+      },
+      {
+        "v": 1, "type": "ended", "data": {
+          "id": "run:9c", "kind": "run", "outcome": "failed", "label": "Run failed", "title": "Add CSV export",
+          "place": "acme/web-portal #198", "href": "/\t/evil.example"
+        }
+      },
+      {
+        "v": 1, "type": "status", "data": {
+          "signedIn": true, "waitingTotal": 1, "inProgress": 2, "localSessions": 1,
+          "waiting": [{
+            "id": "run:3f:plan", "kind": "run", "decision": true, "label": "Plan approval", "title": "Fix login timeout",
+            "place": "acme/web-portal #214", "href": "//evil.example", "listHref": "/overview"
+          }]
+        }
+      },
+      {
+        "v": 1, "type": "status", "data": {
+          "signedIn": true, "waitingTotal": 1, "inProgress": 2, "localSessions": 1,
+          "waiting": [{
+            "id": "run:3f:plan", "kind": "run", "decision": true, "label": "Plan approval", "title": "Fix login timeout",
+            "place": "acme/web-portal #214", "href": "/runs/3f#pending-plan", "listHref": "//evil.example"
+          }]
+        }
+      }
+    ]
+  },
+  "action": {
+    "current": [
+      { "v": 1, "type": "settings.read", "data": {} },
+      { "v": 1, "type": "settings.write", "data": { "keepAwake": false } },
+      { "v": 1, "type": "settings.write", "data": { "notifyWaiting": true, "notifyFailed": false, "notifyFinished": true, "startAtLogin": true } },
+      { "v": 1, "type": "reveal", "data": { "target": "workspace", "path": "C:\\Users\\sam\\Software Factory\\workspaces\\3f" } },
+      { "v": 1, "type": "reveal", "data": { "target": "saved", "id": "file-7" } },
+      { "v": 1, "type": "reveal", "data": { "target": "data" } },
+      { "v": 1, "type": "reveal", "data": { "target": "logs" } }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "settings.reset", "data": {} } },
+      { "means": "read", "message": { "v": 1, "type": "settings.read", "data": { "only": ["keepAwake"] } } },
+      { "means": "read", "message": { "v": 1, "type": "settings.write", "data": { "keepAwake": true, "theme": "dark" } } },
+      { "means": "read", "message": { "v": 1, "type": "reveal", "data": { "target": "logs", "select": "today.log" } } }
+    ],
+    "refused": [
+      { "v": 2, "type": "settings.read", "data": {} },
+      { "type": "settings.read", "data": {} },
+      { "v": 1, "data": {} },
+      { "v": 1, "type": "settings.read" },
+      { "v": 1, "type": "settings.read", "data": [] },
+      { "v": 1, "type": "settings.write", "data": [] }
+    ]
+  },
+  "window": {
+    "current": [
+      { "v": 1, "type": "quit", "data": {} },
+      { "v": 1, "type": "zoom", "data": { "step": "in" } },
+      { "v": 1, "type": "zoom", "data": { "step": "out" } },
+      { "v": 1, "type": "zoom", "data": { "step": "reset" } }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "minimize", "data": {} } },
+      { "means": "read", "message": { "v": 1, "type": "zoom", "data": { "step": "in", "animate": true } } },
+      { "means": "read", "message": { "v": 1, "type": "quit", "data": { "reason": "palette" } } }
+    ],
+    "refused": [
+      { "v": 2, "type": "quit", "data": {} },
+      { "type": "quit", "data": {} },
+      { "v": 1, "data": {} },
+      { "v": 1, "type": "quit" },
+      { "v": 1, "type": "quit", "data": [] }
+    ]
+  },
+  "reply": {
+    "current": [
+      { "v": 1, "type": "done", "data": {} },
+      {
+        "v": 1, "type": "settings", "data": {
+          "notifyWaiting": true, "notifyFailed": true, "notifyFinished": false, "startAtLogin": false, "keepAwake": true,
+          "version": "0.1.0", "dataFolder": "/home/sam/.local/share/software-factory"
+        }
+      },
+      { "v": 1, "type": "zoomed", "data": { "percent": 110 } }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "progress", "data": { "percent": 40 } } },
+      {
+        "means": "read", "message": {
+          "v": 1, "type": "settings", "data": {
+            "notifyWaiting": true, "notifyFailed": true, "notifyFinished": false, "startAtLogin": false, "keepAwake": true,
+            "version": "0.2.0", "dataFolder": "/home/sam/.local/share/software-factory", "theme": "dark"
+          }
+        }
+      },
+      { "means": "read", "message": { "v": 1, "type": "done", "data": { "tookMs": 12 } } }
+    ],
+    "refused": [
+      { "v": 2, "type": "done", "data": {} },
+      { "type": "done", "data": {} },
+      { "v": 1, "data": {} },
+      { "v": 1, "type": "done" },
+      { "v": 1, "type": "done", "data": [] }
+    ]
+  },
+  "page": {
+    "current": [
+      { "v": 1, "type": "host", "data": { "platform": "windows" } },
+      { "v": 1, "type": "host", "data": { "platform": "macos" } },
+      { "v": 1, "type": "host", "data": { "platform": "linux" } },
+      { "v": 1, "type": "open", "data": { "href": "/runs/3f#pending-plan" } },
+      { "v": 1, "type": "open", "data": { "href": "/" } },
+      { "v": 1, "type": "saved", "data": { "id": "file-7", "name": "insights.csv" } },
+      { "v": 1, "type": "saveFailed", "data": { "name": "résumé.pdf" } },
+      { "v": 1, "type": "command", "data": { "name": "back" } },
+      { "v": 1, "type": "command", "data": { "name": "forward" } },
+      { "v": 1, "type": "command", "data": { "name": "reload" } },
+      { "v": 1, "type": "command", "data": { "name": "find" } }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "theme", "data": { "name": "dark" } } },
+      { "means": "read", "message": { "v": 1, "type": "open", "data": { "href": "/runs/3f", "focus": true } } },
+      { "means": "read", "message": { "v": 1, "type": "command", "sentAt": "2026-12-23T09:30:00Z", "data": { "name": "reload" } } }
+    ],
+    "refused": [
+      { "v": 2, "type": "host", "data": { "platform": "windows" } },
+      { "type": "host", "data": { "platform": "windows" } },
+      { "v": 1, "data": { "platform": "windows" } },
+      { "v": 1, "type": "host" },
+      { "v": 1, "type": "host", "data": [] },
+      { "v": 1, "type": "open", "data": { "href": "https://evil.example/" } },
+      { "v": 1, "type": "open", "data": { "href": "//evil.example" } },
+      { "v": 1, "type": "open", "data": { "href": "/\\evil.example" } },
+      { "v": 1, "type": "open", "data": { "href": "/\t/evil.example" } }
+    ]
+  },
+  "answer": {
+    "current": [
+      { "v": 1, "type": "drafts", "data": { "unsaved": true } },
+      { "v": 1, "type": "drafts", "data": { "unsaved": false } }
+    ],
+    "later": [
+      { "means": "skipped", "message": { "v": 1, "type": "selection", "data": { "text": "Fix login timeout" } } },
+      { "means": "read", "message": { "v": 1, "type": "drafts", "data": { "unsaved": true, "count": 2 } } }
+    ],
+    "refused": [
+      { "v": 2, "type": "drafts", "data": { "unsaved": true } },
+      { "type": "drafts", "data": { "unsaved": true } },
+      { "v": 1, "data": { "unsaved": true } },
+      { "v": 1, "type": "drafts" },
+      { "v": 1, "type": "drafts", "data": [] }
+    ]
+  }
+}

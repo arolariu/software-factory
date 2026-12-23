@@ -689,6 +689,9 @@ src/shared/**
 !src/shared/core/
 src/shared/core/**
 !src/shared/core/constants.ts
+!src/shared/core/desktop.samples.json
+!src/shared/core/desktop.test.ts
+!src/shared/core/desktop.ts
 !src/shared/core/line-diff.test.ts
 !src/shared/core/line-diff.ts
 !src/shared/core/opaque-id.ts
