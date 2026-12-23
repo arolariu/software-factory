@@ -2583,7 +2583,10 @@ it.each([
     expect(reads).toEqual({ unreadable: 1, readable: 1 });
     await sync.pollBranches();
     expect(reads).toEqual({ unreadable: 2, readable: 1 });
-    await expect(sync.hydrateConnection(requester, 'conn-1', head)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+    expect(await sync.hydrateConnection(requester, 'conn-1', head)).toEqual({
+      workItemsHydrated: 0, runsHydrated: 0, skippedInvalid: 0,
+      unreadableWorkItems: { headSha: head, repositoryPaths: ['work-items/42.json'] },
+    });
     expect(exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED')).toHaveLength(3);
   } finally {
     logs.disable();
@@ -2602,6 +2605,212 @@ it.each([
   await sync.flushDueOutbox();
   expect(workItemOnBranch(github, '42')).toMatchObject({ title: 'Edited on B', attachments: edited.attachments, createdBy: edited.createdBy });
   expect(github.commits.size).toBe(pushed + 1);
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+});
+
+const unreadableBlob = (github: ReturnType<typeof fakeGitHub>, path: string) =>
+  `/git/blobs/${gitBlob(github.tree().get(path)!)}`;
+const blobMissing = () => Response.json({ message: 'Not Found' }, { status: 404 });
+
+it.each(['stays put', 'moves during the write'])(
+  'publishes a run and another work item while one work item is unreadable and the branch head %s', async (head) => {
+    const run = { version: 1, synced: 0 };
+    const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+    const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+    const unreadable = unreadableBlob(github, 'work-items/42.json');
+    let race = head === 'moves during the write';
+    github.hooks.onRequest = (path) => {
+      if (path === unreadable) return blobMissing();
+      if (path === '/graphql' && race) {
+        race = false;
+        github.push({ 'work-items/44.json': JSON.stringify({
+          ...edited, workItemKey: '44', issueUrl: 'https://github.com/octo/widgets/issues/44',
+        }) });
+      }
+      return undefined;
+    };
+    const publishRun = async (version: number) => {
+      run.version = version;
+      sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', version);
+      await sync.flushDueOutbox();
+      expect(publishedVersion(github)).toBe(version);
+      expect(workItemOnBranch(github, '42')).toEqual(edited);
+      const tip = [...github.commits.keys()].at(-1);
+      expect(branches.get('conn-1')).toMatchObject({
+        state: 'ready', lastFactoryCommitSha: tip, lastHydratedCommitSha: expect.not.stringMatching(tip!),
+      });
+    };
+
+    sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+    sync.recordCreatedWorkItem(requester, connection, {
+      workItemKey: '43', issueUrl: 'https://github.com/octo/widgets/issues/43', title: 'New here', origin: 'composer', createdAt: clock,
+    });
+    await publishRun(2);
+    expect(workItemOnBranch(github, '43').title).toBe('New here');
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+    expect(metadata.listDueOutbox()).toEqual([]);
+
+    // Later writes of the others leave it alone too, both before its retry is due and with it.
+    await publishRun(3);
+    clock += 5_000;
+    expect(metadata.listDueOutbox()[0]?.items).toMatchObject([
+      { entityKey: '42', attempts: 1, lastErrorCode: 'TEMPORARILY_UNAVAILABLE' },
+    ]);
+    await publishRun(4);
+    await sync.pollBranches();
+    expect(metadata.listDueOutbox()).toEqual([]);
+    expect(metadata.pendingCount('conn-1')).toBe(1);
+
+    github.hooks.onRequest = undefined;
+    clock += 10_000;
+    const waited = github.commits.size;
+    await sync.flushDueOutbox();
+    expect(workItemOnBranch(github, '42')).toMatchObject({
+      title: 'Edited on B', attachments: edited.attachments, createdBy: edited.createdBy,
+    });
+    expect(github.commits.size).toBe(waited + 1);
+    expect(metadata.pendingCount('conn-1')).toBe(0);
+    await sync.pollBranches();
+    await sync.flushDueOutbox();
+    expect(github.commits.size).toBe(waited + 1);
+    expect(branches.get('conn-1')?.lastHydratedCommitSha).toBe([...github.commits.keys()].at(-1));
+  });
+
+it('completes a waiting work item without a commit when the branch already holds its content', async () => {
+  const { github, branches, metadata, sync } = await upgradeFixture();
+  const edited = pushFromDeviceB({ github, branches }, clock + 5_000);
+  // The bytes this installation would write for B's edit.
+  const { workItemKey, ...rest } = edited;
+  branches.advanceHead('conn-1', { commitSha: github.push({
+    'work-items/42.json': `${JSON.stringify({
+      schemaVersion: rest.schemaVersion, kind: rest.kind, provider: rest.provider, repositoryId: rest.repositoryId, workItemKey,
+      issueUrl: rest.issueUrl, title: rest.title, createdInFactory: rest.createdInFactory, origin: rest.origin,
+      createdAt: rest.createdAt, updatedAt: rest.updatedAt, createdBy: rest.createdBy, attachments: rest.attachments, runs: rest.runs,
+    }, null, 2)}\n`,
+  }) });
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  const pushed = github.commits.size;
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  await sync.flushDueOutbox();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+
+  github.hooks.onRequest = undefined;
+  clock += 5_000;
+  await sync.flushDueOutbox();
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  expect(workItemOnBranch(github, '42')).toEqual(edited);
+  expect(github.commits.size).toBe(pushed);
+});
+
+it('does not let the backoff of an unreadable work item delay a run whose write failed once', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing()
+    : path === '/graphql' ? Response.json({ message: 'Unavailable' }, { status: 503 }) : undefined;
+  sync.notifyWorkItemRunChanged('conn-1', 'user-1', '42');
+  for (const wait of [5_000, 10_000, 20_000]) {
+    await sync.flushDueOutbox();
+    expect(metadata.listDueOutbox()).toEqual([]);
+    clock += wait;
+  }
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.flushDueOutbox();
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ entityKind: 'run', attempts: 1 }]);
+});
+
+it('does not upgrade the format of a branch until its unreadable work item was read', async () => {
+  const { github, branches, metadata, sync } = await upgradeFixture();
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  branches.advanceHead('conn-1', { commitSha: github.push({ [RUN_METADATA_SCHEMA_PATH]: readRunSchema('v54') }) });
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(0);
+  github.hooks.onRequest = undefined;
+  await sync.pollBranches();
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+});
+
+it('holds every write while a run is unreadable, even if a work item is unreadable too', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const head = github.push({ 'runs/run-77.json': JSON.stringify({ ...sampleSnapshot, runId: 'run-77' }) });
+  branches.advanceHead('conn-1', { commitSha: head });
+  const unreadable = ['work-items/42.json', 'runs/run-77.json'].map((path) => unreadableBlob(github, path));
+  github.hooks.onRequest = (path) => unreadable.includes(path) ? blobMissing() : undefined;
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  const pushed = github.commits.size;
+  const exporter = new InMemoryLogRecordExporter();
+  logs.setGlobalLoggerProvider(new LoggerProvider({ processors: [new SimpleLogRecordProcessor({ exporter })] }));
+  try {
+    await expect(sync.hydrateConnection(requester, 'conn-1', head)).rejects.toMatchObject({ code: 'TEMPORARILY_UNAVAILABLE' });
+    expect(exporter.getFinishedLogRecords().filter(({ body }) => body === 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED')).toHaveLength(1);
+  } finally {
+    logs.disable();
+  }
+  await sync.flushDueOutbox();
+  expect(github.commits.size).toBe(pushed);
+  expect(metadata.pendingCount('conn-1')).toBe(1);
+  expect(metadata.listDueOutbox()).toEqual([]);
+});
+
+it('holds every write when the head moves while a work item is found unreadable', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  let taken = false;
+  github.hooks.onRequest = (path) => {
+    if (path !== unreadable) return undefined;
+    if (!taken) {
+      // Jobs Sync records a head with a takeover that nobody has read yet.
+      taken = true;
+      branches.advanceHead('conn-1', { commitSha: github.push({
+        'runs/run-42.json': JSON.stringify({ ...sampleSnapshot, snapshotVersion: 9 }),
+      }) });
+    }
+    return blobMissing();
+  };
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(9);
+  clock += 5_000;
+  expect(metadata.listDueOutbox()[0]?.items).toMatchObject([{ entityKind: 'run', attempts: 1, lastErrorCode: 'RUN_STATE_CHANGED' }]);
+});
+
+it('keeps an ownership hold until its run is verified and every work item was read', async () => {
+  const run = { version: 1, synced: 0 };
+  const { github, branches, metadata, sync } = await upgradeFixture({}, 2, run);
+  pushFromDeviceB({ github, branches }, clock + 5_000);
+  const head = branches.get('conn-1')!.lastFactoryCommitSha!;
+  branches.markDrifted('conn-1', {
+    reasonCode: 'EXTERNAL_COMMITS_DETECTED', observedHeadSha: head, disputedRunPath: 'runs/run-42.json',
+  });
+  const unreadable = unreadableBlob(github, 'work-items/42.json');
+  github.hooks.onRequest = (path) => path === unreadable ? blobMissing() : undefined;
+  run.version = 2;
+  sync.enqueueRunSnapshot('conn-1', 'user-1', 'run-42', 2);
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(1);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'drifted', lastHydratedCommitSha: expect.not.stringMatching(head) });
+  expect([...branches.ownershipHolds('conn-1')]).toEqual(['runs/run-42.json']);
+
+  github.hooks.onRequest = undefined;
+  await sync.hydrateConnection(requester, 'conn-1', head);
+  expect(branches.get('conn-1')).toMatchObject({ state: 'ready', lastHydratedCommitSha: head });
+  clock += 5_000;
+  await sync.flushDueOutbox();
+  expect(publishedVersion(github)).toBe(2);
   expect(metadata.pendingCount('conn-1')).toBe(0);
 });
 

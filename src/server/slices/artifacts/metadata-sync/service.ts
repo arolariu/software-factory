@@ -31,6 +31,7 @@ import type {
 } from '../types.js';
 import {
   createMetadataHydrator,
+  onlyUnreadableWorkItems,
   sanitizeMetadataField,
   type HydrateConnectionResult,
   type OwnsRun,
@@ -38,7 +39,7 @@ import {
 } from './hydrator.js';
 import { createMetadataOutboxWorker, type LocalCheckpointWriter } from './outbox-worker.js';
 
-export type { HydrateConnectionResult };
+export { onlyUnreadableWorkItems, type HydrateConnectionResult };
 
 /** Input recorded when a work item is created in the portal composer or run-piece filer. */
 export interface RecordCreatedWorkItemInput {

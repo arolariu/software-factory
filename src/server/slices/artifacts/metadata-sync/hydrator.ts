@@ -30,6 +30,24 @@ export interface HydrateConnectionResult {
   runsHydrated: number;
   skippedInvalid: number;
   schemaRejected?: true;
+  /** Work items whose blobs could not be read. Until they are, `headSha` is not marked hydrated. */
+  unreadableWorkItems?: { headSha: string; repositoryPaths: string[] };
+}
+
+/**
+ * The unreadable work items, if they are all that keeps the branch's current head from being hydrated. Every run was then
+ * read and none is in dispute, so run ownership is known: a work item says nothing about it.
+ */
+export function onlyUnreadableWorkItems(
+  branches: Pick<ArtifactBranchStore, 'getForUser' | 'ownershipHolds'>,
+  connectionId: string,
+  userId: string,
+  hydration: HydrateConnectionResult | undefined,
+): ReadonlySet<string> | undefined {
+  const unreadable = hydration?.unreadableWorkItems;
+  const branch = branches.getForUser(connectionId, userId);
+  return unreadable && branch?.state === 'ready' && branch.lastFactoryCommitSha === unreadable.headSha
+    && !branches.ownershipHolds(connectionId).size ? new Set(unreadable.repositoryPaths) : undefined;
 }
 
 export type OwnsRun = (requester: Requester, connection: ArtifactRepositoryAccess, runId: string) => boolean;
@@ -148,6 +166,7 @@ export function createMetadataHydrator(deps: {
     let skippedUntrusted = 0;
     let hadTransientFailure = false;
     let firstTransientError: unknown;
+    const unreadableWorkItems: string[] = [];
     const syncedToRecord: Array<{ repositoryPath: string; blobSha: string }> = [];
     let cursor = 0;
 
@@ -182,8 +201,12 @@ export function createMetadataHydrator(deps: {
       }
 
       const bytes = await artifacts.readBlobBySha(requester, connectionId, entry.blobSha, maxBytes);
-      // The tree lists this record, but until its blob is readable we cannot rule out a takeover or a newer work item.
-      if (!bytes) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+      if (!bytes) {
+        // The tree lists this record, but until its blob is readable we cannot rule out a takeover or a newer work item.
+        if (isRun) throw new ApiFailure('TEMPORARILY_UNAVAILABLE');
+        unreadableWorkItems.push(entry.repositoryPath);
+        return;
+      }
 
       const rawText = bytes.toString('utf8');
       const validator = schemaValidators.get(isWorkItem ? WORK_ITEM_METADATA_SCHEMA_PATH : RUN_METADATA_SCHEMA_PATH);
@@ -287,11 +310,20 @@ export function createMetadataHydrator(deps: {
       throw firstTransientError;
     }
 
+    const result = { workItemsHydrated, runsHydrated, skippedInvalid };
+    if (unreadableWorkItems.length > 0) {
+      logEvent('warn', 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED', {
+        'connection.id': connectionId,
+        'reason.code': 'ARTIFACT_METADATA_BLOB_HYDRATION_FAILED',
+      }, new ApiFailure('TEMPORARILY_UNAVAILABLE'));
+      return { ...result, unreadableWorkItems: { headSha, repositoryPaths: unreadableWorkItems } };
+    }
+
     if (skippedUntrusted === 0) {
       branches.markHydrated(connectionId, headSha, verified);
     }
 
-    return { workItemsHydrated, runsHydrated, skippedInvalid };
+    return result;
   }
 
   async function hydrateConnection(

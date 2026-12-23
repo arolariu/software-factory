@@ -41,7 +41,7 @@ import type {
   MetadataStore,
   WorkItemMetadataRecord,
 } from '../types.js';
-import { sanitizeMetadataField, type MetadataHydrator } from './hydrator.js';
+import { onlyUnreadableWorkItems, sanitizeMetadataField, type MetadataHydrator } from './hydrator.js';
 
 const ALLOWED_ATTACHMENT_MIMES: ReadonlySet<string> = new Set(ATTACHMENT_MIME_TYPES);
 
@@ -203,10 +203,9 @@ export function createMetadataOutboxWorker(deps: {
         continue;
       }
       const connection = resolveConnection(group.connectionId, requester);
-      const maxAttempts = group.items.reduce((max, item) => Math.max(max, item.attempts), 0);
-      const defer = (code: string) => metadata.deferOutbox(
-        group.connectionId, group.items, code, now() + backoffMs(maxAttempts),
-      );
+      let items = group.items;
+      const retryAt = () => now() + backoffMs(items.reduce((max, item) => Math.max(max, item.attempts), 0));
+      const defer = (code: string) => metadata.deferOutbox(group.connectionId, items, code, retryAt());
 
       if (!connection || connection.provider !== 'github') {
         defer('CONNECTION_UNAVAILABLE');
@@ -231,7 +230,15 @@ export function createMetadataOutboxWorker(deps: {
           continue;
         }
         branch = branches.getForUser(group.connectionId, group.userId);
-        if (branch?.state === 'ready' && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha) {
+        const unreadable = onlyUnreadableWorkItems(branches, group.connectionId, group.userId, hydration);
+        if (unreadable) {
+          // The expected-head check would not stop a stale record from replacing one of these, so each waits until it was read.
+          for (const item of items.filter(({ repositoryPath }) => unreadable.has(repositoryPath))) {
+            metadata.deferOutbox(group.connectionId, [item], 'TEMPORARILY_UNAVAILABLE', now() + backoffMs(item.attempts));
+          }
+          items = items.filter(({ repositoryPath }) => !unreadable.has(repositoryPath));
+          if (items.length === 0) continue;
+        } else if (branch?.state === 'ready' && branch.lastHydratedCommitSha !== branch.lastFactoryCommitSha) {
           defer('RUN_STATE_CHANGED');
           continue;
         }
@@ -285,7 +292,7 @@ export function createMetadataOutboxWorker(deps: {
       const runSnapshotVersions = new Map<string, number>();
       let batchBytes = 0;
 
-      for (const item of group.items) {
+      for (const item of items) {
         if (batchFiles.length >= maxFiles) break;
 
         if (item.entityKind === 'work_item') {
@@ -489,7 +496,7 @@ export function createMetadataOutboxWorker(deps: {
           group.connectionId,
           batchItems.map((item) => ({ entityKind: item.entityKind, entityKey: item.entityKey })),
           code,
-          now() + backoffMs(maxAttempts),
+          retryAt(),
         );
       } finally {
         if (hydrationHeadSha !== null && !signal?.aborted) {

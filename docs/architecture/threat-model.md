@@ -174,7 +174,8 @@ Artifact branch storage and screenshot preview cross B1 and B6:
   makes an external GitHub mutation (`engine.runNext()`, `refreshRun()`, or
   `mergeRun()`), a pre-write conditional `If-None-Match` ETag check on
   `GET /git/ref/heads/<branch>` (also waiting for incomplete hydration whenever
-  `last_hydrated_commit_sha !== last_factory_commit_sha`) detects any remote
+  `last_hydrated_commit_sha !== last_factory_commit_sha`, unless every run at
+  that head was read without a dispute and only work items are unreadable) detects any remote
   takeover or remote stop (zero primary quota on `304 Not Modified`), cancels
   in-flight run contexts, and re-checks live ownership/epoch at every
   external-effect boundary (`effects-runner.ts` and `executeMerge`) before

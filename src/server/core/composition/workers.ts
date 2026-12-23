@@ -1,6 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type SQLite from 'better-sqlite3';
 import type { Requester } from '../../../shared/core/types.js';
+import { onlyUnreadableWorkItems } from '../../slices/artifacts/module.js';
 import { untilAborted } from '../../slices/issues/module.js';
 import type { RunRecord } from '../../slices/runs/types.js';
 import { JOBS_TICK_INTERVAL_MS, WORKER_TICK_INTERVAL_MS } from '../constants.js';
@@ -148,7 +149,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
           const hydratedBranch = artifactBranches.getForUser(run.connectionId, run.requesterId);
           if (
             !hydration || hydration.schemaRejected || hydratedBranch?.state !== 'ready' ||
-            hydratedBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha
+            (hydratedBranch.lastHydratedCommitSha !== latestBranch.lastFactoryCommitSha &&
+              !onlyUnreadableWorkItems(artifactBranches, run.connectionId, run.requesterId, hydration))
           ) return 'unverified';
         }
         return 'owned';
@@ -169,7 +171,8 @@ export function createPortalWorkers(deps: CreatePortalWorkersDeps): PortalWorker
           !refreshed || refreshed.hydration?.schemaRejected || refreshedBranch?.state !== 'ready' ||
           !refreshedBranch.lastFactoryCommitSha || refreshedBranch.lastFactoryCommitSha === previousHead ||
           refreshedBranch.observedHeadSha !== refreshedBranch.lastFactoryCommitSha ||
-          refreshedBranch.lastFactoryCommitSha !== refreshedBranch.lastHydratedCommitSha
+          (refreshedBranch.lastFactoryCommitSha !== refreshedBranch.lastHydratedCommitSha &&
+            !onlyUnreadableWorkItems(artifactBranches, run.connectionId, run.requesterId, refreshed.hydration))
         ) return 'unverified';
         return 'owned';
       }

@@ -36,6 +36,9 @@ sequenceDiagram
       break Ownership unverified or hydration failed
         Store-->>Outbox: Hold pending updates
       end
+      opt Unreadable work items only
+        Store-->>Outbox: Hold updates of those items and keep the head unhydrated
+      end
       Store->>DB: Take changed records and cancel updates for runs now owned elsewhere
     end
     Outbox->>Store: Publish remaining updates against the checked head
@@ -82,10 +85,15 @@ even if parsing fails before the factory can read the ownership epoch.
 **Jobs Sync** cannot clear that conflict by verifying the manifest, root
 tree or a later signed attachment. The factory keeps the previous hydration
 watermark and rechecks disputed paths even if their blob IDs are unchanged.
-If the tree lists a run or work item but the blob cannot be read, queued writes
-wait and the factory retries hydration even when the next poll reports an
-unchanged head. A work item that is readable but invalid or too large is
-skipped, and the next local write of that item replaces it.
+If the tree lists a run or work item but the blob cannot be read, the head stays
+unhydrated and the factory retries even when the next poll reports an unchanged
+head. An unreadable run holds every queued write and every run of that
+repository, because it could be a takeover. A work item says nothing about run
+ownership. If only work items are unreadable, their own queued writes wait with
+a growing delay, while runs continue and all other updates are published. No
+later write marks the head as hydrated before those items are read. An ownership
+hold is not cleared before then either. A work item that is readable but invalid
+or too large is skipped, and the next local write of that item replaces it.
 
 Snapshots can hold plans and verdicts from an older version, or ones that
 another installation shortened to fit the size limit. Hydration

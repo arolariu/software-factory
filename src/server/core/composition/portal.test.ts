@@ -5235,6 +5235,136 @@ it.each(['schema', 'runtime', 'mixed sessions', 'prior drift', 'provider', 'miss
   }
 }, 15_000);
 
+it.each([
+  { unreadable: 'work item', head: 'known' }, { unreadable: 'work item', head: 'moved' },
+  { unreadable: 'run', head: 'known' }, { unreadable: 'run', head: 'moved' },
+  { unreadable: 'work item', head: 'overtaken' },
+] as const)('advances, stops and merges runs only if no run on the branch is unreadable (unreadable $unreadable, $head head)', async ({ unreadable, head }) => {
+  const world = await teamRunPortal(() => ({ mode: 'all' }));
+  const { data, server, connection, headers, transport, store, principal: requester, auth } = world;
+  try {
+    const headSha = 'a'.repeat(40);
+    const seedReady = (issue: number) => {
+      const runId = world.seed(issue, 'github_managed');
+      store.setPull(runId, { number: issue, url: `https://github.com/me/disposable/pull/${issue}`, headSha, draft: false });
+      store.transition(runId, ['planning'], 'ready_for_review');
+      store.startConflictStage(runId, headSha);
+      store.updateConflictStage(runId, { outcome: 'skipped', expectedHeadSha: headSha });
+      return runId;
+    };
+    const merging = seedReady(501);
+    const watching = seedReady(502);
+    const stopping = world.seed(503, 'github_managed');
+
+    const [commit1, commit2, commit3] = ['1'.repeat(40), '2'.repeat(40), '3'.repeat(40)] as const;
+    const known = head === 'known' ? commit2 : commit1;
+    data.prepare(`
+      INSERT INTO artifact_branches (
+        connection_id, user_id, host, branch_name, owner_alias, manifest_version, state,
+        root_commit_sha, last_factory_commit_sha, last_hydrated_commit_sha, observed_head_sha, etag, created_at, updated_at
+      ) VALUES (?, ?, 'github.com', 'software-factory-artifacts-me', 'me', 2, 'ready', ?, ?, ?, ?, ?, ?, ?)
+    `).run(connection.id, requester.id, commit1, known, commit1, known, `"${known}"`, Date.now(), Date.now());
+
+    const manifest = Buffer.from(JSON.stringify(buildArtifactManifest({
+      ownerAlias: 'me', provider: 'github', repositoryId: '91', createdAt: new Date().toISOString(),
+    })));
+    const manifestSha = createHash('sha1').update(`blob ${manifest.length}\0`).update(manifest).digest('hex');
+    const path = unreadable === 'run' ? 'runs/run-elsewhere.json' : 'work-items/900.json';
+    const mergeCalls: string[] = [];
+    let overtake = head === 'overtaken';
+    transport.mockImplementation(async (href, init) => {
+      const { pathname } = new URL(String(href));
+      const route = pathname.replace('/repos/me/disposable', '');
+      const method = (init?.method ?? 'GET').toUpperCase();
+      if (route === '') return Response.json({ id: 91, private: true, default_branch: 'main', permissions: { push: true } });
+      if (route.startsWith('/git/ref/heads/')) {
+        const etag = `"${commit2}"`;
+        return new Headers(init?.headers).get('if-none-match') === etag
+          ? new Response(null, { status: 304, headers: { etag } })
+          : Response.json({ object: { sha: commit2 } }, { headers: { etag } });
+      }
+      if (route === '/contents/manifest.json') return Response.json({ type: 'file', sha: manifestSha });
+      if (route === `/git/blobs/${manifestSha}`) {
+        return Response.json({ sha: manifestSha, size: manifest.length, encoding: 'base64', content: manifest.toString('base64') });
+      }
+      if (route === `/git/blobs/${'e'.repeat(40)}` && overtake) {
+        // Jobs Sync records a newer head, whose runs nobody has read, while this one is hydrated.
+        overtake = false;
+        createArtifactBranchStore(data).advanceHead(connection.id, { commitSha: commit3 });
+      }
+      if (route.startsWith('/git/commits/')) return Response.json({ tree: { sha: '9'.repeat(40) }, parents: [{ sha: commit1 }] });
+      if (route === `/compare/${commit1}...${commit2}`) {
+        return Response.json({
+          status: 'ahead', ahead_by: 1, total_commits: 1, base_commit: { sha: commit1 },
+          commits: [{
+            sha: commit2, parents: [{ sha: commit1 }], author: { id: 42 }, committer: { id: 42 },
+            commit: { verification: { verified: true } },
+          }],
+          files: [{ filename: 'attachments/550e8400-e29b-41d4-a716-446655440000.png', status: 'added', sha: 'd'.repeat(40) }],
+        });
+      }
+      if (route === `/git/trees/${'9'.repeat(40)}`) {
+        return Response.json({ truncated: false, tree: [{ path: 'manifest.json', type: 'blob', sha: manifestSha }] });
+      }
+      if (route.startsWith('/git/trees/')) {
+        return Response.json({ truncated: false, tree: [{ path, type: 'blob', sha: 'e'.repeat(40), size: 100 }] });
+      }
+      const pull = /^\/pulls\/(\d+)$/.exec(route)?.[1];
+      if (pull) {
+        return Response.json({
+          number: Number(pull), html_url: `https://github.com/me/disposable/pull/${pull}`, title: `PR #${pull}`, body: 'Done',
+          state: pull === '502' ? 'closed' : 'open', draft: false, merged: pull === '502', mergeable: true, mergeable_state: 'clean',
+          base: { ref: 'main', sha: 'b'.repeat(40) }, head: { ref: `branch-${pull}`, sha: headSha, repo: { id: 91 } },
+        });
+      }
+      const issue = /^\/issues\/(\d+)$/.exec(route)?.[1];
+      if (issue && method === 'GET') {
+        return Response.json({
+          number: Number(issue), id: 500, html_url: `https://github.com/me/disposable/issues/${issue}`, state: 'open',
+          title: 'Update docs', body: '', labels: [], user: { login: 'me' }, assignees: [], created_at: new Date().toISOString(),
+        });
+      }
+      if (/^\/pulls\/\d+\/files$/.test(route)) return Response.json([{ filename: 'src/server/a.ts' }]);
+      if (route.endsWith('/merge') && method === 'PUT') {
+        mergeCalls.push(route);
+        return Response.json({ merged: true, sha: '9'.repeat(40) });
+      }
+      return new Response('', { status: 404 });
+    });
+    const post = (runId: string, action: string, payload?: object) => server.inject({
+      method: 'POST', url: `/api/runs/${runId}/${action}`, headers, ...(payload && { payload }),
+    });
+
+    const merged = await post(merging, 'merge', { requestId: 'req-unreadable', method: 'squash', expectedHeadSha: headSha });
+    if (unreadable === 'run' || head === 'overtaken') {
+      expect(merged.json().code).toBe('TEMPORARILY_UNAVAILABLE');
+      expect(mergeCalls).toEqual([]);
+      expect(store.run(merging)?.state).toBe('ready_for_review');
+      if (head === 'overtaken') return;
+      expect((await post(stopping, 'stop', { confirmed: true })).statusCode).toBe(202);
+      expect((await post(stopping, 'refresh')).statusCode).toBe(503);
+      expect((await post(watching, 'refresh')).statusCode).toBe(503);
+      expect(store.run(stopping)?.state).toBe('stopping');
+      expect(store.run(watching)?.state).toBe('ready_for_review');
+      return;
+    }
+    expect(merged.statusCode).toBe(200);
+    expect(mergeCalls).toEqual(['/pulls/501/merge']);
+    expect((await post(stopping, 'stop', { confirmed: true })).statusCode).toBe(202);
+    expect((await post(stopping, 'refresh')).json().run.state).toBe('stopped');
+    expect((await post(watching, 'refresh')).json().run.state).toBe('completed');
+    // The head stays unhydrated, so polls keep looking for the work item.
+    expect(createArtifactBranchStore(data).get(connection.id)).toMatchObject({
+      state: 'ready', lastFactoryCommitSha: commit2, lastHydratedCommitSha: commit1,
+    });
+    expect(await auth.metadataSync.refreshConnection(requester, connection.id)).toMatchObject({
+      unreadableWorkItems: { headSha: commit2, repositoryPaths: [path] },
+    });
+  } finally {
+    await world.close();
+  }
+}, 15_000);
+
 it.each(['stable', 'changed'])('recovers an unpublished snapshot on startup backfill with a %s head while waiting to write', async (head) => {
   const world = await teamRunPortal(() => ({ mode: 'all' }));
   const { auth, data, connection, transport, principal: requester } = world;

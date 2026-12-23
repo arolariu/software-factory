@@ -54,6 +54,7 @@ import {
 import { createMetadataStore } from './metadata-store.js';
 import {
   createMetadataSyncService,
+  onlyUnreadableWorkItems,
   type HydrateConnectionResult,
   type MetadataSyncOptions,
   type MetadataSyncService,
@@ -102,6 +103,7 @@ export {
   createMetadataStore,
   createMetadataSyncService,
   isOwnerVerifiedCommit,
+  onlyUnreadableWorkItems,
   validateAttachmentImage,
   validateIssueAttachments,
   type ArtifactAttachmentService,
