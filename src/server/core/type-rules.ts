@@ -43,6 +43,7 @@ interface ExportedType {
 
 interface Project {
   readonly rootDir: string;
+  readonly options: ts.CompilerOptions;
   readonly checker: ts.TypeChecker;
   /** Production `.ts` files, without `.d.ts` files. */
   readonly files: readonly ts.SourceFile[];
@@ -133,6 +134,9 @@ function loadProject(rootDir: string): Project {
   const options: ts.CompilerOptions = {
     ...config.options,
     incremental: false,
+    // The portal is resolved like this. It also accepts every relative import that is valid in server code.
+    module: ts.ModuleKind.ESNext,
+    moduleResolution: ts.ModuleResolutionKind.Bundler,
     // A copied type that writes `field?: T | undefined` instead of `field?: T` is still a copy.
     exactOptionalPropertyTypes: false,
     lib: ['lib.es2024.d.ts', 'lib.dom.d.ts', 'lib.dom.iterable.d.ts'],
@@ -151,19 +155,22 @@ function loadProject(rootDir: string): Project {
     }
   }
   return {
-    rootDir, checker, files, types,
+    rootDir, options, checker, files, types,
     declarationFiles: sources.filter((file) => file.isDeclarationFile),
     parsedFiles: fileNames.filter((name) => !isProduction(name)),
   };
 }
 
-/** Name that a file takes from another module, such as `['./a.js', 'Thing']`. */
-type ImportedName = readonly [specifier: string, name: string];
+/** What a file takes from another module. `path` is `['Thing']` for `Thing`, and empty for the whole module. */
+interface ModuleReference {
+  readonly specifier: string;
+  readonly path: readonly string[];
+}
 
 interface ModuleNames {
-  readonly used: readonly ImportedName[];
-  /** Re-exports, by the name they get here. */
-  readonly passedOn: ReadonlyMap<string, ImportedName>;
+  readonly used: readonly ModuleReference[];
+  /** Re-exports with the name they get here, which is `*` for `export *`. */
+  readonly passedOn: readonly (readonly [name: string, from: ModuleReference])[];
 }
 
 /** Whether `node` is only listed in an import or export, which is not a use. */
@@ -178,6 +185,14 @@ function isReference(node: ts.Identifier): boolean {
   if (ts.isShorthandPropertyAssignment(parent)) return true;
   const { name, propertyName, right } = parent as { name?: ts.Node; propertyName?: ts.Node; right?: ts.Node };
   return name !== node && propertyName !== node && !(ts.isQualifiedName(parent) && right === node);
+}
+
+/** Returns `a.b.c` for the `a` in `a.b.c`, and `name` itself for any other reference. */
+function dottedName(node: ts.Node, name: string): string {
+  const { parent } = node;
+  if (ts.isPropertyAccessExpression(parent) && parent.expression === node) return dottedName(parent, `${name}.${parent.name.text}`);
+  if (ts.isQualifiedName(parent) && parent.left === node) return dottedName(parent, `${name}.${parent.right.text}`);
+  return name;
 }
 
 /** Reads `Thing` in `const { Thing } = source` and `({ Thing: local } = source)`. `from` is the pattern or the assigned source. */
@@ -204,58 +219,70 @@ function dynamicImport(node: ts.Node | undefined): string | undefined {
  * `markup` is the rest of a Svelte file, in which every word counts as a reference.
  */
 function readModuleNames(file: ts.SourceFile, markup = ''): ModuleNames {
-  const imports = new Map<string, ImportedName>();
-  const namespaces = new Map<string, string>();
-  const passedOn = new Map<string, ImportedName>();
+  // Lists, because the two scripts of a Svelte file can use one name for different imports.
+  const imports: [local: string, from: ModuleReference][] = [];
   const localExports: [name: string, local: string][] = [];
-  const used: ImportedName[] = [];
-  const references = new Set<string>(markup.match(/[\w$]+/g));
+  const passedOn: [name: string, from: ModuleReference][] = [];
+  const used: ModuleReference[] = [];
+  const references = new Set<string>(markup.match(/[\w$]+(?:\.[\w$]+)*/g));
 
   for (const statement of file.statements) {
     if (ts.isImportDeclaration(statement)) {
       const specifier = (statement.moduleSpecifier as ts.StringLiteral).text;
       const { name, namedBindings } = statement.importClause ?? {};
-      if (name) imports.set(name.text, [specifier, 'default']);
-      if (namedBindings && ts.isNamespaceImport(namedBindings)) namespaces.set(namedBindings.name.text, specifier);
-      else for (const { name: local, propertyName = local } of namedBindings?.elements ?? []) imports.set(local.text, [specifier, propertyName.text]);
+      if (name) imports.push([name.text, { specifier, path: ['default'] }]);
+      if (namedBindings && ts.isNamespaceImport(namedBindings)) imports.push([namedBindings.name.text, { specifier, path: [] }]);
+      else for (const { name: local, propertyName = local } of namedBindings?.elements ?? []) imports.push([local.text, { specifier, path: [propertyName.text] }]);
     } else if (ts.isExportAssignment(statement) && ts.isIdentifier(statement.expression)) {
       localExports.push(['default', statement.expression.text]);
-    } else if (ts.isExportDeclaration(statement) && statement.exportClause && ts.isNamedExports(statement.exportClause)) {
-      for (const { name, propertyName = name } of statement.exportClause.elements) {
-        if (statement.moduleSpecifier) passedOn.set(name.text, [(statement.moduleSpecifier as ts.StringLiteral).text, propertyName.text]);
-        else localExports.push([name.text, propertyName.text]);
+    } else if (ts.isExportDeclaration(statement)) {
+      const { exportClause } = statement;
+      const specifier = (statement.moduleSpecifier as ts.StringLiteral | undefined)?.text;
+      if (exportClause && ts.isNamedExports(exportClause)) {
+        for (const { name, propertyName = name } of exportClause.elements) {
+          if (specifier === undefined) localExports.push([name.text, propertyName.text]);
+          else passedOn.push([name.text, { specifier, path: [propertyName.text] }]);
+        }
+      } else {
+        passedOn.push([exportClause?.name.text ?? '*', { specifier: specifier!, path: [] }]);
       }
     }
   }
-  for (const [name, local] of localExports) {
-    const imported = imports.get(local);
-    if (imported) passedOn.set(name, imported);
-  }
 
-  const useMember = (namespace: string, name: string): void => {
-    const specifier = namespaces.get(namespace);
-    if (specifier !== undefined) used.push([specifier, name]);
-  };
   walk(file, (node) => {
     if (ts.isIdentifier(node)) {
-      if (isReference(node)) references.add(node.text);
-    } else if (ts.isPropertyAccessExpression(node) && ts.isIdentifier(node.expression)) {
-      useMember(node.expression.text, node.name.text);
-    } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left)) {
-      useMember(node.left.text, node.right.text);
+      if (isReference(node)) references.add(dottedName(node, node.text));
+    } else if (ts.isPropertyAccessExpression(node)) {
+      const specifier = dynamicImport(node.expression);
+      if (specifier !== undefined) used.push({ specifier, path: [node.name.text] });
     } else if (ts.isImportTypeNode(node) && node.qualifier && ts.isLiteralTypeNode(node.argument) && ts.isStringLiteral(node.argument.literal)) {
-      used.push([node.argument.literal.text, node.qualifier.getText(file).split('.')[0]!]);
+      used.push({ specifier: node.argument.literal.text, path: node.qualifier.getText(file).split('.') });
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name)) {
+      const specifier = dynamicImport(node.initializer);
+      if (specifier !== undefined) imports.push([node.name.text, { specifier, path: [] }]);
     } else {
       const property = destructuredProperty(node);
       if (property === undefined) return;
-      const { from } = property;
-      const specifier = dynamicImport(ts.isObjectBindingPattern(from) && ts.isVariableDeclaration(from.parent) ? from.parent.initializer : from);
-      if (specifier !== undefined) used.push([specifier, property.key]);
+      const { key, from } = property;
+      const source = ts.isObjectBindingPattern(from) && ts.isVariableDeclaration(from.parent) ? from.parent.initializer : from;
+      const specifier = dynamicImport(source);
+      if (specifier !== undefined) used.push({ specifier, path: [key] });
+      else if (source && ts.isIdentifier(source)) references.add(`${source.text}.${key}`);
     }
   });
-  for (const [, namespace, name] of markup.matchAll(/([\w$]+)\.([\w$]+)/g)) useMember(namespace!, name!);
-  for (const [, specifier, name] of markup.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*([\w$]+)/g)) used.push([specifier!, name!]);
-  for (const [local, imported] of imports) if (references.has(local)) used.push(imported);
+  for (const [, specifier, name] of markup.matchAll(/\bimport\(\s*['"]([^'"]+)['"]\s*\)\s*\.\s*([\w$]+)/g)) used.push({ specifier: specifier!, path: [name!] });
+
+  const importsByName = Map.groupBy(imports, ([local]) => local);
+  for (const [name, local] of localExports) {
+    for (const [, from] of importsByName.get(local) ?? []) passedOn.push([name, from]);
+  }
+  for (const reference of references) {
+    const [name, ...members] = reference.split('.');
+    // Svelte reads the store `a` as `$a`.
+    for (const local of new Set([name!, name!.replace(/^\$/, '')])) {
+      for (const [, { specifier, path }] of importsByName.get(local) ?? []) used.push({ specifier, path: [...path, ...members] });
+    }
+  }
   return { used, passedOn };
 }
 
@@ -267,7 +294,7 @@ function parseModuleNames(fileName: string): ModuleNames {
   if (!fileName.endsWith('.svelte')) return readModuleNames(parse(text));
   const scripts: string[] = [];
   const markup = text.replaceAll(
-    /<!--[\s\S]*?-->|(<script(?:"[^"]*"|'[^']*'|[^"'>])*>)([\s\S]*?)<\/script>/g,
+    /<!--[\s\S]*?-->|(<script(?:"[^"]*"|'[^']*'|[^"'>])*>)([\s\S]*?)<\/script\s*>/g,
     (_match, tag: string | undefined, script: string | undefined) => {
       scripts.push(script ?? '');
       return tag ?? '';
@@ -277,11 +304,12 @@ function parseModuleNames(fileName: string): ModuleNames {
 }
 
 function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
-  const { checker, files, declarationFiles, parsedFiles, types } = project;
+  const { checker, options, parsedFiles, types } = project;
+  const checkedFiles = [...project.files, ...project.declarationFiles];
   const used = new Set<ts.Symbol>();
   const typeNames = new Set([...types.values()].map((type) => type.name));
 
-  for (const file of [...files, ...declarationFiles]) {
+  for (const file of checkedFiles) {
     const importedNames = new Set<string>();
     walk(file, (node) => {
       if ((ts.isImportSpecifier(node) || ts.isImportClause(node)) && node.name) importedNames.add(node.name.text);
@@ -297,31 +325,47 @@ function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
     });
   }
 
-  const filesByName = new Map(files.map((file) => [resolve(file.fileName), file]));
+  const filesByName = new Map(checkedFiles.map((file) => [resolve(file.fileName), file]));
   const namesByFile = new Map(parsedFiles.map((fileName) => [fileName, parseModuleNames(fileName)]));
+  const cache = ts.createModuleResolutionCache(project.rootDir, (name) => name, options);
+  const visited = new Set<string>();
 
-  /** Finds the export behind an imported name, also when tests or Svelte files pass it on. */
-  function resolveName(fileName: string, [specifier, name]: ImportedName): ts.Symbol | undefined {
-    if (!specifier.startsWith('.')) return undefined;
-    const target = resolve(dirname(fileName), specifier.replace(/\.js$/, '.ts'));
-    const passedOn = namesByFile.get(target)?.passedOn.get(name);
-    if (passedOn) return resolveName(target, passedOn);
-    const file = filesByName.get(target);
-    const module = file && checker.getSymbolAtLocation(file);
-    const symbol = module && checker.tryGetMemberInModuleExports(name, module);
-    return symbol && resolveAlias(checker, symbol);
+  function resolveModule(fileName: string, specifier: string): string | undefined {
+    const exact = resolve(dirname(fileName), specifier);
+    if (namesByFile.has(exact)) return exact;
+    const { resolvedModule } = ts.resolveModuleName(specifier, fileName, options, ts.sys, cache);
+    return resolvedModule && resolve(resolvedModule.resolvedFileName);
   }
 
-  // The type checker cannot follow what production files import from a Svelte file.
-  const fromSvelte = files.filter((file) => /\.svelte['"]/.test(file.text)).map((file) => {
-    const names = readModuleNames(file).used.filter(([specifier]) => specifier.endsWith('.svelte'));
-    return [file.fileName, names] as const;
-  });
-  const usedByFile = [...namesByFile].map(([fileName, names]) => [fileName, names.used] as const);
-  for (const [fileName, names] of [...usedByFile, ...fromSvelte]) {
-    for (const name of names) {
-      const symbol = resolveName(fileName, name);
-      if (symbol) used.add(symbol);
+  /** Marks the exports on the way to a reference as used, also when tests or Svelte files pass them on. */
+  function markUsed(fileName: string, { specifier, path }: ModuleReference): void {
+    const key = [dirname(fileName), specifier, ...path].join('\n');
+    if (!specifier.startsWith('.') || visited.has(key)) return;
+    visited.add(key);
+    const target = resolveModule(fileName, specifier);
+    if (target === undefined) return;
+    const [first, ...rest] = path;
+    for (const [name, from] of namesByFile.get(target)?.passedOn ?? []) {
+      if (name === first) markUsed(target, { specifier: from.specifier, path: [...from.path, ...rest] });
+      else if (name === '*') markUsed(target, { specifier: from.specifier, path });
+    }
+    const file = filesByName.get(target);
+    let symbol = file && checker.getSymbolAtLocation(file);
+    for (const name of path) {
+      const member = symbol && symbol.flags & ts.SymbolFlags.Module ? checker.tryGetMemberInModuleExports(name, symbol) : undefined;
+      if (member === undefined) return;
+      symbol = resolveAlias(checker, member);
+      used.add(symbol);
+    }
+  }
+
+  for (const [fileName, names] of namesByFile) {
+    for (const reference of names.used) markUsed(fileName, reference);
+  }
+  // The type checker cannot follow an import from a Svelte file.
+  for (const file of checkedFiles.filter(({ text }) => /\.svelte['"]/.test(text))) {
+    for (const reference of readModuleNames(file).used) {
+      if (reference.specifier.endsWith('.svelte')) markUsed(file.fileName, reference);
     }
   }
   return used;
@@ -609,12 +653,15 @@ function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeV
  * Limits:
  * - Types defined in `.d.ts` files are outside every rule.
  * - A type imported from a `.svelte` file is `any` here, and types exported by a Svelte module script are outside every rule.
+ * - Files outside `src`, and names in JSDoc comments, do not count as use.
  * - Tests and Svelte files are parsed but not type-checked. There, an import counts as use if anything outside the
- *   imports and exports refers to its local name, also if that is a parameter or variable with the same name.
- *   In Svelte markup, any word that matches the local name counts, also in plain text and comments inside `{ }`.
- * - In those files, a destructured `await import('./a.js')` counts as use even if the names it takes are not used.
- *   A module that is stored first (`const a = await import('./a.js')`), or passed on with `export *`, does not count,
- *   so a type used only in that way is reported as unused.
+ *   imports and exports refers to its local name, also if that is a parameter or variable with the same name, or an
+ *   import in the other script of a Svelte file. A destructured `await import('./a.js')` counts even if its names are not used.
+ * - In those files, a type is reported as unused if the only way to it is a module that is not imported by name or stored
+ *   from `await import('./a.js')` directly (for example the parameter of `then` or `{#await}`, or `vi.importActual`),
+ *   a member in brackets (`a['Thing']`), or an import whose path does not start with a dot.
+ * - In Svelte markup, any word that matches the local name counts, also in plain text and comments inside `{ }`.
+ *   A string there that contains `<!--` or `<script>` can hide a script, so a used type is reported as unused.
  * - `unchecked-json` does not see a cast in a later statement, or `parse` taken from a copy such as `{ ...JSON }`.
  * - Two reads in one function have the same subject and file, so replacing an accepted read with a new one is not noticed.
  */

@@ -340,6 +340,80 @@ describe('scanTypeViolations', () => {
       })).toEqual([]);
     });
 
+    it('ends when test helpers pass a name on in a circle', () => {
+      expect(summarize(scan({
+        'src/server/a.ts': 'export type Thing = string;\n',
+        'src/server/b.test-helper.ts': "export type { Thing } from './c.test-helper.js';\nexport * from './c.test-helper.js';\n",
+        'src/server/c.test-helper.ts': "export type { Thing } from './b.test-helper.js';\nexport * from './b.test-helper.js';\n",
+        'src/server/a.test.ts': "import type { Thing, Other } from './b.test-helper.js';\nlet a: [Thing, Other];\n",
+      }))).toEqual(['unused-export: Thing']);
+    });
+
+    it('keeps imports apart that two scripts of a Svelte file give the same name', () => {
+      const module = "<script module lang=\"ts\">\n  import type { First as Item } from './a.js';\n  import type * as all from './a.js';\n  export type { Item };\n  let a: [Item, all.Third];\n</script>\n";
+      const instance = "<script lang=\"ts\">\n  import type { Second as Item } from './a.js';\n  import type * as all from './b.js';\n  let b: [Item, all.Fourth];\n</script >\n";
+      for (const source of [module + instance, instance + module]) {
+        expect(scan({
+          'src/web/a.ts': 'export type First = string;\nexport type Second = string;\nexport type Third = string;\n',
+          'src/web/b.ts': 'export type Fourth = string;\n',
+          'src/web/A.svelte': source,
+        })).toEqual([]);
+      }
+    });
+
+    it('resolves imports without an extension, of a folder and of a declaration file', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type InCode = string;\nexport type InTest = string;\nexport type InSvelte = string;\nexport type InDeclaration = string;\n',
+        'src/web/folder/index.ts': 'export type InFolder = string;\n',
+        'src/web/declared.d.ts': "export type { InDeclaration } from './a';\n",
+        'src/web/b.ts': "import type { InCode } from './a';\nexport const b: InCode = '';\n",
+        'src/web/a.test.ts': "import type { InTest } from './a';\nimport type { InDeclaration } from './declared';\nlet a: [InTest, InDeclaration];\n",
+        'src/web/A.svelte': "<script lang=\"ts\">\n  import type { InSvelte } from './a';\n  let a: [InSvelte, import('./folder').InFolder];\n</script>\n",
+      })).toEqual([]);
+    });
+
+    it('takes a Svelte file for itself when a module with runes has the same name', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type Thing = string;\n',
+        'src/web/A.svelte': "<script module lang=\"ts\">\n  export type { Thing } from './a.js';\n</script>\n",
+        'src/web/A.svelte.ts': 'export type State = string;\n',
+        'src/web/a.test.ts': "import type { Thing } from './A.svelte';\nimport type { State } from './A.svelte.js';\nlet a: [Thing, State];\n",
+      })).toEqual([]);
+    });
+
+    it.each([
+      ['a stored module', "const all = await import('./a.js');\nall.Thing;"],
+      ['a member of an awaited import', "(await import('./a.js')).Thing;"],
+      ['a destructured namespace', "import * as all from './a.js';\nconst { Thing: Local } = all;"],
+      ['a namespace inside a module', "import { inner } from './b.js';\ninner.Thing;"],
+      ['a namespace that a test helper passes on', "import { all } from './a.test-helper.js';\nlet a: all.Thing;"],
+      ['a helper that passes on everything', "import type { Thing } from './a.test-helper.js';\nlet a: Thing;"],
+      ['a class that implements it', "import type * as all from './a.js';\nclass A implements all.Thing {}"],
+    ])('accepts a use through %s in a test or a Svelte script', (_name, source) => {
+      const files = {
+        'src/web/a.ts': "export const Thing = { a: '' };\nexport type Thing = typeof Thing;\n",
+        'src/web/b.ts': "export * as inner from './a.js';\n",
+        'src/web/a.test-helper.ts': "import * as all from './a.js';\nexport { all };\nexport * from './a.js';\n",
+      };
+      expect(scan({ ...files, 'src/web/a.test.ts': source })).toEqual([]);
+      expect(scan({ ...files, 'src/web/A.svelte': `<script lang="ts">\n${source}\n</script>\n` })).toEqual([]);
+    });
+
+    it('accepts a store that Svelte markup reads with a dollar sign', () => {
+      expect(scan({
+        'src/web/a.ts': "export const Thing = { a: '' };\nexport type Thing = typeof Thing;\n",
+        'src/web/A.svelte': "<script lang=\"ts\">\n  import { Thing } from './a.js';\n</script>\n{$Thing}\n",
+      })).toEqual([]);
+    });
+
+    it('follows what a declaration file takes from a Svelte file', () => {
+      expect(scan({
+        'src/web/a.ts': 'export type Thing = string;\n',
+        'src/web/A.svelte': "<script module lang=\"ts\">\n  export type { Thing } from './a.js';\n</script>\n",
+        'src/web/app.d.ts': "import type { Thing } from './A.svelte';\ndeclare global { interface Window { thing: Thing } }\n",
+      })).toEqual([]);
+    });
+
     it('reads regular expressions in tests as code, not as comments or strings', () => {
       expect(summarize(scan({
         'src/web/a.ts': 'export type Used = string;\nexport type Unused = string;\n',
