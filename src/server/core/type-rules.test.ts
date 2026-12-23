@@ -347,13 +347,22 @@ describe('scanTypeViolations', () => {
       }))).toEqual(['unused-export: Unused']);
     });
 
-    it('ignores classes and framework declaration files', () => {
-      expect(scan({
-        'src/server/a.ts': 'export class Problem extends Error {}\n',
-        'src/web/app.d.ts': "import type { Entry } from './entry.js';\ndeclare global { namespace App { interface PageState extends Entry {} } }\n",
-        'src/web/entry.ts': 'export interface Entry { a: string }\n',
-        'src/web/entry.test.ts': "import type { Entry } from './entry.js';\nlet entry: Entry;\n",
-      })).toEqual([]);
+    it('ignores classes', () => {
+      expect(scan({ 'src/server/a.ts': 'export class Problem extends Error {}\n' })).toEqual([]);
+    });
+
+    it('counts what a declaration file uses, but not what it only imports or defines', () => {
+      expect(summarize(scan({
+        'src/web/app.d.ts': [
+          "import type { Entry, Imported } from './entry.js';",
+          "import type Page from './page.js';",
+          'declare global { namespace App { interface PageState extends Entry { page: Page; inline: import("./entry.js").Inline } } }',
+          'export interface Own { a: string; b: string; c: string }',
+        ].join('\n'),
+        'src/web/entry.ts': 'export interface Entry { a: string }\nexport type Inline = string;\nexport type Imported = string;\n',
+        'src/web/page.ts': 'interface Page { a: string }\nexport default Page;\n',
+        'src/web/own.ts': 'export interface Own { a: string; b: string; c: string }\n',
+      }))).toEqual(['unused-export: Imported', 'unused-export: Own']);
     });
   });
 

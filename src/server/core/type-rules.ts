@@ -44,8 +44,10 @@ interface ExportedType {
 interface Project {
   readonly rootDir: string;
   readonly checker: ts.TypeChecker;
-  /** Production `.ts` files, without `.d.ts` files, whose names are set by the framework. */
+  /** Production `.ts` files, without `.d.ts` files. */
   readonly files: readonly ts.SourceFile[];
+  /** `.d.ts` files. Their names are set by the framework, so only their uses of other types count. */
+  readonly declarationFiles: readonly ts.SourceFile[];
   /** Svelte components and tests, which are only parsed, without type checking. */
   readonly parsedFiles: readonly string[];
   /** Every type exported by the file that declares it. */
@@ -137,7 +139,8 @@ function loadProject(rootDir: string): Project {
   };
   const program = ts.createProgram(production, options, createHost(options));
   const checker = program.getTypeChecker();
-  const files = production.map((name) => program.getSourceFile(name)!).filter((file) => !file.isDeclarationFile);
+  const sources = production.map((name) => program.getSourceFile(name)!);
+  const files = sources.filter((file) => !file.isDeclarationFile);
   const types = new Map<ts.Symbol, ExportedType>();
   for (const file of files) {
     for (const exported of exportsOf(checker, file)) {
@@ -147,7 +150,11 @@ function loadProject(rootDir: string): Project {
       if (exported.name === symbol.name || !types.has(symbol)) types.set(symbol, { name: exported.name, symbol, declaration });
     }
   }
-  return { rootDir, checker, files, types, parsedFiles: fileNames.filter((name) => !isProduction(name)) };
+  return {
+    rootDir, checker, files, types,
+    declarationFiles: sources.filter((file) => file.isDeclarationFile),
+    parsedFiles: fileNames.filter((name) => !isProduction(name)),
+  };
 }
 
 /** Name that a file takes from another module, such as `['./a.js', 'Thing']`. */
@@ -270,11 +277,11 @@ function parseModuleNames(fileName: string): ModuleNames {
 }
 
 function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
-  const { checker, files, parsedFiles, types } = project;
+  const { checker, files, declarationFiles, parsedFiles, types } = project;
   const used = new Set<ts.Symbol>();
   const typeNames = new Set([...types.values()].map((type) => type.name));
 
-  for (const file of files) {
+  for (const file of [...files, ...declarationFiles]) {
     const importedNames = new Set<string>();
     walk(file, (node) => {
       if ((ts.isImportSpecifier(node) || ts.isImportClause(node)) && node.name) importedNames.add(node.name.text);
@@ -306,7 +313,7 @@ function findUsedTypes(project: Project): ReadonlySet<ts.Symbol> {
   }
 
   // The type checker cannot follow what production files import from a Svelte file.
-  const fromSvelte = files.filter((file) => file.text.includes(".svelte'")).map((file) => {
+  const fromSvelte = files.filter((file) => /\.svelte['"]/.test(file.text)).map((file) => {
     const names = readModuleNames(file).used.filter(([specifier]) => specifier.endsWith('.svelte'));
     return [file.fileName, names] as const;
   });
@@ -593,13 +600,14 @@ function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeV
  * 1. `duplicate-name`: two files export a type with the same name.
  * 2. `duplicate-shape`: two exported data types with at least three fields accept each other's values,
  *    and at least one is not derived from a schema.
- * 3. `unused-export`: no other file, including tests and Svelte components, uses an exported type.
+ * 3. `unused-export`: no other file, including tests, Svelte components and declaration files, uses an exported type.
  * 4. `renamed-type`: a type only gives an exported type another name.
  * 5. `unchecked-json`: server or shared code uses `JSON.parse` as anything but `unknown`.
  *
  * Exceptions remove the violation with the same rule, subject and files. One that matches nothing is itself a violation.
  *
  * Limits:
+ * - Types defined in `.d.ts` files are outside every rule.
  * - A type imported from a `.svelte` file is `any` here, and types exported by a Svelte module script are outside every rule.
  * - Tests and Svelte files are parsed but not type-checked. There, an import counts as use if anything outside the
  *   imports and exports refers to its local name, also if that is a parameter or variable with the same name.
@@ -607,7 +615,7 @@ function exceptionProblem({ files, reason }: TypeRuleException, violation: TypeV
  * - In those files, a destructured `await import('./a.js')` counts as use even if the names it takes are not used.
  *   A module that is stored first (`const a = await import('./a.js')`), or passed on with `export *`, does not count,
  *   so a type used only in that way is reported as unused.
- * - `unchecked-json` does not see a cast in a later statement.
+ * - `unchecked-json` does not see a cast in a later statement, or `parse` taken from a copy such as `{ ...JSON }`.
  * - Two reads in one function have the same subject and file, so replacing an accepted read with a new one is not noticed.
  */
 export function scanTypeViolations(options: {

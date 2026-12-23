@@ -81,7 +81,7 @@ function, the files and a fix:
 |---|---|---|
 | `duplicate-name` | Two files export a type with the same name | Keep one and import it, or rename the one that means something else |
 | `duplicate-shape` | Two exported types have the same three or more data fields, and at least one is not derived from a schema | Keep one; prefer the one derived from a schema |
-| `unused-export` | No other file uses an exported type. Uses in tests and Svelte files count; an import or re-export alone does not | Remove `export`, or delete the type |
+| `unused-export` | No other file uses an exported type. Uses in tests, Svelte files and `.d.ts` files count; an import or re-export alone does not | Remove `export`, or delete the type |
 | `renamed-type` | A type only gives an exported type another name | Use the original name |
 | `unchecked-json` | Server or shared code uses `JSON.parse` as anything but `unknown`, or takes `parse` out of `JSON` | Call `JSON.parse` directly, assign the result to `unknown` and check it before giving it a type |
 
@@ -98,7 +98,7 @@ will remove this file.
 
 **What the check cannot see:**
 
-- Types declared in Svelte files, or imported from one.
+- Types declared in Svelte or `.d.ts` files, or imported from a Svelte file.
 - Private copies.
 - Copies under another name that are generic, have fewer than three fields, contain a function,
   or are sets of values such as `'a' | 'b'`.
