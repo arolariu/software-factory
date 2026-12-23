@@ -287,8 +287,8 @@ flowchart LR
    doesn't need the server yet, and answers `503` until it has one.
 3. Create the tray, and the window with the start screen. Skip the window when
    started at login.
-4. Start the server in the background, from a thread that lasts as long as the app.
-   On Linux the server stops when that thread ends. Restarts need the same care.
+4. Start the server in the background. On Linux a server stops when the thread that
+   started it ends, so the supervisor gives each one a thread that outlives it.
 5. Connect the proxy to it and open the portal in the window.
 
 The proxy keeps its port, and therefore the page's address, when the server
