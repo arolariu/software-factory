@@ -8,7 +8,7 @@ export default defineConfig({
   test: {
     testTimeout: 60_000,
     hookTimeout: 60_000,
-    setupFiles: ['./src/web/shell/test-fonts.test-helper.ts'],
+    setupFiles: ['./src/web/shell/test-fonts.test-helper.ts', './src/web/shell/test-resize.test-helper.ts'],
     include: ['src/web/**/*.test.ts'],
     exclude: ['**/*.e2e.test.ts'],
     browser: {
